@@ -127,9 +127,15 @@ fn session_changed(change: &SessionChange) -> String {
     });
     let tools = change.tools.iter().map(|(tool, given)| {
         let given = word(*given);
-        format!("MCP tool {tool} set to {given}\n")
+        format!("tool {tool} set to {given}\n")
     });
-    let all = now.into_iter().chain(back).chain(servers).chain(tools);
+    let hooks = change.hooks.iter().map(|switched| {
+        let on_or_off = if switched.on { "on" } else { "off" };
+        let program = switched.hook.command.first().map_or("", String::as_str);
+        format!("hook {} switched {on_or_off}\n", shown(program))
+    });
+    let all = now.into_iter().chain(back).chain(servers);
+    let all = all.chain(tools).chain(hooks);
     all.collect()
 }
 
@@ -465,6 +471,8 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
+    use halter_core::event::SwitchedHook;
+    use halter_core::extensions::{HookTime, SetHook};
     use halter_core::model::ModelFailure;
     use halter_core::receipt::FilesUntouched;
     use halter_core::tool_word::ToolWord;
@@ -662,6 +670,30 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_that_was_switched_is_named_with_its_new_state() {
+        let switched = |program: &str, on| SwitchedHook {
+            hook: SetHook {
+                when: HookTime::BeforeCall,
+                tools: vec!["shell".to_owned()],
+                command: vec![program.to_owned(), "--strict".to_owned()],
+                pin_sha256: "77aa".to_owned(),
+            },
+            on,
+        };
+        let change = SessionChange {
+            hooks: vec![
+                switched("/opt/guard.sh", false),
+                switched("/opt/other.sh", true),
+            ],
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "hook /opt/guard.sh switched off\nhook /opt/other.sh switched on\n"
+        );
+    }
+
+    #[test]
     fn a_tool_that_got_another_permission_is_named_with_the_files_word_for_it() {
         let change = SessionChange {
             tools: [
@@ -673,7 +705,7 @@ mod tests {
         };
         assert_eq!(
             session_changed(&change),
-            "MCP tool docs__search set to read\nMCP tool github__create_issue set to off\n"
+            "tool docs__search set to read\ntool github__create_issue set to off\n"
         );
     }
 

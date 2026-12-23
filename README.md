@@ -104,7 +104,7 @@ A note is one line about a project, such as "Tests need `docker compose up db` f
 
 In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` shows them all. A note that Halter did not get from you waits there for your answer, and no session is sent it before you say yes. `y` keeps the note you are on, `n` discards it, `e` opens it in your editor and keeps what you write, and `x` deletes a kept one. A note that names a file which no longer exists is left out, and the page says so.
 
-The model can propose a note in the terminal UI, at most three in a session and each about at most three files. A line tells you when it did, and you find the note under `/notes`. Once a session has used web search or an MCP server, its model can propose no more, so that text from there can't plant a note. A page that a command downloads doesn't count, so read a note before you keep it. `propose = false` under `[notes]` in `~/.halter/policy.toml` switches the proposals off.
+The model can propose a note in the terminal UI, at most three in a session and each about at most three files. A line tells you when it did, and you find the note under `/notes`. Once a session has used web search or an MCP server, its model can propose no more, so that text from there can't plant a note. A page that a command downloads doesn't count, so read a note before you keep it. `propose = false` under `[notes]` in `~/.halter/policy.toml` switches the proposals off, and so does `/settings`, in the open session at once.
 
 `halter notes` prints the same list for the current folder, or for the one `--workspace` names.
 
@@ -192,6 +192,8 @@ With exit status 0, up to 2 KiB of what the script writes to its output is added
 
 `halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
 
+In the terminal UI, `/settings` lists the hooks too, and return switches one off or on. That sets `enabled` in its table, and it counts from the next call in the open session as well, at no cost. Halter asks before it turns off a hook that can block calls. `d` shows the script. A hook that several tables name runs once for a call, and it is on when any of them has it on: return turns it off in all that count for the project, or on in the closest one. A hook whose script changed since your yes stays off until `halter hooks` has shown it to you. A resumed session goes by the policy file again, whatever you switched while it was open.
+
 A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace, and only a hook after a call can change files there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
 
 ## Skills
@@ -219,7 +221,7 @@ A session works from a copy made when it starts, so a change to a skill never re
 
 With the search on, the model gets two tools: `web_search` returns up to ten pages with their addresses and a short extract of each, and `web_fetch` returns one page as text.
 
-The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. To choose before it asks, in a headless run too, or to use your own key, write it there yourself:
+The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. `/settings` turns it on or off at any time, in the open session at once. To choose for a headless run, or to use your own key, write it in the file yourself:
 
 ```toml
 [search]
@@ -282,7 +284,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers and allowed hosts, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a hook, the web search or the proposed notes counts at once too. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

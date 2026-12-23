@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Turn off no-publish.sh?
+
+      This before_call hook can block shell commands. With it off, what it
+      would have blocked can run in this session, starting with the next
+      call, and in new sessions of all projects.
+
+
+
+
+
+
+
+
+
+
+
+
+      y   turn it off
+
+   esc keep it on              context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

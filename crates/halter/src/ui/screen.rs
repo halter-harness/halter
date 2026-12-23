@@ -3035,7 +3035,28 @@ mod tests {
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));
         assert_fixture("settings-80", &drawn(&mut state, 80, 24, "00:50.000"));
         assert_fixture("settings-40", &drawn(&mut state, 40, 12, "00:50.000"));
-        press(&mut state, &[DOWN, DOWN, ENTER]);
+        press(&mut state, &[DOWN; 3]);
+        assert_fixture("settings-search", &drawn(&mut state, 100, 30, "00:50.000"));
+        assert_fixture(
+            "settings-search-80",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-search-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-search-question",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-search-question-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[KeyCode::Esc, DOWN]);
+        assert_fixture("settings-notes", &drawn(&mut state, 80, 24, "00:50.000"));
+        press(&mut state, &[DOWN, ENTER]);
         assert_fixture(
             "settings-checkpoints",
             &drawn(&mut state, 80, 24, "00:50.000"),
@@ -3061,7 +3082,7 @@ mod tests {
             "[network]\nallowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]\n\
              [[project]]\npath = \"/project\"\npublic_hosts = [\"api.dates.example\"]\n",
         );
-        press(&mut state, &[DOWN, ENTER, DOWN, DOWN]);
+        press(&mut state, &[DOWN, DOWN, ENTER, DOWN, DOWN]);
         assert_fixture("settings-hosts", &drawn(&mut state, 100, 30, "00:50.000"));
         press(&mut state, &[DOWN]);
         assert_fixture("settings-hosts-80", &drawn(&mut state, 80, 24, "00:50.000"));
@@ -3143,6 +3164,59 @@ mod tests {
     }
 
     #[test]
+    fn the_hooks_are_listed_with_their_switch_and_a_guard_is_turned_off_with_a_yes() {
+        use halter_core::extensions::HookTime;
+
+        use crate::ui::settings_page::PolicyFile;
+        use crate::ui::settings_page::hook_examples::{hook, session_with};
+        use crate::ui::settings_page::tests::file;
+
+        let mut state = finished();
+        let hooks = vec![
+            hook("no-publish.sh", HookTime::BeforeCall, &["shell"], true),
+            hook("format.sh", HookTime::AfterCall, &["edit"], false),
+        ];
+        let in_force = session_with(&hooks);
+        let file = PolicyFile { hooks, ..file("") };
+        state.show_settings(file, in_force, None);
+        press(&mut state, &[DOWN]);
+        assert_fixture(
+            "settings-with-hooks",
+            &drawn(&mut state, 100, 30, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        for (name, columns, rows) in [
+            ("settings-hooks", 100, 30),
+            ("settings-hooks-80", 80, 24),
+            ("settings-hooks-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        press(&mut state, &[KeyCode::Char('d')]);
+        assert!(matches!(
+            state.screen_action.take(),
+            Some(ScreenAction::Settings(SettingsAsk::ShowScript(command)))
+                if command == ["/home/dev/hooks/no-publish.sh"]
+        ));
+        press(&mut state, &[ENTER]);
+        for (name, columns, rows) in [
+            ("settings-hook-question-40", 40, 12),
+            ("settings-hook-question", 80, 24),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        let yes = KeyEvent::from(KeyCode::Char('y'));
+        state.take_key_at(yes, at("00:55.000"));
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(
+                _,
+                PolicyChange::Hook { on: false, .. }
+            )))
+        ));
+    }
+
+    #[test]
     fn a_tools_permissions_are_listed_and_a_freer_one_asks_first() {
         use crate::ui::settings_page::server_examples::{here, server, with};
 
@@ -3182,7 +3256,7 @@ mod tests {
     #[test]
     fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, ENTER, ENTER]);
+        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         let yes = KeyEvent::from(KeyCode::Char('y'));
         assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
@@ -3192,7 +3266,7 @@ mod tests {
         assert_eq!(state.page, None);
 
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, ENTER, ENTER]);
+        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         state.take_key_at(yes, at("00:55.000"));
         assert!(matches!(
@@ -3222,7 +3296,10 @@ mod tests {
     #[test]
     fn a_change_on_the_settings_page_is_asked_for_and_a_paste_there_changes_nothing() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, DOWN, ENTER, DOWN]);
+        press(
+            &mut state,
+            &[DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, DOWN],
+        );
         state.take_paste("\ny\n");
         assert_eq!(state.screen_action, None);
         press(&mut state, &[ENTER]);
@@ -4048,6 +4125,30 @@ mod tests {
         }
         let screen = text(&drawn(&mut state, 100, 38, "00:03.000"));
         assert!(screen.contains("y   run it this once"), "{screen}");
+    }
+
+    #[test]
+    fn a_question_asks_for_a_bigger_window_only_where_its_last_row_is_out_of_sight() {
+        let steps: Vec<String> = (1..=40).map(|n| format!("echo step {n}")).collect();
+        for width in [SMALLEST.0, 60, 100] {
+            let mut answered = 0;
+            for height in SMALLEST.1..=40 {
+                let mut state = questioned(&steps.join("\n"));
+                drawn(&mut state, width, height, "00:03.000");
+                for _ in 0..40 {
+                    state.take_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+                }
+
+                let screen = text(&drawn(&mut state, width, height, "00:03.000"));
+
+                // The last line about the command ends with these words, however it wraps.
+                let whole = screen.contains("step 40") && screen.contains("session).");
+                let bigger = screen.contains("needs a bigger window");
+                assert_eq!(bigger, !whole, "{width}x{height}:\n{screen}");
+                answered += u32::from(whole);
+            }
+            assert!(answered > 0, "no height at {width} columns shows it all");
+        }
     }
 
     #[test]

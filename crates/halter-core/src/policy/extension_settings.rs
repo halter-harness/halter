@@ -466,6 +466,14 @@ fn hook(
             ));
         }
     }
+    hook_settings(table, home)
+}
+
+/// The settings of a hook's table, whatever tools there are.
+pub(super) fn hook_settings(
+    table: HookTable,
+    home: Option<&Path>,
+) -> Result<HookSettings, BadValue> {
     Ok(HookSettings {
         when: table.when,
         tools: table.tools,

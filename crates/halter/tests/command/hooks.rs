@@ -24,7 +24,7 @@ read -r call
 [[ $call != *deploy* ]] || { echo "ask Kim before you deploy" >&2; exit 2; }
 "#;
 
-fn script(scratch: &Scratch) -> PathBuf {
+pub(crate) fn script(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/hooks/guard.sh")
 }
 
@@ -46,13 +46,13 @@ fn table_at(when: &str, program: &Path, tools: &[&str]) -> String {
 }
 
 /// Makes `tables` the policy, with checkpoints off.
-fn write_policy(scratch: &Scratch, tables: &str) {
+pub(crate) fn write_policy(scratch: &Scratch, tables: &str) {
     let policy = format!("[checkpoints]\nenabled = false\n{tables}");
     fs::write(scratch.path().join("home/.halter/policy.toml"), policy).unwrap();
 }
 
 /// A folder whose policy has the guard, which nobody has approved yet.
-fn with_guard(base_url: &str) -> Scratch {
+pub(crate) fn with_guard(base_url: &str) -> Scratch {
     let scratch = Scratch::on_disk(base_url);
     for folder in [".halter", "hooks"] {
         fs::create_dir_all(scratch.path().join("home").join(folder)).unwrap();
@@ -96,7 +96,7 @@ fn run(scratch: &Scratch) -> Output {
     output(scratch.run("Deploy it.", &["--sandbox", "os"]))
 }
 
-fn calls_shell(id: &str, command: &str) -> crate::model_server::Reply {
+pub(crate) fn calls_shell(id: &str, command: &str) -> crate::model_server::Reply {
     tool_call(id, "shell", &json!({ "command": command }))
 }
 
@@ -262,6 +262,21 @@ fn a_hook_that_is_switched_off_does_not_run() {
     let (listed, last) = list(&scratch);
     assert!(says(&listed, "switched off in the policy file"), "{listed}");
     assert_eq!(last, "halter: 0 of 0 can run");
+}
+
+#[test]
+fn only_a_hook_that_is_on_needs_approvals_that_can_be_read() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = with_guard(&server.base_url);
+    fs::write(scratch.path().join("home/.halter/pins.json"), "{").unwrap();
+    let why = why_no_session_starts(&scratch);
+    assert!(why.contains("the approvals in "), "{why}");
+    let off = table(&script(&scratch), &["shell"]) + "enabled = false\n";
+    write_policy(&scratch, &off);
+
+    let ended = run(&scratch);
+
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
 }
 
 #[test]

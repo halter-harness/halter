@@ -3,7 +3,7 @@
 use super::hook_run::call_line;
 use super::{Session, SessionError};
 use crate::clock::Clock;
-use crate::event::{EndReason, ToolStatus};
+use crate::event::{EndReason, Entry, ToolStatus};
 use crate::extensions::HookTime;
 use crate::hook::{after_the_call, may_have_been_cut_off, never_ran};
 use crate::model::ModelClient;
@@ -48,10 +48,15 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     }
 
     /// Adds to the `result` of a call to the tool `name`, which was cut off when Halter stopped,
-    /// that its hooks may have been cut off with it. They don't run again, since the files may
-    /// have changed since.
-    pub(super) fn tell_of_cut_off_hooks(&self, name: &str, result: &mut String) {
-        for hook in self.hooks_of(HookTime::AfterCall, name) {
+    /// that its hooks may have been cut off with it: those that were on when the call started.
+    /// They don't run again, since the files may have changed since.
+    pub(super) fn tell_of_cut_off_hooks(&self, call_id: &str, name: &str, result: &mut String) {
+        let lines = &self.log.lines;
+        let started = lines.iter().rposition(|line| {
+            matches!(&line.entry, Entry::ToolCallStarted { call_id: id, .. } if id == call_id)
+        });
+        let until_the_call = started.map_or(&lines[..], |started| &lines[..started]);
+        for hook in self.hooks_at(until_the_call, HookTime::AfterCall, name) {
             add_paragraph(result, &may_have_been_cut_off(&hook));
         }
     }

@@ -1,5 +1,6 @@
 //! Changes one setting in the user's policy file and leaves the rest of the file as it was.
 
+use std::collections::BTreeMap;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -32,6 +33,8 @@ pub enum PolicyChange {
     CheckpointDays(u32),
     /// Whether the model is offered the web search.
     Search(bool),
+    /// Whether the model may propose notes about the project.
+    NoteProposals(bool),
     /// Whether a server is on in this workspace. Other projects keep what they have.
     Server {
         /// The server's name.
@@ -47,6 +50,13 @@ pub enum PolicyChange {
         tool: String,
         /// The word it gets.
         word: ToolWord,
+    },
+    /// Whether a hook runs, wherever else its table counts.
+    Hook {
+        /// The hook, by [what the user approves of its settings](crate::policy::HookSettings::pinned).
+        hook: BTreeMap<String, serde_json::Value>,
+        /// Whether it runs.
+        on: bool,
     },
     /// Whether commands in this workspace may reach a host, as an entry of `public_hosts`. Other
     /// projects keep what they have.
@@ -74,6 +84,9 @@ impl PolicyChange {
                 .search
                 .as_ref()
                 .map(|search| PolicyChange::Search(search.enabled)),
+            PolicyChange::NoteProposals(_) => {
+                Some(PolicyChange::NoteProposals(extensions.notes.propose))
+            }
             PolicyChange::Server { name, .. } => Some(PolicyChange::Server {
                 name: name.clone(),
                 on: extensions.project_servers.contains(name),
@@ -84,6 +97,16 @@ impl PolicyChange {
                     server: server.clone(),
                     tool: tool.clone(),
                     word,
+                })
+            }
+            PolicyChange::Hook { hook, .. } => {
+                let set = extensions.hooks.iter().filter(|set| set.pinned() == *hook);
+                let on = set
+                    .map(|set| set.enabled)
+                    .reduce(|one, other| one || other)?;
+                Some(PolicyChange::Hook {
+                    hook: hook.clone(),
+                    on,
                 })
             }
             PolicyChange::Host { host, .. } => Some(PolicyChange::Host {
@@ -145,7 +168,8 @@ pub enum ChangeError {
 ///
 /// - Every other setting, comment and blank line stays as it was, and the result has passed the
 ///   checks a new session makes. A server is switched, and a host allowed, in the table of this
-///   exact workspace, which is added when missing.
+///   exact workspace, which is added when missing. A hook is switched in each table that sets it
+///   up for this workspace, which may be one for every project.
 /// - One Halter at a time changes the file. This waits up to 2 seconds on `clock` for another.
 /// - The file is replaced whole, so after a failure, a kill or a full disk it is the old one or
 ///   the new one. Where `user_file` is a link, the file it leads to is replaced and the link

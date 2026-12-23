@@ -13,8 +13,9 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{
-    CalledServer, EndReason, Entry, Guard, Line, SessionChange, ToolStatus, Totals,
+    CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus, Totals,
 };
+use halter_core::extensions::SetHook;
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
@@ -28,11 +29,11 @@ use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
-    Event, recorded_allowed_hosts, recorded_servers_off, recorded_tool_words,
+    Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call};
+use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -311,9 +312,18 @@ pub(crate) enum SettingsAsk {
     TakeBack(String),
     /// Switch this MCP server on or off in the open session, and leave the file as it is.
     SwitchServer(String, bool),
+    /// Switch the hook with settings of this SHA-256 on or off in the open session, and leave the
+    /// file as it is.
+    SwitchHook(String, bool),
+    /// Show the script of a hook with this command in the user's pager.
+    ShowScript(Vec<String>),
     /// Give the tool that the model calls by this name another word in the open session, and leave
     /// the file as it is.
     SetToolHere(String, ToolWord),
+    /// Turn the web search on or off in the open session, and leave the file as it is.
+    SwitchSearch(bool),
+    /// Lets the model propose notes or not in the open session alone, as the policy file has it.
+    SwitchProposals(bool),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -412,6 +422,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    // The hooks that the user switched on this screen, the last one last, for the same reason.
+    hooks_switched: Vec<SwitchedHook>,
     // The words that the user gave tools of MCP servers on this screen, for the same reason.
     tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
@@ -586,6 +598,7 @@ impl State {
             start_says: Vec::new(),
             settings_changed: false,
             servers_switched: BTreeMap::new(),
+            hooks_switched: Vec::new(),
             tools_given: BTreeMap::new(),
             replaced_by: None,
             after_rewind: None,
@@ -1493,7 +1506,11 @@ impl State {
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
+            settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
+            settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
+            settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
+            settings_page::Asked::SwitchProposals(on) => SettingsAsk::SwitchProposals(on),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -1541,7 +1558,32 @@ impl State {
         })
     }
 
-    /// The words that the user gave tools of MCP servers in the open session, by the name the
+    /// Whether the user switched `hook` on or off in the open session, or none when they did
+    /// neither.
+    pub(crate) fn hook_switched(&self, hook: &SetHook) -> Option<bool> {
+        let mut switched = self.hooks_switched.iter().rev();
+        switched
+            .find(|switched| switched.hook == *hook)
+            .map(|switched| switched.on)
+            .or_else(|| recorded_hook_switch(&self.lines, hook))
+    }
+
+    /// Takes in that the user switched `hook` on or off, and returns what tells the session.
+    pub(crate) fn switch_hook(&mut self, hook: SetHook, on: bool) -> Action {
+        let switched = SwitchedHook { hook, on };
+        self.hooks_switched.push(switched.clone());
+        Action::Change(SessionChange {
+            hooks: vec![switched],
+            ..SessionChange::default()
+        })
+    }
+
+    /// What the user said in the session when they were asked whether the web search is on.
+    pub(crate) fn search_choice(&self) -> Option<Decision> {
+        search_choice(&self.lines)
+    }
+
+    /// The words that the user gave tools in the open session, by the name the
     /// model calls each tool by.
     pub(crate) fn words_given(&self) -> BTreeMap<String, ToolWord> {
         let mut words = recorded_tool_words(&self.lines);
@@ -1549,10 +1591,9 @@ impl State {
         words
     }
 
-    /// Takes in that the user gave the tool that the model calls by `name` this word, and returns
-    /// what tells the session.
-    pub(crate) fn give_word(&mut self, name: &str, word: ToolWord) -> Action {
-        let tools = BTreeMap::from([(name.to_owned(), word)]);
+    /// Takes in that the user gave these words to tools, by the names the model calls them by, and
+    /// returns what tells the session.
+    pub(crate) fn give_words(&mut self, tools: BTreeMap<String, ToolWord>) -> Action {
         self.tools_given.extend(tools.clone());
         Action::Change(SessionChange {
             tools,
@@ -2740,6 +2781,7 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::attached_files::{Attached, with_attached};
+    use halter_core::extensions::HookTime;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
@@ -6904,6 +6946,63 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn a_hook_is_as_the_user_switched_it_last_here_or_else_as_the_record_says() {
+        let hook = |program: &str| SetHook {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec![program.to_owned()],
+            pin_sha256: "a".repeat(64),
+        };
+        let [guard, check, format, other] =
+            ["/opt/guard", "/opt/check", "/opt/format", "/opt/other"].map(hook);
+        let hooks = serde_json::json!([
+            { "hook": &guard, "on": false },
+            { "hook": &check, "on": false },
+        ]);
+        let mut state = opened_again(vec![
+            session_started(),
+            line(
+                1,
+                "00:00.000",
+                "session_changed",
+                serde_json::json!({ "hooks": hooks }),
+            ),
+        ]);
+
+        let told = state.switch_hook(guard.clone(), true);
+        state.switch_hook(format.clone(), false);
+
+        let switched = [&guard, &check, &format, &other].map(|hook| state.hook_switched(hook));
+        assert_eq!(switched, [Some(true), Some(false), Some(false), None]);
+        let hooks = vec![SwitchedHook {
+            hook: guard,
+            on: true,
+        }];
+        assert_eq!(
+            told,
+            Action::Change(SessionChange {
+                hooks,
+                ..SessionChange::default()
+            })
+        );
+    }
+
+    #[test]
+    fn the_last_answer_about_the_web_search_is_the_records() {
+        let mut state = opened_again(vec![session_started()]);
+        assert_eq!(state.search_choice(), None);
+        for (seq, word, choice) in [
+            (1, "off", Decision::Refused),
+            (2, "read", Decision::Allowed),
+        ] {
+            let switched = serde_json::json!({ "tools": { "web_search": word } });
+            state.take_event(line(seq, "00:00.000", "session_changed", switched));
+            assert_eq!(state.search_choice(), Some(choice));
+        }
+    }
+
     #[test]
     fn the_words_on_the_tools_are_the_records_with_what_was_given_since() {
         let given = |tools: Value| serde_json::json!({ "tools": tools });
@@ -6917,7 +7016,7 @@ mod tests {
             ),
         ]);
 
-        let told = state.give_word("github__get_issue", ToolWord::Read);
+        let told = state.give_words([("github__get_issue".to_owned(), ToolWord::Read)].into());
 
         let words: Vec<_> = state.words_given().into_iter().collect();
         let expected = [

@@ -15,6 +15,7 @@ use halter_core::tool_word::ToolWord;
 use serde_json::{Value, json};
 
 use crate::hooks_before::{StandInHook, hook, refusing, run_one_call, steps};
+use crate::switched_hooks::switch;
 use crate::{
     ISSUE, Scratch, StandIn, answer, call, end, issue, issue_tool, limits, model, results, run,
     text, within_3_seconds,
@@ -426,6 +427,40 @@ async fn a_kill_around_a_hook_after_a_call_runs_neither_again_and_the_result_say
             have run, or may have changed files. Read a file again before you edit it.";
         assert!(output.ends_with(unsure), "{output}");
         assert_eq!((format.count(), again.calls().len()), (1, 0));
+    }
+}
+
+#[tokio::test]
+async fn a_cut_off_call_tells_of_the_hooks_that_were_on_when_it_started() {
+    for (is_on, later_on) in [(false, true), (true, false)] {
+        let scratch = Scratch::new();
+        let format = saying("Formatted.");
+        let given = Hook {
+            is_on,
+            ..after("/opt/format.sh", &format)
+        };
+        let setup = SessionSetup {
+            hooks: vec![given.clone()],
+            ..scratch.setup(vec![issue_tool(&StandIn::answering([text("open")]))])
+        };
+        let script = model(vec![vec![issue("call_1")]]);
+        let handle = start(setup, "read issue 413".to_owned(), script, None).unwrap();
+        let switched = switch(&[(&given, !is_on)]);
+        handle.commands.send(switched).await.unwrap();
+        end(handle).await;
+        scratch.cut_after("tool_call_started");
+
+        // The policy file has it the way it was when the session first started.
+        let setup = ResumeSetup {
+            hooks: vec![given],
+            ..scratch.resume_setup(vec![issue_tool(&StandIn::answering([]))])
+        };
+        let handle = resume(scratch.stopped(), setup, None, model(Vec::new()), None).unwrap();
+        let (_, lines) = end(handle).await;
+
+        let (_, output) = result(&lines);
+        let is_told = output.contains("/opt/format.sh, which runs after this call, may not");
+        assert_eq!(is_told, later_on, "{output}");
     }
 }
 

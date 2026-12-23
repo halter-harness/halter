@@ -20,7 +20,8 @@ pub struct Extensions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "SearchService")]
     pub search: Option<SearchService>,
-    /// The scripts that run before and after calls, in the order they run.
+    /// The scripts that run before and after calls, in the order they run, without those that
+    /// were switched off when the session started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<SetHook>,
     /// The skills the user approved, as they were copied when the session started.

@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Hooks
+
+      Hook            Event         Tool    Status
+   ❯  no-publish.sh   before_call   shell   On
+      format.sh       after_call    edit    Off
+
+
+      no-publish.sh can block shell commands before they run. It applies to all projects.
+
+      Turning it off counts from the next call and costs nothing.
+
+
+
+
+
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   turn no-publish.sh off
+      d        show the script
+      e        open policy.toml in your editor
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

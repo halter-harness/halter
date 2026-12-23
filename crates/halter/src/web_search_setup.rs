@@ -13,6 +13,7 @@ use halter_core::policy::{Policy, SearchSettings};
 use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::{WebTool, search_was_turned_on};
 use halter_core::when_asked::WhenAsked;
@@ -20,9 +21,17 @@ use halter_mcp::{HostedServerError, WebSearch, search_server};
 
 use crate::exit::Outcome;
 use crate::hosted_servers::{key_in, refused_hosts};
+use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
 
 /// How long one search or one page may take.
 const CALL_LIMIT: Duration = Duration::from_secs(60);
+
+/// The search as it is where the policy file has no `[search]` table.
+const WITHOUT_AN_ACCOUNT: SearchSettings = SearchSettings {
+    enabled: false,
+    provider: SearchService::Parallel,
+    key: None,
+};
 
 /// The web tools of one session.
 #[derive(Debug, Default)]
@@ -75,11 +84,12 @@ enum Choice<'a> {
     AskFirst,
 }
 
-/// Why a search that is turned on can't be used.
-enum Unusable {
-    /// The key can't be sent, for this reason.
+/// Why a search that is turned on can't be used, as the end of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SearchProblem {
+    /// The key can't be sent, so no new session starts.
     Key(String),
-    /// Anything else, as the end of a sentence.
+    /// Anything else. New sessions start without the search.
     Other(String),
 }
 
@@ -104,11 +114,11 @@ pub(crate) fn web_tools_for_a_new_session(
     };
     match web_tools(settings, policy) {
         Ok(tools) => Ok(tools),
-        Err(Unusable::Key(why)) => Err(Outcome::CannotRun(format!(
+        Err(SearchProblem::Key(why)) => Err(Outcome::CannotRun(format!(
             "the web search cannot get its key: {why}; set it to the key on one line, or take key \
              out of [search] in the policy file to search without an account"
         ))),
-        Err(Unusable::Other(why)) => Ok(none_used(&why)),
+        Err(SearchProblem::Other(why)) => Ok(none_used(&why)),
     }
 }
 
@@ -138,7 +148,7 @@ pub(crate) fn web_tools_for_a_resume(
     };
     match tools {
         Ok(tools) => tools,
-        Err(Unusable::Key(why) | Unusable::Other(why)) => none_used(&why),
+        Err(SearchProblem::Key(why) | SearchProblem::Other(why)) => none_used(&why),
     }
 }
 
@@ -156,6 +166,15 @@ pub(crate) fn with_search(
     })
 }
 
+/// What would keep new sessions from the search with it turned on, or none where nothing would.
+pub(crate) fn search_problem(policy: &Policy) -> Option<SearchProblem> {
+    if policy.sandbox == Some(SandboxSetting::Outside) {
+        return Some(SearchProblem::Other(NEW_SESSIONS_ARE_OUTSIDE.to_owned()));
+    }
+    let settings = policy.extensions.search.as_ref();
+    web_tools(settings.unwrap_or(&WITHOUT_AN_ACCOUNT), policy).err()
+}
+
 fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
     match (&policy.extensions.search, asking) {
         (Some(settings), _) if settings.enabled => Choice::On(settings),
@@ -165,13 +184,8 @@ fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
 }
 
 /// The two tools for a user who has not chosen yet, whose first call asks.
-fn asking_first(policy: &Policy) -> Result<WebTools, Unusable> {
-    let settings = SearchSettings {
-        enabled: false,
-        provider: SearchService::Parallel,
-        key: None,
-    };
-    let mut web = web_tools(&settings, policy)?;
+fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
+    let mut web = web_tools(&WITHOUT_AN_ACCOUNT, policy)?;
     for tool in &mut web.tools {
         tool.word = ToolWord::Ask;
     }
@@ -179,22 +193,22 @@ fn asking_first(policy: &Policy) -> Result<WebTools, Unusable> {
 }
 
 /// Halter's two tools over the search service, which gets the user's key when the policy names one.
-fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, Unusable> {
+fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, SearchProblem> {
     let key = settings.key.as_deref().map(key_in).transpose();
-    let key = key.map_err(|problem| Unusable::Key(problem.to_string()))?;
+    let key = key.map_err(|problem| SearchProblem::Key(problem.to_string()))?;
     let refused_hosts = refused_hosts(policy);
     let service = settings.provider;
     let server =
         search_server(service, key.as_deref(), &refused_hosts).map_err(|error| match error {
-            HostedServerError::Key => Unusable::Key(error.to_string()),
+            HostedServerError::Key => SearchProblem::Key(error.to_string()),
             HostedServerError::Address
             | HostedServerError::AddressRefused(_)
             | HostedServerError::HostRefused(_)
             | HostedServerError::BadHost(_)
-            | HostedServerError::Setup(_) => Unusable::Other(error.to_string()),
+            | HostedServerError::Setup(_) => SearchProblem::Other(error.to_string()),
         })?;
-    let rule =
-        HostRule::new(&[], &refused_hosts).map_err(|error| Unusable::Other(error.to_string()))?;
+    let rule = HostRule::new(&[], &refused_hosts)
+        .map_err(|error| SearchProblem::Other(error.to_string()))?;
     let runner: Arc<dyn RunTool> = Arc::new(WebSearch::new(service, server, rule, SystemClock));
     let tools = WebTool::ALL.into_iter().map(|web| AddedTool {
         spec: web.spec(),
@@ -239,6 +253,30 @@ fn none_used(why: &str) -> WebTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_sessions_can_not_use_a_search_without_a_sandbox_a_service_or_its_key() {
+        let problem = |change: fn(&mut Policy)| {
+            let mut policy = Policy::default();
+            change(&mut policy);
+            search_problem(&policy)
+        };
+        let with_a_key = |policy: &mut Policy| {
+            policy.extensions.search = Some(SearchSettings {
+                key: Some("HALTER_TEST_SEARCH_KEY_THAT_IS_NEVER_SET".to_owned()),
+                ..WITHOUT_AN_ACCOUNT
+            });
+        };
+        assert_eq!(problem(|_| {}), None);
+        assert!(matches!(
+            problem(|policy| policy.sandbox = Some(SandboxSetting::Outside)),
+            Some(SearchProblem::Other(why)) if why == NEW_SESSIONS_ARE_OUTSIDE
+        ));
+        assert!(matches!(
+            problem(with_a_key),
+            Some(SearchProblem::Key(why)) if why.contains("NEVER_SET")
+        ));
+    }
 
     #[test]
     fn the_search_is_asked_about_only_where_a_person_answers() {
