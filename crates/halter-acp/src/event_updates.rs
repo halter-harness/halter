@@ -51,6 +51,8 @@ impl Told {
 pub(crate) struct EventUpdates {
     /// The folder a relative path in an edit starts from.
     workspace: PathBuf,
+    /// Who answers its questions.
+    when_asked: WhenAsked,
     /// The prompt that runs, or that ran last.
     prompt: u32,
     /// The turn that runs, and the attempt at its model call.
@@ -62,7 +64,8 @@ pub(crate) struct EventUpdates {
     running: Option<RunningCall>,
     /// Whether a web tool was called, which its first call tells the user something of.
     used_the_web: bool,
-    /// What the session's commands could reach when it began, and who answered its questions.
+    /// What the session's commands could reach when it began, or none in a record from before
+    /// that was written down.
     boundary_at_start: Option<Box<Boundary>>,
     /// The same in the process that runs it now.
     boundary: Option<Box<Boundary>>,
@@ -90,9 +93,10 @@ struct RunningCall {
 }
 
 impl EventUpdates {
-    pub(crate) fn new(workspace: PathBuf) -> EventUpdates {
+    pub(crate) fn new(workspace: PathBuf, when_asked: WhenAsked) -> EventUpdates {
         EventUpdates {
             workspace,
+            when_asked,
             prompt: 0,
             turn: 0,
             attempt: 0,
@@ -111,30 +115,46 @@ impl EventUpdates {
     /// Goes over the conversation so far of a session that is opened again, whose whole record is
     /// `lines`. Returns it as an editor that has none of it shows it. Halter's notices of that
     /// time are left out, but for the ones that say how a prompt ended.
-    ///
-    /// A question the session stopped on is asked once a message carries its prompt on. One about
-    /// hosts is not, since the session asks it again when a command reaches them. Nor is one that
-    /// needs a person when it is not a `certain_person` who answers in the editor.
-    pub(crate) fn catch_up(&mut self, lines: &[Line], certain_person: bool) -> Vec<Told> {
+    pub(crate) fn catch_up(&mut self, lines: &[Line]) -> Vec<Told> {
         let mut shown = Vec::new();
         for line in active_path(lines) {
             shown.extend(self.earlier(line));
         }
-        self.left_open = self
-            .left_open
-            .take()
-            .filter(|(_, question)| match question {
-                Question::Hosts { .. } => false,
-                Question::Command { .. } | Question::ToolCall { .. } => {
-                    certain_person || !question.needs_a_certain_person()
-                }
-            });
         shown
     }
 
-    /// Whether the user is asked a question again once a message carries the last prompt on.
-    pub(crate) fn asks_again(&self) -> bool {
-        self.left_open.is_some()
+    /// Decides whether the question the session stopped on is asked again, once a message
+    /// carries its prompt on, and returns what the user should know of it. None when it stopped
+    /// on no question, or on one about hosts, which the session asks again when a command
+    /// reaches them. `certain_person` says that nothing in the editor answers by itself.
+    pub(crate) fn settle_left_open(&mut self, certain_person: bool) -> Option<&'static str> {
+        let (call_id, question) = self.left_open.take()?;
+        if let Question::Hosts { .. } = question {
+            return None;
+        }
+        match self.when_asked {
+            WhenAsked::Ask if certain_person || !question.needs_a_certain_person() => {
+                self.left_open = Some((call_id, question));
+                Some("It had a question for you, which Halter then asks again.")
+            }
+            WhenAsked::Ask => Some(
+                "It had a question that only a person can answer, and your editor may answer by \
+                 itself, so the answer is no.",
+            ),
+            WhenAsked::Review => {
+                Some("It had a question for you, which the reviewer you set answers this time.")
+            }
+            WhenAsked::Refuse => Some(
+                "It had a question for you. The answer is no this time, as you set it with \
+                 when_asked.",
+            ),
+            WhenAsked::Allow => Some(
+                "It had a question for you. The answer is yes this time, as you set it with \
+                 when_asked.",
+            ),
+            // Halter refuses this setting for an editor.
+            WhenAsked::Wait => None,
+        }
     }
 
     /// What `line` of an earlier process shows of the conversation.
@@ -361,17 +381,18 @@ impl EventUpdates {
     /// The question about `call_id`, when the user of the editor answers it. A setting or the
     /// reviewer model answers the others by itself.
     fn question(&self, call_id: String, question: Question) -> Option<Told> {
-        let mut boundary = self.boundary.clone()?;
-        boundary
-            .allowed_hosts
-            .extend_from_slice(&self.hosts_allowed);
-        (boundary.when_asked == Some(WhenAsked::Ask)).then(|| {
+        let mut boundary = self.boundary.clone();
+        if let Some(boundary) = &mut boundary {
+            let allowed = &mut boundary.allowed_hosts;
+            allowed.extend_from_slice(&self.hosts_allowed);
+        }
+        (self.when_asked == WhenAsked::Ask).then(|| {
             Told::Question(Box::new(AskedQuestion {
                 shown_id: self.shown_id(&call_id),
                 called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
                 call_id,
                 question,
-                boundary: Some(boundary),
+                boundary,
             }))
         })
     }
@@ -561,7 +582,7 @@ mod tests {
 
     #[test]
     fn the_part_of_a_reply_that_did_not_stream_is_shown_with_the_reply() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         let events = vec![
             turn(1),
             delta("Let me look."),
@@ -585,7 +606,7 @@ mod tests {
     #[test]
     fn a_hook_that_failed_after_a_call_is_told_in_a_sentence() {
         let told = |when, code| {
-            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
             let ended = recorded(Entry::HookFinished {
                 call_id: "call_1".to_owned(),
                 when,
@@ -618,7 +639,7 @@ mod tests {
 
     #[test]
     fn a_reply_after_one_that_was_stopped_is_shown_whole() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         let stopped = recorded(Entry::ModelCallStopped {
             turn: 1,
             attempt: 1,
@@ -644,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_reply_that_did_not_stream_after_one_that_failed_is_a_new_message() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         let failed = recorded(Entry::ModelCallFailed {
             turn: 1,
             attempt: 1,
@@ -677,7 +698,7 @@ mod tests {
             (ReplyStop::ContextFull, 0),
             (ReplyStop::Refused, 0),
         ] {
-            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
             let call = Block::ToolCall {
                 id: "call_1".to_owned(),
                 name: "shell".to_owned(),
@@ -690,7 +711,7 @@ mod tests {
 
     #[test]
     fn the_first_web_call_of_a_session_comes_with_word_of_where_it_goes() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         let mut told_of = |name: &str| {
             let told = updates.of(call_started(name));
             told.contains(&Told::Notice(WHAT_IS_SENT.to_owned()))
@@ -717,7 +738,7 @@ mod tests {
     /// What the editor shows of a command's output after each of `pieces`, each with the bytes
     /// that were dropped before it.
     fn output_shown(pieces: &[(&str, u64)]) -> Vec<String> {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         updates.of(call_started("shell"));
         let outputs = pieces.iter().map(|&(text, bytes_skipped)| {
             updates.of(Event::ToolOutput {
@@ -819,7 +840,7 @@ mod tests {
             (Decision::Allowed, Some("metrics.example.org")),
             (Decision::Refused, None),
         ] {
-            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
             updates.boundary = Some(boundary("a.example"));
             updates.of(recorded(requested("call_1", about_a_host())));
             updates.of(recorded(decided(decision)));
@@ -849,7 +870,7 @@ mod tests {
 
     #[test]
     fn a_question_after_a_resume_says_what_commands_reach_now() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
         updates.boundary_at_start = Some(boundary("at-start.example"));
         updates.of(recorded(requested("call_1", about_a_host())));
         updates.of(recorded(decided(Decision::Allowed)));
@@ -866,30 +887,62 @@ mod tests {
     }
 
     #[test]
+    fn a_question_is_asked_in_a_session_whose_record_has_no_boundary() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+        let told = updates.of(recorded(requested("call_1", about_a_command())));
+        assert!(matches!(&told[..], [Told::Question(asked)] if asked.boundary.is_none()));
+    }
+
+    /// What is said of `question`, left open before the session was opened again, and whether
+    /// it is asked again.
+    fn left_open(
+        question: Question,
+        when_asked: WhenAsked,
+        certain_person: bool,
+    ) -> (Option<&'static str>, bool) {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), when_asked);
+        updates.catch_up(&[line(0, requested("call_1", question))]);
+        let said = updates.settle_left_open(certain_person);
+        let carried_on = recorded(Entry::UserMessage {
+            prompt: 1,
+            text: "Go on.".to_owned(),
+        });
+        let asked = matches!(updates.of(carried_on)[..], [Told::Question(_)]);
+        (said, asked)
+    }
+
+    #[test]
     fn only_a_question_the_editor_may_answer_is_asked_again() {
         let about_the_search = || Question::ToolCall {
             name: "web_search".to_owned(),
             server: None,
             findings: vec![Finding::SearchNotChosen],
         };
-        for (question, certain_person, asks_again) in [
-            (about_a_command(), false, true),
-            (about_a_host(), true, false),
-            (about_the_search(), false, false),
-            (about_the_search(), true, true),
+        let again = (
+            Some("It had a question for you, which Halter then asks again."),
+            true,
+        );
+        let ask = WhenAsked::Ask;
+        assert_eq!(left_open(about_a_command(), ask, false), again);
+        assert_eq!(left_open(about_the_search(), ask, true), again);
+        assert_eq!(left_open(about_a_host(), ask, true), (None, false));
+        for (question, when_asked, part) in [
+            (about_the_search(), ask, "only a person can answer"),
+            (about_a_command(), WhenAsked::Allow, "The answer is yes"),
+            (about_a_command(), WhenAsked::Refuse, "The answer is no"),
+            (about_a_command(), WhenAsked::Review, "the reviewer you set"),
         ] {
-            let asked = line(0, requested("call_1", question.clone()));
-            let mut updates = EventUpdates::new(PathBuf::from("/work"));
-            updates.catch_up(&[asked], certain_person);
-            assert_eq!(updates.asks_again(), asks_again, "{question:?}");
+            let (said, asked) = left_open(question, when_asked, false);
+            assert!(said.unwrap().contains(part), "{said:?}");
+            assert!(!asked, "{when_asked:?}");
         }
 
         let answered = [
             line(0, requested("call_1", about_a_command())),
             line(1, decided(Decision::Allowed)),
         ];
-        let mut updates = EventUpdates::new(PathBuf::from("/work"));
-        updates.catch_up(&answered, true);
-        assert!(!updates.asks_again());
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), ask);
+        updates.catch_up(&answered);
+        assert_eq!(updates.settle_left_open(true), None);
     }
 }

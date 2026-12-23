@@ -239,6 +239,42 @@ async fn a_prompt_is_not_answered_with_the_end_of_the_one_before_it() {
 }
 
 #[tokio::test]
+async fn a_rewind_that_was_cut_off_is_finished_before_the_conversation_is_shown() {
+    let scratch = Arc::new(Scratch::new());
+    let model = ScriptedModel::new(vec![Ok(done("One.")), Ok(done("Two."))]);
+    let mut first = editor(&scratch, model);
+    first.open(&scratch).await;
+    first.ask("session/prompt", prompt("s1", "First.")).await;
+    first.ask("session/prompt", prompt("s1", "Second.")).await;
+    first.leave().await;
+    let second = |entry: &Entry| matches!(entry, Entry::PromptStarted { prompt: 2, .. });
+    let target = scratch.entries("s1").iter().position(second).unwrap() - 1;
+    // The conversation alone goes back, so the session needs no snapshot.
+    let last = scratch.entries("s1").len() - 1;
+    let rewind = json!({
+        "seq": last + 1, "parent": last, "ts": "2027-01-10T09:00:00.000Z",
+        "type": "rewind_started", "target": target, "kind": "conversation",
+        "include_interrupted": false, "workspace_before": null,
+    });
+    let record = scratch.0.join("sessions/s1/record.jsonl");
+    let text = fs::read_to_string(&record).unwrap();
+    fs::write(&record, format!("{text}{rewind}\n")).unwrap();
+
+    let model = ScriptedModel::new(vec![Ok(done("Other."))]);
+    let mut editor = Editor::new(reopener(&scratch, model), pending());
+    editor.greet().await;
+    let (told, answer) = editor.open_again(&scratch, "session/load").await;
+
+    assert_eq!(answer["result"], json!({}), "{answer}");
+    assert_eq!(told, [user_words(1, "First."), message("1.1.1", "One.")]);
+    let (told, _) = editor.ask("session/prompt", prompt("s1", "Else.")).await;
+    let finished = "A rewind of this session was cut off part way. Halter has now finished it.";
+    assert_eq!(told[0], said(finished));
+    assert_eq!(told[1]["content"]["text"], "Other.");
+    editor.leave().await;
+}
+
+#[tokio::test]
 async fn a_closed_session_is_tidied_before_the_editor_hears_and_can_be_opened_again() {
     let scratch = Arc::new(Scratch::new());
     let ready = scratch.pipe("ready");

@@ -515,8 +515,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    use std::path::PathBuf;
-
     use super::*;
     use crate::ui::key_names::MAC;
     use crate::ui::screen_fixture::{assert_fixture, text};
@@ -538,7 +536,6 @@ mod tests {
     ) -> SessionSummary {
         SessionSummary {
             session_id: id.to_owned(),
-            workspace: PathBuf::from("/work/shop"),
             last_used: at(last_used),
             prompt: prompt.to_owned(),
             prompts,

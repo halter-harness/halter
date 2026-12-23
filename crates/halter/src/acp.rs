@@ -13,7 +13,7 @@ use halter_core::person_at::PersonAt;
 use halter_core::resume::reopen;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{OpenSessionHandle, SessionError, open};
-use halter_core::session_list::sessions_of;
+use halter_core::session_list::conversations;
 use halter_core::skills::SKILLS_FOLDER;
 use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::when_asked::WhenAsked;
@@ -28,6 +28,7 @@ use crate::halter_home::sessions_dir;
 use crate::new_session::{ReadyToStart, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
+use crate::sandbox_choice::SandboxChoice;
 use crate::signals::{Request, Signals, exit_at_once};
 use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
 use crate::when_asked_choice::allow_warning;
@@ -87,6 +88,10 @@ async fn serve_editor(
         }
     }
 }
+
+/// What the user should know of a session that has no sandbox where a new one would.
+const NO_SANDBOX: &str = "This session runs its commands without a sandbox, as it began, so they \
+                          can do anything you can on this machine.";
 
 /// The most characters of an editor's own name that go into a question's record.
 const MOST_NAME_CHARS: usize = 100;
@@ -177,7 +182,11 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
             .into_iter()
             .map(SkillCommand::for_an_editor)
             .collect(),
-        questions: questions(&ready.workspace, ready.person.is_certain()),
+        questions: questions(
+            &ready.workspace,
+            ready.when_asked,
+            ready.person.is_certain(),
+        ),
         tidy,
     })
 }
@@ -246,7 +255,11 @@ fn ready_again(
             caps: &args.session.caps,
         },
     )?;
-    let notices = ready.start_notices();
+    let mut notices = ready.start_notices();
+    let sandbox = recorded_sandbox(&manifest);
+    if sandbox == SandboxSetting::Outside && args.session.sandbox != Some(SandboxChoice::Outside) {
+        notices.push(NO_SANDBOX.to_owned());
+    }
     let offered = ready.offered_skills();
     let ReadyToResume {
         stopped,
@@ -263,7 +276,7 @@ fn ready_again(
         earlier: stopped.lines().to_vec(),
         person: setup.person.clone(),
         when_asked: setup.when_asked,
-        sandbox: recorded_sandbox(&manifest),
+        sandbox,
         offered,
         granted: granted_values(setup.os_sandbox.as_ref()),
         notices,
@@ -294,17 +307,17 @@ async fn earlier_sessions(
     folder: Option<PathBuf>,
 ) -> Result<Vec<EarlierSession>, String> {
     let read = tokio::task::spawn_blocking(move || {
-        sessions_of(&sessions_dir, folder.as_deref().map(real_path).as_deref())
+        conversations(&sessions_dir, folder.as_deref().map(real_path).as_deref())
             .map_err(|error| format!("cannot read {}: {error}", sessions_dir.display()))
     });
-    let list = read
+    let found = read
         .await
         .map_err(|error| format!("a bug in Halter: {error}"))??;
-    let sessions = list.sessions.into_iter().map(|session| EarlierSession {
-        id: session.session_id,
-        workspace: session.workspace,
-        prompt: session.prompt,
-        last_used: session.last_used,
+    let sessions = found.into_iter().map(|found| EarlierSession {
+        id: found.session_id,
+        workspace: found.workspace,
+        prompt: found.prompt,
+        last_used: found.last_used,
     });
     Ok(sessions.collect())
 }

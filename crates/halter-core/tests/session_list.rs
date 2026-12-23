@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::record::Record;
-use halter_core::session_list::{SessionList, SessionSummary, Standing, sessions_of};
+use halter_core::session_list::{
+    Conversation, SessionList, SessionSummary, Standing, conversations, sessions_of,
+};
 
 /// A session of four prompts, rewound after the second and rewound again after the third.
 const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
@@ -51,7 +53,7 @@ impl Sessions {
     }
 
     fn list(&self) -> SessionList {
-        sessions_of(&self.0, Some(Path::new(WORKSPACE))).expect("the folder can be read")
+        sessions_of(&self.0, Path::new(WORKSPACE)).expect("the folder can be read")
     }
 }
 
@@ -88,7 +90,6 @@ fn each_session_shows_its_latest_prompt_its_count_and_its_cost() {
         whole,
         &SessionSummary {
             session_id: "whole".to_owned(),
-            workspace: PathBuf::from(WORKSPACE),
             last_used: "2027-01-12T09:14:01Z".parse().unwrap(),
             prompt: "run the tests once more".to_owned(),
             prompts: 4,
@@ -166,16 +167,49 @@ fn only_this_workspaces_sessions_with_a_prompt_are_listed() {
 }
 
 #[test]
-fn without_a_workspace_the_sessions_of_every_one_are_listed_with_theirs() {
+fn conversations_are_those_of_one_workspace_or_of_every_one() {
     let sessions = Sessions::new();
     sessions.write("ours", 35, &[]);
     sessions.write("other-folder", 9, &[(WORKSPACE, "/home/dev/shop")]);
+    sessions.write("no-prompt", 1, &[]);
+    sessions.write(
+        "newer",
+        35,
+        &[(r#""schema_version":3"#, r#""schema_version":9"#)],
+    );
+    let found = |workspace: Option<&str>| conversations(&sessions.0, workspace.map(Path::new));
 
-    let list = sessions_of(&sessions.0, None).unwrap();
+    let ours = Conversation {
+        session_id: "ours".to_owned(),
+        workspace: PathBuf::from(WORKSPACE),
+        prompt: "run the tests once more".to_owned(),
+        last_used: "2027-01-12T09:14:01Z".parse().unwrap(),
+    };
+    let every_one = found(None).unwrap();
+    let ids: Vec<_> = every_one
+        .iter()
+        .map(|one| one.session_id.as_str())
+        .collect();
+    assert_eq!(ids, ["ours", "other-folder"]);
+    assert_eq!(every_one[0], ours);
+    assert_eq!(every_one[1].workspace, Path::new("/home/dev/shop"));
+    assert_eq!(found(Some(WORKSPACE)).unwrap(), [ours]);
+}
 
-    let folders: Vec<_> = list.sessions.iter().map(|one| &one.workspace).collect();
-    assert_eq!(ids(&list), ["ours", "other-folder"]);
-    assert_eq!(folders, [Path::new(WORKSPACE), Path::new("/home/dev/shop")]);
+#[test]
+fn conversations_are_found_without_a_lock_on_any_session() {
+    let sessions = Sessions::new();
+    sessions.write("one", 35, &[]);
+    let lock = sessions.0.join("one/lock");
+
+    assert_eq!(conversations(&sessions.0, None).unwrap().len(), 1);
+    assert!(
+        !lock.exists(),
+        "a lock would be taken on {}",
+        lock.display()
+    );
+    let _open = Record::open(&sessions.0, "one").unwrap();
+    assert!(lock.exists());
 }
 
 #[test]
@@ -204,7 +238,7 @@ fn records_of_this_workspace_that_cannot_be_read_are_counted() {
 #[test]
 fn no_sessions_folder_holds_no_sessions_and_a_file_in_its_place_is_an_error() {
     let sessions = Sessions::new();
-    let workspace = Some(Path::new(WORKSPACE));
+    let workspace = Path::new(WORKSPACE);
 
     let none = sessions_of(&sessions.0.join("missing"), workspace).unwrap();
     assert_eq!((none.sessions.len(), none.unreadable), (0, 0));

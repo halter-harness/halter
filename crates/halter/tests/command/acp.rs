@@ -482,6 +482,31 @@ fn a_session_from_the_terminal_is_listed_opened_and_closed_in_the_editor() {
 }
 
 #[test]
+fn a_session_that_began_without_a_sandbox_says_so_when_new_ones_have_one() {
+    let server = ModelServer::start(vec![text("Hello."), text("Hello."), text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let ran = output(scratch.run("Say hello.", &["--sandbox", "outside"]));
+    assert!(ran.status.success(), "{ran:?}");
+
+    for (flags, told) in [
+        (&["--person-answers"][..], true),
+        (&["--person-answers", "--sandbox", "outside"], false),
+    ] {
+        let mut editor = Editor::start(&scratch, flags);
+        editor.greet();
+        editor.load(&scratch.session_id(), &scratch.workspace());
+        editor.prompt(&json!(scratch.session_id()), "Say it again.");
+        let (updates, _) = editor.answer();
+        let says_so = |update: &Value| {
+            let notice = update["title"].as_str().unwrap_or_default();
+            notice.starts_with("This session runs its commands without a sandbox")
+        };
+        assert_eq!(updates.iter().any(says_so), told, "{updates:?}");
+        editor.wait();
+    }
+}
+
+#[test]
 fn a_session_opens_again_only_in_its_own_project_and_within_the_editors_flags() {
     let server = ModelServer::start(vec![text("Hello.")]);
     let scratch = Scratch::new(&server.base_url);

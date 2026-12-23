@@ -34,6 +34,7 @@ pub(crate) fn ask_before_deploys() -> SourcedRule {
 /// Puts a question in short words, and says what answer was taken in.
 pub(crate) fn put_in_words() -> Questions {
     Questions {
+        when_asked: WhenAsked::Ask,
         certain_person: false,
         words: in_words,
         answered: Box::new(|_, decision| {

@@ -373,6 +373,7 @@ fn new_session(id: &str, handle: OpenSessionHandle) -> OpenedSession {
         notices: Vec::new(),
         skills: Vec::new(),
         questions: Questions {
+            when_asked: WhenAsked::Refuse,
             certain_person: false,
             words: |asked| panic!("nothing is asked here: {asked:?}"),
             answered: Box::new(|question, _| panic!("nothing was asked: {question:?}")),

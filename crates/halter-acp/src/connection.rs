@@ -28,8 +28,10 @@ use futures_util::future::{BoxFuture, join_all};
 use halter_core::approval::{Decision, Question};
 use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry, Line};
+use halter_core::rewind_targets::unfinished_rewind;
 use halter_core::session::{Command, Event, OpenSessionHandle};
 use halter_core::session_list::cut_off;
+use halter_core::when_asked::WhenAsked;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::Sender;
@@ -52,6 +54,14 @@ const CWD_IS_RELATIVE: &str = "cwd must be an absolute path";
 
 /// The error for a session that was never opened here, or was closed.
 const NO_SUCH_SESSION: &str = "this connection has no such session";
+
+/// What the user should know of a prompt that an earlier process left.
+const CARRIED_ON: &str = "The last prompt was cut off before it was done. Your next message \
+                          carries on from there.";
+
+/// What the user should know of a rewind that an earlier process left.
+const REWIND_FINISHED: &str = "A rewind of this session was cut off part way. Halter has now \
+                               finished it.";
 
 /// What an editor asks for when it opens a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +105,8 @@ pub struct CallableSkill {
 
 /// What a session's questions need from the program that opened it.
 pub struct Questions {
+    /// Who answers them, in the process that runs the session now.
+    pub when_asked: WhenAsked,
     /// Whether it is a person who answers in the editor for certain, and not a setting there.
     pub certain_person: bool,
     /// Puts a question into the words the user reads.
@@ -476,7 +488,7 @@ impl Sessions {
             editor,
             questions: opened.questions,
         };
-        let updates = EventUpdates::new(asked.cwd);
+        let updates = EventUpdates::new(asked.cwd, telling.questions.when_asked);
         let begun = telling.run(
             opened.handle,
             updates,
@@ -630,19 +642,28 @@ impl Telling {
         self,
         mut handle: OpenSessionHandle,
         mut updates: EventUpdates,
-        earlier: Vec<Line>,
+        mut earlier: Vec<Line>,
         opened: ToOpening,
         mut notices: Vec<String>,
         tidy: BoxFuture<'static, ()>,
     ) {
-        let conversation = updates.catch_up(&earlier, self.questions.certain_person);
+        if unfinished_rewind(&earlier).is_some() {
+            // The session finishes it first, and the conversation is the one that is left.
+            finish_the_rewind(&mut handle, &mut earlier).await;
+            notices.push(REWIND_FINISHED.to_owned());
+        }
+        let conversation = updates.catch_up(&earlier);
         if let ToOpening::Load(..) = &opened {
             self.show(conversation).await;
         }
         // An editor drops what it is told of a session before it knows its id. Sending fails once
         // the editor has gone, and the session still ends as it should.
         let _ = opened.respond(&self.id);
-        notices.extend(waiting_words(&earlier, &updates));
+        let left_open = updates.settle_left_open(self.questions.certain_person);
+        if cut_off(&earlier) {
+            let words = [CARRIED_ON].into_iter().chain(left_open);
+            notices.push(words.collect::<Vec<_>>().join(" "));
+        }
         self.offer_skills().await;
         for notice in notices {
             self.say(notice).await;
@@ -813,19 +834,16 @@ impl Telling {
     }
 }
 
-/// What waits in a session that is opened again, whose record so far is `earlier`.
-fn waiting_words(earlier: &[Line], updates: &EventUpdates) -> Option<String> {
-    let asks_again = if updates.asks_again() {
-        " It had a question for you, which Halter then asks again."
-    } else {
-        ""
-    };
-    cut_off(earlier).then(|| {
-        format!(
-            "The last prompt was cut off before it was done. Your next message carries on from \
-             there.{asks_again}"
-        )
-    })
+/// Adds to `earlier` what the session writes up to the end of the rewind it finishes first. A
+/// session that fails at it ends here.
+async fn finish_the_rewind(handle: &mut OpenSessionHandle, earlier: &mut Vec<Line>) {
+    while unfinished_rewind(earlier).is_some()
+        && let Some(event) = handle.events.recv().await
+    {
+        if let Event::Recorded(line) = event {
+            earlier.push(line);
+        }
+    }
 }
 
 /// The editor's answer to the `open` question. It never comes while none is open.

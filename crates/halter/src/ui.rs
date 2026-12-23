@@ -341,7 +341,7 @@ fn pick_session(args: &OpenArgs, runtime: &Runtime) -> Result<(Option<String>, T
     let folder = with_home_as_tilde(&workspace, home.as_deref());
     let sessions_folder =
         sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
-    let list = sessions_of(&sessions_folder, Some(&workspace)).map_err(|error| {
+    let list = sessions_of(&sessions_folder, &workspace).map_err(|error| {
         Outcome::CannotRun(format!(
             "cannot list the sessions in {}: {error}",
             sessions_folder.display()
