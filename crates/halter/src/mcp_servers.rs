@@ -31,7 +31,7 @@ const MOST_TOOLS: usize = 20;
 pub(crate) const MOST_TOOL_BYTES: usize = 4 * 1024;
 
 /// The most bytes that the tools of all servers may take together.
-const MOST_BYTES: usize = 16 * 1024;
+pub(crate) const MOST_BYTES: usize = 16 * 1024;
 
 /// The servers of one session.
 #[derive(Debug, Default)]
@@ -463,7 +463,7 @@ pub(crate) fn check_sizes(sizes: &[(&str, usize)]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use halter_core::pins::{Opening, PinnedTool};
     use halter_mcp::StartingServer;
@@ -480,7 +480,7 @@ mod tests {
         }
     }
 
-    fn settings(workspace: ServerWorkspace, credentials: &[&str]) -> ServerSettings {
+    pub(crate) fn settings(workspace: ServerWorkspace, credentials: &[&str]) -> ServerSettings {
         ServerSettings {
             place: ServerPlace::Local(LocalServer {
                 command: vec!["/opt/serve".to_owned()],
@@ -497,7 +497,7 @@ mod tests {
     }
 
     /// A yes to `settings` with both of its tools.
-    fn approved(settings: &ServerSettings) -> ApprovedServer {
+    pub(crate) fn approved(settings: &ServerSettings) -> ApprovedServer {
         let tool = |name: &String| {
             let tool = PinnedTool {
                 description: format!("Does {name}."),

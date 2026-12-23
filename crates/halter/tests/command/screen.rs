@@ -1905,9 +1905,11 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
     wait_for_the_prompts_end(&mut halter, &scratch);
     switch_the_tracker(&mut halter, "turn tracker on", "tracker is on in this");
     halter.press("look again\r");
-    halter.written.wait_until("the second answer in the record", || {
-        scratch.record().matches("prompt_ended").count() == 2
-    });
+    halter
+        .written
+        .wait_until("the second answer in the record", || {
+            scratch.record().matches("prompt_ended").count() == 2
+        });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");

@@ -6443,4 +6443,30 @@ mod tests {
         let state = opened_again(events);
         assert_eq!(state.boundary, state.first_boundary);
     }
+
+    #[test]
+    fn the_servers_that_are_off_are_the_records_with_what_was_switched_since() {
+        let mut state = opened_again(vec![
+            session_started(),
+            line(
+                1,
+                "00:00.000",
+                "session_changed",
+                serde_json::json!({"servers": {"docs": false, "github": false}}),
+            ),
+        ]);
+
+        let told = state.switch_server("github", true);
+        state.switch_server("wiki", false);
+
+        let off: Vec<String> = state.servers_off().into_iter().collect();
+        assert_eq!(off, ["docs", "wiki"]);
+        assert_eq!(
+            told,
+            Action::Change(SessionChange {
+                servers: [("github".to_owned(), true)].into(),
+                ..SessionChange::default()
+            })
+        );
+    }
 }
