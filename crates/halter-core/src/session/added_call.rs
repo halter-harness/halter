@@ -44,15 +44,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let findings = match tool.web {
-            Some(web) => web.findings(tool.word, &input, &self.log.lines),
-            None => tool_findings(tool.word, &name, &input, &self.log.lines),
+        // Only the user's own yes sends something to the web. The yes of a setting before a resume
+        // doesn't.
+        let (findings, allowed) = match tool.web {
+            Some(web) => (
+                web.findings(tool.word, &input, &self.log.lines),
+                allowed && the_user_answered_last(&self.log.lines),
+            ),
+            None => (
+                tool_findings(tool.word, &name, &input, &self.log.lines),
+                allowed,
+            ),
         };
         // A person can judge one address, and a setting that answers every question can't. A no
         // to a question about the search as well would not say what it is a no to.
         let can_ask = self.a_person_is_there() && findings.len() == 1;
-        let said_yes = allowed && the_user_answered_last(&self.log.lines);
-        if findings.contains(&Finding::AddressNotGiven) && !can_ask && !said_yes {
+        if findings.contains(&Finding::AddressNotGiven) && !can_ask && !allowed {
             let text = REFUSED_ADDRESS.to_owned();
             self.write(finished(call_id, ToolStatus::RefusedByBoundary, text))
                 .await?;

@@ -3,6 +3,7 @@
 use halter_core::approval::{Decision, Finding, Question};
 use halter_core::resume::ResumeDecision;
 use halter_core::reviewer::Fallback;
+use halter_core::session::SessionError;
 use halter_core::web_tools::WebTool;
 
 use super::tool_questions::{findings, question, reviewer, steps};
@@ -243,13 +244,13 @@ async fn an_address_that_nobody_gave_never_shares_a_question_with_the_search() {
     assert_eq!(steps(&lines), ["RefusedByBoundary"]);
 }
 
-/// The bytes of a record that ends with an open question about opening an address nobody gave.
-async fn record_waiting_on_an_address(scratch: &Scratch) -> Vec<u8> {
+/// The bytes of a record that ends with an open question about `asked`, a call to one of `tools`.
+async fn record_waiting_on(scratch: &Scratch, tools: Vec<AddedTool>, asked: Block) -> Vec<u8> {
     let setup = SessionSetup {
         when_asked: WhenAsked::Ask,
-        ..scratch.setup(web_tools(&StandIn::answering([])))
+        ..scratch.setup(tools)
     };
-    let model = model(vec![vec![fetch("call_1", "https://linked.example/")]]);
+    let model = model(vec![vec![asked]]);
     let mut handle = start(setup, "read it".to_owned(), model, None).unwrap();
     question(&mut handle).await;
     let record = std::fs::read(scratch.record()).unwrap();
@@ -263,34 +264,75 @@ async fn record_waiting_on_an_address(scratch: &Scratch) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn an_address_the_user_allows_on_a_resume_is_opened_and_a_setting_opens_none() {
-    let scratch = Scratch::new();
-    let waiting = record_waiting_on_an_address(&scratch).await;
-    for (when_asked, decision, expected) in [
-        (
-            WhenAsked::Wait,
-            Some(Decision::Allowed),
-            &["asked", "Allowed by ResumeFlag", "started", "Completed"][..],
-        ),
-        (
-            WhenAsked::Allow,
-            None,
-            &["asked", "Allowed by AllowSetting", "RefusedByBoundary"],
-        ),
+async fn only_the_users_own_yes_on_a_resume_sends_what_was_asked_about() {
+    let nobody = StandIn::answering([]);
+    let address = fetch("call_1", "https://linked.example/");
+    for (tools, asked) in [
+        (web_tools as fn(&Arc<StandIn>) -> Vec<AddedTool>, address),
+        (not_chosen, search("call_1")),
     ] {
-        std::fs::write(scratch.record(), &waiting).unwrap();
+        let scratch = Scratch::new();
+        let waiting = record_waiting_on(&scratch, tools(&nobody), asked).await;
+
         let runner = StandIn::answering([text("The page")]);
         let setup = ResumeSetup {
-            when_asked,
-            decision: decision.map(|decision| ResumeDecision {
+            decision: Some(ResumeDecision {
                 call_id: "call_1".to_owned(),
-                decision,
+                decision: Decision::Allowed,
             }),
-            ..scratch.resume_setup(web_tools(&runner))
+            ..scratch.resume_setup(tools(&runner))
         };
-        let stopped = scratch.stopped();
-        end(resume(stopped, setup, None, model(Vec::new()), None).unwrap()).await;
-
-        assert_eq!(steps(scratch.stopped().lines()), expected);
+        std::fs::write(scratch.record(), &waiting).unwrap();
+        end(resume(scratch.stopped(), setup, None, model(Vec::new()), None).unwrap()).await;
+        assert_eq!(
+            steps(scratch.stopped().lines()),
+            ["asked", "Allowed by ResumeFlag", "started", "Completed"]
+        );
     }
+
+    let scratch = Scratch::new();
+    let asked = fetch("call_1", "https://linked.example/");
+    let waiting = record_waiting_on(&scratch, web_tools(&nobody), asked).await;
+    let setup = ResumeSetup {
+        when_asked: WhenAsked::Allow,
+        ..scratch.resume_setup(web_tools(&nobody))
+    };
+    std::fs::write(scratch.record(), &waiting).unwrap();
+    end(resume(scratch.stopped(), setup, None, model(Vec::new()), None).unwrap()).await;
+    assert_eq!(
+        steps(scratch.stopped().lines()),
+        ["asked", "Allowed by AllowSetting", "RefusedByBoundary"]
+    );
+}
+
+#[tokio::test]
+async fn a_search_a_setting_allowed_before_a_kill_asks_the_person_after_it() {
+    let scratch = Scratch::new();
+    let nobody = StandIn::answering([]);
+    let mut waiting = record_waiting_on(&scratch, not_chosen(&nobody), search("call_1")).await;
+    let whole = std::fs::read_to_string(scratch.record()).unwrap();
+    let decision = whole
+        .lines()
+        .find(|line| line.contains("approval_decided"))
+        .unwrap()
+        .replace("\"refused\"", "\"allowed\"")
+        .replace("\"person\"", "\"allow_setting\"");
+    waiting.extend_from_slice(format!("{decision}\n").as_bytes());
+    std::fs::write(scratch.record(), &waiting).unwrap();
+
+    let setup = ResumeSetup {
+        when_asked: WhenAsked::Wait,
+        ..scratch.resume_setup(not_chosen(&nobody))
+    };
+    let resumed = resume(scratch.stopped(), setup, None, model(Vec::new()), None);
+    let ended = within_3_seconds(resumed.unwrap().finish()).await;
+
+    assert!(matches!(
+        ended,
+        Err(SessionError::WaitingForDecision { .. })
+    ));
+    assert_eq!(
+        steps(scratch.stopped().lines()),
+        ["asked", "Allowed by AllowSetting", "asked"]
+    );
 }
