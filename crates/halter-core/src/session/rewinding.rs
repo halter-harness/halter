@@ -52,6 +52,15 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// Tells the client what the session has changed in its workspace, with the snapshot of the
+    /// workspace that it takes first.
+    pub(super) async fn tell_changes(&mut self) -> Result<(), SessionError> {
+        let now = self.snapshot_now().await?;
+        let changes = self.rewound_session().changes(now, &self.clock).await;
+        send(&self.log.events, Event::Changes(changes.map(Box::new))).await;
+        Ok(())
+    }
+
     /// Does the rewind `to` between two prompts, or tells the client why it can't be done.
     pub(super) async fn rewind_or_tell(&mut self, to: RewindTo) -> Result<(), SessionError> {
         if let Err(why) = self.rewind(to).await? {
@@ -164,15 +173,21 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
         let taken = match to.kind {
             RewindKind::Conversation => None,
-            RewindKind::FilesAndConversation | RewindKind::Files => {
-                self.wait_for_first_snapshot().await?;
-                let taken = self.checkpoints.take(&self.clock).await;
-                taken.or_else(|| self.checkpoints.ended().cloned().map(Err))
-            }
+            RewindKind::FilesAndConversation | RewindKind::Files => self.snapshot_now().await?,
         };
         let session = self.rewound_session();
         let files = session.prepare(to, taken.as_ref(), &self.clock).await;
         Ok(files.map(|files| (taken.and_then(Result::ok), files)))
+    }
+
+    /// A snapshot of the workspace as it is now, or why it failed. None when the session takes no
+    /// checkpoints.
+    async fn snapshot_now(
+        &mut self,
+    ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
+        self.wait_for_first_snapshot().await?;
+        let taken = self.checkpoints.take(&self.clock).await;
+        Ok(taken.or_else(|| self.checkpoints.ended().cloned().map(Err)))
     }
 
     /// Does what `files` says, takes the snapshot after it, and writes the `rewound` line.
