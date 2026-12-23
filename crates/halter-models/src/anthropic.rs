@@ -22,7 +22,7 @@ pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
 /// The API version every request asks for. A newer version can change what a request means, so
 /// it changes only with this line.
-const API_VERSION: &str = "2026-10-21";
+pub(crate) const API_VERSION: &str = "2026-10-21";
 
 /// A Claude model, reached through Anthropic's Messages API.
 ///
