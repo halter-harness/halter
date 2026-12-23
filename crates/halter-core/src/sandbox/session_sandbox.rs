@@ -13,7 +13,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::grant::{GrantError, Grants, Mask, mask_for};
+use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
@@ -237,10 +237,9 @@ impl SessionSandbox {
         &self.grants
     }
 
-    /// Whether `text` holds the value of a credential the session was granted, now or at its
-    /// start, even one too short for the mask.
-    pub(crate) fn holds_credential(&self, text: &str) -> bool {
-        self.mask.text(text) != text || self.grants.is_any_in(text)
+    /// The values of the credentials the session was granted, now or at its start.
+    pub fn granted_values(&self) -> GrantedValues {
+        GrantedValues::new(self.grants.clone(), self.mask.clone())
     }
 
     /// What the session's prompt says about the grants and the workspace, with no word on added

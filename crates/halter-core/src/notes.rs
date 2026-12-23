@@ -6,7 +6,7 @@ use std::path::Path;
 use jiff::Timestamp;
 
 use crate::extensions::SentNote;
-use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::grant::GrantedValues;
 use crate::workspace_path::WorkspacePath;
 
 mod note_text;
@@ -67,24 +67,28 @@ pub struct NotesToSend {
     pub past_limit: usize,
 }
 
+impl Note {
+    /// The first path the note is about that is no longer in `workspace`, which makes the note out
+    /// of date.
+    pub fn gone(&self, workspace: &Path) -> Option<&WorkspacePath> {
+        self.about.iter().find(|path| is_gone(workspace, path))
+    }
+}
+
 impl Notes {
-    /// The kept notes for a session in `workspace` whose commands run in `sandbox`.
+    /// The kept notes for a session in `workspace` that was granted the credentials `granted`.
     ///
     /// The newest go first, until the next one would pass [`MOST_NOTES_SENT`] or
     /// [`MOST_NOTE_BYTES_SENT`]. One that holds a granted credential, or is about something that is
     /// no longer in the workspace, takes no place among them.
-    pub fn to_send(&self, workspace: &Path, sandbox: &SessionSandbox) -> NotesToSend {
-        self.chosen(workspace, |text| sandbox.holds_credential(text))
-    }
-
-    fn chosen(&self, workspace: &Path, holds_credential: impl Fn(&str) -> bool) -> NotesToSend {
+    pub fn to_send(&self, workspace: &Path, granted: &GrantedValues) -> NotesToSend {
         let mut chosen = NotesToSend::default();
         let mut bytes = 0;
         for note in self.kept.iter().rev() {
             let text = note.text.as_str();
-            if holds_credential(text) {
+            if granted.are_in(text) {
                 chosen.with_credential += 1;
-            } else if note.about.iter().any(|path| is_gone(workspace, path)) {
+            } else if note.gone(workspace).is_some() {
                 chosen.out_of_date += 1;
             } else if chosen.past_limit > 0 {
                 chosen.past_limit += 1;
@@ -129,10 +133,13 @@ fn note_line(note: &SentNote) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
     use std::fs;
     use std::path::PathBuf;
 
     use super::*;
+    use crate::grant::{Grants, mask_for};
 
     /// An empty workspace, removed when the test ends.
     struct Workspace(PathBuf);
@@ -185,7 +192,7 @@ mod tests {
         let workspace = Workspace::new("order");
         let notes = kept(vec![note(1, "Older.", &[]), note(2, "Newer.", &[])]);
 
-        let chosen = notes.chosen(&workspace.0, |_| false);
+        let chosen = notes.to_send(&workspace.0, &GrantedValues::default());
 
         assert_eq!(
             block(&chosen.notes).unwrap(),
@@ -207,13 +214,20 @@ mod tests {
             note(2, "One is gone.", &["here.py", "gone.py"]),
             note(3, "Its folder is a file now.", &["here.py/inside.py"]),
             note(4, "Log in with made-up-token.", &[]),
+            note(5, "The door opens with 4711.", &[]),
         ]);
+        let current = [("CI_TOKEN", "made-up-token"), ("PIN", "4711")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let names = ["CI_TOKEN", "PIN"].map(str::to_owned);
+        let mask = mask_for(&names, &current);
+        let grants = Grants::new(&names, current, &BTreeMap::new(), &[], &[]).unwrap();
+        let granted = GrantedValues::new(grants, mask);
 
-        let chosen = notes.chosen(&workspace.0, |text| text.contains("made-up-token"));
+        let chosen = notes.to_send(&workspace.0, &granted);
 
         assert_eq!(texts(&chosen), ["Both are there."]);
         assert_eq!(chosen.out_of_date, 2);
-        assert_eq!(chosen.with_credential, 1);
+        assert_eq!(chosen.with_credential, 2);
         assert_eq!(chosen.past_limit, 0);
     }
 
@@ -222,7 +236,7 @@ mod tests {
         let workspace = Workspace::new("count");
         let text = |number: u64| format!("Note {number}.");
         let all = (1..=43).map(|number| note(number, &text(number), &[]));
-        let chosen = kept(all.collect()).chosen(&workspace.0, |_| false);
+        let chosen = kept(all.collect()).to_send(&workspace.0, &GrantedValues::default());
         assert_eq!(chosen.notes.len(), 40);
         assert_eq!(chosen.notes[39].text, "Note 4.");
         assert_eq!(chosen.past_limit, 3);
@@ -237,7 +251,7 @@ mod tests {
         let mut notes = vec![note(1, "Short.", &[])];
         notes.extend((2..=20).map(|number| note(number, &long, &[])));
 
-        let chosen = kept(notes).chosen(&workspace.0, |_| false);
+        let chosen = kept(notes).to_send(&workspace.0, &GrantedValues::default());
 
         assert_eq!(chosen.notes.len(), fits);
         assert!(texts(&chosen).iter().all(|text| *text == long));

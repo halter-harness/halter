@@ -3,20 +3,12 @@
 use std::path::Path;
 
 use halter_core::extensions::Extensions;
-use halter_core::notes::{MOST_NOTE_BYTES_SENT, MOST_NOTES_SENT, NotesFile, NotesToSend};
+use halter_core::grant::GrantedValues;
+use halter_core::notes::{MOST_NOTE_BYTES_SENT, MOST_NOTES_SENT, NotesToSend};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 
-use crate::halter_home::halter_home;
-use crate::os_sandbox::project_name;
+use crate::project_notes::ProjectNotes;
 use crate::text_log::shown;
-
-/// Where the notes about the project in `workspace` are kept, or none when Halter has no home
-/// folder.
-fn notes_file(workspace: &Path) -> Option<NotesFile> {
-    let folder = halter_home().ok()?.join("notes");
-    let path = folder.join(project_name(workspace)).join("notes.jsonl");
-    Some(NotesFile::new(path))
-}
 
 /// What line 0 of a new session in `workspace` says it is sent, and a sentence for each thing
 /// the user should know about it. A session with no sandbox of Halter's is sent no note, as it
@@ -25,10 +17,12 @@ pub(crate) fn notes_setup(
     workspace: &Path,
     sandbox: Option<&SessionSandbox>,
 ) -> (Option<Extensions>, Vec<String>) {
-    let Some(file) = notes_file(workspace) else {
+    let granted = granted_values(sandbox);
+    // With no home folder for Halter there are no notes, and the session does not need any.
+    let Ok(project) = ProjectNotes::new(workspace, granted.clone()) else {
         return (None, Vec::new());
     };
-    let notes = match file.read() {
+    let notes = match project.read() {
         Ok(notes) => notes,
         Err(error) => {
             return (
@@ -37,7 +31,7 @@ pub(crate) fn notes_setup(
             );
         }
     };
-    let Some(sandbox) = sandbox else {
+    if sandbox.is_none() {
         let off = "Your notes about this project are off, since Halter adds no sandbox here.";
         let warnings = if notes.kept.is_empty() {
             None
@@ -45,14 +39,22 @@ pub(crate) fn notes_setup(
             Some(off.to_owned())
         };
         return (None, warnings.into_iter().collect());
-    };
-    let chosen = notes.to_send(workspace, sandbox);
+    }
+    let chosen = notes.to_send(workspace, &granted);
     let warnings = left_out_warnings(&chosen);
     let extensions = (!chosen.notes.is_empty()).then(|| Extensions {
         notes: chosen.notes,
         ..Extensions::default()
     });
     (extensions, warnings)
+}
+
+/// The values of the credentials a session in `sandbox` was granted. One with no sandbox of
+/// Halter's is granted none.
+pub(crate) fn granted_values(sandbox: Option<&SessionSandbox>) -> GrantedValues {
+    sandbox
+        .map(SessionSandbox::granted_values)
+        .unwrap_or_default()
 }
 
 /// A sentence for each reason some notes are left out that the notes themselves don't show.

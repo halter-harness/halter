@@ -8,6 +8,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -76,6 +77,8 @@ pub(crate) struct Facts {
     pub(crate) prices_known: bool,
     /// Why the session takes no checkpoints, when it does not.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
+    /// The user's time zone.
+    pub(crate) time_zone: TimeZone,
 }
 
 /// What is known of the session's checkpoints.
@@ -272,9 +275,14 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         Some(Page::Rewind(page)) => {
             page.drawn_at(now);
             let (lines, chosen) = page.lines(now, width, &look.theme);
-            in_sight = chosen;
+            in_sight = chosen.map(|line| line..line + 1);
             let keys = page.keys(&look.keys);
             (lines, keys.iter().map(|keys| foot_line(keys)).collect())
+        }
+        Some(Page::Notes(page)) => {
+            let (lines, chosen) = page.lines(now, &facts.time_zone, width, &look.theme);
+            in_sight = Some(chosen);
+            (lines, page.foot().map(foot_line).to_vec())
         }
         Some(Page::Status) => {
             let session = status_page::Session {
@@ -304,13 +312,21 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         bottom.saturating_sub(HEADER_ROWS + 2),
     );
     let rows = usize::from(shown.height);
-    if let Some(line) = in_sight {
+    if let Some(chosen) = in_sight {
         // The heading comes back into sight with the first row.
-        let first = if line <= PAGE_HEADING { 0 } else { line };
+        let first = if chosen.start <= PAGE_HEADING {
+            0
+        } else {
+            chosen.start
+        };
         state.page_top = state
             .page_top
-            .max((line + 1).saturating_sub(rows))
+            .max(chosen.end.saturating_sub(rows))
             .min(first);
+        if let Some(Page::Notes(page)) = &mut state.page {
+            let drawn = state.page_top..state.page_top + rows;
+            page.drawn_at(now, drawn.start <= chosen.start && chosen.end <= drawn.end);
+        }
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
@@ -900,7 +916,7 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
 fn page_hints(page: &Page, fits: bool, keys: &KeyNames) -> String {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("goes back", true),
-        Page::Rewind(_) => ("closes", false),
+        Page::Rewind(_) | Page::Notes(_) => ("closes", false),
         Page::Keys | Page::Status => ("closes", true),
     };
     let scroll = if scrolls && !fits {
@@ -1128,17 +1144,19 @@ mod tests {
     use crate::ui::cut_off_bar::CutOffPrompt;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
+    use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
-    use crate::ui::state::{Action, ScreenAction};
+    use crate::ui::state::{Action, NotesAsk, ScreenAction};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
+    use halter_core::notes::NoteAnswer;
     use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
@@ -1158,6 +1176,7 @@ mod tests {
             window_known: true,
             prices_known: true,
             checkpoints_off: None,
+            time_zone: TimeZone::UTC,
         }
     }
 
@@ -2557,6 +2576,55 @@ mod tests {
         state.take_key(KeyEvent::from(KeyCode::Enter));
 
         assert_fixture("status-page", &drawn(&mut state, 100, 30, "01:10.000"));
+    }
+
+    /// The notes page of the made-up notes, opened with /notes.
+    fn on_the_notes_page() -> State {
+        let mut state = finished();
+        typed(&mut state, "/notes");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Notes(NotesAsk::Show))
+        );
+        state.show_notes(made_up_notes());
+        state
+    }
+
+    #[test]
+    fn the_notes_page_shows_what_waits_and_what_is_kept() {
+        let mut state = on_the_notes_page();
+        assert_fixture("notes", &drawn(&mut state, 100, 24, "00:50.000"));
+        for _ in 0..3 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        assert_fixture("notes-60", &drawn(&mut state, 60, 18, "00:50.000"));
+        state.show_notes(Vec::new());
+        assert_fixture("notes-none", &drawn(&mut state, 60, 14, "00:50.000"));
+    }
+
+    #[test]
+    fn a_note_too_long_for_the_window_is_kept_only_in_a_bigger_one() {
+        let mut state = on_the_notes_page();
+        let y = KeyEvent::from(KeyCode::Char('y'));
+        drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000");
+        state.take_key(y);
+        assert_eq!(state.screen_action, None);
+        let screen = text(&drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000"));
+        assert!(screen.contains("a bigger window"), "{screen}");
+
+        drawn(&mut state, 60, 18, "00:50.000");
+        state.take_key(y);
+
+        let first = made_up_notes().swap_remove(0).note;
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Notes(NotesAsk::Answer(
+                first,
+                NoteAnswer::Keep
+            )))
+        );
+        assert_eq!(state.note, None);
     }
 
     #[test]

@@ -118,7 +118,7 @@ impl Grants {
     }
 
     /// Whether `text` holds a granted value, however short it is.
-    pub(crate) fn is_any_in(&self, text: &str) -> bool {
+    fn is_any_in(&self, text: &str) -> bool {
         let values = self.0.iter().map(|grant| grant.value.as_encoded_bytes());
         values.filter(|value| !value.is_empty()).any(|value| {
             text.as_bytes()
@@ -203,6 +203,27 @@ pub(crate) struct Mask {
     // is replaced whole.
     values: Vec<(Vec<u8>, Vec<u8>)>,
     held: Vec<u8>,
+}
+
+/// The values of the credentials a session was granted, to look for in a text the user or the
+/// model wrote. The default holds none.
+#[derive(Debug, Clone, Default)]
+pub struct GrantedValues {
+    grants: Grants,
+    mask: Mask,
+}
+
+impl GrantedValues {
+    /// The values of `grants` and the ones `mask` hides.
+    pub(crate) fn new(grants: Grants, mask: Mask) -> GrantedValues {
+        GrantedValues { grants, mask }
+    }
+
+    /// Whether `text` holds one of them, as it is, escaped or as it stands in a URL. One too
+    /// short for the mask is found as it is.
+    pub fn are_in(&self, text: &str) -> bool {
+        self.mask.text(text) != text || self.grants.is_any_in(text)
+    }
 }
 
 // The values are secrets, so `Debug` shows only how many there are.

@@ -9,7 +9,9 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
+use halter_core::notes::NoteAnswer;
 use halter_core::session::Event;
+use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use ratatui::crossterm::event::{self, Event as TerminalEvent};
@@ -19,6 +21,7 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
+use crate::project_notes::ProjectNotes;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -28,7 +31,7 @@ use crate::ui::item_lines::conversation_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
-use crate::ui::state::{Action, Focus, ScreenAction, State};
+use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
 
@@ -49,6 +52,8 @@ pub(crate) struct Handover {
     pub(crate) settings_file: Result<PathBuf, String>,
     /// Where copies go.
     pub(crate) clipboard: Clipboard,
+    /// The user's notes about the project, or why there is nowhere to keep them.
+    pub(crate) notes: Result<ProjectNotes, String>,
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -187,19 +192,8 @@ fn do_screen_action(
         }
         ScreenAction::Redraw => redraw_everything(screen)?,
         ScreenAction::Editor(text) => {
-            terminal::give_back();
-            let edited = editor::edit(
-                &handover.editor,
-                &text,
-                &handover.editor_file,
-                io::stdin().as_fd(),
-                &handover.open_program,
-            );
-            terminal::take_back(handover.mouse)?;
-            redraw_everything(screen)?;
-            match edited {
-                Ok(edited) => state.take_edited(&edited),
-                Err(error) => state.note = Some(format!("the editor gave no text back: {error}")),
+            if let Some(edited) = edited(screen, state, handover, &text)? {
+                state.take_edited(&edited);
             }
         }
         ScreenAction::Remember(setting) => {
@@ -212,6 +206,10 @@ fn do_screen_action(
                 state.note = Some(problem);
             }
         }
+        ScreenAction::Notes(ask) => match &handover.notes {
+            Ok(notes) => do_with_notes(screen, state, handover, notes, clock.now(), ask)?,
+            Err(why) => state.note = Some(format!("there is nowhere to keep notes: {why}")),
+        },
         ScreenAction::Bell => {
             let out = screen.backend_mut();
             out.write_all(BELL)?;
@@ -219,6 +217,82 @@ fn do_screen_action(
         }
     }
     Ok(())
+}
+
+/// Does what a key asked of the user's `notes`, and says in a note what came of it.
+fn do_with_notes(
+    screen: &mut Screen,
+    state: &mut State,
+    handover: &Handover,
+    notes: &ProjectNotes,
+    now: Timestamp,
+    ask: NotesAsk,
+) -> io::Result<()> {
+    let done = match ask {
+        NotesAsk::Show => Ok(None),
+        NotesAsk::Remember(text) => {
+            match notes.remember(&text, now) {
+                Ok(()) => state.note = Some("kept · /notes lists your notes".to_owned()),
+                Err(why) => state.not_remembered(&text, &why),
+            }
+            return Ok(());
+        }
+        NotesAsk::Answer(note, answer) => notes.answer(&note, answer, now).map(|()| {
+            Some(match answer {
+                NoteAnswer::Keep => "kept",
+                NoteAnswer::Drop => "dropped",
+                NoteAnswer::Delete => "deleted",
+            })
+        }),
+        NotesAsk::Edit(note) => {
+            let Some(text) = edited(screen, state, handover, note.text.as_str())? else {
+                return Ok(());
+            };
+            notes.reword(&note, &text, now).map(|changed| {
+                Some(if changed {
+                    "kept as you wrote it"
+                } else {
+                    "nothing was changed"
+                })
+            })
+        }
+    };
+    state.note = match done {
+        Ok(said) => said.map(str::to_owned),
+        Err(why) => Some(why),
+    };
+    match notes.list() {
+        Ok(listed) => state.show_notes(listed),
+        Err(why) => state.note = Some(why),
+    }
+    Ok(())
+}
+
+/// Opens `text` in the user's editor and returns what it left, or none with a note on why when
+/// it left nothing.
+fn edited(
+    screen: &mut Screen,
+    state: &mut State,
+    handover: &Handover,
+    text: &str,
+) -> io::Result<Option<String>> {
+    terminal::give_back();
+    let edited = editor::edit(
+        &handover.editor,
+        text,
+        &handover.editor_file,
+        io::stdin().as_fd(),
+        &handover.open_program,
+    );
+    terminal::take_back(handover.mouse)?;
+    redraw_everything(screen)?;
+    match edited {
+        Ok(edited) => Ok(Some(edited)),
+        Err(error) => {
+            state.note = Some(format!("the editor gave no text back: {error}"));
+            Ok(None)
+        }
+    }
 }
 
 /// Hands the terminal to the user's pager showing `text`, and takes it back once the pager
