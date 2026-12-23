@@ -126,7 +126,7 @@ A yes covers the exact files, settings and tools you were shown. Halter checks t
 
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
-`read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. Halter can't ask about a server's tool yet, so it refuses the calls to `ask` and `free` tools and tells the model why. `off` keeps a tool from the model.
+`read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. `off` keeps a tool from the model.
 
 ## Skills
 
@@ -226,6 +226,8 @@ A project can keep rules of its own in `.halter/policy.toml` in its workspace. T
 
 The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
 
+A call to a tool of an MCP server stops for a decision too: always when your policy marks the tool `ask`, and when it marks it `free`, once the session has read text from the web tools or a server. Such text may hold instructions for the model that aren't yours. What a command downloads doesn't count, so mark a tool `ask` when a wrong call would hurt. A call that was sent and got no answer may have been done, so the same call asks again before it is made a second time. A tool marked `read` never asks. The question shows every argument in full.
+
 With `--when-asked review`, a reviewer model answers the gate's questions in your place. Name its profile in `$HALTER_HOME/policy.toml`, outside the workspace:
 
 ```toml
@@ -233,7 +235,7 @@ With `--when-asked review`, a reviewer model answers the gate's questions in you
 profile = "~/.halter/reviewer.toml"
 ```
 
-The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model.
+The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model. It judges commands only: a question about a tool of an MCP server goes to you, waits or is refused in the same way.
 
 When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it under Allowed hosts in `/settings`, which writes it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
 

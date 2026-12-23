@@ -9,6 +9,7 @@ use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
 use halter_core::rewind::untouched_text;
+use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -147,11 +148,44 @@ fn assistant_text(blocks: &[Block]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// A call as the model wrote it. A person can decide on it by this line, so it hides nothing.
 fn tool_call(name: &str, input: &Value) -> String {
-    match (name, input["command"].as_str(), input["path"].as_str()) {
-        ("shell", Some(command), _) => format!("$ {}\n", shown(command)),
-        ("edit", _, Some(path)) => format!("edit {}\n", shown(path)),
-        _ => format!("{} {}\n", shown(name), shown(&input.to_string())),
+    let call = match (name, input["command"].as_str(), input["path"].as_str()) {
+        ("shell", Some(command), _) => format!("$ {command}\n"),
+        ("edit", _, Some(path)) => format!("edit {path}\n"),
+        _ => format!("{name} {input}\n"),
+    };
+    with_unseen_written_out(&call)
+}
+
+/// The call to an MCP server's tool that `line` asks about, with its whole input, where `lines`
+/// ends with it. The model's reply does not show a call, and one that waits has not begun.
+pub(crate) fn asked_call(lines: &[Line], line: &Line) -> Option<String> {
+    let Entry::ApprovalRequested {
+        question: Question::ToolCall { .. },
+        ..
+    } = &line.entry
+    else {
+        return None;
+    };
+    let replied = lines
+        .iter()
+        .rposition(|line| matches!(line.entry, Entry::AssistantMessage { .. }))?;
+    let (reply, after) = lines[replied..].split_first()?;
+    let Entry::AssistantMessage { blocks, .. } = &reply.entry else {
+        return None;
+    };
+    // Calls run in their order, and a provider can give two of them one id.
+    let ended = after
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::ToolCallFinished { .. }))
+        .count();
+    let mut calls = blocks
+        .iter()
+        .filter(|block| !matches!(block, Block::Text { .. }));
+    match calls.nth(ended)? {
+        Block::ToolCall { name, input, .. } => Some(tool_call(name, input)),
+        Block::Text { .. } | Block::MalformedToolCall { .. } => None,
     }
 }
 
@@ -199,6 +233,22 @@ fn approval_requested(question: &Question) -> String {
             }
             text
         }
+        Question::ToolCall {
+            name,
+            server,
+            findings,
+        } => {
+            let called = match server {
+                Some(server) => format!("{} {}", server.name, server.tool),
+                None => name.clone(),
+            };
+            let found: Vec<String> = findings.iter().map(finding_words).collect();
+            format!(
+                "  {} needs a decision: {}\n",
+                shown(&called),
+                found.join("; ")
+            )
+        }
         Question::Hosts { hosts } => {
             let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
             format!(
@@ -226,6 +276,11 @@ fn finding_words(finding: &Finding) -> String {
             "shares {} with a command that was cut off",
             shown(&names.join(" "))
         ),
+        Finding::ToolAsks => "the policy marks it ask".to_owned(),
+        Finding::ToolAsksAfterOutsideText => {
+            "the policy marks it free, and the session has read text from outside".to_owned()
+        }
+        Finding::RepeatsUnanswered { .. } => "repeats a call that got no answer".to_owned(),
     }
 }
 
@@ -368,6 +423,7 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
+    use halter_core::event::CalledServer;
     use halter_core::model::ModelFailure;
     use halter_core::receipt::FilesUntouched;
     use jiff::Timestamp;
@@ -471,6 +527,30 @@ mod tests {
              \x20 runs Makefile\\u{7} (4096 bytes)\n\
              \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x, 2 more\n\
              \x20 runs project code Halter can't show\n"
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_call_names_the_server_and_the_tool() {
+        let question = Question::ToolCall {
+            name: "github__create_issue".to_owned(),
+            server: Some(CalledServer {
+                name: "github".to_owned(),
+                tool: "create_issue\u{1b}".to_owned(),
+            }),
+            findings: vec![
+                Finding::ToolAsks,
+                Finding::ToolAsksAfterOutsideText,
+                Finding::RepeatsUnanswered {
+                    started_at: "2027-01-10T09:00:00Z".parse().unwrap(),
+                },
+            ],
+        };
+        assert_eq!(
+            approval_requested(&question),
+            "  github create_issue\\u{1b} needs a decision: the policy marks it ask; the policy \
+             marks it free, and the session has read text from outside; repeats a call that got \
+             no answer\n"
         );
     }
 

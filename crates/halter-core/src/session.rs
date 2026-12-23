@@ -23,9 +23,8 @@ use crate::approval::{
 };
 use crate::boundary::Boundary;
 use crate::call_gate::{
-    CallGate, GateStep, REFUSED_BY_A_STOP, REFUSED_BY_THE_REVIEWER, REFUSED_BY_THE_USER,
-    REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_WITH_NOBODY_TO_ASK, findings_text,
-    refusal, scripts_changed,
+    CallGate, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
+    refused_command, refused_tool_call, scripts_changed,
 };
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
@@ -892,7 +891,7 @@ pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
         {
             let hosts = match question {
                 Question::Hosts { hosts } => Some(hosts.as_slice()),
-                Question::Command { .. } => None,
+                Question::Command { .. } | Question::ToolCall { .. } => None,
             };
             open = Some((call_id, hosts));
         }
@@ -1686,7 +1685,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 self.run_shell(call.id, input_sha256, &command, limit).await
             }
             Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
-            Checked::Other { input } => self.run_added(call.id, call.name, input).await,
+            Checked::Other { input } => {
+                self.run_added(call.id, call.name, input, allowed.is_some())
+                    .await
+            }
         }
     }
 
@@ -1725,8 +1727,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     findings,
                     decided_by,
                 } => {
+                    let about = AskedAbout::before(&call.checked);
                     let ends = self
-                        .write_refusal(call.id.clone(), &findings, decided_by)
+                        .write_refusal(call.id.clone(), about, &findings, decided_by)
                         .await?;
                     return Ok(Some(Answer::Refused(ends)));
                 }
@@ -1736,27 +1739,30 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     asked_at,
                     reviewed,
                 } => {
-                    let input = match &call.checked {
-                        Checked::Shell { input, .. } => input.clone(),
-                        Checked::Edit { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
+                    let from = self.clock.now();
+                    let decided = match &call.checked {
+                        Checked::Shell { .. } | Checked::Other { .. }
+                            if self.gate.when_asked == WhenAsked::Ask =>
+                        {
+                            self.wait_for_person(&call.id).await?
+                        }
+                        Checked::Shell { input, .. } => {
+                            self.reviewed_or_fallback(
+                                &call.id,
+                                input,
+                                &findings,
+                                &script_files,
+                                reviewed,
+                            )
+                            .await?
+                        }
+                        Checked::Other { .. } => self.fallback_answer(&call.id, &findings).await?,
+                        Checked::Edit { .. } | Checked::Rejected(_) => {
                             return Err(SessionError::WaitingForDecision {
                                 call_id: call.id.clone(),
                                 finding: findings_text(&findings),
                             });
                         }
-                    };
-                    let from = self.clock.now();
-                    let decided = if self.gate.when_asked == WhenAsked::Ask {
-                        self.wait_for_person(&call.id).await?
-                    } else {
-                        self.reviewed_or_fallback(
-                            &call.id,
-                            &input,
-                            &findings,
-                            &script_files,
-                            reviewed,
-                        )
-                        .await?
                     };
                     self.leave_out_of_prompt_time(self.since(from));
                     asked = Asked::AnsweredOnResume {
@@ -1831,7 +1837,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         let waited = self.since(asked_at);
         self.leave_out_of_prompt_time(waited);
-        self.decide(call_id, findings, script_files, decided, waited)
+        let shown = Shown {
+            findings,
+            script_files,
+        };
+        self.decide(call_id, AskedAbout::Command, shown, decided, waited)
             .await
     }
 
@@ -1911,9 +1921,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         script_files: &[ScriptFile],
         reviewed: Option<ReviewAnswer>,
     ) -> Result<(Decision, DecidedBy), SessionError> {
-        let Some(fallback) = self.review.as_ref().map(|review| review.reviewer.fallback) else {
-            return Err(SessionError::NoReviewer);
-        };
         let answer = match reviewed {
             Some(answer) => answer,
             None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
@@ -1927,10 +1934,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             },
         };
         match answer {
-            ReviewAnswer::Allow => return Ok((Decision::Allowed, DecidedBy::Reviewer)),
-            ReviewAnswer::Deny => return Ok((Decision::Refused, DecidedBy::Reviewer)),
-            ReviewAnswer::None { .. } => {}
+            ReviewAnswer::Allow => Ok((Decision::Allowed, DecidedBy::Reviewer)),
+            ReviewAnswer::Deny => Ok((Decision::Refused, DecidedBy::Reviewer)),
+            ReviewAnswer::None { .. } => self.fallback_answer(call_id, findings).await,
         }
+    }
+
+    /// The answer to the question about `call_id` when the reviewer gives none or can't be asked:
+    /// the person's, a stop with `WaitingForDecision`, or a refusal.
+    async fn fallback_answer(
+        &mut self,
+        call_id: &str,
+        findings: &[Finding],
+    ) -> Result<(Decision, DecidedBy), SessionError> {
+        let Some(fallback) = self.review.as_ref().map(|review| review.reviewer.fallback) else {
+            return Err(SessionError::NoReviewer);
+        };
         match fallback {
             Fallback::Person => self.wait_for_person(call_id).await,
             Fallback::Wait => Err(SessionError::WaitingForDecision {
@@ -2070,8 +2089,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn decide(
         &mut self,
         call_id: &str,
-        findings: Vec<Finding>,
-        script_files: Vec<ScriptFile>,
+        about: AskedAbout,
+        shown: Shown,
         (decision, decided_by): (Decision, DecidedBy),
         waited: Duration,
     ) -> Result<Answer, SessionError> {
@@ -2083,13 +2102,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         })
         .await?;
         match decision {
-            Decision::Allowed => Ok(Answer::Allowed(Shown {
-                findings,
-                script_files,
-            })),
+            Decision::Allowed => Ok(Answer::Allowed(shown)),
             Decision::Refused => {
                 let ends = self
-                    .write_refusal(call_id.to_owned(), &findings, decided_by)
+                    .write_refusal(call_id.to_owned(), about, &shown.findings, decided_by)
                     .await?;
                 Ok(Answer::Refused(ends))
             }
@@ -2101,17 +2117,15 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn write_refusal(
         &mut self,
         call_id: String,
+        about: AskedAbout,
         findings: &[Finding],
         decided_by: DecidedBy,
     ) -> Result<Option<EndReason>, SessionError> {
-        let (text, ends) = match decided_by {
-            DecidedBy::Cancel => (REFUSED_BY_A_STOP.to_owned(), Some(EndReason::Cancelled)),
-            DecidedBy::RefuseSetting => (refusal(REFUSED_WITH_NOBODY_TO_ASK, findings), None),
-            DecidedBy::Reviewer => (refusal(REFUSED_BY_THE_REVIEWER, findings), None),
-            DecidedBy::Person | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
-                (refusal(REFUSED_BY_THE_USER, findings), None)
-            }
+        let text = match about {
+            AskedAbout::Command => refused_command(findings, decided_by),
+            AskedAbout::ToolCall => refused_tool_call(findings, decided_by),
         };
+        let ends = (decided_by == DecidedBy::Cancel).then_some(EndReason::Cancelled);
         let line = finished(call_id, ToolStatus::RefusedByBoundary, text);
         self.write(line).await?;
         Ok(ends)
@@ -3141,6 +3155,28 @@ struct ScriptsSeen {
     more_changed_beside: u64,
     /// Whether it runs project code no word of it points at.
     runs_unshown_code: bool,
+}
+
+/// What a question before a call is about.
+#[derive(Clone, Copy)]
+enum AskedAbout {
+    /// A command.
+    Command,
+    /// A call to a tool beyond the shell and the edit tool.
+    ToolCall,
+}
+
+impl AskedAbout {
+    /// What a question before the call `checked` is about. Nothing asks about an edit or a call
+    /// that does not fit its tool.
+    fn before(checked: &Checked) -> AskedAbout {
+        match checked {
+            Checked::Shell { .. } | Checked::Edit { .. } | Checked::Rejected(_) => {
+                AskedAbout::Command
+            }
+            Checked::Other { .. } => AskedAbout::ToolCall,
+        }
+    }
 }
 
 /// How a call's question came out.

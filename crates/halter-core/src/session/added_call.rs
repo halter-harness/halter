@@ -4,26 +4,36 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::{Before, Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
+use super::{
+    Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
+    only_when_sent, until_done,
+};
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
-    REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
+    REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
 };
+use crate::approval::{DecidedBy, Decision, Finding, Question};
+use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
+use crate::sha256::sha256_hex;
+use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
+use crate::when_asked::WhenAsked;
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call
-    /// that can't run gets only its result line. Only a call that may write in the workspace
-    /// gets a snapshot before and after it. Returns the reason the prompt ends, if it was
+    /// that can't run or is refused gets only its result line, after the question about it if
+    /// there was one. A call that was `allowed` before a resume is not asked about again. Only a
+    /// call that may write in the workspace gets a snapshot before and after it. Returns the reason the prompt ends, if it was
     /// stopped.
     pub(super) async fn run_added(
         &mut self,
         call_id: String,
         name: String,
         input: serde_json::Value,
+        allowed: bool,
     ) -> Result<Option<EndReason>, SessionError> {
         let tool = match self.tool_to_run(&name, &input) {
             Ok(tool) => tool,
@@ -32,6 +42,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
+        let findings = tool_findings(tool.word, &name, &input, &self.log.lines);
+        if !allowed
+            && !findings.is_empty()
+            && let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
+        {
+            return Ok(ends);
+        }
         let mut before = None;
         if tool.writes_workspace {
             before = match self.checkpoint_before(&call_id).await? {
@@ -73,6 +90,52 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
+    /// Writes the question about a call to `tool` with `input`, gets the answer the session's
+    /// setting gives, and writes the decision. A refused call gets its result here. The reviewer
+    /// model is told how to judge commands and nothing else, so `review` goes to its fallback.
+    /// The prompt's time does not run while the question is open. Under `wait` the question stays
+    /// open and the session stops with `WaitingForDecision`, its prompt not ended.
+    async fn ask_about(
+        &mut self,
+        call_id: &str,
+        tool: &AddedTool,
+        input: &serde_json::Value,
+        findings: Vec<Finding>,
+    ) -> Result<Answer, SessionError> {
+        let input_bytes = serde_json::to_vec(input).expect("a JSON value converts to JSON");
+        self.write(Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256: sha256_hex(&input_bytes),
+            question: Question::ToolCall {
+                name: tool.spec.name.clone(),
+                server: tool.server.clone(),
+                findings: findings.clone(),
+            },
+        })
+        .await?;
+        let asked_at = self.clock.now();
+        let decided = match self.gate.when_asked {
+            WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
+            WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
+            WhenAsked::Wait => {
+                return Err(SessionError::WaitingForDecision {
+                    call_id: call_id.to_owned(),
+                    finding: findings_text(&findings),
+                });
+            }
+            WhenAsked::Ask => self.wait_for_person(call_id).await?,
+            WhenAsked::Review => self.fallback_answer(call_id, &findings).await?,
+        };
+        let waited = self.since(asked_at);
+        self.leave_out_of_prompt_time(waited);
+        let shown = Shown {
+            findings,
+            script_files: Vec::new(),
+        };
+        self.decide(call_id, AskedAbout::ToolCall, shown, decided, waited)
+            .await
+    }
+
     /// The result line of a call that was made, whose `tool_call_started` line is `seq`. Its text
     /// is shortened as a command's output is, and saved whole.
     fn answer_line(
@@ -84,6 +147,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         lasted: Duration,
         workspace_after: Option<String>,
     ) -> Entry {
+        let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
         let (status, mut text) = ended_as(answer.ending, asked_to_stop);
         // At the end, which is kept when the middle is cut out.
         for line in self.shell.keep_files(&answer.files, seq) {
@@ -100,7 +164,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             status,
             output: kept.text,
             exit_code: None,
-            duration_ms: Some(millis(lasted)),
+            duration_ms: was_sent.then(|| millis(lasted)),
             bytes_left_out: kept.bytes_left_out,
             output_file: kept.output_file,
             network: network.map(Box::new),
@@ -138,10 +202,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let Some(tool) = self.added_tools.iter().find(|tool| tool.spec.name == name) else {
             return refused(REFUSED_NOT_SET_UP);
         };
-        match tool.word {
-            ToolWord::Read => {}
-            ToolWord::Ask | ToolWord::Free => return refused(REFUSED_NEEDS_A_YES),
-            ToolWord::Off => return refused(REFUSED_NOT_SET_UP),
+        if tool.word == ToolWord::Off {
+            return refused(REFUSED_NOT_SET_UP);
         }
         match tool.web.and_then(|web| web.refusal(input, &self.log.lines)) {
             Some(refusal) => Err(refusal),

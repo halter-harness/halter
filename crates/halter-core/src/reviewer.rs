@@ -492,7 +492,10 @@ fn last_cut(lines: &[Line], findings: &[Finding]) -> Option<u64> {
         | Finding::AskRule { .. }
         | Finding::Listed { .. }
         | Finding::Unreadable { .. }
-        | Finding::SharesCutOffGrant { .. } => None,
+        | Finding::SharesCutOffGrant { .. }
+        | Finding::ToolAsks
+        | Finding::ToolAsksAfterOutsideText
+        | Finding::RepeatsUnanswered { .. } => None,
     })?;
     let resumed = lines
         .iter()
@@ -915,6 +918,7 @@ mod tests {
                 },
                 boundary: None,
                 checkpoints: None,
+                servers: None,
             },
         ];
         entries.extend(later.map(|text| said(2, text)));

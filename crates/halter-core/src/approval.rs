@@ -5,6 +5,8 @@ use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::event::CalledServer;
+
 /// What a session asks about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -34,9 +36,22 @@ pub enum Question {
         /// The refused hosts, each named once.
         hosts: Vec<String>,
     },
+    /// Whether to make a call to a tool beyond the shell and the edit tool. Asked before the
+    /// call starts.
+    ToolCall {
+        /// The name the model calls the tool by.
+        name: String,
+        /// The MCP server the tool belongs to and its name there, or none for one of Halter's
+        /// own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "CalledServer")]
+        server: Option<CalledServer>,
+        /// Why the call needs an answer, at least one finding.
+        findings: Vec<Finding>,
+    },
 }
 
-/// One thing the gate found in a command.
+/// One thing the gate found in a command or in a call to another tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "finding", rename_all = "snake_case")]
 pub enum Finding {
@@ -86,6 +101,18 @@ pub enum Finding {
         /// The start of the cut-off command on one line, 60 columns at most, with `…` after it
         /// when more was left out.
         command: String,
+    },
+    /// The user's word on the tool is `ask`.
+    ToolAsks,
+    /// The user's word on the tool is `free`, and the session has read text from outside.
+    ToolAsksAfterOutsideText,
+    /// The call is word for word one that was sent and got no answer, so what it asks for may
+    /// have been done.
+    RepeatsUnanswered {
+        /// When the call with no answer started.
+        #[serde(with = "crate::event::millisecond_time")]
+        #[schemars(with = "String", extend("format" = "date-time"))]
+        started_at: Timestamp,
     },
 }
 
@@ -180,9 +207,9 @@ pub enum NoAnswerReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
-    /// Run the command once, or allow the hosts for the rest of the session.
+    /// Run the command or make the call once, or allow the hosts for the rest of the session.
     Allowed,
-    /// Don't run the command, or keep refusing the hosts.
+    /// Don't run the command or make the call, or keep refusing the hosts.
     Refused,
 }
 

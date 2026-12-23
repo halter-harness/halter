@@ -83,7 +83,9 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
             }
             (OutputForm::Text, Event::Recorded(line)) => {
                 self.lines.push(line.clone());
-                let text = text_log::render(line).unwrap_or_default() + &self.meter_line(line);
+                let text = text_log::asked_call(&self.lines, line).unwrap_or_default()
+                    + &text_log::render(line).unwrap_or_default()
+                    + &self.meter_line(line);
                 let text = if is_first_web_call(&self.lines, line) {
                     format!("{WHAT_IS_SENT}\n{text}")
                 } else {
@@ -144,7 +146,52 @@ fn json_line(line: &Line) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::sample::search_started;
+    use serde_json::json;
+
+    use crate::ui::sample::{line, reply_with_calls, search_started};
+
+    #[tokio::test]
+    async fn the_plain_log_shows_the_call_that_a_question_is_about() {
+        let call = |shop: &str| {
+            let input = json!({"repo": shop, "title": "A\u{1b}\u{202e}\u{e0041}"});
+            ("call_0", "github__create_issue", input)
+        };
+        let question = json!({
+            "call_id": "call_0",
+            "input_sha256": "00",
+            "question": {
+                "kind": "tool_call",
+                "name": "github__create_issue",
+                "server": {"name": "github", "tool": "create_issue"},
+                "findings": [{"finding": "tool_asks"}]
+            }
+        });
+        let finished = json!({
+            "call_id": "call_0", "status": "completed", "output": "Made.", "exit_code": null,
+            "duration_ms": 5, "bytes_left_out": 0
+        });
+        let mut log = Printer::new(OutputForm::Text, Vec::new(), Vec::new());
+        // The provider gave both calls one id.
+        let calls = [call("acme/shop"), call("acme/other")];
+        let asked = |seq| line(seq, "00:02.000", "approval_requested", question.clone());
+        for event in [
+            reply_with_calls(3, "00:01.000", "", &calls),
+            asked(4),
+            line(5, "00:03.000", "tool_call_finished", finished),
+            asked(6),
+        ] {
+            log.print(&event).await.unwrap();
+        }
+
+        let printed = String::from_utf8(log.out).unwrap();
+        for shop in ["acme/shop", "acme/other"] {
+            let asks = format!(
+                "github__create_issue {{\"repo\":\"{shop}\",\"title\":\"A\\u001b\\u{{202e}}\\u{{e0041}}\"}}\n  \
+                 github create_issue needs a decision: the policy marks it ask\n"
+            );
+            assert_eq!(printed.matches(&asks).count(), 1, "{printed}");
+        }
+    }
 
     #[tokio::test]
     async fn the_plain_log_says_where_searches_go_the_first_time_only() {
