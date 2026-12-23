@@ -987,7 +987,11 @@ impl State {
 
     fn take_line(&mut self, line: Line) {
         if let Entry::Rewound { .. } = line.entry {
-            self.page = None;
+            // The user may be typing a key on the page of models, and the rest of it would land
+            // in the writing area.
+            if !matches!(self.page, Some(Page::Models(_))) {
+                self.page = None;
+            }
             self.rewinding = None;
             self.after_rewind = Some(AfterRewind::default());
             self.picked = self.picked.take().or(self.after_the_rewind.take());
@@ -2374,6 +2378,7 @@ impl State {
         match code {
             KeyCode::Char('c' | 'd') if control => {
                 self.page = None;
+                self.key_test = None;
                 return true;
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
@@ -6586,6 +6591,19 @@ mod tests {
     }
 
     #[test]
+    fn a_rewind_that_ends_leaves_the_page_where_a_key_is_typed() {
+        let mut lines = rewound_lines(20);
+        let rewound = lines.pop().unwrap();
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        state.take_event(Event::Recorded(rewound));
+        assert!(matches!(state.page, Some(Page::Models(_))));
+    }
+
+    #[test]
     fn a_key_test_goes_on_until_the_user_goes_back() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -6596,6 +6614,13 @@ mod tests {
         state.take_key(press(KeyCode::Up));
         assert!(state.key_test.is_some());
         state.take_key(press(KeyCode::Esc));
+        assert!(state.key_test.is_none());
+
+        let mut state = testing_a_key();
+        state.key_test = Some(test());
+        let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        state.take_key(control_c);
+        assert_eq!(state.page, None);
         assert!(state.key_test.is_none());
     }
 

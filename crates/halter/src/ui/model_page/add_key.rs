@@ -52,7 +52,8 @@ impl AddKey {
         let Some(paste) = &mut self.paste else {
             let last = self.providers.len().saturating_sub(1);
             match code {
-                KeyCode::Esc | KeyCode::Char('q') => return Asked::Close,
+                // `q` is a letter that a key pasted too soon can have.
+                KeyCode::Esc => return Asked::Close,
                 KeyCode::Up => self.chosen = self.chosen.saturating_sub(1),
                 KeyCode::Down => self.chosen = (self.chosen + 1).min(last),
                 KeyCode::Enter => self.paste = Some(Paste::default()),
