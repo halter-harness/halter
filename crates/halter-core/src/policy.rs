@@ -25,7 +25,11 @@ use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
 use crate::when_asked::WhenAsked;
 
+mod changed_text;
 mod extension_settings;
+mod file_swap;
+mod name_list;
+mod setting_change;
 
 use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
 
@@ -33,6 +37,7 @@ pub use extension_settings::{
     ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
     ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
 };
+pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};
 
 /// The user's policy file, in Halter's home folder.
 pub const USER_POLICY_FILE: &str = "policy.toml";
@@ -357,15 +362,28 @@ pub fn read_policy(
     workspace: &Path,
     home: Option<&Path>,
 ) -> Result<Policy, PolicyError> {
+    let text = match user_file {
+        Some(path) => read_file(path, OFlag::empty())?,
+        None => None,
+    };
+    policy_with(user_file.zip(text.as_deref()), workspace, home)
+}
+
+/// The policy that [`read_policy`] gives when the user's file, if there is one, is at this path
+/// and holds this text.
+fn policy_with(
+    user_file: Option<(&Path, &str)>,
+    workspace: &Path,
+    home: Option<&Path>,
+) -> Result<Policy, PolicyError> {
     let mut policy = Policy::default();
-    if let Some(path) = user_file
-        && let Some(text) = read_file(path, OFlag::empty(), &mut policy.sources)?
-    {
-        let file: UserFile = parse(&text, path)?;
+    if let Some((path, text)) = user_file {
+        policy.sources.push(source(path, text));
+        let file: UserFile = parse(text, path)?;
         apply_user_file(file, path, workspace, home, &mut policy)?;
     }
     let project_path = workspace.join(PROJECT_RULES_FILE);
-    if user_file.is_some_and(|user_file| same_file(user_file, &project_path)) {
+    if user_file.is_some_and(|(path, _)| same_file(path, &project_path)) {
         return Ok(policy);
     }
     // Another session's command may be running, or have been killed, in a workspace with no
@@ -373,7 +391,8 @@ pub fn read_policy(
     if is_left_stand_in(workspace, &workspace.join(".halter")) {
         return Ok(policy);
     }
-    if let Some(text) = read_file(&project_path, OFlag::O_NOFOLLOW, &mut policy.sources)? {
+    if let Some(text) = read_file(&project_path, OFlag::O_NOFOLLOW)? {
+        policy.sources.push(source(&project_path, &text));
         let file = project_file(&text, &project_path)?;
         add_rules(file.rules, &project_path, &mut policy.rules)?;
     }
@@ -389,15 +408,27 @@ fn same_file(one: &Path, other: &Path) -> bool {
     )
 }
 
-/// A file's text, or none when it does not exist. A file that was read is added to `sources`.
+/// The file at `path`, which holds `text`, as one of a policy's sources.
+fn source(path: &Path, text: &str) -> PolicySource {
+    PolicySource {
+        path: path.to_owned(),
+        sha256: sha256_hex(text.as_bytes()),
+    }
+}
+
+/// What is wrong with a policy file at `path` that Halter would not read to its end.
+fn too_large(path: &Path) -> PolicyError {
+    PolicyError::NotValid {
+        path: path.to_owned(),
+        problem: "it is larger than 1 MiB".to_owned(),
+    }
+}
+
+/// A file's text, or none when it does not exist.
 ///
 /// The file is opened without waiting, with `flags` added, and must be a plain file, so a pipe
 /// or a device in its place is refused rather than read forever.
-fn read_file(
-    path: &Path,
-    flags: OFlag,
-    sources: &mut Vec<PolicySource>,
-) -> Result<Option<String>, PolicyError> {
+fn read_file(path: &Path, flags: OFlag) -> Result<Option<String>, PolicyError> {
     let not_valid = |problem: &str| PolicyError::NotValid {
         path: path.to_owned(),
         problem: problem.to_owned(),
@@ -426,12 +457,8 @@ fn read_file(
         .read_to_end(&mut bytes)
         .map_err(unreadable)?;
     if bytes.len() as u64 > LARGEST_FILE {
-        return Err(not_valid("it is larger than 1 MiB"));
+        return Err(too_large(path));
     }
-    sources.push(PolicySource {
-        path: path.to_owned(),
-        sha256: sha256_hex(&bytes),
-    });
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| not_valid("it is not UTF-8 text"))

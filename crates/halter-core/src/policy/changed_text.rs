@@ -1,0 +1,239 @@
+//! Writes one changed setting into the text of a policy file, with the rest left as it was.
+
+use std::fs;
+use std::path::Path;
+
+use serde::Serialize;
+use toml_edit::ser::ValueSerializer;
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+
+use crate::policy::setting_change::PolicyChange;
+use crate::policy::{PolicyError, expand, name_list};
+use crate::tool_word::ToolWord;
+
+/// The project a server is switched in.
+#[derive(Clone, Copy)]
+pub(super) struct ProjectFolder<'a> {
+    /// The project's folder, with its links followed.
+    pub(super) workspace: &'a Path,
+    /// What a `~` at the start of a path in the file stands for.
+    pub(super) home: Option<&'a Path>,
+}
+
+/// `text`, which reads as a policy, with `change` made, or none where the layout of the file has
+/// no place for it. The caller checks that the result says what was wanted.
+///
+/// `is_made` says whether a text already gives the setting its new value.
+pub(super) fn changed_text(
+    text: &str,
+    change: &PolicyChange,
+    project: ProjectFolder<'_>,
+    is_made: impl Fn(&str) -> Result<bool, PolicyError>,
+) -> Result<Option<String>, PolicyError> {
+    // The editor writes every line end as a plain one.
+    if !text.contains('\r') {
+        return edited(text, change, project, is_made);
+    }
+    let plain = text.replace("\r\n", "\n");
+    let with_returns = |plain: &str| plain.replace('\n', "\r\n");
+    if with_returns(&plain) != text {
+        return Ok(None);
+    }
+    Ok(edited(&plain, change, project, is_made)?.map(|text| with_returns(&text)))
+}
+
+fn edited(
+    text: &str,
+    change: &PolicyChange,
+    project: ProjectFolder<'_>,
+    is_made: impl Fn(&str) -> Result<bool, PolicyError>,
+) -> Result<Option<String>, PolicyError> {
+    Ok(match change {
+        PolicyChange::WhenAsked(who) => with_top_key(text, "when_asked", written(who)),
+        PolicyChange::Checkpoints(on) => with_key(text, "checkpoints", "enabled", *on),
+        PolicyChange::CheckpointDays(days) => {
+            with_key(text, "checkpoints", "keep_days", i64::from(*days))
+        }
+        PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
+        PolicyChange::Server { name, on: false } => with_name(text, project, "mcp_off", name),
+        PolicyChange::Server { name, on: true } => match without_name(text, project, name) {
+            // The table of a folder above may have it off, or none may have it on.
+            Some(text) if !is_made(&text)? => with_name(&text, project, "mcp", name),
+            text => text,
+        },
+        PolicyChange::Tool { server, tool, word } => with_tool_word(text, server, tool, *word),
+    })
+}
+
+/// A word such as `ask`, as the file writes it.
+fn written(word: impl Serialize) -> Value {
+    word.serialize(ValueSerializer::new())
+        .expect("a word is written as its name")
+}
+
+fn document(text: &str) -> Option<DocumentMut> {
+    text.parse().ok()
+}
+
+/// `text` with a key set that stands above every table.
+fn with_top_key(text: &str, key: &str, value: Value) -> Option<String> {
+    let mut document = document(text)?;
+    set(document.as_item_mut(), key, value)?;
+    Some(document.to_string())
+}
+
+/// `text` with a key of a table set. A missing table is added at the end.
+fn with_key(text: &str, table: &str, key: &str, value: impl Into<Value>) -> Option<String> {
+    let value = value.into();
+    let mut document = document(text)?;
+    let Some(item) = document.get_mut(table) else {
+        return Some(with_lines_at_the_end(
+            text,
+            &format!("[{table}]\n{key} = {value}\n"),
+        ));
+    };
+    set(item, key, value)?;
+    Some(document.to_string())
+}
+
+/// `text` with `name` added to a list in the project's own table. A missing table is added at the
+/// end.
+fn with_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) -> Option<String> {
+    let mut document = document(text)?;
+    // A list of tables on one line takes no table of its own further down.
+    if document.get("project").is_some_and(Item::is_value) {
+        return None;
+    }
+    let Some(table) = own_tables(&mut document, project).next() else {
+        let path = Value::from(project.path()?);
+        let name = Value::from(name);
+        return Some(with_lines_at_the_end(
+            text,
+            &format!("[[project]]\npath = {path}\n{list} = [{name}]\n"),
+        ));
+    };
+    let names = table
+        .entry(list)
+        .or_insert_with(|| Item::Value(Value::Array(toml_edit::Array::new())));
+    name_list::add(names.as_array_mut()?, name);
+    Some(document.to_string())
+}
+
+/// `text` with `name` taken off the list of servers that are off in the project's own tables.
+fn without_name(text: &str, project: ProjectFolder<'_>, name: &str) -> Option<String> {
+    let mut document = document(text)?;
+    for table in own_tables(&mut document, project) {
+        if let Some(names) = table.get_mut("mcp_off").and_then(Item::as_array_mut) {
+            name_list::remove(names, name);
+        }
+    }
+    Some(document.to_string())
+}
+
+/// `text` with the word on a server's tool set. A list of names alone becomes one with words.
+fn with_tool_word(text: &str, server: &str, tool: &str, word: ToolWord) -> Option<String> {
+    let mut document = document(text)?;
+    let server = document
+        .get_mut("mcp")?
+        .get_mut(server)?
+        .as_table_like_mut()?;
+    if server.get("tools").is_none() {
+        server.insert("tools", Item::Value(InlineTable::new().into()));
+    }
+    let tools = server.get_mut("tools")?;
+    if let Some(names) = tools.as_array_mut() {
+        // The words go on one line, where a comment would hide the rest.
+        let mut list = names.clone();
+        list.decor_mut().clear();
+        if list.to_string().contains('#') {
+            return None;
+        }
+        let mut words = InlineTable::new();
+        for name in names.iter().filter_map(Value::as_str) {
+            words.insert(name, written(ToolWord::Ask));
+        }
+        words.decor_mut().clone_from(names.decor());
+        *tools = Item::Value(words.into());
+    }
+    set(tools, tool, written(word))?;
+    Some(document.to_string())
+}
+
+/// Sets a key of a table. The space and the comments around the old value stay. None when `item`
+/// is no table, or when the key is new to one in braces over several lines, where a comment about
+/// the last value would end up behind the new one.
+fn set(item: &mut Item, key: &str, mut value: Value) -> Option<()> {
+    if let Some(old) = item
+        .as_table_like_mut()?
+        .get_mut(key)
+        .and_then(Item::as_value_mut)
+    {
+        value.decor_mut().clone_from(old.decor());
+        *old = value;
+        return Some(());
+    }
+    if item
+        .as_inline_table()
+        .is_some_and(|table| table.to_string().contains('\n'))
+    {
+        return None;
+    }
+    // The space before the closing brace belongs after the new value.
+    if let Some((_, last)) = item
+        .as_inline_table_mut()
+        .and_then(|table| table.iter_mut().last())
+    {
+        let end = last.decor().suffix().cloned().unwrap_or_default();
+        value.decor_mut().set_prefix(" ");
+        value.decor_mut().set_suffix(end);
+        last.decor_mut().set_suffix("");
+    }
+    item.as_table_like_mut()?.insert(key, Item::Value(value));
+    Some(())
+}
+
+/// `text` with whole lines after its last one, set off by a blank line.
+fn with_lines_at_the_end(text: &str, lines: &str) -> String {
+    let gap = match text {
+        "" => "",
+        _ if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    };
+    format!("{text}{gap}{lines}")
+}
+
+/// The `[[project]]` tables of exactly this project.
+fn own_tables<'a>(
+    document: &'a mut DocumentMut,
+    project: ProjectFolder<'a>,
+) -> impl Iterator<Item = &'a mut Table> {
+    document
+        .get_mut("project")
+        .and_then(Item::as_array_of_tables_mut)
+        .into_iter()
+        .flat_map(ArrayOfTables::iter_mut)
+        .filter(move |table| {
+            table
+                .get("path")
+                .and_then(Item::as_str)
+                .is_some_and(|path| project.is_at(path))
+        })
+}
+
+impl ProjectFolder<'_> {
+    /// Whether a table's `path` names this project's own folder.
+    fn is_at(self, path: &str) -> bool {
+        expand(path, self.home)
+            .is_ok_and(|path| fs::canonicalize(path).is_ok_and(|path| path == self.workspace))
+    }
+
+    /// The project's folder as a person would write it, or none when its name is not text.
+    fn path(self) -> Option<String> {
+        let home = self.home.and_then(|home| fs::canonicalize(home).ok());
+        let below = home.and_then(|home| self.workspace.strip_prefix(home).ok());
+        match below {
+            Some(below) => Some(format!("~/{}", below.to_str()?)),
+            None => self.workspace.to_str().map(str::to_owned),
+        }
+    }
+}

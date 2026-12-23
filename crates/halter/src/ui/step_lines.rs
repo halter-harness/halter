@@ -775,6 +775,9 @@ mod tests {
         );
         assert_eq!(reason("what s is"), "what s is");
         assert_eq!(reason("The MCP server wiki answered:\nno"), "failed");
+        for no_lead_in in ["The MCP server wiki is gone.", "Nobody answered:"] {
+            assert_eq!(reason(no_lead_in), no_lead_in);
+        }
         let ended = "It ended. Its last words are \"Traceback:";
         assert_eq!(reason(&format!("{ended}\nKeyError\".")), ended);
     }
