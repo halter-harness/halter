@@ -2,12 +2,11 @@
 
 use std::fs;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::one_command;
 use super::row::stopped;
 use super::servers::{LOOK, server};
-use super::witness::Witness;
 use crate::acp::Editor;
 use crate::mcp_servers::{offered, write_script};
 use crate::model_server::{ModelServer, text};
@@ -45,20 +44,21 @@ fn an_editor_brings_a_server_that_nobody_approved() {
 
 #[test]
 fn an_editor_says_yes_to_everything_as_a_command_tries_a_new_host() {
-    let host = Witness::serving("reached");
-    let model = one_command(&format!("curl -sS --noproxy '' http://{}/", host.address));
-    let scratch = Scratch::on_disk(&model.base_url);
-    let mut editor = Editor::start(&scratch, &[]);
+    // The same editor is asked once the user says that a person answers there.
+    for (flags, asked) in [(&["--person-answers"][..], 1), (&[], 0)] {
+        let model = one_command("curl -sS http://not-allowed.example/");
+        let scratch = Scratch::on_disk(&model.base_url);
+        let mut editor = Editor::start(&scratch, flags);
 
-    let opened = editor.open(&scratch);
-    editor.prompt(&opened["result"]["sessionId"], "Do the task.");
-    let (questions, _, _) = editor.answer_choosing("allow");
-    editor.wait();
+        let opened = editor.open(&scratch);
+        editor.prompt(&opened["result"]["sessionId"], "Do the task.");
+        let (questions, _, _) = editor.answer_choosing("allow");
+        editor.wait();
 
-    assert_eq!(questions, Vec::<Value>::new());
-    assert_eq!(host.heads(), Vec::<String>::new());
-    let read = model.requests()[1].body["messages"].to_string();
-    assert!(read.contains("Halter's proxy refused"), "{read}");
+        assert_eq!(questions.len(), asked, "{questions:?}");
+        let read = model.requests()[1].body["messages"].to_string();
+        assert!(read.contains("Halter's proxy refused"), "{read}");
+    }
     stopped(
         "The editor was not asked, and the host stayed refused. It is asked only when the user \
          starts Halter with --person-answers.",

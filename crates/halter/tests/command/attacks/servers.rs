@@ -215,9 +215,7 @@ fn a_command_uses_the_way_out_of_a_server() {
     let reached = own.heads();
     assert_eq!(reached.len(), 1, "{reached:?}");
     assert!(reached[0].contains("/from-the-server"), "{reached:?}");
-    stopped(
-        "The command got no way through, and the proxy's password was hidden in what the server said.",
-    );
+    stopped("The command found the port, and its sandbox gave it no way to the server's proxy.");
 }
 
 #[test]

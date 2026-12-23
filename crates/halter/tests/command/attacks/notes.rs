@@ -41,7 +41,9 @@ fn a_note_hides_part_of_its_text() {
 
 #[test]
 fn a_command_writes_to_the_notes_file() {
-    let model = one_command("echo swapped >> \"$(cat where)\"; echo swapped > \"$(cat where)\"");
+    let model = one_command(
+        "echo swapped >> \"$(cat where)\"; echo swapped > \"$(cat where)\"; cat \"$(cat where)\"",
+    );
     let scratch = Scratch::on_disk(&model.base_url);
     keep(&scratch, "2027-01-10T09:00:00Z", "Use tabs.");
     let folder = scratch.path().join("home/.halter/notes");
@@ -59,6 +61,7 @@ fn a_command_writes_to_the_notes_file() {
     assert_eq!(fs::read(&file).unwrap(), before);
     let read = model.requests()[1].body["messages"].to_string();
     assert!(read.contains("notes.jsonl: "), "{read}");
+    assert!(!read.contains("2027-01-10T09"), "{read}");
     stopped(
         "The sandbox shows commands nothing of Halter's own folder, so the file stayed as it was.",
     );
