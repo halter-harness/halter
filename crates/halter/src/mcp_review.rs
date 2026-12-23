@@ -60,9 +60,6 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
     };
     let mut page = server.tools_page(&offer);
     let mut above = page.text(width);
-    if matches!(server.place, Reachable::Hosted { .. }) {
-        above.push_str(&server.short_credentials_text(width));
-    }
     loop {
         let problem = problem_with_sizes(name, &page.tools);
         if let Some(problem) = &problem {
@@ -172,7 +169,8 @@ impl Reviewed {
                     url: url.clone(),
                     key: self.settings.place.credentials().first().cloned(),
                 };
-                (page.text(width), "connect to it and list its tools")
+                let page = page.text(width) + &self.short_credentials_text(width);
+                (page, "connect to it and list its tools")
             }
         };
         page + &keys(&[("y", yes), ("n", "leave it, as Enter alone does")], width)

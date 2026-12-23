@@ -168,9 +168,15 @@ impl AddressPage {
         page.paragraph(
             "Halter does not run this server, so it has no files to check. Whoever runs it can \
              change what it does at any time, and gets the arguments of every call. Your yes \
-             covers its address, its key and the text of its tools. When one of them changes, \
-             the server is off until you review it again.",
+             covers its address, its key and the text of its tools. Each session compares them \
+             when it first connects, and doesn't use a server that has changed.",
         );
+        if self.url.starts_with("http://") {
+            page.paragraph(
+                "This server is on your own machine. In a project with loopback = \"open\", the \
+                 commands of a session can call it too, without a question.",
+            );
+        }
         page.paragraph(&match key {
             Some(key) => format!(
                 "Now Halter connects to it only to ask which tools it has, and sends it the value \
@@ -707,17 +713,17 @@ mod tests {
 
     #[test]
     fn the_page_of_a_server_at_an_address_says_what_nobody_can_check() {
-        let page = |key: Option<&str>| {
+        let page = |url: &str, key: Option<&str>| {
             let page = AddressPage {
                 name: "tracker".to_owned(),
                 standing: Standing::New,
-                url: "https://tracker.example/mcp".to_owned(),
+                url: url.to_owned(),
                 key: key.map(str::to_owned),
             };
             page.text(80)
         };
         assert_eq!(
-            page(Some("TRACKER_TOKEN")),
+            page("https://tracker.example/mcp", Some("TRACKER_TOKEN")),
             "tracker is an MCP server that you have not approved yet.\n\
              \n\
              Address       https://tracker.example/mcp\n\
@@ -725,14 +731,15 @@ mod tests {
              \n\
              Halter does not run this server, so it has no files to check. Whoever runs it\n\
              can change what it does at any time, and gets the arguments of every call. Your\n\
-             yes covers its address, its key and the text of its tools. When one of them\n\
-             changes, the server is off until you review it again.\n\
+             yes covers its address, its key and the text of its tools. Each session compares\n\
+             them when it first connects, and doesn't use a server that has changed.\n\
              \n\
              Now Halter connects to it only to ask which tools it has, and sends it the value\n\
              of TRACKER_TOKEN.\n\n"
         );
-        let without = page(None);
+        let without = page("http://127.0.0.1:9000/mcp", None);
         assert!(without.contains("Key           none\n"), "{without}");
+        assert!(without.contains("loopback = \"open\""), "{without}");
         assert!(without.ends_with("which tools it has.\n\n"), "{without}");
     }
 

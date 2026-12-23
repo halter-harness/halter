@@ -218,6 +218,7 @@ fn a_server_at_an_address_is_shown_before_each_yes_and_then_used() {
         ["The MCP server tracker answered:\nlooked for \"the dates\""]
     );
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+    assert!(scratch.record().contains(r#""host":"127.0.0.1""#));
 
     let mut dialog = Dialog::start(&scratch);
     let page = flat(&dialog.page());
@@ -227,12 +228,8 @@ fn a_server_at_an_address_is_shown_before_each_yes_and_then_used() {
 
 #[test]
 fn a_server_that_is_not_there_can_not_be_approved() {
-    let gone = {
-        let tracker = Tracker::start();
-        format!("http://{}/mcp", tracker.address)
-    };
     let scratch = Scratch::on_disk("http://127.0.0.1:9");
-    set_up(&scratch, &gone, "", "");
+    set_up(&scratch, "http://127.0.0.1:9/mcp", "", "");
     let mut dialog = Dialog::start(&scratch);
     dialog.page();
 
@@ -271,6 +268,29 @@ fn a_servers_key_is_named_before_it_is_sent_and_has_to_be_there() {
     assert_eq!(done.status.code(), Some(2));
     let line = format!("halter: the MCP server tracker cannot get its credential: {problem};");
     assert!(last_error_line(&done).starts_with(&line));
+}
+
+#[test]
+fn a_key_that_can_not_be_sent_or_hidden_is_told_of() {
+    let model = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "https://tracker.example/mcp", &with_key(), "");
+    approve(&scratch);
+
+    let (_, end) = Dialog::start_with(&scratch, &[(TOKEN_NAME, "made-\u{fc}p-token")]).end();
+    let problem = format!("the value of {TOKEN_NAME} holds a character that can't be sent");
+    assert!(end.contains(&problem), "{end}");
+    let mut dialog = Dialog::start_with(&scratch, &[(TOKEN_NAME, "made-up")]);
+    let page = dialog.page();
+    let short = format!("The value of {TOKEN_NAME} is shorter than 8 characters, so Halter does");
+    assert!(flat(&page).contains(&short), "{page}");
+    dialog.end_with("n");
+    let mut short = scratch.run("Look at it.", &["--sandbox", "os"]);
+    short.env(TOKEN_NAME, "made-up");
+    let notice =
+        format!("The value of {TOKEN_NAME}, which the MCP server tracker gets, is shorter");
+    let done = printed(&output(short));
+    assert!(done.contains(&notice), "{done}");
 }
 
 #[test]

@@ -543,6 +543,7 @@ mod tests {
             server: Some(CalledServer {
                 name: "github".to_owned(),
                 tool: "create_issue\u{1b}".to_owned(),
+                host: None,
             }),
             findings: vec![
                 Finding::ToolAsks,

@@ -409,6 +409,10 @@ impl Servers {
             &settings.place,
             ServerPlace::Local(local) if local.workspace == ServerWorkspace::Write
         );
+        let host = match &settings.place {
+            ServerPlace::Local(_) => None,
+            ServerPlace::Hosted { url, .. } => url.host_str().map(str::to_owned),
+        };
         let mut offered = Vec::new();
         for (tool, word) in listed {
             let (tool, pinned) = pinned(tool);
@@ -430,6 +434,7 @@ impl Servers {
                 server: Some(CalledServer {
                     name: name.to_owned(),
                     tool,
+                    host: host.clone(),
                 }),
                 own: None,
                 word: *word,

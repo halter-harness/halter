@@ -361,8 +361,8 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
         (Some(_), Some(_)) | (None, None) => {
             return Err((
                 "command".to_owned(),
-                "a server needs either command, for a program on this machine, or url, for one \
-                 elsewhere"
+                "a server needs either command, for a program that Halter starts, or url, for a \
+                 server at an address"
                     .to_owned(),
             ));
         }

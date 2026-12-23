@@ -275,6 +275,7 @@ fn a_call_to_a_server_and_a_search_say_where_their_text_came_from() {
     let expected = CalledServer {
         name: "github".to_owned(),
         tool: "get_issue".to_owned(),
+        host: None,
     };
     assert_eq!(server.as_ref(), Some(&expected));
     let Entry::ToolCallFinished {
