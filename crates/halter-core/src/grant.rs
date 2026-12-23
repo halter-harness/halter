@@ -556,6 +556,13 @@ mod tests {
     }
 
     #[test]
+    fn debug_output_of_granted_values_shows_only_how_many_there_are() {
+        let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+        let values = GrantedValues::new(&["CI_TOKEN".to_owned()], &current);
+        assert_eq!(format!("{values:?}"), "GrantedValues { values: 1, .. }");
+    }
+
+    #[test]
     fn a_value_is_replaced_by_its_name() {
         let mut mask = masking_token(TOKEN);
         let mut out = mask.push(format!("token={TOKEN} and {TOKEN}\n").as_bytes());
