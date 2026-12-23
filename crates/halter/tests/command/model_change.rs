@@ -54,7 +54,7 @@ fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
 }
 
 /// Starts Halter with the user's own profile file.
-fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+pub(crate) fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
     let own = own_profile(scratch);
     fs::create_dir_all(own.parent().unwrap()).unwrap();
     fs::copy(scratch.path().join("profile.toml"), own).unwrap();
