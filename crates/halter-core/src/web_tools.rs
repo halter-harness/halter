@@ -297,6 +297,13 @@ mod tests {
     }
 
     #[test]
+    fn only_the_sessions_first_web_call_is_the_first() {
+        let lines = record(["shell", WebTool::Search.name(), WebTool::Fetch.name()].map(started));
+        let firsts = lines.iter().map(|line| is_first_web_call(&lines, line));
+        assert_eq!(firsts.collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
     fn what_a_rewind_left_behind_gives_no_address_and_its_calls_still_count() {
         let mut lines = record([
             prompt("Look for the docs"),
