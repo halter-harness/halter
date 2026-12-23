@@ -98,6 +98,8 @@ pub(crate) struct Reviewed {
     pub(crate) place: Reachable,
     /// The folders of the projects that use it.
     projects: Vec<PathBuf>,
+    /// The project of the session that it is reviewed in, if it is in one.
+    open_in: Option<PathBuf>,
     approved: Option<ApprovedServer>,
 }
 
@@ -116,12 +118,12 @@ impl Reviewed {
     /// Reads all that the first page shows. Fails when the server can't be approved whatever its
     /// tools are, or not for a session in the project `open_in` when there is one.
     pub(crate) async fn read(name: &str, open_in: Option<&Path>) -> Result<Reviewed, Outcome> {
-        let place = ReviewPlace::new()?;
+        let place = ReviewPlace::new(open_in)?;
         let settings = settings(&place.policy, name)?;
         let approved = read_pins()?.servers.remove(name);
         let reachable = match &settings.place {
             ServerPlace::Local(local) => {
-                let install = place.install(&place.sandbox()?, name, local, open_in).await;
+                let install = place.install(&place.sandbox()?, name, local).await;
                 let install = install.map_err(|why| cannot_approve(name, &why))?;
                 // The page, the start and the new pin all go by this one, as a session does.
                 let install = match &approved {
@@ -152,6 +154,7 @@ impl Reviewed {
             settings: settings.clone(),
             place: reachable,
             projects,
+            open_in: open_in.map(Path::to_owned),
             approved,
         })
     }
@@ -255,7 +258,7 @@ impl Reviewed {
                 return self.looked_at(first_look(server, &SystemClock).await);
             }
         };
-        let place = ReviewPlace::new()?;
+        let place = ReviewPlace::new(self.open_in.as_deref())?;
         let sandbox = place.sandbox()?;
         let checked = sandbox.check(&SystemClock).await;
         checked.map_err(|error| Outcome::CannotRun(error.to_string()))?;

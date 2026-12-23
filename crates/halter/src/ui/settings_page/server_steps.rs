@@ -8,8 +8,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::joining::from_the_next_prompt;
+use super::servers::goes_on_without;
 use super::tool_permission::permission;
 use super::{InForce, OnReturn, Row, Sheet, Table, paragraph};
+use crate::additions::Addition;
 use crate::listed_servers::{Definition, ListedServer, past_a_limit};
 use crate::mcp_pages::{first_line, tokens};
 use crate::server_review::{OfferedTool, OfferingServer, ReadServer};
@@ -64,11 +66,7 @@ fn words(servers: &[ListedServer], name: &str) -> BTreeMap<String, ToolWord> {
 }
 
 /// The tools of the server that the policy file has, each with its permission there.
-pub(super) fn tools_table(
-    server: &OfferingServer,
-    servers: &[ListedServer],
-    in_force: &InForce,
-) -> Table {
+pub(super) fn tools_table(server: &OfferingServer, servers: &[ListedServer]) -> Table {
     let name = &server.read.name;
     let words = words(servers, name);
     let row = |tool: &OfferedTool| {
@@ -82,20 +80,27 @@ pub(super) fn tools_table(
                 format!("{} tokens{changed}", tokens(tool.bytes)),
                 cut(&description, LONGEST_DESCRIPTION),
             ],
-            about: what_a_yes_means(server, servers, in_force),
+            // The page says what a yes to the server means, whichever tool is chosen.
+            about: Vec::new(),
             does: format!("change the permission of {}", tool.name),
             then: OnReturn::Open(Sheet::Tool(name.clone(), tool.name.clone())),
             removes: None,
         })
     };
+    let rows: Vec<Row> = server.tools.iter().filter_map(row).collect();
+    let headings = [
+        "Tool",
+        "Permission",
+        "Definition",
+        "Description from the server",
+    ];
     Table {
-        headings: vec![
-            "Tool",
-            "Permission",
-            "Definition",
-            "Description from the server",
-        ],
-        rows: server.tools.iter().filter_map(row).collect(),
+        headings: if rows.is_empty() {
+            Vec::new()
+        } else {
+            headings.to_vec()
+        },
+        rows,
     }
 }
 
@@ -113,7 +118,14 @@ pub(super) fn what_a_yes_means(
                 "Approving pins the files and the tool definitions by SHA-256. If one changes, \
                  {name} stays off until you review it again."
             ),
-            if in_force.can_be_given_tools() {
+            if in_force.has(&Addition::Server(name.clone())) {
+                format!(
+                    "This session keeps the version of {name} that it was set up with. New \
+                     sessions get this one."
+                )
+            } else if in_force.can_be_given_tools() && in_force.began_with(name) {
+                goes_on_without(name)
+            } else if in_force.can_be_given_tools() {
                 from_the_next_prompt(false, in_force)
             } else {
                 "This session runs without Halter's sandbox, so it uses no MCP server. Sessions \
@@ -129,7 +141,21 @@ pub(super) fn what_a_yes_means(
 /// Why the server can't be approved with the permissions that the policy file gives its tools.
 fn why_not(server: &OfferingServer, servers: &[ListedServer]) -> Option<String> {
     let name = &server.read.name;
-    if server.on(&words(servers, name)).next().is_none() {
+    let words = words(servers, name);
+    if words.keys().any(|tool| !server.named.contains(tool)) {
+        return Some(format!(
+            "policy.toml names a tool of {name} that it didn't name when this review began. Review \
+             {name} again to see that one too."
+        ));
+    }
+    if server.tools.is_empty() {
+        return Some(format!(
+            "There is nothing to approve yet: {name} has none of the tools that policy.toml names, \
+             so the model would get none. Add those that you want to the table [mcp.{name}], then \
+             review {name} again."
+        ));
+    }
+    if server.on(&words).next().is_none() {
         return Some(format!(
             "The model gets no tool of {name} like this. Give a tool another permission than Off \
              first."
@@ -201,6 +227,7 @@ pub(crate) mod tests {
     use crate::listed_servers::ListedTool;
     use crate::server_review::Started;
     use crate::server_review::tests::{offering, read_server, tool};
+    use crate::ui::theme::DARK;
 
     const RETURN: KeyCode = KeyCode::Enter;
     const Y: KeyCode = KeyCode::Char('y');
@@ -283,7 +310,10 @@ pub(crate) mod tests {
         let second = second_step(two_tools(), &LOOK_ALONE, here());
         for mut page in [first, second] {
             page.drawn_at(at(0), false);
-            assert!(!page.takes_key_at(Y, at(100)), "it was in sight too short");
+            for early in [Y, C] {
+                let taken = page.takes_key_at(early, at(100));
+                assert!(!taken, "it was in sight too short");
+            }
             assert!(page.takes_key_at(D, at(100)));
             assert!(page.takes_key_at(Y, at(500)));
             let before = text(&page);
@@ -347,12 +377,26 @@ pub(crate) mod tests {
     #[test]
     fn tools_that_no_session_could_use_can_t_be_approved() {
         let all_off = LOOK_ALONE.map(|(name, _)| (name, ToolWord::Off));
-        let large = offering(vec![tool("look", 5_000, "Look at an issue.")]);
+        let mut large = offering(vec![tool("look", 5_000, "Look at an issue.")]);
+        large.named = two_tools().named;
+        let mut without = offering(Vec::new());
+        without.named = ["post".to_owned()].into();
+        let another = [LOOK_ALONE[0], LOOK_ALONE[1], ("post", ToolWord::Ask)];
         for (server, words, why) in [
             (
                 two_tools(),
                 &all_off[..],
                 "The model gets no tool of tracker",
+            ),
+            (
+                two_tools(),
+                &another[..],
+                "policy.toml names a tool of tracker that it didn't name when this review began.",
+            ),
+            (
+                without,
+                &another[2..],
+                "There is nothing to approve yet: tracker has none of the tools",
             ),
             (
                 large,
@@ -402,6 +446,51 @@ pub(crate) mod tests {
             let mut gone = page;
             gone.file_is(with(vec![unreviewed("docs", true)]), here(), None, LOOK);
             assert!(text(&gone).contains("Tool definitions"));
+        }
+    }
+
+    #[test]
+    fn a_yes_in_a_window_that_cuts_a_column_needs_all_of_it_shown() {
+        let page = second_step(two_tools(), &LOOK_ALONE, here());
+        let counts = |width| page.lines(LOOK, width, &DARK).has_a_yes_in(1_000);
+        assert!(counts(80));
+        assert!(!counts(40), "what the server says of its tools is cut off");
+        let mut first = on_the_list(&LOOK_ALONE, here());
+        first.show_server(read_server());
+        assert!(first.lines(LOOK, 40, &DARK).has_a_yes_in(1_000));
+    }
+
+    #[test]
+    fn what_was_said_of_a_changed_permission_leaves_what_a_yes_means_in_sight() {
+        let mut page = second_step(two_tools(), &LOOK_ALONE, here());
+        let said = Some("Saved to policy.toml.".to_owned());
+        page.file_is(with(vec![tracker(&LOOK_ALONE)]), here(), said, LOOK);
+        let shown = flat(&page);
+        assert!(
+            shown.contains("Saved to policy.toml. Approving pins"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_session_that_began_with_the_server_gets_no_other_version_of_it() {
+        let with_it = |servers: &[&str], first: &[&str]| InForce {
+            servers: servers.iter().map(|name| (*name).to_owned()).collect(),
+            first_servers: first.iter().map(|name| (*name).to_owned()).collect(),
+            ..here()
+        };
+        for (in_force, means) in [
+            (
+                with_it(&["tracker"], &["tracker"]),
+                "This session keeps the version of tracker that it was set up with.",
+            ),
+            (
+                with_it(&[], &["tracker"]),
+                "This session began with another version of tracker, so it goes on without it.",
+            ),
+        ] {
+            let means_here = what_a_yes_means(&two_tools(), &[tracker(&LOOK_ALONE)], &in_force);
+            assert!(means_here[1].starts_with(means), "{means_here:?}");
         }
     }
 

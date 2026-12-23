@@ -206,8 +206,9 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
     };
     let is_getting_it = in_force.is_getting(&Addition::Server(name.clone()));
     let past_a_limit = past_a_limit(servers, name);
-    let can_get_it =
-        in_force.can_be_given_tools() && server.problem.is_none() && past_a_limit.is_none();
+    let can_get_it = in_force.can_get(&Addition::Server(name.clone()))
+        && server.problem.is_none()
+        && past_a_limit.is_none();
     let turns_on = if has_it {
         !here
     } else if can_get_it {
@@ -290,13 +291,24 @@ pub(super) fn on_or_off(on: bool) -> &'static str {
 
 /// What turning on a server does that the open session runs without.
 fn not_here_yet(name: &str, in_force: &InForce) -> String {
+    if in_force.can_get(&Addition::Server(name.to_owned())) {
+        return from_the_next_prompt(in_force.began_with(name), in_force);
+    }
     if in_force.can_be_given_tools() {
-        let is_in_the_prompt = in_force.first_servers.iter().any(|server| server == name);
-        return from_the_next_prompt(is_in_the_prompt, in_force);
+        return goes_on_without(name);
     }
     format!(
         "This session runs without Halter's sandbox, so it uses no MCP server. Sessions with the \
          sandbox get the tools of {name}."
+    )
+}
+
+/// What it means to the open session that another version of the server `name` was approved than
+/// the one it began with, and that it can't use the old one.
+pub(super) fn goes_on_without(name: &str) -> String {
+    format!(
+        "This session began with another version of {name}, so it goes on without it. New sessions \
+         get this one."
     )
 }
 
@@ -305,7 +317,7 @@ fn not_here_yet(name: &str, in_force: &InForce) -> String {
 pub(super) fn saved_server(name: &str, on: bool, in_force: &InForce) -> String {
     let has_it = in_force.servers.iter().any(|server| server == name);
     saved_switch(name, on, has_it, || {
-        if in_force.can_be_given_tools() {
+        if in_force.can_get(&Addition::Server(name.to_owned())) {
             format!("{name} is on in new sessions, and in this one from the next prompt on.")
         } else {
             not_here_yet(name, in_force)

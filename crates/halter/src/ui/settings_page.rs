@@ -76,6 +76,9 @@ pub(crate) use web_search::{search_switched_here, words_for_the_search};
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
 
+/// The fewest columns in which the last cell of a table's rows says what it has to.
+const LEAST_OF_THE_LAST_COLUMN: usize = 20;
+
 /// The days of checkpoints the page offers to keep.
 const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
 
@@ -175,6 +178,8 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
+    /// The MCP servers that the user approved in it.
+    pub(crate) approved_anew: BTreeSet<String>,
     /// Whether it has read text from a website or an MCP server, after which its model can propose
     /// no notes.
     pub(crate) has_outside_text: bool,
@@ -704,7 +709,7 @@ impl SettingsPage {
         let waits = match sheet.sheet {
             Sheet::Question(_) => code != KeyCode::Esc,
             Sheet::ReadServer(_) | Sheet::OfferingServer(_) => {
-                matches!(code, KeyCode::Char('y' | 'Y'))
+                matches!(code, KeyCode::Char('y' | 'Y' | 'c' | 'C'))
             }
             _ => false,
         };
@@ -1100,6 +1105,8 @@ impl SettingsPage {
             lines.extend([Line::default(), Line::default()]);
         }
         let first_row = lines.len() + usize::from(!tables[0].headings.is_empty());
+        let last_column = column_starts(&tables).last().copied().unwrap_or_default();
+        let hides_a_column = last_column + LEAST_OF_THE_LAST_COLUMN > room;
         let chosen_row = push_tables(&mut lines, &tables, sheet.chosen, width, theme);
         let rows: Vec<Row> = tables.into_iter().flat_map(|table| table.rows).collect();
         lines.extend([Line::default(), Line::default()]);
@@ -1109,36 +1116,44 @@ impl SettingsPage {
             Sheet::OfferingServer(_) => Some(first_row - 1),
             _ => None,
         };
-        if let Some(said) = &self.said {
-            lines.extend(paragraph(said, room, theme.quiet));
-            return PageLines {
-                yes_covers_from: tools_from.unwrap_or(words_from),
-                in_sight: words_from..lines.len(),
-                lines,
-                first_row,
-                words_from,
-            };
-        }
-        let words = rows.get(sheet.chosen).map(|row| row.about.clone());
-        let words = words.unwrap_or_default();
-        for (index, words) in words.iter().enumerate() {
+        for (index, words) in self.words_below(&rows).iter().enumerate() {
             if index > 0 {
                 lines.push(Line::default());
             }
             lines.extend(paragraph(words, room, theme.quiet));
         }
-        if let (Sheet::Settings, Some(target)) = (&sheet.sheet, &self.file.leads_to) {
-            lines.push(Line::default());
-            let words = format!("policy.toml is a link, so changes go to {target}.");
-            lines.extend(paragraph(&words, room, theme.quiet));
-        }
+        let shown_from = if self.said.is_some() {
+            words_from
+        } else {
+            chosen_row
+        };
         PageLines {
-            yes_covers_from: tools_from.unwrap_or(chosen_row),
-            in_sight: chosen_row..lines.len(),
+            yes_covers_from: tools_from.unwrap_or(shown_from),
+            hides_a_column: tools_from.is_some() && hides_a_column,
+            in_sight: shown_from..lines.len(),
             lines,
             first_row,
             words_from,
         }
+    }
+
+    /// What stands under the tables, whose rows are `rows`, in paragraphs.
+    fn words_below(&self, rows: &[Row]) -> Vec<String> {
+        let sheet = self.sheet();
+        let said = self.said.iter().cloned();
+        if let Sheet::OfferingServer(server) = &sheet.sheet {
+            let means = server_steps::what_a_yes_means(server, &self.file.servers, &self.in_force);
+            return said.chain(means).collect();
+        }
+        if self.said.is_some() {
+            return said.collect();
+        }
+        let chosen = rows.get(sheet.chosen);
+        let mut words = chosen.map_or_else(Vec::new, |row| row.about.clone());
+        if let (Sheet::Settings, Some(target)) = (&sheet.sheet, &self.file.leads_to) {
+            words.push(format!("policy.toml is a link, so changes go to {target}."));
+        }
+        words
     }
 }
 
@@ -1150,6 +1165,8 @@ pub(crate) struct PageLines {
     pub(crate) in_sight: Range<usize>,
     /// The line from which on all has to be in sight before a yes counts.
     yes_covers_from: usize,
+    /// Whether the window is too narrow for something that a yes covers.
+    hides_a_column: bool,
     /// The line of the first row, under its heading.
     pub(crate) first_row: usize,
     /// Where the words under the tables start while no row is folded.
@@ -1162,6 +1179,7 @@ impl PageLines {
         PageLines {
             lines,
             yes_covers_from: in_sight.start,
+            hides_a_column: false,
             in_sight,
             first_row: 0,
             words_from: 0,
@@ -1170,6 +1188,10 @@ impl PageLines {
 
     /// Whether a window with room for `rows` lines shows all that a yes covers.
     pub(crate) fn has_a_yes_in(&self, rows: usize) -> bool {
+        self.all_fits_in(rows) && !self.hides_a_column
+    }
+
+    fn all_fits_in(&self, rows: usize) -> bool {
         self.lines.len() - self.yes_covers_from <= rows
     }
 
@@ -1177,7 +1199,7 @@ impl PageLines {
     /// it fits. Where the chosen row and the words about it don't both fit, a mark takes the place
     /// of the rows just above the words.
     pub(crate) fn folded_into(mut self, rows: usize) -> PageLines {
-        if self.has_a_yes_in(rows) {
+        if self.all_fits_in(rows) {
             self.in_sight.start = self.yes_covers_from;
             return self;
         }
@@ -1414,7 +1436,7 @@ fn tables(
         Sheet::Appearance => vec![table(["Setting", "Now"], appearance_rows(look))],
         Sheet::Look(command) => vec![table(["Choice", "What it does"], look_rows(command, look))],
         Sheet::OfferingServer(server) => {
-            vec![server_steps::tools_table(server, servers, in_force)]
+            vec![server_steps::tools_table(server, servers)]
         }
         Sheet::AddHost(_)
         | Sheet::Question(_)
@@ -1917,6 +1939,7 @@ pub(crate) mod tests {
             servers: Vec::new(),
             first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
+            approved_anew: BTreeSet::new(),
             has_outside_text: false,
             told_of: BTreeSet::new(),
             joining: BTreeSet::new(),

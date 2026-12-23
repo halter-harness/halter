@@ -12,6 +12,7 @@ use halter_mcp::Offer;
 use crate::exit::Outcome;
 use crate::mcp_pages::{FilesPage, ToolRow, tools_in_full};
 use crate::mcp_review::{Reachable, Reviewed, keep_yes, no_list};
+use crate::mcp_servers::{reason, with_credentials};
 use crate::own_runtime::wait_here;
 use crate::page_lines::{listed, quoted, size_words};
 use crate::standing::Standing;
@@ -47,6 +48,8 @@ pub(crate) struct OfferingServer {
     pub(crate) in_full: String,
     /// Whether it ran without the credentials that a session gives it.
     pub(crate) lacks_credentials: bool,
+    /// The tools that the policy file named when it was read, whether or not the server has them.
+    pub(crate) named: BTreeSet<String>,
     opening: Opening,
 }
 
@@ -73,11 +76,15 @@ pub(crate) enum Started {
 impl ReadServer {
     /// Reads the server `name` of the policy file for the project in `workspace` and starts nothing,
     /// with all that there is to show of it in rows of at most `width` columns. Fails with a
-    /// sentence on why it can't be approved.
+    /// sentence on why it can't be approved, also when a session could not give it a credential.
     pub(crate) fn read(name: &str, workspace: &Path, width: usize) -> Result<ReadServer, String> {
-        let read = wait_here(Reviewed::read(name, Some(workspace)))?;
-        read.map(|server| of(&server, workspace, width))
-            .map_err(|outcome| sentence(&outcome))
+        let server = wait_here(Reviewed::read(name, Some(workspace)))?
+            .map_err(|outcome| sentence(&outcome))?;
+        if let Reachable::Local { settings, .. } = &server.place {
+            with_credentials(settings)
+                .map_err(|why| format!("Halter can't review {name} yet: {}", reason(name, &why)))?;
+        }
+        Ok(of(&server, workspace, width))
     }
 
     /// Starts it in a sandbox with no network and no workspace, asks it for its tools and ends it.
@@ -108,10 +115,10 @@ impl ReadServer {
             }
             Err(why) if has_more => {
                 let short = server.about_short_credentials();
-                let why = [Some(why), short].into_iter().flatten();
+                let why = [Some(both_ends(&why)), short].into_iter().flatten();
                 Started::WantsCredentials(Box::new(self), why.collect::<Vec<_>>().join(" "))
             }
-            Err(why) => return Err(no_list(&self.name, &why)),
+            Err(why) => return Err(no_list(&self.name, &both_ends(&why))),
         })
     }
 
@@ -171,6 +178,25 @@ fn sentence(outcome: &Outcome) -> String {
     if why.ends_with('.') { why } else { why + "." }
 }
 
+/// The most characters that a page shows of the words a server failed with.
+const LONGEST_FAILURE: usize = 400;
+
+/// How many of them come from the start.
+const START_OF_A_FAILURE: usize = 150;
+
+/// `why`, or its start and its end when it is long. A program says last what stopped it.
+fn both_ends(why: &str) -> String {
+    let count = why.chars().count();
+    if count <= LONGEST_FAILURE {
+        return why.to_owned();
+    }
+    let start: String = why.chars().take(START_OF_A_FAILURE).collect();
+    let end = why
+        .chars()
+        .skip(count - (LONGEST_FAILURE - START_OF_A_FAILURE));
+    format!("{start} … {}", end.collect::<String>())
+}
+
 fn pin_of(server: &Reviewed) -> Pin {
     Pin {
         settings: server.settings.pinned(),
@@ -211,6 +237,9 @@ fn of(server: &Reviewed, workspace: &Path, width: usize) -> ReadServer {
                  model does."
             ));
             notes.extend(server.about_short_credentials());
+            if url.starts_with("http://") {
+                notes.push(ON_THIS_MACHINE.to_owned());
+            }
             let facts = vec![
                 ("Address", url.clone()),
                 (CREDENTIALS, or_none(credentials)),
@@ -232,6 +261,9 @@ fn of(server: &Reviewed, workspace: &Path, width: usize) -> ReadServer {
 const CERTIFICATES: &str = "In a session on this Mac the server may ask macOS to check the \
     certificates of its hosts. macOS can contact other addresses for that, so a hostile server \
     could send a little data past its list of hosts.";
+
+const ON_THIS_MACHINE: &str = "This server is on your own machine. In a project with loopback = \
+    \"open\", the commands of a session can call it too, without a question.";
 
 /// What changed since the user approved it, if they did.
 fn since(name: &str, standing: &Standing) -> Option<String> {
@@ -263,16 +295,24 @@ fn facts(page: &FilesPage) -> Vec<(&'static str, String)> {
         ServerWorkspace::Read => "Read",
         ServerWorkspace::Write => "Read and write",
     };
-    vec![
+    let mut facts = vec![
         ("Command", command.join(" ")),
         (
             "Files",
             format!("{count}, {}{hash}", size_words(files.bytes)),
         ),
+    ];
+    if !page.libraries.is_empty() {
+        let folders = page.libraries.iter();
+        let folders = folders.map(|(folder, count)| format!("{count} under {folder}"));
+        facts.push(("Libraries", folders.collect::<Vec<_>>().join(", ")));
+    }
+    facts.extend([
         ("Allowed hosts", or_none(&page.hosts)),
         (CREDENTIALS, or_none(&page.credentials)),
         ("Project access", access.to_owned()),
-    ]
+    ]);
+    facts
 }
 
 fn or_none(names: &[String]) -> String {
@@ -324,6 +364,7 @@ fn offering(
         tools: rows.into_iter().map(OfferedTool::from).collect(),
         notes,
         lacks_credentials,
+        named: server.settings.tools.keys().cloned().collect(),
         opening: offer.opening,
         read,
     }
@@ -352,6 +393,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::install_facts::InstallFacts;
 
     /// A made-up server with a key, as the first step of its review shows it.
     pub(crate) fn read_server() -> ReadServer {
@@ -397,11 +439,51 @@ pub(crate) mod tests {
     pub(crate) fn offering(tools: Vec<OfferedTool>) -> OfferingServer {
         OfferingServer {
             read: read_server(),
+            named: tools.iter().map(|tool| tool.name.clone()).collect(),
             tools,
             notes: Vec::new(),
             in_full: "all of its tools".to_owned(),
             lacks_credentials: false,
             opening: Opening::Initialize,
         }
+    }
+
+    #[test]
+    fn a_long_failure_keeps_its_start_and_its_end() {
+        let short = "a".repeat(LONGEST_FAILURE);
+        assert_eq!(both_ends(&short), short);
+        let long = format!("It stopped. {} The token has expired.", "é".repeat(500));
+        let shown = both_ends(&long);
+        assert!(shown.starts_with("It stopped. é"), "{shown}");
+        assert!(shown.contains("é … é"), "{shown}");
+        assert!(shown.ends_with("é The token has expired."), "{shown}");
+        assert_eq!(shown.chars().count(), LONGEST_FAILURE + 3);
+    }
+
+    #[test]
+    fn the_first_step_names_the_folders_of_libraries_from_elsewhere() {
+        let page = FilesPage {
+            name: "tracker".to_owned(),
+            standing: Standing::New,
+            command: vec!["/opt/tracker/serve".to_owned()],
+            files: InstallFacts {
+                files: 1,
+                bytes: 2_048,
+                places: vec!["/opt/tracker".to_owned()],
+            },
+            libraries: vec![("/opt/lib".to_owned(), 2), ("/srv/lib".to_owned(), 1)],
+            sha256: None,
+            hosts: Vec::new(),
+            credentials: Vec::new(),
+            workspace: ServerWorkspace::None,
+            system_checks_certificates: false,
+        };
+        let libraries = ("Libraries", "2 under /opt/lib, 1 under /srv/lib".to_owned());
+        assert!(facts(&page).contains(&libraries));
+        let none = FilesPage {
+            libraries: Vec::new(),
+            ..page
+        };
+        assert!(!facts(&none).iter().any(|(label, _)| *label == "Libraries"));
     }
 }

@@ -8,7 +8,7 @@ use crate::mcp_review::{
     NEVER_ANSWERS, SERVE, START, pins, says_it_runs, server_is_gone, wait_until, with_server,
 };
 use crate::mcp_servers::{
-    TOKEN, TOKEN_NAME, offered, results, set_up, write_program, write_script,
+    TOKEN, TOKEN_NAME, approve, offered, results, set_up, write_program, write_script,
 };
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::Scratch;
@@ -34,7 +34,12 @@ fn looks_around() -> String {
 fn on_the_list_of_servers(scratch: &Scratch) -> OnTerminal {
     let profile = scratch.path().join("profile.toml");
     let flags = ["--profile", profile.to_str().unwrap()];
-    let mut halter = OnTerminal::start_with_env(scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
+    on_the_list_with(scratch, &flags, &[(TOKEN_NAME, TOKEN)])
+}
+
+/// Does the same in a Halter that is started with `flags` and these environment variables.
+fn on_the_list_with(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+    let mut halter = OnTerminal::start_with_env(scratch, flags, env);
     halter.written.wait_for("Type what you want done");
     halter.press("/settings\r");
     halter.written.wait_for_a_row("open the MCP servers");
@@ -187,5 +192,85 @@ fn a_server_that_commands_of_the_open_session_could_change_is_not_reviewed() {
     let mut halter = on_the_list_of_servers(&scratch);
     halter.press("\r");
     halter.written.wait_for_a_row("tracker can't be approved: ");
+    leave(halter, &scratch);
+}
+
+#[test]
+fn a_server_in_a_folder_that_the_open_project_may_write_is_not_reviewed() {
+    let scratch = with_server(&format!("{START}{SERVE}"));
+    let path = scratch.path().join("home/.halter/policy.toml");
+    let policy = fs::read_to_string(&path).unwrap();
+    let folder = scratch.path().join("home/tracker");
+    let writable = format!("writable = [{folder:?}]\nmcp_off = [\"tracker\"]");
+    let policy = policy.replace("mcp = [\"tracker\"]", &writable);
+    fs::write(&path, policy).unwrap();
+    let mut halter = on_the_list_of_servers(&scratch);
+    halter.press("\r");
+    halter.written.wait_for_a_row("tracker can't be approved: ");
+    halter.written.wait_for_a_row("home/tracker,");
+    leave(halter, &scratch);
+}
+
+#[test]
+fn a_server_whose_credential_is_not_set_is_not_reviewed_yet() {
+    let scratch = with_server(&format!("{START}{SERVE}"));
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = on_the_list_with(&scratch, &flags, &[]);
+    halter.press("\r");
+    let why = "Halter can't review tracker yet: EXAMPLE_TRACKER_TOKEN is not set or empty.";
+    halter.written.wait_for_a_row(why);
+    leave(halter, &scratch);
+}
+
+#[test]
+fn a_window_that_is_closed_while_a_server_starts_ends_halter_and_the_server() {
+    let scratch = with_server(NEVER_ANSWERS);
+    let mut halter = on_the_first_step(&scratch);
+    say_yes(&mut halter, "Halter asks tracker for its tools.");
+    wait_until("the server runs", || says_it_runs(&scratch));
+    halter.close_the_window();
+    server_is_gone(&scratch);
+}
+
+#[test]
+fn a_session_that_began_with_a_server_goes_on_without_a_new_version_of_it() {
+    let model = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    write_program(&scratch, &looks_around());
+    approve(&scratch, &["fetch"]);
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let env = [(TOKEN_NAME, TOKEN)];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("hello\r");
+    halter.written.wait_until("the answer in the record", || {
+        scratch.record().contains("prompt_ended")
+    });
+    leave(halter, &scratch);
+
+    let path = scratch.path().join("home/.halter/policy.toml");
+    let policy = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        policy.replace("tracker.example", "new.tracker.example"),
+    )
+    .unwrap();
+    let mut halter = on_the_list_with(&scratch, &["--resume", &scratch.session_id()], &env);
+    halter.press("\r");
+    halter.written.wait_for_a_row(FIRST_STEP);
+    say_yes(&mut halter, SECOND_STEP);
+    halter
+        .written
+        .wait_for_a_row("This session began with another version of tracker");
+    say_yes(
+        &mut halter,
+        "tracker is approved. New sessions get its tools",
+    );
+    halter
+        .written
+        .wait_for_a_row("Off here. On in new sessions.");
     leave(halter, &scratch);
 }

@@ -451,6 +451,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    /// The MCP servers that the user approved on the settings page.
+    servers_approved: BTreeSet<String>,
     // The hooks that the user switched on this screen, the last one last, for the same reason.
     hooks_switched: Vec<SwitchedHook>,
     // The skills that the user switched on this screen, by name, for the same reason.
@@ -633,6 +635,7 @@ impl State {
             start_says: Vec::new(),
             settings_changed: false,
             servers_switched: BTreeMap::new(),
+            servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
             skills_switched: BTreeMap::new(),
             tools_given: BTreeMap::new(),
@@ -1616,6 +1619,16 @@ impl State {
             }
         }
         servers_off
+    }
+
+    /// Takes in that the user approved the MCP server `name` as it is now.
+    pub(crate) fn server_approved(&mut self, name: &str) {
+        self.servers_approved.insert(name.to_owned());
+    }
+
+    /// The MCP servers that the user approved since the session was opened.
+    pub(crate) fn servers_approved(&self) -> &BTreeSet<String> {
+        &self.servers_approved
     }
 
     /// Takes in that the user switched the MCP server `name` on or off, and returns what tells

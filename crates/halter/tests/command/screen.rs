@@ -388,6 +388,18 @@ impl OnTerminal {
         panic!("no row said {wanted:?}: {:?}", self.written.text());
     }
 
+    /// Closes the terminal, as closing its window does, and waits for halter to end.
+    pub(crate) fn close_the_window(self) {
+        let OnTerminal {
+            child,
+            terminal,
+            keyboard,
+            written,
+        } = self;
+        drop((terminal, keyboard, written));
+        finish(child);
+    }
+
     /// Does `last`, which ends halter, and waits for halter to end while what it writes is
     /// read. Then checks the terminal is back in its normal mode, and returns how halter ended
     /// with everything it wrote.

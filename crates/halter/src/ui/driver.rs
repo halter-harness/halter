@@ -424,8 +424,8 @@ fn do_with_settings(
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
+    let (ask, approved) = once_approved(state, facts, handover, settings, clock, ask);
     let mut in_force = in_force_now(state, facts, handover);
-    let (ask, approved) = once_approved(ask, settings, &facts.workspace, &in_force, clock);
     let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
     let mut changed = None;
     let mut policy = None;
@@ -611,14 +611,20 @@ fn started(
         page.show_starting(&server.name);
     }
     let keys = key_names::this_machine();
-    screen.draw(|frame| draw(frame, state, facts, &keys, clock.now()))?;
+    let mut show = |state: &mut State| {
+        let drawn = screen.draw(|frame| draw(frame, state, facts, &keys, clock.now()));
+        drawn.map(|_| ())
+    };
+    show(state)?;
     let starts = async {
         let mut started = pin!(server.start(with_credentials, width));
         while !handover.stop_picking.load(Ordering::Relaxed) {
             tokio::select! {
                 started = &mut started => return Ok(Some(started)),
-                () = clock.sleep(FRAME) => if is_told_to_stop()? {
-                    return Ok(None);
+                () = clock.sleep(FRAME) => match heard_meanwhile(state)? {
+                    Heard::Nothing => {}
+                    Heard::Something => show(state)?,
+                    Heard::Stop => return Ok(None),
                 },
             }
         }
@@ -627,18 +633,37 @@ fn started(
     wait_here(starts).map_err(io::Error::other)?
 }
 
-/// Whether one of the keys pressed since the last look stops what the page waits for. The others are
-/// dropped, since there is nothing they could act on.
-fn is_told_to_stop() -> io::Result<bool> {
-    let mut stops = false;
+/// What came from the terminal while the page waits.
+enum Heard {
+    Nothing,
+    /// Something that the screen may show.
+    Something,
+    /// A key that stops what the page waits for.
+    Stop,
+}
+
+/// Takes in what came from the terminal since the last look. Keys that stop nothing are dropped,
+/// since there is nothing they could act on. Fails once the terminal has hung up.
+fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
+    wait_for_the_terminal(io::stdin().as_fd(), Duration::ZERO)?;
+    let mut heard = Heard::Nothing;
     while event::poll(Duration::ZERO)? {
-        if let TerminalEvent::Key(key) = event::read()? {
-            let control = key.modifiers.contains(KeyModifiers::CONTROL);
-            stops |= key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c'));
+        match event::read()? {
+            TerminalEvent::Key(key) => {
+                let control = key.modifiers.contains(KeyModifiers::CONTROL);
+                if key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c')) {
+                    return Ok(Heard::Stop);
+                }
+            }
+            TerminalEvent::FocusGained => state.focus = Focus::In,
+            TerminalEvent::FocusLost => state.focus = Focus::Out,
+            TerminalEvent::Resize(..) => heard = Heard::Something,
+            TerminalEvent::Paste(_) | TerminalEvent::Mouse(_) => {}
         }
     }
-    Ok(stops)
+    Ok(heard)
 }
+
 /// What the page says when a pager that was to show something for a review ended with a failure.
 const PAGER_FAILED: &str = "Your pager ended with an error, so it may not have shown you \
     everything. Nothing was approved. Check what PAGER is set to.";
@@ -688,14 +713,17 @@ impl Approval {
 /// `ask`, or where it is a yes to what a review showed, what is left to do once that is kept: to
 /// turn it on in the policy file or, where the file has it on, in the open session.
 fn once_approved(
-    ask: SettingsAsk,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
     settings: &PolicySettings,
-    workspace: &Path,
-    in_force: &InForce,
     clock: &impl Clock,
+    ask: SettingsAsk,
 ) -> (SettingsAsk, Option<Approval>) {
     let (name, kept) = match &ask {
-        SettingsAsk::Approve(reviewed) => (reviewed.name(), reviewed.approve(workspace, clock)),
+        SettingsAsk::Approve(reviewed) => {
+            (reviewed.name(), reviewed.approve(&facts.workspace, clock))
+        }
         SettingsAsk::ApproveServer(yes) => {
             let name = yes.server.read.name.clone();
             (name, yes.server.approve(&yes.tools, clock))
@@ -706,8 +734,12 @@ fn once_approved(
         let why = format!("Your yes to {name} was not kept: {why}.");
         return (SettingsAsk::Show, Some(Approval::NotKept(why)));
     }
+    if let SettingsAsk::ApproveServer(_) = &ask {
+        state.server_approved(&name);
+    }
+    let in_force = in_force_now(state, facts, handover);
     let (left, then) = match settings.read() {
-        Ok(policy) => (turn_on(&ask, policy, in_force), new_ones_have_it(&ask)),
+        Ok(policy) => (turn_on(&ask, policy, &in_force), new_ones_have_it(&ask)),
         // The page says what is wrong with the file.
         Err(_) => (SettingsAsk::Show, NOT_TURNED_ON),
     };
@@ -751,8 +783,8 @@ fn turn_on(yes: &SettingsAsk, policy: Policy, in_force: &InForce) -> SettingsAsk
             let name = yes.server.read.name.clone();
             if extensions.project_servers.contains(&name) {
                 // A session keeps the version of the server that it was set up with.
-                let can_get_it = in_force.can_be_given_tools() && !in_force.servers.contains(&name);
-                return if can_get_it {
+                let server = Addition::Server(name.clone());
+                return if in_force.can_get(&server) && !in_force.has(&server) {
                     SettingsAsk::SwitchServer(name, on)
                 } else {
                     SettingsAsk::Show
@@ -1081,6 +1113,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.approved_anew.clone_from(state.servers_approved());
     in_force.has_outside_text = state.has_outside_text();
     in_force.joining.clone_from(state.joining());
     in_force.uncached_once = uncached_once(state, facts.price_of_a_cache_miss);
