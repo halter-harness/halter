@@ -424,7 +424,11 @@ mod tests {
         let (name, tool) = ("github".to_owned(), tool.to_owned());
         OutsideCall {
             call_seq,
-            server: CalledServer { name, tool },
+            server: CalledServer {
+                name,
+                tool,
+                host: None,
+            },
             allowed_when_asked: false,
             outcome,
         }

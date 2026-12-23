@@ -406,6 +406,14 @@ fn a_value_no_server_can_use_is_refused_by_its_key() {
         (format!("{local}timeout_s = 0\n"), "timeout_s"),
         (format!("{local}timeout_s = 3601\n"), "timeout_s"),
         ("url = \"http://made-up.example\"\n".to_owned(), "url"),
+        // A name can lead anywhere, and the last is not on this machine.
+        ("url = \"http://localhost:9000\"\n".to_owned(), "url"),
+        ("url = \"http://192.168.0.9:9000\"\n".to_owned(), "url"),
+        ("url = \"ftp://127.0.0.1\"\n".to_owned(), "url"),
+        (
+            "url = \"http://127.0.0.1:9000\"\ntoken = \"A_TOKEN\"\n".to_owned(),
+            "token",
+        ),
         ("url = \"https://user@made-up.example\"\n".to_owned(), "url"),
         ("url = \"https://:pw@made-up.example\"\n".to_owned(), "url"),
         ("url = \"https://made-up.example#key\"\n".to_owned(), "url"),
@@ -421,6 +429,19 @@ fn a_value_no_server_can_use_is_refused_by_its_key() {
     ] {
         let (found, _) = bad_value(&format!("[mcp.made-up]\n{lines}"));
         assert_eq!(found, format!("mcp.made-up.{key}"), "{lines}");
+    }
+}
+
+#[test]
+fn a_server_on_this_machine_can_be_reached_without_https() {
+    for url in ["http://127.0.0.1:9000/mcp", "http://[::1]:9000/mcp"] {
+        let scratch = Scratch::new();
+        scratch.write_user(&format!("[mcp.made-up]\nurl = \"{url}\"\n"));
+        let servers = scratch.read().unwrap().extensions.servers;
+        let ServerPlace::Hosted { url: read, token } = &servers["made-up"].place else {
+            panic!("an address makes a hosted server");
+        };
+        assert_eq!((read.as_str(), token), (url, &None));
     }
 }
 

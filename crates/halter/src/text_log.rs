@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
-use halter_core::event::{EndReason, Entry, Guard, Line, SessionChange, Totals};
+use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, SessionChange, Totals};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -271,7 +271,10 @@ fn approval_requested(question: &Question) -> String {
             findings,
         } => {
             let called = match server {
-                Some(server) => format!("{} {}", server.name, server.tool),
+                Some(CalledServer { name, tool, host }) => match host {
+                    Some(host) => format!("{name} {tool}, which goes to {host},"),
+                    None => format!("{name} {tool}"),
+                },
                 None => name.clone(),
             };
             let found: Vec<String> = findings.iter().map(finding_words).collect();
@@ -461,7 +464,7 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
-    use halter_core::event::{CalledServer, SwitchedHook};
+    use halter_core::event::SwitchedHook;
     use halter_core::extensions::{HookTime, SetHook};
     use halter_core::model::ModelFailure;
     use halter_core::receipt::FilesUntouched;
@@ -572,11 +575,12 @@ mod tests {
 
     #[test]
     fn a_question_about_a_call_names_the_server_and_the_tool() {
-        let question = Question::ToolCall {
+        let about = |host: Option<&str>| Question::ToolCall {
             name: "github__create_issue".to_owned(),
             server: Some(CalledServer {
                 name: "github".to_owned(),
                 tool: "create_issue\u{1b}".to_owned(),
+                host: host.map(str::to_owned),
             }),
             findings: vec![
                 Finding::ToolAsks,
@@ -587,11 +591,15 @@ mod tests {
             ],
         };
         assert_eq!(
-            approval_requested(&question),
+            approval_requested(&about(None)),
             "  github create_issue\\u{1b} needs a decision: the policy marks it ask; the policy \
              marks it free, and the session has read text from outside; repeats a call that got \
              no answer\n"
         );
+        let elsewhere = approval_requested(&about(Some("mcp.github.example")));
+        let start =
+            "  github create_issue\\u{1b}, which goes to mcp.github.example, needs a decision";
+        assert!(elsewhere.starts_with(start), "{elsewhere}");
     }
 
     #[test]

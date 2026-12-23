@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use url::Url;
+use url::{Host, Url};
 
 use crate::extensions::{HookTime, SearchService};
 use crate::policy::project_extensions::ProjectExtensions;
@@ -72,13 +72,8 @@ pub struct ExtensionSettings {
 impl ExtensionSettings {
     /// Every variable that holds a credential of a server or of the search.
     pub fn credentials(&self) -> impl Iterator<Item = &String> {
-        let of_servers = self
-            .servers
-            .values()
-            .flat_map(|server| match &server.place {
-                ServerPlace::Local(local) => local.credentials.as_slice(),
-                ServerPlace::Hosted { token, .. } => token.as_slice(),
-            });
+        let servers = self.servers.values();
+        let of_servers = servers.flat_map(|server| server.place.credentials());
         of_servers.chain(self.search.iter().filter_map(|search| search.key.as_ref()))
     }
 }
@@ -125,13 +120,23 @@ impl ServerSettings {
 pub enum ServerPlace {
     /// On this machine, in a sandbox of its own.
     Local(LocalServer),
-    /// On another machine, reached over HTTPS.
+    /// At an address, where Halter starts nothing.
     Hosted {
         /// Its address.
         url: Url,
         /// The variable that holds its key, if it needs one.
         token: Option<String>,
     },
+}
+
+impl ServerPlace {
+    /// The variables that hold what the server gets as credentials.
+    pub fn credentials(&self) -> &[String] {
+        match self {
+            ServerPlace::Local(local) => &local.credentials,
+            ServerPlace::Hosted { token, .. } => token.as_slice(),
+        }
+    }
 }
 
 /// A server Halter starts, with all it may use.
@@ -356,19 +361,25 @@ fn server(name: &str, table: ServerTable, home: Option<&Path>) -> Result<ServerS
                     return Err(only_with(key, "command"));
                 }
             }
+            let url = hosted_address(&url).map_err(|problem| ("url".to_owned(), problem))?;
             if let Some(token) = &table.token {
                 check_variable(token).map_err(|problem| ("token".to_owned(), problem))?;
+                if url.scheme() != "https" {
+                    // While the server is not there, any program can answer at its port.
+                    let problem = "a key is sent to an address with https:// only".to_owned();
+                    return Err(("token".to_owned(), problem));
+                }
             }
             ServerPlace::Hosted {
-                url: hosted_address(&url).map_err(|problem| ("url".to_owned(), problem))?,
+                url,
                 token: table.token,
             }
         }
         (Some(_), Some(_)) | (None, None) => {
             return Err((
                 "command".to_owned(),
-                "a server needs either command, for a program on this machine, or url, for one \
-                 elsewhere"
+                "a server needs either command, for a program that Halter starts, or url, for a \
+                 server at an address"
                     .to_owned(),
             ));
         }
@@ -666,12 +677,21 @@ fn check_variable(name: &str) -> Result<(), String> {
     )
 }
 
-/// A hosted server's address: HTTPS, with no user name, password or fragment, and no parameter
-/// named like a credential. Any of these could hold a secret that belongs in a variable.
+/// A hosted server's address: HTTPS, or HTTP to this machine, where nobody on the way can read it.
+/// It has no user name, password or fragment, and no parameter named like a credential, since any
+/// of these could hold a secret that belongs in a variable.
 fn hosted_address(text: &str) -> Result<Url, String> {
     let url = Url::parse(text).map_err(|error| format!("it is not an address: {error}"))?;
-    if url.scheme() != "https" {
-        return Err("it must start with https://".to_owned());
+    let is_this_machine = match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain(_)) | None => false,
+    };
+    if url.scheme() != "https" && !(url.scheme() == "http" && is_this_machine) {
+        return Err(
+            "it must start with https://, or with http://127.0.0.1 for a server on this machine"
+                .to_owned(),
+        );
     }
     let holds_a_key = url
         .query_pairs()

@@ -1,14 +1,15 @@
 //! `halter mcp`: lists the MCP servers of the policy file, and whether each can be used.
 
 use halter_core::pins::ApprovedServer;
-use halter_core::policy::ServerSettings;
+use halter_core::policy::{ServerPlace, ServerSettings};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use jiff::tz::TimeZone;
 
 use crate::exit::Outcome;
+use crate::hosted_servers::hosted_server;
 use crate::mcp_pages::word;
-use crate::mcp_servers::{LeftOut, is_switched_off, reason, usable};
+use crate::mcp_servers::{LeftOut, is_switched_off, reason, usable, with_credentials};
 use crate::page_command::Ending;
 use crate::page_lines::{groups_text, or_none};
 use crate::pins_file::read_pins;
@@ -75,12 +76,21 @@ async fn state(
     if is_switched_off(settings) {
         return Err("the policy file switches off all its tools.".to_owned());
     }
-    let (local, approved) = usable(settings, approved).map_err(|why| reason(name, &why))?;
-    let install = place.install(sandbox, name, local).await;
-    let install = install.map_err(|why| format!("{why}."))?;
-    let install = install.with_approved_caches(&approved.pin.files);
-    if let Some(change) = first_changed_file(&install, &approved.pin) {
-        return Err(reason(name, &LeftOut::Changed(change)));
+    let off = |why| reason(name, &why);
+    let approved = usable(settings, approved).map_err(off)?;
+    match &settings.place {
+        ServerPlace::Local(local) => {
+            let install = place.install(sandbox, name, with_credentials(local).map_err(off)?);
+            let install = install.await.map_err(|why| format!("{why}."))?;
+            let install = install.with_approved_caches(&approved.pin.files);
+            if let Some(change) = first_changed_file(&install, &approved.pin) {
+                return Err(off(LeftOut::Changed(change)));
+            }
+        }
+        // It is not asked anything here, so nothing is known of a change to its tools.
+        ServerPlace::Hosted { url, token } => {
+            hosted_server(url.as_str(), token.as_deref(), &place.policy).map_err(off)?;
+        }
     }
     let day = day(approved.approved_at, &TimeZone::system());
     Ok(format!("approved on {day}"))

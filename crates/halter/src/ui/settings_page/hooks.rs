@@ -423,6 +423,39 @@ pub(crate) mod tests {
     }
     use Switched::{HereAlone, InTheFile, Nothing};
 
+    /// What the page says of a switch that the open session follows.
+    const NEXT_CALL: &str = "counts from the next call and costs nothing";
+
+    /// Checks the row of `hook` in this session, and what Return on it comes to.
+    fn assert_row(
+        (hook, session, status, says, switched): (ListedHook, InForce, &str, &str, Switched),
+    ) {
+        let mut page = page(vec![hook], session);
+        let shown = in_one_row(&text(&page));
+        let row = format!("guard.sh before_call shell {status} guard.sh can block shell");
+        assert!(shown.contains(&row), "{shown}");
+        assert!(shown.contains(says), "{shown}");
+        let mut asked = press(&mut page, RETURN);
+        let asks_first = text(&page).contains("Turn off guard.sh?");
+        assert_eq!(
+            asks_first,
+            matches!(switched, InTheFile(false) | HereAlone(false)),
+            "{shown}"
+        );
+        if asks_first {
+            assert_eq!(asked, Asked::Nothing);
+            assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+            asked = press(&mut page, KeyCode::Char('y'));
+        }
+        let switched_now = match asked {
+            Asked::Change(_, PolicyChange::Hook { on, .. }) => InTheFile(on),
+            Asked::SwitchHook(_, on) => HereAlone(on),
+            Asked::Nothing => Nothing,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(switched_now, switched, "{shown}");
+    }
+
     #[test]
     fn return_switches_a_hook_where_it_is_not_that_way_yet() {
         let here = |is_on| session_with(&[guard(is_on)]);
@@ -430,30 +463,21 @@ pub(crate) mod tests {
             sandbox: SandboxSetting::Outside,
             ..in_force()
         };
-        let problem = |is_on, problem: HookProblem| {
-            with(guard(is_on), |in_file| in_file.problem = Some(problem))
-        };
-        let unread = || HookProblem::ApprovalsUnread("pins.json is damaged".to_owned());
-        let gone = || ListedHook {
-            in_file: None,
-            ..guard(false)
-        };
-        let next_call = "counts from the next call and costs nothing";
-        for (hook, session, status, says, switched) in [
-            (guard(true), here(true), "On", next_call, InTheFile(false)),
-            (guard(false), here(false), "Off", next_call, InTheFile(true)),
+        for row in [
+            (guard(true), here(true), "On", NEXT_CALL, InTheFile(false)),
+            (guard(false), here(false), "Off", NEXT_CALL, InTheFile(true)),
             (
                 guard(true),
                 here(false),
                 "Off here. On in new sessions.",
-                next_call,
+                NEXT_CALL,
                 HereAlone(true),
             ),
             (
                 guard(false),
                 here(true),
                 "On. Off in new sessions.",
-                next_call,
+                NEXT_CALL,
                 HereAlone(false),
             ),
             (
@@ -477,6 +501,23 @@ pub(crate) mod tests {
                 "so it runs no hook",
                 InTheFile(true),
             ),
+        ] {
+            assert_row(row);
+        }
+    }
+
+    #[test]
+    fn a_hook_that_new_sessions_can_not_run_is_only_switched_where_that_helps() {
+        let here = |is_on| session_with(&[guard(is_on)]);
+        let problem = |is_on, problem: HookProblem| {
+            with(guard(is_on), |in_file| in_file.problem = Some(problem))
+        };
+        let unread = || HookProblem::ApprovalsUnread("pins.json is damaged".to_owned());
+        let gone = || ListedHook {
+            in_file: None,
+            ..guard(false)
+        };
+        for row in [
             (
                 problem(true, HookProblem::NotApproved),
                 in_force(),
@@ -502,7 +543,7 @@ pub(crate) mod tests {
                 problem(false, HookProblem::NotApproved),
                 here(false),
                 "Off",
-                next_call,
+                NEXT_CALL,
                 HereAlone(true),
             ),
             (
@@ -534,30 +575,7 @@ pub(crate) mod tests {
                 HereAlone(true),
             ),
         ] {
-            let mut page = page(vec![hook], session);
-            let shown = in_one_row(&text(&page));
-            let row = format!("guard.sh before_call shell {status} guard.sh can block shell");
-            assert!(shown.contains(&row), "{shown}");
-            assert!(shown.contains(says), "{shown}");
-            let mut asked = press(&mut page, RETURN);
-            let asks_first = text(&page).contains("Turn off guard.sh?");
-            assert_eq!(
-                asks_first,
-                matches!(switched, InTheFile(false) | HereAlone(false)),
-                "{shown}"
-            );
-            if asks_first {
-                assert_eq!(asked, Asked::Nothing);
-                assert_eq!(press(&mut page, RETURN), Asked::Nothing);
-                asked = press(&mut page, KeyCode::Char('y'));
-            }
-            let switched_now = match asked {
-                Asked::Change(_, PolicyChange::Hook { on, .. }) => InTheFile(on),
-                Asked::SwitchHook(_, on) => HereAlone(on),
-                Asked::Nothing => Nothing,
-                other => panic!("{other:?}"),
-            };
-            assert_eq!(switched_now, switched, "{shown}");
+            assert_row(row);
         }
     }
 

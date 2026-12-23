@@ -201,7 +201,7 @@ mod tests {
     }
 
     /// A yes to each of `hooks`.
-    fn yes_to(hooks: &[&HookSettings]) -> Result<Pins, String> {
+    fn yes_to(hooks: &[&HookSettings]) -> Pins {
         let yes = |settings: &&HookSettings| {
             let approved = ApprovedPin {
                 approved_at: jiff::Timestamp::UNIX_EPOCH,
@@ -211,7 +211,7 @@ mod tests {
         };
         let mut pins = Pins::default();
         pins.hooks = hooks.iter().map(yes).collect();
-        Ok(pins)
+        pins
     }
 
     fn with(hooks: Vec<HookSettings>) -> Policy {
@@ -233,7 +233,7 @@ mod tests {
         let (kept, gone) = (hook("/kept"), hook("/gone"));
         let session = [&gone, &kept].map(in_session);
 
-        let listed = listed(&with(vec![kept.clone()]), &yes_to(&[&kept]), &session);
+        let listed = listed(&with(vec![kept.clone()]), &Ok(yes_to(&[&kept])), &session);
 
         let found: Vec<_> = listed
             .iter()
@@ -252,7 +252,7 @@ mod tests {
         off.enabled = false;
         let is_on = |hooks: &[&HookSettings]| {
             let hooks = hooks.iter().map(|&hook| hook.clone()).collect();
-            let listed = listed(&with(hooks), &yes_to(&[]), &[]);
+            let listed = listed(&with(hooks), &Ok(yes_to(&[])), &[]);
             assert_eq!(listed.len(), 1);
             listed[0].in_file.as_ref().unwrap().is_on
         };
@@ -274,9 +274,9 @@ mod tests {
         other.tools.push("edit".to_owned());
         let unread = Err("the file is torn".to_owned());
 
-        assert_eq!(problem(&policy, &yes_to(&[&guard])), None);
+        assert_eq!(problem(&policy, &Ok(yes_to(&[&guard]))), None);
         assert_eq!(
-            problem(&policy, &yes_to(&[&other])),
+            problem(&policy, &Ok(yes_to(&[&other]))),
             Some(HookProblem::NotApproved)
         );
         assert_eq!(
@@ -285,7 +285,7 @@ mod tests {
         );
         policy.sandbox = Some(SandboxSetting::Outside);
         assert_eq!(
-            problem(&policy, &yes_to(&[&guard])),
+            problem(&policy, &Ok(yes_to(&[&guard]))),
             Some(HookProblem::Outside)
         );
     }

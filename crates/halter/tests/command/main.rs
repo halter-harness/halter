@@ -18,6 +18,8 @@ mod gate_verdicts;
 mod hooks;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mcp_at_address;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_review;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_servers;

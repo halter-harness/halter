@@ -269,14 +269,16 @@ impl SetTool {
             )
         };
         let settings = policy.extensions.servers.get(server);
-        let hosts = settings.map_or(&[][..], |settings| match &settings.place {
-            ServerPlace::Local(local) => &local.hosts,
-            ServerPlace::Hosted { .. } => &[],
-        });
-        if hosts.is_empty() {
-            runs
-        } else {
-            format!("{runs} {server} can reach {}.", hosts.join(", "))
+        match settings.map(|settings| &settings.place) {
+            Some(ServerPlace::Local(local)) if !local.hosts.is_empty() => {
+                format!("{runs} {server} can reach {}.", local.hosts.join(", "))
+            }
+            Some(ServerPlace::Hosted { url, .. }) => format!(
+                "{runs} The arguments of each call go to {}, and Halter can't see or limit what \
+                 {server} does with them.",
+                url.host_str().unwrap_or_default()
+            ),
+            Some(ServerPlace::Local(_)) | None => runs,
         }
     }
 
@@ -494,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_names_the_hosts_that_the_server_can_reach() {
+    fn a_question_names_the_hosts_that_a_call_can_reach() {
         let policy = |hosts: &str| {
             let text = format!(
                 "[mcp.github]\ncommand = [\"/opt/github\"]\ntools = [\"get_issue\"]\n{hosts}"
@@ -527,6 +529,11 @@ mod tests {
         };
         let words = auto.words(&policy(""), &allows_all);
         assert!(words.contains("carries a prompt injection"), "{words}");
+        let table = "[mcp.github]\nurl = \"https://mcp.example.com/a\"\ntools = [\"get_issue\"]\n";
+        let words = read.words(&file(table).policy.unwrap(), &here());
+        let goes_to = " The arguments of each call go to mcp.example.com, and Halter can't see or \
+                       limit what github does with them.";
+        assert!(words.ends_with(goes_to), "{words}");
     }
 
     #[test]
