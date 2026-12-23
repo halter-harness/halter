@@ -100,7 +100,7 @@ mod tests {
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
-        PICTURES_OF_CALL_LINE,
+        PICTURES_OF_CALL_LINE, UNREADABLE_PICTURE_LINE,
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
@@ -233,6 +233,10 @@ mod tests {
     fn picture_lines() -> Vec<(&'static str, Vec<u8>)> {
         [
             ("Line for a missing picture", MISSING_PICTURE_LINE),
+            (
+                "Line for a picture the model can't read",
+                UNREADABLE_PICTURE_LINE,
+            ),
             (
                 "Line before pictures in a user message",
                 PICTURES_OF_CALL_LINE,

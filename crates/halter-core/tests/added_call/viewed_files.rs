@@ -3,6 +3,8 @@
 
 use std::future::pending;
 
+use halter_core::changed_profile::ChangedProfile;
+use halter_core::clock::Clock as _;
 use halter_core::view_tool::{ViewPlace, asked_for, is_offered, view_tool};
 
 use super::*;
@@ -158,6 +160,41 @@ async fn a_model_that_may_not_read_pictures_is_told_so_and_sent_none() {
         assert!(page.starts_with(&start), "{page}");
         assert_eq!(results_read(&model)[0].pictures, []);
     }
+}
+
+#[tokio::test]
+async fn after_a_change_of_model_the_new_one_gets_only_what_it_reads() {
+    let scratch = with_files(&[("scan.png", file(&picture(false), &png("whole")))]);
+    let view_scan = |id: &str| vec![vec![call(id, VIEW, json!({"path": "scan.png"}))]];
+    run(setup(&scratch, Some(true)), view_scan("call_1")).await;
+    let mut stopped = scratch.stopped();
+    let mut settings = stopped.manifest().profile.clone();
+    "example-model-2".clone_into(&mut settings.model.id);
+    settings.model.reads_pictures = Some(false);
+    let change = ChangedProfile::new(settings, None);
+    stopped.change_profile(&change, clock().now()).unwrap();
+
+    let again = model(view_scan("call_2"));
+    let tools = vec![viewer(&scratch, &clock())];
+    let prompt = Some("look again".to_owned());
+    let resumed = resume(
+        stopped,
+        scratch.resume_setup(tools),
+        prompt,
+        again.clone(),
+        None,
+    );
+    let (_, lines) = end(resumed.unwrap()).await;
+
+    let refused = "scan.png: picture, 1440x900. This model can't read pictures.";
+    assert_eq!(results(&lines), [failed(refused)]);
+    let requests = again.requests();
+    let messages = requests.iter().flat_map(|request| &request.messages);
+    let mut shown = messages.filter_map(|message| match message {
+        Message::ToolResults { results } => Some(results),
+        Message::User { .. } | Message::Assistant { .. } => None,
+    });
+    assert!(shown.all(|results| results.iter().all(|result| result.pictures.is_empty())));
 }
 
 #[tokio::test]

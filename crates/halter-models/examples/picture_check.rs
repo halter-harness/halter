@@ -112,7 +112,7 @@ async fn run(model: &impl ModelClient) -> Result<bool, ModelFailure> {
     };
     request.messages.push(Message::Assistant {
         blocks: first.blocks,
-        provider_content: first.provider_content,
+        provider_content: Some(first.provider_content),
         earlier_changed: false,
     });
     let mut all_seen = true;
