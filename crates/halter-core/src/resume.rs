@@ -625,7 +625,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
                     | Entry::CheckpointFailed { .. }
-                    | Entry::SessionChanged { .. }
+                    | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
@@ -776,7 +776,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }
-        | Entry::SessionChanged { .. }
+        | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
@@ -1013,7 +1013,7 @@ mod tests {
 
     use super::*;
     use crate::approval::Finding;
-    use crate::event::{ToolStatus, Totals};
+    use crate::event::{SessionChange, ToolStatus, Totals};
     use crate::extensions::{HookEnding, HookTime};
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
@@ -1275,10 +1275,10 @@ mod tests {
 
     #[test]
     fn a_setting_changed_anywhere_leaves_the_step_as_it_is() {
-        let changed = Entry::SessionChanged {
+        let changed = Entry::SessionChanged(SessionChange {
             public_hosts: Some(vec!["pypi.org".to_owned()]),
-            hosts_taken_back: Vec::new(),
-        };
+            ..SessionChange::default()
+        });
         let entries = [
             prompt(1),
             turn(1),

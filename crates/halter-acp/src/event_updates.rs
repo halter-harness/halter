@@ -155,7 +155,7 @@ impl EventUpdates {
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
             | Entry::ApprovalDecided { .. }
-            | Entry::SessionChanged { .. }
+            | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }

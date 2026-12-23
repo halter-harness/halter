@@ -11,7 +11,9 @@ use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, ToolStatus, Totals};
+use halter_core::event::{
+    CalledServer, EndReason, Entry, Guard, Line, SessionChange, ToolStatus, Totals,
+};
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
@@ -230,13 +232,8 @@ pub(crate) enum Action {
     ReadDifferences(RewindTo),
     /// Say what the session has changed in the project.
     ReadChanges,
-    /// Write to the record which hosts the user changed.
-    RecordHosts {
-        /// The policy's `public_hosts` as they are now, or none when they are as before.
-        public_hosts: Option<Vec<String>>,
-        /// The hosts allowed for the session that were taken back.
-        taken_back: Vec<String>,
-    },
+    /// Write to the record what the user changed.
+    Change(SessionChange),
     /// Do this rewind.
     Rewind(RewindTo),
     /// Start a new session, and close this one once that has started.
@@ -749,7 +746,7 @@ impl State {
             !matches!(
                 line.entry,
                 Entry::SessionResumed { .. }
-                    | Entry::SessionChanged { .. }
+                    | Entry::SessionChanged(_)
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
             )
@@ -996,8 +993,9 @@ impl State {
                 let place = rewind_receipt::place(record, *target);
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
-            // The page the change was made on says what it did. The call's result says that a hook refused the call or failed after it.
-            Entry::SessionChanged { .. }
+            // The page the change was made on says what it did. The call's result says that a hook
+            // refused the call or failed after it.
+            Entry::SessionChanged(_)
             | Entry::ApprovalReviewed { .. }
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. } => {}

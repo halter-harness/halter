@@ -244,7 +244,7 @@ impl Messages<'_> {
             | Entry::ModelCallStopped { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::CheckpointFailed { .. }
-            | Entry::SessionChanged { .. }
+            | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }

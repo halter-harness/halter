@@ -9,7 +9,7 @@ use crate::host_rule::HostRule;
 ///
 /// A change holds from the next connection on, also in the middle of a command. A connection
 /// that is open already goes on. Nothing is written to the policy file, and the session writes
-/// the change to its record once `Command::RecordHosts` tells it of one. Once the session has
+/// the change to its record once `Command::Change` tells it of one. Once the session has
 /// ended, a change does nothing.
 #[derive(Debug, Clone)]
 pub struct PublicHosts {

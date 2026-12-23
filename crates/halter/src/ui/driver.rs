@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
+use halter_core::event::SessionChange;
 use halter_core::notes::NoteAnswer;
 use halter_core::policy::{ChangeOutcome, PolicyChange};
 use halter_core::proxy::public_hosts::PublicHosts;
@@ -404,10 +405,10 @@ fn do_with_settings(
                     hosts.update(host, &new.public_hosts);
                     in_force = in_force_now(facts, handover);
                     state.policy_hosts_are(in_force.policy_hosts.clone());
-                    changed = Some(Action::RecordHosts {
+                    changed = Some(Action::Change(SessionChange {
                         public_hosts: Some(hosts.as_written()),
-                        taken_back: Vec::new(),
-                    });
+                        ..SessionChange::default()
+                    }));
                 }
                 said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
@@ -424,10 +425,10 @@ fn do_with_settings(
                 hosts.take_back(&host);
                 in_force = in_force_now(facts, handover);
                 said = Some(taken_back(&host, &in_force));
-                changed = Some(Action::RecordHosts {
-                    public_hosts: None,
-                    taken_back: vec![host],
-                });
+                changed = Some(Action::Change(SessionChange {
+                    hosts_taken_back: vec![host],
+                    ..SessionChange::default()
+                }));
             }
         }
         SettingsAsk::OpenFile(line) => {

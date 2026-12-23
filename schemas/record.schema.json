@@ -614,28 +614,15 @@
       ]
     },
     {
-      "description": "The user changed a setting of the open session. Each part holds until a later line of this\nkind gives it again, whatever a rewind takes back.",
+      "description": "The user changed a setting of the open session.",
       "type": "object",
       "properties": {
-        "hosts_taken_back": {
-          "description": "The hosts that the user allowed for the session and took back. A later yes to one\nallows it again.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "public_hosts": {
-          "description": "The policy's `public_hosts` as the session goes by them now, or none when they are as\nbefore. They hold in this process: a resume reads the policy file again.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "type": {
           "type": "string",
           "const": "session_changed"
         }
       },
+      "$ref": "#/$defs/SessionChange",
       "required": [
         "type"
       ]
@@ -3686,6 +3673,26 @@
         "date",
         "text"
       ]
+    },
+    "SessionChange": {
+      "description": "What the user changed in an open session. Each part holds until a later change gives it again,\nwhatever a rewind takes back.",
+      "type": "object",
+      "properties": {
+        "hosts_taken_back": {
+          "description": "The hosts that the user allowed for the session and took back. A later yes to one allows\nit again.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "public_hosts": {
+          "description": "The policy's `public_hosts` as the session goes by them now, or none when they are as\nbefore. They hold in this process: a resume reads the policy file again.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "SetHook": {
       "description": "A script the user set to run around calls.",

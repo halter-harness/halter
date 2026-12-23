@@ -12,7 +12,7 @@ use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{EndReason, Entry, Line};
+use halter_core::event::{EndReason, Entry, Line, SessionChange};
 use halter_core::gate_environment::GateEnvironment;
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
@@ -456,10 +456,10 @@ async fn a_host_taken_back_is_asked_about_again_and_no_resume_allows_it() {
         assert_eq!(public_hosts.allowed_in_session().join(" "), host);
 
         public_hosts.take_back(&host);
-        let taken_back = Command::RecordHosts {
-            public_hosts: None,
-            taken_back: vec![host.clone()],
-        };
+        let taken_back = Command::Change(SessionChange {
+            hosts_taken_back: vec![host.clone()],
+            ..SessionChange::default()
+        });
         send(&session, taken_back).await;
         send(&session, Command::Message("fetch it again".to_owned())).await;
         decide_hosts(&mut session, Decision::Refused).await;
@@ -516,10 +516,10 @@ async fn rewind_after_a_host_was_taken_back(later: impl FnOnce(Command) -> [Comm
         include_interrupted: false,
     });
     send(&session, rewind).await;
-    let taken_back = Command::RecordHosts {
-        public_hosts: None,
-        taken_back: vec![host],
-    };
+    let taken_back = Command::Change(SessionChange {
+        hosts_taken_back: vec![host],
+        ..SessionChange::default()
+    });
     for command in later(taken_back) {
         send(&session, command).await;
     }
@@ -540,13 +540,13 @@ fn host_changes(lines: &[Line]) -> Vec<(&'static str, Vec<String>)> {
     lines
         .windows(2)
         .filter_map(|pair| match &pair[1].entry {
-            Entry::SessionChanged { public_hosts, .. } => {
+            Entry::SessionChanged(change) => {
                 let after = match &pair[0].entry {
                     Entry::ApprovalRequested { .. } => "the question",
                     Entry::PromptEnded { .. } => "the prompt",
                     _ => "another line",
                 };
-                Some((after, public_hosts.clone().unwrap_or_default()))
+                Some((after, change.public_hosts.clone().unwrap_or_default()))
             }
             _ => None,
         })
@@ -558,9 +558,11 @@ async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open
     within_3_seconds(async {
         let scratch = Scratch::new();
         let port = port();
-        let changed = |host: &str| Command::RecordHosts {
-            public_hosts: Some(vec![host.to_owned()]),
-            taken_back: Vec::new(),
+        let changed = |host: &str| {
+            Command::Change(SessionChange {
+                public_hosts: Some(vec![host.to_owned()]),
+                ..SessionChange::default()
+            })
         };
         let model = ScriptedModel::new(vec![fetch("call_1", port), done()]);
         let mut session =

@@ -65,6 +65,22 @@ pub struct Line {
     pub entry: Entry,
 }
 
+/// What the user changed in an open session. Each part holds until a later change gives it again,
+/// whatever a rewind takes back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionChange {
+    /// The policy's `public_hosts` as the session goes by them now, or none when they are as
+    /// before. They hold in this process: a resume reads the policy file again.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub public_hosts: Option<Vec<String>>,
+    /// The hosts that the user allowed for the session and took back. A later yes to one allows
+    /// it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts_taken_back: Vec<String>,
+}
+
 /// What a line of the record says happened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -296,20 +312,8 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         addresses: Vec<String>,
     },
-    /// The user changed a setting of the open session. Each part holds until a later line of this
-    /// kind gives it again, whatever a rewind takes back.
-    SessionChanged {
-        /// The policy's `public_hosts` as the session goes by them now, or none when they are as
-        /// before. They hold in this process: a resume reads the policy file again.
-        // Left out of the line when absent, so the schema has no null for it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(with = "Vec<String>")]
-        public_hosts: Option<Vec<String>>,
-        /// The hosts that the user allowed for the session and took back. A later yes to one
-        /// allows it again.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        hosts_taken_back: Vec<String>,
-    },
+    /// The user changed a setting of the open session.
+    SessionChanged(SessionChange),
     /// One of the user's hooks ran for a call, or should have and could not start. One before
     /// the call has its line before the call's `tool_call_started`, and one after the call has
     /// its line just before the call's result.

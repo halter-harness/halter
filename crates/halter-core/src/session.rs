@@ -37,7 +37,7 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_commands::cut_off_commands;
 use crate::cut_off_text;
-use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
+use crate::event::{EndReason, Entry, Guard, Line, SessionChange, ToolStatus};
 use crate::extensions::Extensions;
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -264,15 +264,10 @@ pub enum Command {
     /// Say what the session has changed in its workspace, up to the workspace as it is now. A
     /// `Changes` answers it, and no file changes. It is dropped while a prompt runs.
     ReadChanges,
-    /// Write to the record what the person changed through the session's `PublicHosts`, which has
-    /// let or stopped commands already. A `session_changed` line answers it at once, also while a
-    /// prompt runs or a question is open.
-    RecordHosts {
-        /// The `public_hosts` as they are now, or none when they are as before.
-        public_hosts: Option<Vec<String>>,
-        /// The hosts allowed for the session that were taken back.
-        taken_back: Vec<String>,
-    },
+    /// Write to the record what the person changed. Hosts have been let through or stopped by
+    /// `PublicHosts` already. A `session_changed` line answers it at once, also while a prompt runs
+    /// or a question is open.
+    Change(SessionChange),
     /// Take the session back to an earlier line. Its `rewind_started` and `rewound` lines answer
     /// it, or a `RewindRefused`. With a prompt that was cut off waiting, that prompt first ends
     /// as a `Cancel` ends it, unless the line is not one to go back to. It is dropped while a
@@ -895,11 +890,8 @@ pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
     let mut allowed: Vec<String> = Vec::new();
     let on_path: BTreeSet<u64> = active_path(lines).iter().map(|line| line.seq).collect();
     for line in lines {
-        if let Entry::SessionChanged {
-            hosts_taken_back, ..
-        } = &line.entry
-        {
-            allowed.retain(|host| !hosts_taken_back.contains(host));
+        if let Entry::SessionChanged(change) = &line.entry {
+            allowed.retain(|host| !change.hosts_taken_back.contains(host));
         }
         if !on_path.contains(&line.seq) {
             continue;
@@ -2870,7 +2862,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::CheckpointFailed { .. }
-            | Entry::SessionChanged { .. }
+            | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
@@ -3260,10 +3252,9 @@ impl Inbox {
                 Some(Command::PreviewRewind(to)) => return Some(WhileIdle::Preview(to)),
                 Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WhileIdle::Changes),
-                Some(Command::RecordHosts {
-                    public_hosts,
-                    taken_back,
-                }) => return Some(WhileIdle::Changed(hosts_changed(public_hosts, taken_back))),
+                Some(Command::Change(change)) => {
+                    return Some(WhileIdle::Changed(Entry::SessionChanged(change)));
+                }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
@@ -3284,10 +3275,9 @@ impl Inbox {
                 Some(Command::PreviewRewind(to)) => return Some(WithCutOff::Preview(to)),
                 Some(Command::ReadDifferences(to)) => return Some(WithCutOff::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WithCutOff::Changes),
-                Some(Command::RecordHosts {
-                    public_hosts,
-                    taken_back,
-                }) => return Some(WithCutOff::Changed(hosts_changed(public_hosts, taken_back))),
+                Some(Command::Change(change)) => {
+                    return Some(WithCutOff::Changed(Entry::SessionChanged(change)));
+                }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
                 Some(Command::Close) | None => return None,
@@ -3312,19 +3302,8 @@ impl Inbox {
                 Some(Arrival::Cancel)
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
-            Command::RecordHosts {
-                public_hosts,
-                taken_back,
-            } => Some(Arrival::Changed(hosts_changed(public_hosts, taken_back))),
+            Command::Change(change) => Some(Arrival::Changed(Entry::SessionChanged(change))),
         }
-    }
-}
-
-/// The line that says which hosts the person changed.
-fn hosts_changed(public_hosts: Option<Vec<String>>, hosts_taken_back: Vec<String>) -> Entry {
-    Entry::SessionChanged {
-        public_hosts,
-        hosts_taken_back,
     }
 }
 
@@ -3655,10 +3634,10 @@ mod tests {
 
     #[test]
     fn a_host_taken_back_stays_so_after_a_rewind_until_it_is_allowed_again() {
-        let taken_back = Entry::SessionChanged {
-            public_hosts: None,
+        let taken_back = Entry::SessionChanged(SessionChange {
             hosts_taken_back: vec!["back.example".to_owned()],
-        };
+            ..SessionChange::default()
+        });
         let mut lines = recorded(vec![
             asked_hosts("w", &["back.example", "kept.example"]),
             decided("w", Decision::Allowed),

@@ -96,7 +96,7 @@ pub(crate) fn prompt_and_session_totals(
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::CheckpointFailed { .. }
-            | Entry::SessionChanged { .. }
+            | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }

@@ -16,7 +16,7 @@ use crate::scratch::{Scratch, finish, output};
 use crate::skills::{LIST, PDF, put_pdf};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::event::{EndReason, Entry};
+use halter_core::event::{EndReason, Entry, SessionChange};
 use halter_core::notes::Note;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -1810,7 +1810,7 @@ fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed()
         .lines()
         .into_iter()
         .filter_map(|line| match line.entry {
-            Entry::SessionChanged { public_hosts, .. } => public_hosts,
+            Entry::SessionChanged(change) => change.public_hosts,
             _ => None,
         })
         .collect();
@@ -1852,10 +1852,10 @@ fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
     let last = lines.last().expect("the record has lines");
     assert_eq!(
         last.entry,
-        Entry::SessionChanged {
-            public_hosts: None,
+        Entry::SessionChanged(SessionChange {
             hosts_taken_back: vec!["files.example".to_owned()],
-        }
+            ..SessionChange::default()
+        })
     );
 }
 
