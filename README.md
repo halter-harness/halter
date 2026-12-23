@@ -29,7 +29,7 @@ These are aims, not claims. The experiment log will show how close it gets.
 ## Build and check
 
 ```sh
-scripts/check.sh                # every check CI runs
+scripts/check.sh                # every check a change must pass
 cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it was built from>)
 ```
 
