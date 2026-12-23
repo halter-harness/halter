@@ -296,8 +296,10 @@ mod tests {
     async fn was_asked(name: &str, prepare: impl FnOnce(EntryProcess) -> EntryProcess) -> bool {
         let name = format!("halter-entry-{name}-{}", std::process::id());
         let asked: PathBuf = std::env::temp_dir().join(name);
+        // Bash acts on a signal between two commands. One that comes as it starts to `wait` can go
+        // unseen until that wait is over.
         let script = format!(
-            "trap 'echo asked > {}; exit' TERM; echo ready; sleep 60 & wait",
+            "trap 'echo asked > {}; exit' TERM; echo ready; while :; do :; done",
             asked.display()
         );
         let mut mode = prepare(mode(&script));
