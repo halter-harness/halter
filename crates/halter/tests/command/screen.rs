@@ -1866,6 +1866,7 @@ fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
     let server = ModelServer::start(vec![
         tool_call("c1", "web_search", &query),
         text("I can't look it up."),
+        text("I still can't."),
     ]);
     let scratch = Scratch::on_disk(&server.base_url);
     set_policy(&scratch, "");
@@ -1889,6 +1890,16 @@ fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
         "{said}"
     );
     assert!(said.contains("parallel.ai"), "{said}");
+
+    // The yes held in this session, until the policy file said no.
+    set_policy(&scratch, "[search]\nenabled = false");
+    let turned_off = output(scratch.resume(&["Try again."]));
+    let said = String::from_utf8_lossy(&turned_off.stderr);
+    assert_eq!(turned_off.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("the policy file doesn't turn it on"),
+        "{said}"
+    );
 }
 
 #[test]

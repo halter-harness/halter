@@ -183,24 +183,25 @@ fn a_resumed_session_keeps_the_search_only_while_it_is_on() {
         text("Two."),
         fetch(),
         text("3."),
+        fetch(),
+        text("4."),
     ]);
     let scratch = Scratch::on_disk(&model.base_url);
     set_policy(&scratch, "[search]\nenabled = true");
     ended_well(&output(run(&scratch)));
 
     let on = output(scratch.resume(&["Read the page."]));
-    set_policy(&scratch, "[search]\nenabled = false");
-    let off = output(scratch.resume(&["Read the page."]));
-
-    ended_well(&on);
-    ended_well(&off);
     let notice = "The web search is off in this session: the policy file doesn't turn it on.";
+    ended_well(&on);
     assert!(!printed(&on.stderr).contains(notice));
-    assert!(
-        printed(&off.stderr).contains(notice),
-        "{}",
-        printed(&off.stderr)
-    );
+    // Turned off, or not said, which would ask a user who is there.
+    for policy in ["[search]\nenabled = false", ""] {
+        set_policy(&scratch, policy);
+        let off = output(scratch.resume(&["Read the page."]));
+        ended_well(&off);
+        let said = printed(&off.stderr);
+        assert!(said.contains(notice), "{policy:?}: {said}");
+    }
     let requests = model.requests();
     let last_result = |request: usize| {
         let messages = requests[request].body["messages"].as_array().unwrap();
@@ -208,6 +209,7 @@ fn a_resumed_session_keeps_the_search_only_while_it_is_on() {
     };
     assert!(last_result(2).contains("address"), "{}", last_result(2));
     assert!(last_result(4).contains("not set up"), "{}", last_result(4));
+    assert!(last_result(6).contains("not set up"), "{}", last_result(6));
 }
 
 #[test]
