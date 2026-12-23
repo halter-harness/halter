@@ -124,7 +124,7 @@ A yes covers the exact files, settings and tools you were shown. Halter checks t
 
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
-`read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. Halter can't ask about a server's tool yet, so it refuses the calls to `ask` and `free` tools and tells the model why. `off` keeps a tool from the model.
+`read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. `off` keeps a tool from the model.
 
 ## Skills
 
