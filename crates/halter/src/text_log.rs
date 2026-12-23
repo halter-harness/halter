@@ -134,10 +134,17 @@ fn session_changed(change: &SessionChange) -> String {
         let program = switched.hook.command.first().map_or("", String::as_str);
         format!("hook {} switched {on_or_off}\n", shown(program))
     });
+    let skills = change.skills.iter().map(|switched| {
+        let on_or_off = if switched.on { "on" } else { "off" };
+        format!(
+            "skill {} switched {on_or_off}\n",
+            shown(&switched.skill.name)
+        )
+    });
     let more = change.more_tools.iter().flat_map(|more| &more.specs);
     let more = more.map(|tool| format!("tool {} added\n", tool.name));
     let all = now.into_iter().chain(back).chain(servers);
-    let all = all.chain(tools).chain(hooks).chain(more);
+    let all = all.chain(tools).chain(hooks).chain(skills).chain(more);
     all.collect()
 }
 
@@ -473,8 +480,8 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
-    use halter_core::event::SwitchedHook;
-    use halter_core::extensions::{HookTime, SetHook};
+    use halter_core::event::{SwitchedHook, SwitchedSkill};
+    use halter_core::extensions::{HookTime, OfferedSkill, SetHook, SkillPlace};
     use halter_core::model::ModelFailure;
     use halter_core::receipt::FilesUntouched;
     use halter_core::tool_word::ToolWord;
@@ -692,6 +699,27 @@ mod tests {
         assert_eq!(
             session_changed(&change),
             "hook /opt/guard.sh switched off\nhook /opt/other.sh switched on\n"
+        );
+    }
+
+    #[test]
+    fn a_skill_that_was_switched_is_named_with_its_new_state() {
+        let switched = |name: &str, on| SwitchedSkill {
+            skill: OfferedSkill {
+                name: name.to_owned(),
+                description: "Any.".to_owned(),
+                from: SkillPlace::Home,
+                pin_sha256: "77aa".to_owned(),
+            },
+            on,
+        };
+        let change = SessionChange {
+            skills: vec![switched("pdf", false), switched("release", true)],
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "skill pdf switched off\nskill release switched on\n"
         );
     }
 

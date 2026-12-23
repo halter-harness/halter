@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Skills
+
+      Skill        Status         Source
+      changelog    On             ~/.agents/skills
+   ❯  migrate-db   Needs review   .agents/skills in this project
+      release      Off            .agents/skills in this project
+
+
+      You have not approved migrate-db. To read and approve it, run `halter
+      skills review migrate-db` in a terminal.
+
+
+
+
+
+      ↑ ↓   choose a row
+      d     show SKILL.md
+      e     open policy.toml in your editor
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

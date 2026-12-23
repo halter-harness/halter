@@ -1,7 +1,7 @@
 //! Builds model requests from session records, and replays the made-up record's requests.
 
 use halter_core::context::{ContextError, build_request, request_sha256};
-use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::event::{Entry, Line, SessionChange, SwitchedSkill, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
 use halter_core::model::{
     Block, CLEARED_LINE, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
@@ -680,6 +680,96 @@ fn the_skills_and_the_notes_go_between_the_instructions_and_the_first_prompt_and
                  changed since.\n- 2027-01-10: The tests need a database.\n</project_notes>\n\n";
     assert_eq!(*text, format!("{before}{close}{skills}{notes}{prompt}"));
     assert_eq!(with.messages[1..], without.messages[1..]);
+}
+
+/// The session's change that switches these skills.
+fn switched(skills: &[(&OfferedSkill, bool)]) -> Entry {
+    let skills = skills.iter().map(|&(skill, on)| SwitchedSkill {
+        skill: skill.clone(),
+        on,
+    });
+    Entry::SessionChanged(Box::new(SessionChange {
+        skills: skills.collect(),
+        ..SessionChange::default()
+    }))
+}
+
+/// The text of the last message, which is the user's.
+fn last_prompt_sent(lines: &[Line]) -> String {
+    let request = build_request(lines).expect("the record builds");
+    match request.messages.last() {
+        Some(Message::User { text }) => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_prompt_says_which_skills_were_switched_since_the_one_before_it_on_its_branch() {
+    let skill = |name: &str, pin: &str| OfferedSkill {
+        name: name.to_owned(),
+        description: format!("Does {name}."),
+        from: SkillPlace::Home,
+        pin_sha256: pin.repeat(64),
+    };
+    let (changelog, pdf, release) = (
+        skill("changelog", "a"),
+        skill("pdf", "b"),
+        skill("release", "c"),
+    );
+    let mut lines = fixture();
+    lines.truncate(1);
+    let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    manifest.extensions = Some(Extensions {
+        skills: vec![changelog.clone(), pdf.clone()],
+        ..Extensions::default()
+    });
+    let said = |text: &str| {
+        reply(
+            StopReason::EndTurn,
+            vec![Block::Text {
+                text: text.to_owned(),
+            }],
+        )
+    };
+    push(&mut lines, prompt(1, "one"));
+    push(&mut lines, said("1"));
+    let first_reply = lines.last().unwrap().seq;
+    assert!(!last_prompt_sent(&lines[..2]).contains("<skills_changed>"));
+
+    // One that is switched there and back is as the model knows it.
+    push(&mut lines, switched(&[(&changelog, false), (&pdf, false)]));
+    push(&mut lines, switched(&[(&changelog, true)]));
+    push(&mut lines, prompt(2, "two"));
+    let off = "<skills_changed>\nYour skills changed.\nOff now, so their files are gone and you \
+               can't use them: pdf.\n</skills_changed>\n\ntwo";
+    assert_eq!(last_prompt_sent(&lines), off);
+    push(&mut lines, said("2"));
+    push(&mut lines, prompt(3, "three"));
+    assert_eq!(last_prompt_sent(&lines), "three");
+    push(&mut lines, said("3"));
+
+    // A new skill, and one that comes back in another version.
+    let pdf = skill("pdf", "d");
+    push(&mut lines, switched(&[(&release, true), (&pdf, true)]));
+    push(&mut lines, prompt(4, "four"));
+    let on = "<skills_changed>\nYour skills changed.\nOn now. When a task matches one, read its \
+              SKILL.md with the shell before you start. The paths in a skill are relative to its \
+              folder.\n- pdf: Does pdf. ($HALTER_SKILLS/pdf/SKILL.md)\n- release: Does release. \
+              ($HALTER_SKILLS/release/SKILL.md)\n</skills_changed>\n\nfour";
+    assert_eq!(last_prompt_sent(&lines), on);
+
+    // After a rewind to the first reply the model has heard nothing of either switch.
+    push(&mut lines, switched(&[(&changelog, false)]));
+    push(&mut lines, prompt(2, "again"));
+    lines.last_mut().unwrap().parent = Some(first_reply);
+    let again = last_prompt_sent(&lines);
+    assert!(again.contains("can't use them: changelog.\n"), "{again}");
+    assert!(
+        again.contains("- pdf: ") && again.contains("- release: "),
+        "{again}"
+    );
 }
 
 #[test]

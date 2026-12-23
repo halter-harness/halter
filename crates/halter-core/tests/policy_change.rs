@@ -449,6 +449,25 @@ async fn a_server_is_switched_in_this_project_alone() {
 }
 
 #[tokio::test]
+async fn a_skill_is_switched_in_this_project_alone() {
+    let skill = |on| PolicyChange::Skill {
+        name: "pdf".to_owned(),
+        on,
+    };
+    let above = "[[project]]\npath = \"~/work\"\nskills_off = [\"changelog\"]\n";
+    let off = format!("{above}\n[[project]]\npath = \"~/work/shop\"\nskills_off = [\"pdf\"]\n");
+    assert_change(above, skill(false), &off).await;
+    let on = off.replace("[\"pdf\"]", "[]");
+    assert_change(&off, skill(true), &on).await;
+
+    let scratch = Scratch::with(&off);
+    let shop = scratch.read().extensions.skills_off;
+    assert_eq!(shop, ["changelog", "pdf"].map(str::to_owned).into());
+    let blog = scratch.read_in(&scratch.home().join("work/blog"));
+    assert_eq!(blog.extensions.skills_off, ["changelog".to_owned()].into());
+}
+
+#[tokio::test]
 async fn a_server_that_a_folder_above_has_off_is_named_as_on_in_the_projects_table() {
     let above = format!("{SERVERS}\n[[project]]\npath = \"~/work\"\nmcp_off = [\"docs\"]\n");
     let before = format!("{above}\n[[project]]\npath = \"~/work/shop\"\nmcp_off = [\"docs\"]\n");

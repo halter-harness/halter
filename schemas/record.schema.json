@@ -3944,6 +3944,13 @@
             "type": "boolean"
           }
         },
+        "skills": {
+          "description": "The skills that the user switched on or off. The next prompt tells the model.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SwitchedSkill"
+          }
+        },
         "tools": {
           "description": "The word that the user gave tools of MCP servers, by the name the model calls them by.\nIt holds in this process: a resume goes by the policy file again.",
           "type": "object",
@@ -4047,6 +4054,24 @@
       },
       "required": [
         "hook",
+        "on"
+      ]
+    },
+    "SwitchedSkill": {
+      "description": "A skill that the user switched on or off in an open session.",
+      "type": "object",
+      "properties": {
+        "on": {
+          "description": "Whether commands can read it from here on.",
+          "type": "boolean"
+        },
+        "skill": {
+          "description": "The skill, as the session has it.",
+          "$ref": "#/$defs/OfferedSkill"
+        }
+      },
+      "required": [
+        "skill",
         "on"
       ]
     },

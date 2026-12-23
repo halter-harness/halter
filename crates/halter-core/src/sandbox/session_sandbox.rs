@@ -286,6 +286,12 @@ impl SessionSandbox {
         &self.grants
     }
 
+    /// Whether a command is told of a place for the session's skills. It is given what is there when
+    /// it starts.
+    pub fn has_a_place_for_skills(&self) -> bool {
+        self.passed_value(SKILLS_VARIABLE).is_some()
+    }
+
     /// Whether commands are kept from reading `path`.
     pub fn hides(&self, path: &Path) -> bool {
         self.rules.hides(path)

@@ -131,7 +131,7 @@ impl StoppedSession {
             more_tools: Some(MoreTools { prompt_end, ..more }),
             ..SessionChange::default()
         };
-        let entry = Entry::SessionChanged(change);
+        let entry = Entry::SessionChanged(Box::new(change));
         let line = self.reopened.record.append(now, entry)?;
         self.reopened.lines.push(line);
         Ok(())
@@ -1393,10 +1393,10 @@ mod tests {
 
     #[test]
     fn a_setting_changed_anywhere_leaves_the_step_as_it_is() {
-        let changed = Entry::SessionChanged(SessionChange {
+        let changed = Entry::SessionChanged(Box::new(SessionChange {
             public_hosts: Some(vec!["pypi.org".to_owned()]),
             ..SessionChange::default()
-        });
+        }));
         let entries = [
             prompt(1),
             turn(1),

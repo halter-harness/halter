@@ -349,6 +349,8 @@ struct ProjectTable {
     #[serde(default)]
     mcp_off: Vec<String>,
     #[serde(default)]
+    skills_off: Vec<String>,
+    #[serde(default)]
     hooks: Vec<HookTable>,
 }
 
@@ -719,6 +721,7 @@ fn apply_project_table(
             *kept = (*kept).min(used);
         }
         switches.add(&folder, project.mcp, project.mcp_off);
+        policy.extensions.skills_off.extend(project.skills_off);
         policy.extensions.hooks.extend(hooks);
     }
     Ok(())

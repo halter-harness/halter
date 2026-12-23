@@ -83,6 +83,7 @@ timeout_s = 3600
 [[project]]
 path = "~/code/shop"
 mcp = ["issue-tracker_2", "github"]
+skills_off = ["pdf"]
 hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"], read = ["/opt/formatter"], enabled = false }]
 "#,
     );
@@ -133,6 +134,7 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
             ("issue-tracker_2".to_owned(), tracker),
         ]),
         project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
+        skills_off: BTreeSet::from(["pdf".to_owned()]),
         // Another test says what is in these.
         projects: read.projects.clone(),
         hooks: the_two_hooks(home("hooks/no-publish.sh")),

@@ -1,11 +1,13 @@
 //! Which of the user's skills a new session gets, and the copy of them that it reads.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use halter_core::extensions::{OfferedSkill, SkillPlace};
 use halter_core::grant::GrantedValues;
 use halter_core::pins::{ApprovedPin, PinChange, Pins};
+use halter_core::policy::Policy;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::skills::{
     FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, copy_skills,
@@ -18,16 +20,19 @@ use halter_core::unseen_characters::with_unseen_written_out;
 /// The most names one sentence lists.
 const MOST_NAMES_SAID: usize = 5;
 
-/// The skills there are for a new session, and what the user approved of them.
+/// The skills there are for a new session, and what the user approved and turned off of them.
 #[derive(Debug)]
 pub(crate) struct FoundAndApproved {
     found: FoundSkills,
+    /// The names of those that the policy file has off.
+    off: BTreeSet<String>,
     pins: Result<Pins, String>,
 }
 
 impl FoundAndApproved {
-    /// Looks for the skills of a session in `workspace`, whose links are followed already.
-    pub(crate) fn in_workspace(workspace: &Path) -> FoundAndApproved {
+    /// Looks for the skills of a session in `workspace`, whose links are followed already, by the
+    /// `policy` for it.
+    pub(crate) fn in_workspace(workspace: &Path, policy: &Policy) -> FoundAndApproved {
         // With no home folder for Halter there is nowhere a yes could have been kept.
         let pins = pins_path().map_or_else(
             |_| Ok(Pins::default()),
@@ -35,6 +40,7 @@ impl FoundAndApproved {
         );
         FoundAndApproved {
             found: find_skills(workspace, home_folder().as_deref()),
+            off: policy.extensions.skills_off.clone(),
             pins,
         }
     }
@@ -78,7 +84,7 @@ pub(crate) fn skills_setup(
     };
     let granted = sandbox.granted_values();
     let refusal = |skill: &Skill| shows_too_much(skill, sandbox, &granted);
-    let (chosen, mut notices) = choose(&skills.found, pins, refusal);
+    let (chosen, mut notices) = choose(&skills.found, pins, &skills.off, refusal);
     let (offered, not_copied) = copied(&chosen, &waiting_copy(sessions_dir, session_id));
     notices.extend(not_copied);
     // A folder or a file can be named after a credential, and a CI log keeps what is printed.
@@ -106,7 +112,7 @@ fn copied(chosen: &[Skill], copy: &Path) -> (Vec<OfferedSkill>, Option<String>) 
 
 /// What in `skill` a session in `sandbox`, which was `granted` some credentials, must not see, or
 /// none.
-fn shows_too_much(
+pub(crate) fn shows_too_much(
     skill: &Skill,
     sandbox: &SessionSandbox,
     granted: &GrantedValues,
@@ -147,6 +153,8 @@ pub(crate) enum Standing {
     BehindTheProjects,
     /// The skills before it fill the list the model gets.
     PastTheLimit,
+    /// The user turned it off in the policy file. This is what else there is to say of it.
+    Off(Box<Standing>),
 }
 
 impl Standing {
@@ -158,27 +166,44 @@ impl Standing {
             None
         }
     }
+
+    /// What it is with the user's switch left aside.
+    pub(crate) fn unless_off(&self) -> &Standing {
+        if let Standing::Off(otherwise) = self {
+            otherwise
+        } else {
+            self
+        }
+    }
 }
 
-/// What becomes of each skill in `found`, in the same order, with what `pins` approve and when
-/// `refusal` gives a reason against some.
+/// What becomes of each skill in `found`, in the same order, with what `pins` approve, with those
+/// named in `off` turned off and when `refusal` gives a reason against some.
 pub(crate) fn standings(
     found: &FoundSkills,
     pins: &Pins,
+    off: &BTreeSet<String>,
     refusal: impl Fn(&Skill) -> Option<String>,
 ) -> Vec<Standing> {
     let mut standings: Vec<Standing> = Vec::new();
     for skill in &found.skills {
         // The project's comes first. One that can't be used leaves the user's own in place.
-        let is_taken = matches!(standings.last(), Some(Standing::On(on)) if on.name == skill.name);
-        standings.push(match pins.skills.get(&skill.approval_name()) {
+        let before = standings.last().map(Standing::unless_off);
+        let is_taken = matches!(before, Some(Standing::On(on)) if on.name == skill.name);
+        let standing = match pins.skills.get(&skill.approval_name()) {
             _ if is_taken => Standing::BehindTheProjects,
             // What nobody approved is not even read.
             None => Standing::NotApproved,
             Some(yes) => as_approved(skill, yes, &refusal),
+        };
+        standings.push(if off.contains(&skill.name) {
+            Standing::Off(Box::new(standing))
+        } else {
+            standing
         });
     }
-    let fitting = fitting_in_the_list(standings.iter().filter_map(Standing::skill));
+    let listed = standings.iter().filter_map(Standing::skill);
+    let fitting = fitting_in_the_list(listed.map(|on| (&*on.name, &*on.description)));
     let on = standings.iter_mut().filter(|one| one.skill().is_some());
     for past in on.skip(fitting) {
         *past = Standing::PastTheLimit;
@@ -186,18 +211,24 @@ pub(crate) fn standings(
     standings
 }
 
-/// Of the skills that were `found`, those that `pins` approve, that `refusal` gives no reason against
-/// and that fit in the list, and a sentence for each thing the user should know.
+/// Of the skills that were `found`, those that `pins` approve, that are not named in `off`, that
+/// `refusal` gives no reason against and that fit in the list, and a sentence for each thing the
+/// user should know. One that is off is no news to them.
 fn choose(
     found: &FoundSkills,
     pins: &Pins,
+    off: &BTreeSet<String>,
     refusal: impl Fn(&Skill) -> Option<String>,
 ) -> (Vec<Skill>, Vec<String>) {
     let mut notices = unreadable_places(found);
     let mut waiting = Vec::new();
     let mut past = Vec::new();
     let mut chosen = Vec::new();
-    for (skill, standing) in found.skills.iter().zip(standings(found, pins, refusal)) {
+    for (skill, standing) in found
+        .skills
+        .iter()
+        .zip(standings(found, pins, off, refusal))
+    {
         let name = name_among(skill, found);
         match standing {
             Standing::On(skill) => chosen.push(skill),
@@ -212,7 +243,7 @@ fn choose(
             Standing::BehindTheProjects if pins.skills.contains_key(&skill.approval_name()) => {
                 notices.push(behind_the_projects(&skill.name));
             }
-            Standing::BehindTheProjects => {}
+            Standing::BehindTheProjects | Standing::Off(_) => {}
             Standing::PastTheLimit => past.push(skill.name.clone()),
         }
     }
@@ -374,7 +405,7 @@ mod tests {
         }
         let found = scratch.found();
 
-        let (chosen, notices) = choose(&found, &yes_to_all(&found), |skill| {
+        let (chosen, notices) = choose(&found, &yes_to_all(&found), &BTreeSet::new(), |skill| {
             (skill.name == "skill-10").then(|| "it is the first".to_owned())
         });
 
@@ -398,7 +429,7 @@ mod tests {
         let found = scratch.found();
         let pins = yes_to_all(&found);
 
-        let (refused, notices) = choose(&found, &pins, |skill| {
+        let (refused, notices) = choose(&found, &pins, &BTreeSet::new(), |skill| {
             (skill.from == SkillPlace::Workspace).then(|| "it is refused".to_owned())
         });
         assert_eq!(refused[0].description, "The user's own.");
@@ -408,7 +439,7 @@ mod tests {
         );
 
         scratch.skill("project", "pdf", "Changed.");
-        let (changed, notices) = choose(&found, &pins, |_| None);
+        let (changed, notices) = choose(&found, &pins, &BTreeSet::new(), |_| None);
         assert_eq!(changed[0].description, "The user's own.");
         assert_eq!(
             notices,
@@ -420,7 +451,7 @@ mod tests {
         );
 
         scratch.skill("home", "pdf", "Changed too.");
-        let (none, notices) = choose(&found, &pins, |_| None);
+        let (none, notices) = choose(&found, &pins, &BTreeSet::new(), |_| None);
         assert_eq!(none, []);
         assert_eq!(
             notices[1],
@@ -438,7 +469,7 @@ mod tests {
         let found = scratch.found();
         let mut pins = yes_to_all(&found);
 
-        let (chosen, notices) = choose(&found, &pins, |_| None);
+        let (chosen, notices) = choose(&found, &pins, &BTreeSet::new(), |_| None);
         assert_eq!(chosen[0].description, "The project's.");
         assert_eq!(
             notices,
@@ -447,8 +478,42 @@ mod tests {
 
         let own = found.skills.iter().find(|one| one.from == SkillPlace::Home);
         pins.skills.remove(&own.unwrap().approval_name());
-        let (_, notices) = choose(&found, &pins, |_| None);
+        let (_, notices) = choose(&found, &pins, &BTreeSet::new(), |_| None);
         assert_eq!(notices, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_skill_that_is_off_takes_no_place_and_is_no_news() {
+        let scratch = Scratch::new("off");
+        for number in 10..31 {
+            scratch.skill("project", &format!("skill-{number}"), "Any.");
+        }
+        scratch.skill("home", "skill-10", "The user's own.");
+        scratch.skill("project", "unseen", "Nobody approved it.");
+        let found = scratch.found();
+        let mut pins = yes_to_all(&found);
+        let unseen = found.skills.last().unwrap();
+        pins.skills.remove(&unseen.approval_name());
+        let off: BTreeSet<String> = ["skill-10", "unseen"].map(str::to_owned).into();
+
+        let (chosen, notices) = choose(&found, &pins, &off, |_| None);
+
+        assert_eq!(chosen.len(), MOST_SKILLS_LISTED);
+        assert_eq!(chosen[0].name, "skill-11");
+        assert_eq!(notices, Vec::<String>::new());
+        let standings = standings(&found, &pins, &off, |_| None);
+        let otherwise = [0, 1, 22].map(|place: usize| {
+            assert!(matches!(standings[place], Standing::Off(_)), "{place}");
+            standings[place].unless_off()
+        });
+        assert!(matches!(
+            otherwise,
+            [
+                Standing::On(_),
+                Standing::BehindTheProjects,
+                Standing::NotApproved
+            ]
+        ));
     }
 
     #[test]
@@ -457,7 +522,9 @@ mod tests {
         std::fs::create_dir_all(scratch.0.join("project/.agents")).unwrap();
         std::fs::write(scratch.0.join("project/.agents/skills"), "A file.").unwrap();
 
-        let (_, notices) = choose(&scratch.found(), &Pins::default(), |_| None);
+        let (_, notices) = choose(&scratch.found(), &Pins::default(), &BTreeSet::new(), |_| {
+            None
+        });
 
         let place = scratch.0.join("project/.agents/skills");
         let start = format!(
@@ -473,7 +540,9 @@ mod tests {
         let scratch = Scratch::new("terminal");
         scratch.skill("project", "form\u{1b}[2J\ns\u{202e}", "Any.");
 
-        let (_, notices) = choose(&scratch.found(), &Pins::default(), |_| None);
+        let (_, notices) = choose(&scratch.found(), &Pins::default(), &BTreeSet::new(), |_| {
+            None
+        });
 
         assert_eq!(
             notices,
@@ -489,7 +558,7 @@ mod tests {
         let scratch = Scratch::new("copy");
         scratch.skill("project", "pdf", "Forms.");
         let found = scratch.found();
-        let (chosen, _) = choose(&found, &yes_to_all(&found), |_| None);
+        let (chosen, _) = choose(&found, &yes_to_all(&found), &BTreeSet::new(), |_| None);
         assert_eq!(chosen.len(), 1);
         let file = scratch.0.join("sessions");
         std::fs::write(&file, "").unwrap();
@@ -507,7 +576,11 @@ mod tests {
     }
     /// What a session says of its skills when Halter adds no sandbox.
     fn without_a_sandbox(found: FoundSkills, pins: Result<Pins, String>) -> Vec<String> {
-        let skills = FoundAndApproved { found, pins };
+        let skills = FoundAndApproved {
+            found,
+            off: BTreeSet::new(),
+            pins,
+        };
         let (offered, notices) = skills_setup(&skills, None, Path::new("/no-such-place"), "s1");
         assert_eq!(offered, []);
         notices

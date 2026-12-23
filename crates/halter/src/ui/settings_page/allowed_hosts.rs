@@ -362,7 +362,7 @@ public_hosts = ["docs.example"]
     /// The list of hosts, with the row `down` below the first chosen.
     fn on_hosts(in_force: InForce, down: usize) -> SettingsPage {
         let mut page = SettingsPage::new(file(HOSTS), in_force);
-        press_all(&mut page, &[DOWN, DOWN, RETURN]);
+        press_all(&mut page, &[DOWN, DOWN, DOWN, RETURN]);
         for _ in 0..down {
             press(&mut page, DOWN);
         }
@@ -563,7 +563,7 @@ public_hosts = ["docs.example"]
             (4, "dark.example", "A rule refuses dark.example"),
         ] {
             let mut page = SettingsPage::new(file(policy), here.clone());
-            press_all(&mut page, &[DOWN, DOWN, RETURN]);
+            press_all(&mut page, &[DOWN, DOWN, DOWN, RETURN]);
             press_all(&mut page, &vec![DOWN; down]);
             let shown = text(&page);
             assert!(shown.contains(&format!("❯  {host}")), "{shown}");

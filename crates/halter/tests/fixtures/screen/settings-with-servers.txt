@@ -6,6 +6,7 @@
 
       This project    Now
    ❯  MCP servers     github on, linear needs review
+      Skills          None
       Hooks           None
       Allowed hosts   None
 
@@ -20,7 +21,6 @@
 
       Programs and services that give the model more tools, over the Model Context Protocol. A
       program runs in a sandbox of its own.
-
 
 
       ↑ ↓      choose a row

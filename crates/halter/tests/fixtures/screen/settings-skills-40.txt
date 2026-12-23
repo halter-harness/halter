@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  changelog    On             ~/…
+      …
+
+      ↑ ↓ choose a row
+      return turn changelog off
+      d show SKILL.md
+      e open policy.toml in your editor
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

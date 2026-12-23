@@ -61,7 +61,7 @@ const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
 const EMPTY_THE_BOX_AND_QUIT: &str = "\u{3}\u{4}";
 
 /// Clears the whole screen.
-const CLEAR_SCREEN: &str = "\u{1b}[2J";
+pub(crate) const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
 /// Wipes every line of the screen below the top one, then the top one.
 const WIPE_SCREEN: &str = "\u{1b}[2;1H\u{1b}[J\u{1b}[1;1H\u{1b}[2K";
@@ -104,7 +104,7 @@ const END_MARK: &str = "[end of the test's output]";
 /// What halter has written to its terminal so far, read through the terminal's other end.
 pub(crate) struct Written {
     screen: File,
-    seen: Vec<u8>,
+    pub(crate) seen: Vec<u8>,
     /// What the terminal answers when halter asks about its background, until it has.
     background: Option<&'static str>,
 }
@@ -144,7 +144,7 @@ impl Written {
     }
 
     /// Waits until halter has written `wanted` after the first `from` bytes.
-    fn wait_for_after(&mut self, wanted: &str, from: usize) {
+    pub(crate) fn wait_for_after(&mut self, wanted: &str, from: usize) {
         self.wait_for_seen(wanted, |seen| {
             String::from_utf8_lossy(&seen[from..]).contains(wanted)
         });
@@ -677,11 +677,11 @@ pub(crate) fn wait_for_the_prompts_end(halter: &mut OnTerminal, scratch: &Scratc
 }
 
 /// What the test's pager writes once it has saved what it was shown.
-const PAGER_READY: &str = "[the pager has the text]";
+pub(crate) const PAGER_READY: &str = "[the pager has the text]";
 
 /// Starts halter with a pager that saves what it is shown to `shown.txt` in the scratch folder,
 /// then waits for one key from the terminal, as a person reading it would.
-fn start_with_saving_pager(scratch: &Scratch) -> OnTerminal {
+pub(crate) fn start_with_saving_pager(scratch: &Scratch) -> OnTerminal {
     let profile = scratch.path().join("profile.toml");
     let shown = scratch.path().join("shown.txt");
     // The pager's standard input is the text, so it reads its key from standard error, which
@@ -1727,7 +1727,7 @@ fn proposed_notes_switched_off_on_the_settings_page_are_refused_in_the_open_sess
     let switch = |halter: &mut OnTerminal, said: &str| {
         halter.press("/settings\r");
         halter.written.wait_for_a_row("Approvals");
-        halter.press(&"\u{1b}[B".repeat(4));
+        halter.press(&"\u{1b}[B".repeat(5));
         halter
             .written
             .wait_for_a_row("Lets the model propose notes");
@@ -1784,7 +1784,7 @@ fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_
     let open_the_search = |halter: &mut OnTerminal| {
         halter.press("/settings\r");
         halter.written.wait_for_a_row("Approvals");
-        halter.press(&"\u{1b}[B".repeat(3));
+        halter.press(&"\u{1b}[B".repeat(4));
         halter.written.wait_for_a_row("Gives the model web_search");
     };
     let close = |halter: &mut OnTerminal| {
@@ -2049,7 +2049,7 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for 30 days");
-    halter.press(&"\u{1b}[B".repeat(5));
+    halter.press(&"\u{1b}[B".repeat(6));
     halter.press("\r\r");
     halter
         .written
@@ -2087,7 +2087,7 @@ fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed()
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for");
-    halter.press("\u{1b}[B\u{1b}[B\r\r");
+    halter.press("\u{1b}[B\u{1b}[B\u{1b}[B\r\r");
     halter.written.wait_for_a_row("Type one host name");
     halter.press("api.example\r");
     halter.written.wait_for_a_row("Allow this host");
@@ -2141,7 +2141,7 @@ fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
     let erased = "\u{7f}".repeat(60);
     halter.press(&format!("{erased}/settings\r"));
     halter.written.wait_for_a_row("Allowed hosts");
-    halter.press("\u{1b}[B\u{1b}[B\r");
+    halter.press("\u{1b}[B\u{1b}[B\u{1b}[B\r");
     halter.written.wait_for_a_row("You allowed files.example");
     halter.press("x");
     halter.written.wait_for_a_row("without asking any more.");
@@ -2155,10 +2155,10 @@ fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
     let last = lines.last().expect("the record has lines");
     assert_eq!(
         last.entry,
-        Entry::SessionChanged(SessionChange {
+        Entry::SessionChanged(Box::new(SessionChange {
             hosts_taken_back: vec!["files.example".to_owned()],
             ..SessionChange::default()
-        })
+        }))
     );
 }
 
@@ -2243,7 +2243,7 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
 fn open_the_hooks(halter: &mut OnTerminal, on_or_off: &str) {
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press("\u{1b}[B");
+    halter.press("\u{1b}[B\u{1b}[B");
     halter.written.wait_for_a_row("open the hooks");
     halter.press("\r");
     let switch = format!("turn guard.sh {on_or_off}");
@@ -2698,7 +2698,7 @@ fn a_session_that_began_without_proposed_notes_stays_without_them_until_it_is_gi
     halter.written.wait_for("The dates are fixed.");
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press(&"\u{1b}[B".repeat(4));
+    halter.press(&"\u{1b}[B".repeat(5));
     halter
         .written
         .wait_for_a_row("This session gets it from the next prompt on");

@@ -109,6 +109,9 @@ mod tests {
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
     };
+    use crate::session_skills::{
+        SKILLS_CHANGED_CLOSE, SKILLS_CHANGED_OPEN, SKILLS_NOW_OFF, SKILLS_NOW_ON,
+    };
     use crate::skills::{SKILLS_CLOSE, SKILLS_OPEN};
     use crate::tool::output_file::NotSaved;
     use crate::tool::shell::{
@@ -222,7 +225,7 @@ mod tests {
     }
 
     /// The texts around what is sent with the user's words.
-    fn texts_around_words() -> [(&'static str, Vec<u8>); 7] {
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 11] {
         let file = Attached {
             name: "notes.md".to_owned(),
             uri: "file:///work/notes.md".to_owned(),
@@ -236,6 +239,22 @@ mod tests {
             (
                 "Closing line of the skills",
                 SKILLS_CLOSE.as_bytes().to_vec(),
+            ),
+            (
+                "Opening lines of a change of skills",
+                SKILLS_CHANGED_OPEN.as_bytes().to_vec(),
+            ),
+            (
+                "Line before the skills that are off now",
+                SKILLS_NOW_OFF.as_bytes().to_vec(),
+            ),
+            (
+                "Line before the skills that are on now",
+                SKILLS_NOW_ON.as_bytes().to_vec(),
+            ),
+            (
+                "Closing line of a change of skills",
+                SKILLS_CHANGED_CLOSE.as_bytes().to_vec(),
             ),
             ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
             ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),

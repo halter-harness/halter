@@ -215,7 +215,9 @@ A new session tells the model the name and the description of each skill that is
 /pdf fill in application.pdf with my details from details.txt
 ```
 
-A session works from a copy made when it starts, so a change to a skill never reaches one that is open. When you open a session again, its commands lose a skill that you no longer approve, or that you approved in another version since, and Halter names it. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
+In the terminal UI, `/settings` lists the skills too, and return turns one off or on for the project, under `skills_off` in the policy file, and in the open session at once. Off takes its files out of the commands' reach and its name out of the `/` menu. On copies the version you approved last into the session. Your next prompt tells the model of either in a few lines, so the cache still hits. A session that started with no approved skill can't take one in, so there the skill comes with the next session. `d` shows the skill's `SKILL.md`. One that waits for your review can't be turned on there: the page names the command that shows it to you. A skill you turned off in a session stays off when you open that session again.
+
+A session works from a copy made when it starts or when you turn the skill on, so a change to a skill's files never reaches one that is open. When you open a session again, its commands lose a skill that you no longer approve, or that you approved in another version since, and Halter names it. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
 
 ## Web search
 
@@ -270,6 +272,7 @@ path = "~/code/shop"                  # these lines apply only to this workspace
 writable = ["~/.cache/shop"]
 allowed_hosts = ["staging.shop.example"]
 public_hosts = ["api.shop.example"]   # more hosts, reached only at public addresses
+skills_off = ["pdf"]                  # approved skills that stay off here
 loopback = "open"                     # let commands reach the machine's own ports (closed by default)
 
 [rules]
@@ -284,7 +287,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

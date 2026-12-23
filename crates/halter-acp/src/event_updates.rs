@@ -906,10 +906,10 @@ mod tests {
 
     #[test]
     fn what_a_rewind_left_behind_still_says_what_commands_reach() {
-        let taken_back = Entry::SessionChanged(SessionChange {
+        let taken_back = Entry::SessionChanged(Box::new(SessionChange {
             hosts_taken_back: vec!["back.example".to_owned()],
             ..SessionChange::default()
-        });
+        }));
         let hosts = vec!["back.example".to_owned(), "kept.example".to_owned()];
         let lines = [
             line(0, requested("call_1", Question::Hosts { hosts })),

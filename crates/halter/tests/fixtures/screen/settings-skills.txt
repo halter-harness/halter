@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Skills
+
+      Skill        Status         Source
+   ❯  changelog    On             ~/.agents/skills
+      migrate-db   Needs review   .agents/skills in this project
+      release      Off            .agents/skills in this project
+
+
+      Turning changelog off takes effect now. Commands can't read its files any more, /changelog
+      is gone, and your next prompt tells the model in one line.
+
+
+
+
+
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   turn changelog off
+      d        show SKILL.md
+      e        open policy.toml in your editor
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
