@@ -96,6 +96,12 @@ pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u32")]
     pub max_turns: Option<u32>,
+    /// Whether the model reads pictures, or none when that is not known. A model that may not is
+    /// sent none.
+    // Left out of the JSON when absent, for the same reasons as the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub reads_pictures: Option<bool>,
 }
 
 /// Prices in US dollars per million tokens, one for each kind of token in `Usage`.

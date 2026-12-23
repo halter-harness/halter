@@ -25,6 +25,7 @@ use crate::gate_environment::gate_environment;
 use crate::grant_warning::grant_warning;
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
+use crate::model_catalog::Wanted;
 use crate::note_proposals::note_proposals;
 use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
 use crate::policy_file::check_policy;
@@ -61,19 +62,20 @@ pub(crate) fn ready_to_start(
     person: PersonAt,
 ) -> Result<ReadyToStart, Outcome> {
     let profile_file = profile_path(args.profile.clone()).map_err(Outcome::CannotRun)?;
+    let workspace = absolute_workspace(workspace);
+    clear_left_stand_ins(&workspace);
+    let policy = check_policy(&workspace)?;
+    let sandbox = sandbox_setting(args.sandbox, &policy)?;
     let now = SystemClock.now();
     let (profile, profile_defaults) = profile(
         &profile_file,
         args.model.clone(),
         args.base_url.clone(),
         &utc_day(now),
+        Wanted::in_a_session(sandbox),
         |provider| price_list::newest_in_home(provider, now),
     )?;
     let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
-    let workspace = absolute_workspace(workspace);
-    clear_left_stand_ins(&workspace);
-    let policy = check_policy(&workspace)?;
-    let sandbox = sandbox_setting(args.sandbox, &policy)?;
     let who_answers = when_asked_setting(when_asked, &policy, &person)?;
     let reviewer = reviewer(
         who_answers,

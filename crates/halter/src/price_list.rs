@@ -11,7 +11,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
 use crate::halter_home::prices_dir;
-use crate::model_catalog::{BUILT_IN_DATE, ProviderList, built_in};
+use crate::model_catalog::{ProviderList, built_in};
 use crate::run::utc_day;
 
 /// Where models.dev serves one provider's list, followed by `/<provider>.json`.
@@ -63,9 +63,10 @@ pub(crate) fn newest(
         },
         Err(problem) => problem,
     };
+    let built_in = built_in(provider);
     let fallback = match kept {
-        Some((list, _)) if list.date.as_str() > BUILT_IN_DATE => list,
-        _ => built_in(provider),
+        Some((list, _)) if list.date > built_in.date => list,
+        _ => built_in,
     };
     ProviderList {
         download_failed: Some(problem),

@@ -12,7 +12,7 @@ use halter_core::when_asked::WhenAsked;
 
 use crate::adapter::Adapter;
 use crate::exit::Outcome;
-use crate::model_catalog::ProviderList;
+use crate::model_catalog::{ProviderList, Wanted};
 use crate::run::profile;
 use crate::when_asked_choice::WhenAskedChoice;
 
@@ -77,7 +77,7 @@ fn read_profile(
     today: &str,
     list_for: impl FnOnce(&'static str) -> ProviderList,
 ) -> Result<(Profile, Option<ProfileDefaults>), Outcome> {
-    profile(path, None, None, today, list_for).map_err(|outcome| {
+    profile(path, None, None, today, Wanted::PricesAndWindow, list_for).map_err(|outcome| {
         if let Outcome::CannotRun(text) = outcome {
             Outcome::CannotRun(format!("the reviewer: {text}"))
         } else {
