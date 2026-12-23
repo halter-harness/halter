@@ -180,8 +180,9 @@ pub(crate) fn is_command(text: &str) -> bool {
 }
 
 /// The rows the list shows for what has been typed: after a slash alone the commands of the menu,
-/// then every command whose name starts with it, or once a command and a space are typed, that command's choices that start with what
-/// follows. Nothing is listed past that, or for text that is not a command.
+/// then every command whose name starts with it, or once a command and a space are typed, that
+/// command's choices that start with what follows. Nothing is listed past that, or for text that
+/// is not a command.
 pub(crate) fn choices(text: &str) -> Vec<Choice> {
     if !is_command(text) {
         return Vec::new();
