@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::pins::Opening;
-use halter_mcp::{NoOffer, NotStarted, first_look};
+use halter_mcp::{HostedServer, NoOffer, NotStarted, first_look};
 use serde_json::{Value, json};
 
 use crate::life::{Start, Starter, offered};
@@ -153,4 +153,15 @@ async fn a_server_that_a_hidden_file_may_have_been_open_to_is_refused() {
     let start = "/home/kim/.config/token was replaced while the server ran, which";
     assert!(why.starts_with(start), "{why}");
     assert_eq!(starter.events(), ["start", "ended itself"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_at_an_address_is_not_asked() {
+    let server = HostedServer::new("https://mcp.example.com/", None, &[]).unwrap();
+    let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a time"));
+    let why = "a server at an address can't be looked at yet";
+    assert_eq!(
+        first_look(&server, &clock).await,
+        Err(NoOffer::NotStarted(why.to_owned()))
+    );
 }

@@ -7,14 +7,18 @@ mod answer;
 mod client;
 mod fault;
 mod first_look;
+mod hosted_server;
 mod message_lines;
+mod posted_messages;
 mod server_life;
 mod server_start;
+mod watched;
 
 pub use answer::{Answer, AnswerPart};
 pub use client::{CallEnd, Client, ServerTool};
 pub use fault::{Fault, ServerError};
 pub use first_look::{NoOffer, Offer, first_look};
+pub use hosted_server::{HostedServer, HostedServerError};
 pub use server_life::ServerLife;
 pub use server_start::{
     EndingProgram, Input, NotStarted, Output, ServerProgram, StartServer, StartedServer,

@@ -35,8 +35,8 @@ pub(crate) fn mcp_review(name: &str) -> Outcome {
     unless_stopped(review(name, width()), "stopped, and nothing was approved")
 }
 
-/// Runs `command` to its end, or until a signal asks to stop or the terminal goes away. Then it is dropped, which ends the
-/// server it runs and removes its folders, and the outcome says `stopped`.
+/// Runs `command` to its end, or until a signal asks to stop or the terminal goes away. Then it is
+/// dropped, which ends the server it runs and removes its folders, and the outcome says `stopped`.
 fn unless_stopped(
     command: impl Future<Output = Result<Ending, Outcome>>,
     stopped: &str,

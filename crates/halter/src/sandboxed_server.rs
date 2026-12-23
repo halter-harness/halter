@@ -81,7 +81,7 @@ impl SandboxedServer {
             .for_server(program, &self.policy, std::env::vars_os())
             .map_err(|error| error.to_string())?;
         let (running, pipes) = sandbox.start()?;
-        Ok(StartedServer {
+        Ok(StartedServer::Program {
             output: Box::new(pipes.output),
             input: Box::new(pipes.input),
             program: Box::new(SandboxedProgram(running)),
