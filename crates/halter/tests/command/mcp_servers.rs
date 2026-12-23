@@ -220,6 +220,22 @@ fn a_session_with_no_sandbox_of_halters_has_no_server() {
 }
 
 #[test]
+fn no_server_is_used_while_the_approvals_cannot_be_read_and_the_user_is_told() {
+    let model = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    fs::write(scratch.path().join("home/.halter/pins.json"), "{").unwrap();
+
+    let done = run(&scratch);
+
+    let errors = String::from_utf8(done.stderr).unwrap();
+    assert_eq!(done.status.code(), Some(0), "{errors}");
+    let told = "No MCP server is used: the approvals in ";
+    assert!(errors.contains(told), "{errors}");
+    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+}
+
+#[test]
 fn a_server_whose_program_changed_since_the_yes_is_not_started() {
     let model = ModelServer::start(vec![
         tool_call("c1", "tracker__look", &json!({})),
