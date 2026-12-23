@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      What Halter changed in this
+      session
+
+      File           Status     Lines
+      docs/plums.…   added
+      list.txt       modified   +2 −1
+      ↑ ↓ scroll   esc go back
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

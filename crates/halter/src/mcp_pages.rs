@@ -37,6 +37,8 @@ pub(crate) struct FilesPage {
     pub(crate) command: Vec<String>,
     /// Where its files are, and how many and how large they are together.
     pub(crate) places: Vec<String>,
+    /// How many compiled libraries it loads from elsewhere, and in which folder they are.
+    pub(crate) libraries: Vec<(String, usize)>,
     pub(crate) files: usize,
     pub(crate) bytes: u64,
     /// The hash of the program when that is its only file.
@@ -135,6 +137,11 @@ impl FilesPage {
         let mut files = vec![format!("{count}, {}", size_words(self.bytes))];
         files.extend(self.places.iter().cloned());
         let mut fields = vec![("Command", command.join(" ")), ("Files", files.join("\n"))];
+        if !self.libraries.is_empty() {
+            let libraries = self.libraries.iter();
+            let rows = libraries.map(|(folder, count)| format!("{count} under {folder}"));
+            fields.push(("Libraries", rows.collect::<Vec<_>>().join("\n")));
+        }
         if let Some(sha256) = &self.sha256 {
             fields.push(("SHA-256", sha256.clone()));
         }
@@ -592,6 +599,7 @@ mod tests {
                 "a b".to_owned(),
             ],
             places: vec!["/usr/local/bin/github-mcp-server".to_owned()],
+            libraries: Vec::new(),
             files: 1,
             bytes: 18_440_000,
             sha256: Some("9c41e07a".repeat(8)),
@@ -679,6 +687,10 @@ mod tests {
     fn a_large_install_is_counted_and_macos_checking_certificates_is_said() {
         let page = FilesPage {
             files: 3_204,
+            libraries: vec![
+                ("/opt/homebrew".to_owned(), 41),
+                ("/usr/local".to_owned(), 1),
+            ],
             sha256: None,
             workspace: ServerWorkspace::Write,
             credentials: vec!["GITHUB_TOKEN".to_owned()],
@@ -688,6 +700,7 @@ mod tests {
         let text = page.text(100);
         for wanted in [
             "Files         3,204 files, 18.4 MB\n",
+            "Libraries     41 under /opt/homebrew\n              1 under /usr/local\nHosts",
             "Credentials   GITHUB_TOKEN\n",
             "Workspace     read and write\n",
             "may ask macOS to check the certificates of its hosts.",

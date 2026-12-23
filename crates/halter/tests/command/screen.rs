@@ -1783,6 +1783,8 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     fs::copy(scratch.path().join("profile.toml"), profile).unwrap();
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &session]);
     halter.written.wait_for("Filled in.");
+    halter.written.wait_for(PROMPT_END_MARK);
+    let shown_so_far = halter.written.seen.len();
     halter.press("/pdf again\r");
     halter
         .written
@@ -1791,7 +1793,7 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     halter.written.wait_until("the second prompt's end", || {
         scratch.record().matches("prompt_ended").count() == 2
     });
-    halter.written.wait_for(PROMPT_END_MARK);
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
     // One that takes its place looks at the project again.
     halter.press("/new\r");
     halter.written.wait_for_a_row("This is a new session.");
@@ -2010,6 +2012,37 @@ fn the_pager_shows_what_a_rewind_would_change_in_each_file() {
     assert!(at("src/dates.py") < at("# checked"));
     assert!(!scratch.record().contains("rewind_started"));
     assert!(scratch.workspace().join("made.txt").exists());
+}
+
+#[test]
+fn slash_diff_shows_the_files_a_command_changed_and_goes_back_to_the_conversation() {
+    let command = json!({"command": "echo new > made.txt; echo '# checked' >> src/dates.py"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &command),
+        text("Both files are written."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("check the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let before = scratch.record();
+
+    halter.press("/diff\r");
+    halter.written.wait_for_row(PAGE_ROW + 1, "added");
+    halter.written.wait_for_row(PAGE_ROW + 2, "modified");
+    let made = shown_row(&halter.written.seen, PAGE_ROW + 1);
+    let dates = shown_row(&halter.written.seen, PAGE_ROW + 2);
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_a_row("Type what you want done next");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(made.contains("made.txt") && made.contains("+1"), "{made}");
+    assert!(dates.contains("src/dates.py"), "{dates}");
+    assert_eq!(scratch.record(), before);
 }
 
 #[test]

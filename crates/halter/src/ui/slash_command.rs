@@ -27,6 +27,8 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the places the session can be rewound to.
     Rewind,
+    /// Shows every file Halter changed in the session.
+    Diff,
     /// Shows Halter's settings.
     Settings,
     /// Shows the user's notes about the project.
@@ -68,7 +70,7 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 9] = [
+static COMMANDS: [Choice; 10] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
@@ -83,6 +85,11 @@ static COMMANDS: [Choice; 9] = [
         label: Cow::Borrowed("/rewind"),
         about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
         then: Then::Run(SlashCommand::Rewind),
+    },
+    Choice {
+        label: Cow::Borrowed("/diff"),
+        about: Cow::Borrowed("see every file Halter changed in this session"),
+        then: Then::Run(SlashCommand::Diff),
     },
     Choice {
         label: Cow::Borrowed("/status"),
@@ -369,6 +376,7 @@ mod tests {
                 "/new",
                 "/resume",
                 "/rewind",
+                "/diff",
                 "/status",
                 "/settings",
                 "/remember",
@@ -497,8 +505,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[8..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[9].about, "skill: Fills in forms.");
+        assert_eq!(last[9..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[10].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");
