@@ -366,7 +366,13 @@ fn take_over<C: Clock, M, T>(
             .as_ref()
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
-        let review = review_setup(setup.when_asked, setting, &setup.policy, reviewer)?;
+        let review = review_setup(
+            setup.when_asked,
+            setting,
+            &setup.policy,
+            setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts),
+            reviewer,
+        )?;
         Ok((planned, in_doubt, workspace, setting, sandbox, review))
     });
     let (planned, in_doubt, workspace, setting, sandbox, review) = match checked {

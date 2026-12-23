@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Add a host
+
+      Type one host name, such as pypi.org. A port after a colon is allowed
+      too, such as pypi.org:8443.
+
+   ┃  https://api.frankfurter.dev/v1
+
+      That is not a host. Leave out https:// and everything after the name or
+      the port.
+
+
+
+
+
+
+
+
+      return   go on
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+
+
+
+
+
+
+
+
+

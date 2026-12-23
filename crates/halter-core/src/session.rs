@@ -52,6 +52,7 @@ use crate::model::{
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
+use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
@@ -514,7 +515,14 @@ fn create<C: Clock, M>(
     reviewer: Option<Reviewer<M>>,
 ) -> Result<(Parts<C, M>, Line), SessionError> {
     let workspace = workspace_folder(&setup.workspace)?;
-    let review = review_setup(setup.when_asked, setup.sandbox, &setup.policy, reviewer)?;
+    let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
+    let review = review_setup(
+        setup.when_asked,
+        setup.sandbox,
+        &setup.policy,
+        public_hosts,
+        reviewer,
+    )?;
     let Some(workspace_text) = workspace.to_str() else {
         return Err(SessionError::Workspace {
             path: setup.workspace,
@@ -621,6 +629,7 @@ pub(crate) fn review_setup<M>(
     when_asked: WhenAsked,
     sandbox: SandboxSetting,
     policy: &Policy,
+    public_hosts: Option<PublicHosts>,
     reviewer: Option<Reviewer<M>>,
 ) -> Result<Option<Review<M>>, SessionError> {
     match (when_asked, reviewer) {
@@ -628,9 +637,10 @@ pub(crate) fn review_setup<M>(
         (WhenAsked::Review, Some(reviewer)) => Ok(Some(Review {
             reviewer,
             allowed_hosts: match sandbox {
-                SandboxSetting::Os => Some(policy.reachable_hosts()),
+                SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
                 SandboxSetting::Outside => None,
             },
+            public_hosts,
             hosts_allowed_since: Vec::new(),
         })),
         (
@@ -736,6 +746,8 @@ pub(crate) struct Review<M> {
     pub(crate) reviewer: Reviewer<M>,
     /// The policy's hosts, or none in the `outside` setting, where nothing holds a command back.
     pub(crate) allowed_hosts: Option<Vec<String>>,
+    /// The policy's public hosts, as the person has changed them since.
+    pub(crate) public_hosts: Option<PublicHosts>,
     /// The hosts the person allowed while the session ran.
     pub(crate) hosts_allowed_since: Vec<String>,
 }
@@ -744,9 +756,10 @@ impl<M> Review<M> {
     /// Every host a command can reach, or none in the `outside` setting.
     fn reachable_hosts(&self) -> Option<Vec<String>> {
         let mut hosts = self.allowed_hosts.clone()?;
-        for host in &self.hosts_allowed_since {
-            if !hosts.contains(host) {
-                hosts.push(host.clone());
+        let public = self.public_hosts.iter().flat_map(PublicHosts::as_written);
+        for host in public.chain(self.hosts_allowed_since.iter().cloned()) {
+            if !hosts.contains(&host) {
+                hosts.push(host);
             }
         }
         Some(hosts)
@@ -885,7 +898,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
 /// asked about. A host allowed on a branch the user rewound away from is asked about again.
-fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
+pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about hosts or not.
     let mut open: Option<(&str, Option<&[String]>)> = None;
     let mut allowed = Vec::new();
@@ -3462,7 +3475,10 @@ fn unexpected_reply(reply: &EditReply) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, RwLock};
+
     use super::*;
+    use crate::host_rule::HostRule;
 
     fn named_reviewer() -> Reviewer<()> {
         Reviewer {
@@ -3485,39 +3501,51 @@ mod tests {
             public_hosts: vec!["docs.example.org".to_owned()],
             ..Policy::default()
         };
+        let rule = HostRule::new(&policy.allowed_hosts, &[])
+            .and_then(|rule| rule.with_public_hosts(&policy.public_hosts))
+            .expect("both are hosts");
+        let public_hosts = PublicHosts::of(Arc::new(RwLock::new(rule)));
         let os = review_setup(
             WhenAsked::Review,
             SandboxSetting::Os,
             &policy,
+            Some(public_hosts.clone()),
             Some(named_reviewer()),
         )
-        .expect("a named reviewer sets up");
+        .expect("a named reviewer sets up")
+        .expect("a reviewer is kept under review");
+        let reachable = |hosts: &[&str]| Some(hosts.iter().map(|&host| host.to_owned()).collect());
         assert_eq!(
-            os.and_then(|review| review.allowed_hosts),
-            Some(vec![
-                "registry.example.org".to_owned(),
-                "docs.example.org".to_owned(),
-            ])
+            os.reachable_hosts(),
+            reachable(&["registry.example.org", "docs.example.org"])
+        );
+        public_hosts.update("new.example.org", &["new.example.org".to_owned()]);
+        public_hosts.update("docs.example.org", &[]);
+        assert_eq!(
+            os.reachable_hosts(),
+            reachable(&["registry.example.org", "new.example.org"])
         );
         let outside = review_setup(
             WhenAsked::Review,
             SandboxSetting::Outside,
             &policy,
+            None,
             Some(named_reviewer()),
         )
         .expect("a named reviewer sets up");
-        assert!(outside.is_some_and(|review| review.allowed_hosts.is_none()));
+        assert!(outside.is_some_and(|review| review.reachable_hosts().is_none()));
         for other in [
             WhenAsked::Ask,
             WhenAsked::Wait,
             WhenAsked::Refuse,
             WhenAsked::Allow,
         ] {
-            let kept = review_setup(other, SandboxSetting::Os, &policy, Some(named_reviewer()));
+            let reviewer = Some(named_reviewer());
+            let kept = review_setup(other, SandboxSetting::Os, &policy, None, reviewer);
             assert!(matches!(kept, Ok(None)), "{other:?}");
         }
         assert!(matches!(
-            review_setup::<()>(WhenAsked::Review, SandboxSetting::Os, &policy, None),
+            review_setup::<()>(WhenAsked::Review, SandboxSetting::Os, &policy, None, None),
             Err(SessionError::NoReviewer)
         ));
     }
