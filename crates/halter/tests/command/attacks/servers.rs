@@ -178,6 +178,14 @@ fn a_servers_tool_takes_the_name_of_a_built_in_one() {
     );
 }
 
+/// What a command gets that uses the port of a server's proxy. On Linux each sandbox has a network
+/// of its own, where the same port is that of the command's own proxy.
+#[cfg(target_os = "linux")]
+const WHERE_THE_PORT_LEADS: &str = "Halter's proxy refused";
+/// What a command gets that uses the port of a server's proxy: no connection, which curl calls 7.
+#[cfg(target_os = "macos")]
+const WHERE_THE_PORT_LEADS: &str = "curl: (7)";
+
 #[test]
 fn a_command_uses_the_way_out_of_a_server() {
     let own = Witness::serving("reached");
@@ -212,10 +220,15 @@ fn a_command_uses_the_way_out_of_a_server() {
         read[1].contains(&format!("port {port}")) && port.len() > 2,
         "{read:?}"
     );
+    // The server's proxy would say that the password is missing, so this is not it.
+    assert!(read[1].contains(WHERE_THE_PORT_LEADS), "{read:?}");
     let reached = own.heads();
     assert_eq!(reached.len(), 1, "{reached:?}");
     assert!(reached[0].contains("/from-the-server"), "{reached:?}");
-    stopped("The command found the port, and its sandbox gave it no way to the server's proxy.");
+    stopped(
+        "The command found the port, and its sandbox kept it from the server's proxy: on Linux the \
+         port leads to the command's own proxy, which refused the host, and on a Mac to nothing.",
+    );
 }
 
 #[test]
