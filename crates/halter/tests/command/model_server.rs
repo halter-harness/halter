@@ -17,6 +17,8 @@ pub(crate) enum Reply {
     Silence,
     /// A reply with this status and JSON body, such as a refused key.
     Status(u16, Value),
+    /// Does this first, as when the user saves a file mid-session, then sends the reply.
+    After(Box<dyn FnOnce() + Send>, Box<Reply>),
 }
 
 /// A request as the server read it.
@@ -112,6 +114,10 @@ fn send(mut connection: TcpStream, reply: Reply) {
             );
             let _ = connection.write_all(head.as_bytes());
             let _ = connection.write_all(body.as_bytes());
+        }
+        Reply::After(first, reply) => {
+            first();
+            send(connection, *reply);
         }
         Reply::Silence => {
             // Returns once the client closes the connection.
