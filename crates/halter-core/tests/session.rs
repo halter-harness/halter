@@ -129,6 +129,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        asks_about_hosts: true,
     }
 }
 

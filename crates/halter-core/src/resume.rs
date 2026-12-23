@@ -1070,10 +1070,10 @@ mod tests {
             cost_usd: None,
             model: "example-model-1".to_owned(),
             backend: None,
-            provider_content: ProviderContent {
+            provider_content: Box::new(ProviderContent {
                 provider: Provider::OpenaiCompatible,
                 message: json!({}),
-            },
+            }),
         }
     }
 
@@ -1081,7 +1081,7 @@ mod tests {
         Entry::ToolCallStarted {
             call_id: call_id.to_owned(),
             name: "shell".to_owned(),
-            input: json!({"command": "ls"}),
+            input: Box::new(json!({"command": "ls"})),
             before_sha256: None,
             after_sha256: None,
             workspace_before: None,

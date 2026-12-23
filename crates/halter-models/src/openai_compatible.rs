@@ -13,6 +13,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
 use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, bearer, endpoint, http_client, transport_failure};
+use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
 
@@ -55,7 +56,7 @@ impl OpenaiCompatibleModel {
             .client
             .post(self.url.clone())
             .header(CONTENT_TYPE, "application/json")
-            .body(request::body(&self.model, request).to_string());
+            .body(request_text(request::body(&self.model, request)));
         if let Some(authorization) = &self.authorization {
             sending = sending.header(AUTHORIZATION, authorization.clone());
         }

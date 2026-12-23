@@ -17,7 +17,7 @@ const BLOCK: &str = "<project_notes>\nThe user kept these notes about this proje
     </project_notes>\n\n";
 
 /// The notes file of the scratch workspace, in Halter's home as the test's sessions find it.
-fn notes_file(scratch: &Scratch) -> NotesFile {
+pub(crate) fn notes_file(scratch: &Scratch) -> NotesFile {
     let workspace = scratch.workspace().canonicalize().unwrap();
     let hash = sha256_hex(workspace.as_os_str().as_encoded_bytes());
     let name = workspace.file_name().unwrap().to_str().unwrap();
@@ -28,33 +28,30 @@ fn notes_file(scratch: &Scratch) -> NotesFile {
 
 /// Keeps two notes of the user's, and one of a model that nobody said yes to.
 fn keep_two(scratch: &Scratch) {
-    let file = notes_file(scratch);
-    let model = Writer::Model {
-        session: "example-session".to_owned(),
-    };
-    for (at, text, writer) in [
-        ("2027-01-10T09:00:00Z", "Use tabs.", Writer::User),
-        (
-            "2027-01-11T09:00:00Z",
-            "The API client is generated.",
-            Writer::User,
-        ),
-        ("2027-01-12T09:00:00Z", "Nobody said yes.", model),
-    ] {
-        let note = NewNote {
-            text: NoteText::new(text).unwrap(),
-            writer,
-            about: Vec::new(),
-        };
-        file.write(note, at.parse().unwrap()).unwrap();
-    }
+    keep(scratch, "2027-01-10T09:00:00Z", "Use tabs.");
+    keep(
+        scratch,
+        "2027-01-11T09:00:00Z",
+        "The API client is generated.",
+    );
+    propose(scratch, "2027-01-12T09:00:00Z", "Nobody said yes.");
 }
 
 /// Keeps one more note of the user's.
 pub(crate) fn keep(scratch: &Scratch, at: &str, text: &str) {
+    write(scratch, at, text, Writer::User);
+}
+
+/// Writes a note of a model's, which waits.
+pub(crate) fn propose(scratch: &Scratch, at: &str, text: &str) {
+    let session = "example-session".to_owned();
+    write(scratch, at, text, Writer::Model { session });
+}
+
+fn write(scratch: &Scratch, at: &str, text: &str, writer: Writer) {
     let note = NewNote {
         text: NoteText::new(text).unwrap(),
-        writer: Writer::User,
+        writer,
         about: Vec::new(),
     };
     notes_file(scratch)
@@ -172,4 +169,75 @@ fn a_session_starts_without_notes_when_the_file_is_damaged_and_says_why() {
         "{errors}"
     );
     assert_eq!(user_texts(&server.requests()[0].body), ["say hello"]);
+}
+
+#[test]
+fn halter_notes_lists_the_notes_of_the_project_it_is_pointed_at() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    keep_two(&scratch);
+    let workspace = scratch.workspace();
+    let list = |folder: &std::path::Path| {
+        let mut command = scratch.halter(&["notes", "--workspace", folder.to_str().unwrap()]);
+        command.env("TZ", "UTC");
+        output(command)
+    };
+
+    let listed = list(&workspace);
+    let elsewhere = list(scratch.path());
+
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let text = String::from_utf8(listed.stdout.clone()).unwrap();
+    let texts: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("  "))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "Halter won't send these until you keep them.",
+            "- Nobody said yes.",
+            "Halter sends these to every new session.",
+            "- The API client is generated.",
+            "- Use tabs."
+        ]
+    );
+    assert_eq!(
+        last_error_line(&listed),
+        "halter: 1 waiting for your answer, 2 kept. Start halter and type /notes to answer or change them."
+    );
+    assert_eq!(elsewhere.status.code(), Some(0), "{elsewhere:?}");
+    assert!(elsewhere.stdout.is_empty(), "{elsewhere:?}");
+}
+
+#[test]
+fn halter_notes_says_what_is_wrong_with_a_folder_or_a_damaged_file() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    keep_two(&scratch);
+    let file = notes_file(&scratch);
+    let workspace = scratch.workspace();
+    let list = |folder: &str| output(scratch.halter(&["notes", "--workspace", folder]));
+
+    let gone = list(workspace.join("gone").to_str().unwrap());
+    assert_eq!(gone.status.code(), Some(2), "{gone:?}");
+    assert!(
+        last_error_line(&gone).contains("cannot use the workspace"),
+        "{gone:?}"
+    );
+
+    let project = fs::read_dir(scratch.path().join("home/.halter/notes"));
+    let project = project.unwrap().next().unwrap().unwrap().path();
+    fs::write(
+        project.join("notes.jsonl"),
+        "{\"type\":\"\\u001b[2Jcleared\"}\n",
+    )
+    .unwrap();
+    assert!(file.read().is_err());
+    let damaged = list(workspace.to_str().unwrap());
+    assert_eq!(damaged.status.code(), Some(2), "{damaged:?}");
+    let line = last_error_line(&damaged);
+    assert!(
+        line.contains("line 1 of the notes in ") && line.contains("\\u{1b}[2Jcleared"),
+        "{line}"
+    );
+    assert!(damaged.stdout.is_empty(), "{damaged:?}");
 }

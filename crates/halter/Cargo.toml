@@ -16,6 +16,7 @@ crash-points = ["halter-core/crash-points"]
 
 [dependencies]
 clap.workspace = true
+halter-acp = { path = "../halter-acp" }
 halter-core = { path = "../halter-core" }
 halter-models = { path = "../halter-models" }
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
