@@ -143,6 +143,7 @@ fn the_readme_example_reads_and_its_project_table_applies_to_its_folder() {
             "staging.shop.example"
         ]
     );
+    assert_eq!(policy.public_hosts, ["api.shop.example"]);
     assert_eq!(policy.writable, [scratch.home().join(".cache/shop")]);
     assert!(policy.loopback);
     assert_eq!(policy.rules.len(), 3);
@@ -320,6 +321,42 @@ fn a_project_table_applies_to_its_folder_and_folders_under_it_only() {
         .unwrap();
     assert!(sibling.writable.is_empty() && sibling.allowed_hosts.is_empty());
     assert!(!sibling.loopback);
+}
+
+#[test]
+fn a_projects_public_hosts_are_reachable_there_and_hold_no_private_address() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        "[network]\nallowed_hosts = [\"pypi.org\"]\n\
+         [[project]]\npath = \"~/code/shop\"\n\
+         public_hosts = [\"registry.npmjs.org\", \"203.0.113.7:8443\"]\n",
+    );
+
+    let policy = scratch.read().unwrap();
+    assert_eq!(policy.allowed_hosts, ["pypi.org"]);
+    let public = ["registry.npmjs.org", "203.0.113.7:8443"];
+    assert_eq!(policy.public_hosts, public);
+    assert_eq!(policy.reachable_hosts(), ["pypi.org", public[0], public[1]]);
+    let sibling = scratch
+        .read_for(&scratch.home().join("code/shop2"))
+        .unwrap();
+    assert_eq!(sibling.reachable_hosts(), ["pypi.org"]);
+
+    for (host, wanted) in [
+        ("10.0.0.7", "not a public address"),
+        ("127.0.0.1:8080", "not a public address"),
+        ("[::1]", "not a public address"),
+        ("https://pypi.org", "not a host name"),
+    ] {
+        scratch.write_user(&format!(
+            "[[project]]\npath = \"~/code/shop\"\npublic_hosts = [\"pypi.org\", \"{host}\"]\n"
+        ));
+        let Err(PolicyError::BadValue { key, problem, .. }) = scratch.read() else {
+            panic!("{host} was taken");
+        };
+        assert_eq!(key, "project[0].public_hosts[1]");
+        assert!(problem.contains(wanted), "{host}: {problem}");
+    }
 }
 
 #[test]
@@ -563,8 +600,15 @@ fn a_reviewer_profile_a_command_could_write_is_refused() {
         scratch.home().join("dangling-file.toml"),
     )
     .unwrap();
+    // A command could make this one lead somewhere else.
+    std::os::unix::fs::symlink(
+        scratch.home().join("elsewhere"),
+        scratch.workspace().join("to-elsewhere"),
+    )
+    .unwrap();
     let project = "[[project]]\npath = \"~/code/shop\"\nwritable = [\"~/data/shop\"]\n";
     for profile in [
+        "~/shop-link/to-elsewhere/reviewer.toml",
         "~/code/shop/reviewer.toml",
         "~/code/shop/.halter/reviewer.toml",
         "~/data/shop/reviewer.toml",

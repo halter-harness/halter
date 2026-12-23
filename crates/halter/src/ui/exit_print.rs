@@ -10,7 +10,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::ui::ansi_text::ansi_text;
-use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration};
+use crate::ui::item_lines::{MARGIN, conversation_lines, dollars, duration, token_count};
 use crate::ui::layout::{Layout, Spacing};
 use crate::ui::short_id::short_id;
 use crate::ui::state::{Activity, State};
@@ -50,7 +50,7 @@ pub(crate) fn exit_print(
     state.glyphs.text(ansi_text(&lines, theme))
 }
 
-/// The session's totals in two lines, then the command that carries it on.
+/// What the session took in two sentences, then the command that carries it on.
 fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'static>> {
     let indent = || Span::raw(" ".repeat(MARGIN));
     let faint = Style::new().fg(theme.faint);
@@ -66,27 +66,27 @@ fn summary_lines(state: &State, session: &Session, theme: &Theme) -> Vec<Line<'s
         Line::from(vec![
             indent(),
             Span::raw(format!(
-                "Session {shown_id} · {} · {} · {}",
+                "Session {shown_id} ran for {}, with {} and {}.",
+                duration(state.seconds_run()),
                 counted(state.prompt_count() as u64, "prompt"),
                 counted(u64::from(totals.turns), "turn"),
-                duration(state.seconds_run()),
             )),
         ]),
         Line::from(vec![indent(), Span::styled(tokens_words(&totals), faint)]),
         Line::from(vec![
             indent(),
-            Span::styled("Carry on with  ", faint),
+            Span::styled("To carry on, run  ", faint),
             Span::raw(session.resume_command.to_owned()),
         ]),
     ]
 }
 
-/// The tokens a session used, such as `48,210 tokens in, 96% from the cache · 1,204 out ·
-/// $0.0041`. The cost is left out when it is not known.
+/// The tokens a session used and what they cost, such as `It used 48.2K input tokens (96%
+/// cached) and 1.2K output tokens, and cost $0.0041.` The cost is left out when it is not known.
 fn tokens_words(totals: &Totals) -> String {
     let usage = &totals.usage;
     let tokens_in = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
-    let mut words = format!("{} tokens in", grouped(tokens_in));
+    let mut words = format!("It used {} input tokens", token_count(tokens_in));
     // Writing to a String cannot fail, here and below.
     if tokens_in > 0 {
         #[expect(
@@ -94,12 +94,14 @@ fn tokens_words(totals: &Totals) -> String {
             reason = "a token count is far below 2^52, where a float stops being exact"
         )]
         let share = usage.cache_read_tokens as f64 / tokens_in as f64;
-        let _ = write!(words, ", {:.0}% from the cache", share * 100.0);
+        let _ = write!(words, " ({:.0}% cached)", share * 100.0);
     }
-    let _ = write!(words, " · {} out", grouped(usage.output_tokens));
+    let output = token_count(usage.output_tokens);
+    let _ = write!(words, " and {output} output tokens");
     if let Some(cost) = totals.cost_usd {
-        let _ = write!(words, " · {}", dollars(cost));
+        let _ = write!(words, ", and cost {}", dollars(cost));
     }
+    words.push('.');
     words
 }
 
@@ -189,9 +191,10 @@ mod tests {
         assert_eq!(
             last,
             [
-                "   Carry on with  halter resume 0193f2a1-7c4e-7000-8000-00005e551017 \"...\"",
-                "   48,210 tokens in, 95% from the cache · 1,204 out · $0.0041",
-                "   Session 5e551017 · 2 prompts · 6 turns · 2 min 2 s",
+                "   To carry on, run  halter resume 0193f2a1-7c4e-7000-8000-00005e551017 \"...\"",
+                "   It used 48.2K input tokens (95% cached) and 1.2K output tokens, \
+                 and cost $0.0041.",
+                "   Session 5e551017 ran for 2m 2s, with 2 prompts and 6 turns.",
             ]
         );
         assert!(print.ends_with('\n'));
@@ -220,7 +223,10 @@ mod tests {
         let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
 
         let text = without_escapes(&print);
-        assert!(text.contains("1 prompt · 0 turns · 7 s"), "{text}");
+        assert!(
+            text.contains("ran for 7s, with 1 prompt and 0 turns."),
+            "{text}"
+        );
     }
 
     #[test]
@@ -274,7 +280,7 @@ mod tests {
         let print = exit_print(&state, &session, Timestamp::UNIX_EPOCH, 100, &DARK);
 
         assert!(print.is_ascii(), "{print}");
-        assert!(print.contains("Session 0193f2a1 . "), "{print}");
+        assert!(print.contains("Session 0193f2a1 ran for "), "{print}");
     }
 
     #[test]
@@ -285,7 +291,7 @@ mod tests {
                 usage: Usage::default(),
                 cost_usd: None
             }),
-            "0 tokens in · 0 out"
+            "It used 0 input tokens and 0 output tokens."
         );
     }
 

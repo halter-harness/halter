@@ -120,12 +120,12 @@ impl Since {
             Since::Calls { edits: 0, commands } => counted(commands, "command"),
             Since::Calls { edits, commands } => {
                 format!(
-                    "{} · {}",
+                    "{}, {}",
                     counted(edits, "edit"),
                     counted(commands, "command")
                 )
             }
-            Since::Rewind => "undoes that rewind".to_owned(),
+            Since::Rewind => String::new(),
         }
     }
 }
@@ -181,7 +181,7 @@ impl RewindMenu {
             Line::from(vec![
                 Span::raw(" ".repeat(TEXT_START)),
                 Span::styled(
-                    "Rewind to",
+                    "Rewind the session",
                     Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
                 ),
             ]),
@@ -193,9 +193,18 @@ impl RewindMenu {
             .take_while(|place| place.since != Since::Rewind)
             .count();
         let mut chosen_line = 0;
+        if own > 0 {
+            lines.push(columns.headings(theme));
+        }
         for (index, place) in self.places.iter().enumerate() {
-            if index == own && own > 0 {
-                lines.push(Line::default());
+            if index == own {
+                if own > 0 {
+                    lines.extend([Line::default(), Line::default()]);
+                }
+                lines.push(Line::from(vec![
+                    Span::raw(" ".repeat(TEXT_START)),
+                    Span::styled(UNDO, Style::new().fg(theme.faint)),
+                ]));
             }
             if index == self.chosen {
                 chosen_line = lines.len();
@@ -205,6 +214,13 @@ impl RewindMenu {
         (lines, chosen_line)
     }
 }
+
+/// The headings of the menu's columns: the place, the prompt it is before, when that was sent, and
+/// what the session has done since.
+const HEADINGS: [&str; 4] = ["Rewind to", "Prompt", "Sent", "Done since"];
+
+/// The heading of the places before a rewind, which undo it.
+const UNDO: &str = "Undo a rewind";
 
 /// How wide each column of the menu is. A column of width 0 is left out.
 struct Columns {
@@ -220,18 +236,22 @@ impl Columns {
     /// Columns that fit the widest entry of each, with the rest of `width` for the prompt. In a
     /// narrow window the time goes first and what is taken back next.
     fn for_places(places: &[Place], now: Timestamp, width: usize) -> Columns {
-        let widest = |words: &dyn Fn(&Place) -> String| {
-            places
+        // Headings stand over the places on the session's own conversation alone.
+        let headed = places.iter().any(|place| place.since != Since::Rewind);
+        let widest = |heading: &str, words: &dyn Fn(&Place) -> String| {
+            let widest = places
                 .iter()
                 .map(|place| display_width(&words(place)))
-                .max()
-                .unwrap_or(0)
+                .max();
+            let heading = if headed { display_width(heading) } else { 0 };
+            widest.unwrap_or(0).max(heading)
         };
+        let [name, _, at, since] = HEADINGS;
         let mut columns = Columns {
-            name: widest(&|place| place.name.clone()),
+            name: widest(name, &|place| place.name.clone()),
             about: 0,
-            at: widest(&|place| time_ago(place.at, now)),
-            since: widest(&|place| place.since.words()),
+            at: widest(at, &|place| time_ago(place.at, now)),
+            since: widest(since, &|place| place.since.words()),
             width,
         };
         columns.about = columns.room(width);
@@ -254,6 +274,20 @@ impl Columns {
             .map(|column| column + GAP)
             .sum();
         width.saturating_sub(TEXT_START + self.name + GAP + right + MARGIN)
+    }
+
+    /// The row of headings, each over its column.
+    fn headings(&self, theme: &Theme) -> Line<'static> {
+        let [name, about, at, since] = HEADINGS;
+        let mut words = " ".repeat(TEXT_START);
+        words.push_str(&padded(name, self.name));
+        for (heading, column) in [(about, self.about), (at, self.at), (since, self.since)] {
+            if column > 0 {
+                words.push_str(&" ".repeat(GAP));
+                words.push_str(&padded(&cut(heading, column), column));
+            }
+        }
+        Line::styled(words, Style::new().fg(theme.faint))
     }
 
     /// One place's row.
@@ -339,11 +373,11 @@ mod tests {
     #[test]
     fn a_narrow_window_loses_the_time_first_and_then_what_is_taken_back() {
         let menu = menu();
-        let first = |width| rows(&menu, width)[2].clone();
+        let first = |width| rows(&menu, width)[3].clone();
         assert!(first(100).ends_with("ago   1 command"), "{}", first(100));
         assert_eq!(
             first(67),
-            "   ❯  before prompt 4   run the tests onc…   1 command"
+            "   ❯  before prompt 4   run the tests once…   1 command"
         );
         assert_eq!(first(45), "   ❯  before prompt 4   run the tests onc…");
         // Each column stays as long as the prompt has 16 columns beside it.
@@ -367,6 +401,40 @@ mod tests {
     }
 
     #[test]
+    fn each_heading_stands_over_its_column() {
+        let rows = rows(&menu(), 100);
+        let column = |row: &str, words: &str| {
+            let start = row.find(words).expect("the row has the words");
+            display_width(&row[..start])
+        };
+        for (heading, words) in [
+            ("Rewind to", "before prompt 4"),
+            ("Prompt", "run the tests"),
+            ("Sent", "10 minutes ago"),
+            ("Done since", "1 command"),
+        ] {
+            assert_eq!(
+                column(&rows[2], heading),
+                column(&rows[3], words),
+                "{heading}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_its_heading_where_no_place_undoes_a_rewind() {
+        let mut menu = menu();
+        menu.places.retain(|place| place.since != Since::Rewind);
+        menu.places.truncate(1);
+        menu.chosen = 0;
+        let rows = rows(&menu, 100);
+        let headings = rows.iter().find(|row| row.contains("Done since"));
+        let headings = headings.expect("the headings are shown");
+        assert!(display_width(headings) <= 100 - MARGIN, "{headings}");
+        assert!(headings.contains("   Done since"), "{headings}");
+    }
+
+    #[test]
     fn the_chosen_row_stays_within_the_list_and_is_filled_to_the_edge() {
         let mut menu = menu();
         let chosen = |menu: &RewindMenu| {
@@ -377,33 +445,33 @@ mod tests {
             (chosen, menu.chosen().line)
         };
         let top = chosen(&menu);
-        assert_eq!(top.0, 2);
+        assert_eq!(top.0, 3);
         menu.up();
         assert_eq!(chosen(&menu), top);
         for _ in 0..10 {
             menu.down();
         }
-        // Three prompts, an empty row, and the two ends that rewinds left.
-        assert_eq!(chosen(&menu).0, 7);
+        // Three prompts, two empty rows, a heading, and the two ends that rewinds left.
+        assert_eq!(chosen(&menu).0, 10);
         menu.up();
-        assert_eq!(chosen(&menu).0, 6);
+        assert_eq!(chosen(&menu).0, 9);
     }
 
     #[test]
     fn what_goes_back_is_counted_from_the_place_on() {
         let record = record();
         for (target, words) in [
-            (0, "1 edit · 2 commands"),
+            (0, "1 edit, 2 commands"),
             (u64::MAX, "no edits or commands"),
         ] {
             assert_eq!(Since::calls(&record, target).words(), words);
         }
         // Its command is on the branch that the rewind of the first 20 lines left.
-        assert_eq!(Since::calls(&record[..20], 0).words(), "1 edit · 1 command");
+        assert_eq!(Since::calls(&record[..20], 0).words(), "1 edit, 1 command");
         let calls = |edits, commands| Since::Calls { edits, commands }.words();
         assert_eq!(calls(2, 0), "2 edits");
         assert_eq!(calls(0, 1), "1 command");
-        assert_eq!(calls(1, 1), "1 edit · 1 command");
+        assert_eq!(calls(1, 1), "1 edit, 1 command");
     }
 
     #[test]
@@ -412,7 +480,10 @@ mod tests {
         let mut targets = rewind_targets(&record).expect("the record is a new one");
         targets.retain(|target| matches!(target.place, TargetPlace::BeforeRewind { .. }));
         let menu = RewindMenu::new(&targets, &record).expect("there are places");
-        assert_eq!(menu.lines(record[0].ts, 80, &DARK).1, 2);
+        assert_eq!(menu.lines(record[0].ts, 80, &DARK).1, 3);
+        let rows = rows(&menu, 80);
+        assert_eq!(rows[2], "      Undo a rewind");
+        assert!(rows.iter().all(|row| !row.contains("Rewind to")));
     }
 
     #[test]

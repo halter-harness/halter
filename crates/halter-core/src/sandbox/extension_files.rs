@@ -248,7 +248,7 @@ fn refuse_links_through_writable(
     let links = pinned_links(install).filter(|link| !in_their_reach(link));
     for path in install.roots.iter().map(PathBuf::as_path).chain(links) {
         if let Some(place) = session.place_commands_reach(path) {
-            return Err(FileRulesError::LeadsThroughWritable {
+            return Err(FileRulesError::InstallLeadsThroughWritable {
                 path: path.to_owned(),
                 place,
             });
@@ -539,7 +539,10 @@ mod tests {
             for workspace in [ServerWorkspace::None, ServerWorkspace::Read] {
                 let refused = scratch.files("install/serve", &["package"], workspace);
                 assert!(
-                    matches!(refused, Err(FileRulesError::LeadsThroughWritable { .. })),
+                    matches!(
+                        refused,
+                        Err(FileRulesError::InstallLeadsThroughWritable { .. })
+                    ),
                     "{target}: {refused:?}"
                 );
             }

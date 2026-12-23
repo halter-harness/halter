@@ -546,9 +546,10 @@ fn what_an_extension_is_and_how_a_hook_ended_have_their_written_names() {
         (ToolWord::Read, "read"),
         (ToolWord::Ask, "ask"),
         (ToolWord::Free, "free"),
+        (ToolWord::Off, "off"),
     ] {
         match word {
-            ToolWord::Read | ToolWord::Ask | ToolWord::Free => {}
+            ToolWord::Read | ToolWord::Ask | ToolWord::Free | ToolWord::Off => {}
         }
         assert_eq!(written(&word), json!(name));
         // The policy file is read with the same names.

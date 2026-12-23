@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  fix the failing date test                                                                   ⧉
@@ -8,7 +8,7 @@
    ●  The check let day 30 through in February. valid only compared the day with 31, so it now ⧉
    │  looks up the real length of the month, and the test passes.
    │
-   ╰─ done · 1 turn · 42 s · $0.0041
+   ╰─ Done. It took 42s and cost $0.0041.
 
 
 
@@ -20,22 +20,22 @@
 
 
 
-      /view      how much of each step to show: outline, folded or full
-      /spacing   roomy or compact
-      /theme     auto, dark, light or the terminal's own colours
-      /status    tokens, cache and cost for every turn
-      /rewind    take back what an earlier prompt changed
-      /notes     read, answer and change your notes about this project
-      /remember  add a note about this project that new sessions get
-      /help      every key
-      /quit      leave Halter
+      /view       choose how much of each step to show
+      /spacing    choose roomy or compact spacing
+      /theme      choose the colour theme
+      /status     see tokens, cache hits, cost and context for every turn
+      /rewind     rewind the files and the conversation to an earlier prompt
+      /notes      read, answer and change your notes about this project
+      /remember   add a note about this project that new sessions get
+      /help       see every key
+      /quit       leave Halter
 
 
    ┃
    ┃  /
    ┃
 
-   ↑ ↓ choose · return run · esc close                  context ━━━━━━━━ 2%   cache 96%   $0.0041
+   ↑ ↓ choose   return run   esc close             context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

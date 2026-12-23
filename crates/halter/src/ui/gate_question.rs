@@ -13,6 +13,8 @@ use halter_core::tool::script_read::read_as_shown;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::text_log::shown;
+use crate::ui::checkpoint_words::size;
+use crate::ui::key_hints::KeyHint;
 
 /// How long after a question appears its keys start to count. A `y` typed in the middle of a
 /// word as the question arrives must not approve it.
@@ -26,11 +28,11 @@ pub(crate) const SETTLE_AFTER_THE_SAME_KEY: SignedDuration = SignedDuration::fro
 /// without colour.
 pub(crate) const STOPPED: &str = "Halter stopped this command before it ran:";
 
-/// The key that refuses, which answers whatever the question shows.
-pub(crate) const DONT_RUN_KEY: &str = "n don't run it";
+/// What the key that allows a command does.
+const RUN_IT: &str = "run it this once";
 
-/// The keys that answer, said on the question's last line once the whole command has been shown.
-pub(crate) const ANSWER_KEYS: &str = "y run it once · n don't run it";
+/// What the key that refuses a command does.
+const DONT_RUN_IT: &str = "don't run it";
 
 /// The first line of a question about hosts, in words that carry the meaning in a theme
 /// without colour.
@@ -40,15 +42,14 @@ pub(crate) const HOSTS_REFUSED: &str = "Halter's proxy refused these hosts while
 const HOSTS_FINDING: &str = "Allow them for the rest of this session? Every later command \
     could reach them. This command does not run again.";
 
-/// The key that keeps refusing the hosts.
-pub(crate) const KEEP_REFUSING_KEY: &str = "n keep refusing";
+/// What the key that allows the hosts does.
+const ALLOW_THEM: &str = "allow them for this session";
 
-/// The keys that answer a question about hosts.
-pub(crate) const HOST_KEYS: &str = "y allow for this session · n keep refusing";
+/// What the key that refuses the hosts does.
+const KEEP_REFUSING_THEM: &str = "keep refusing them";
 
-/// The key that shows the script files' bytes in the pager, said on the last line when the
-/// command runs any.
-pub(crate) const READ_KEY: &str = "v read the scripts";
+/// What the key that shows the script files' bytes in the pager does, when the command runs any.
+const READ_THE_SCRIPTS: &str = "read the scripts first";
 
 /// The most script files the question names one by one. The rest are counted.
 const FILES_NAMED: usize = 3;
@@ -89,6 +90,8 @@ pub(crate) struct GateQuestion {
     /// Whether every row of the command, and all that follows it, has been on the screen, which
     /// `y` needs: a yes counts only for a command the person could read to its end.
     pub(crate) seen_all: bool,
+    /// Whether some of the command's rows are out of sight as it is drawn, so the arrows move it.
+    pub(crate) scrolls: bool,
 }
 
 impl GateQuestion {
@@ -133,6 +136,7 @@ impl GateQuestion {
             command_top: 0,
             shown_at: None,
             seen_all: false,
+            scrolls: false,
         }
     }
 
@@ -144,20 +148,26 @@ impl GateQuestion {
         }
     }
 
-    /// The keys that answer, once everything the question shows has been in sight.
-    pub(crate) fn answer_keys(&self) -> &'static str {
+    /// The key that allows what the question asks about, which answers once everything the
+    /// question shows has been in sight.
+    pub(crate) fn allow_key(&self) -> KeyHint {
         match self.asking {
-            Asking::Command => ANSWER_KEYS,
-            Asking::Hosts => HOST_KEYS,
+            Asking::Command => KeyHint::new("y", RUN_IT),
+            Asking::Hosts => KeyHint::new("y", ALLOW_THEM),
         }
     }
 
-    /// The key that refuses, which answers whatever the question shows.
-    pub(crate) fn refuse_key(&self) -> &'static str {
-        match self.asking {
-            Asking::Command => DONT_RUN_KEY,
-            Asking::Hosts => KEEP_REFUSING_KEY,
+    /// The keys that work whatever the question shows: the one that refuses, and the one that
+    /// opens the script files when the command runs any.
+    pub(crate) fn other_keys(&self) -> Vec<KeyHint> {
+        let mut keys = vec![match self.asking {
+            Asking::Command => KeyHint::new("n", DONT_RUN_IT),
+            Asking::Hosts => KeyHint::new("n", KEEP_REFUSING_THEM),
+        }];
+        if !self.files.is_empty() {
+            keys.push(KeyHint::new("v", READ_THE_SCRIPTS));
         }
+        keys
     }
 
     /// Whether a key pressed at `now` answers: not before the question has been drawn, nor
@@ -203,6 +213,7 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
         command_top: 0,
         shown_at: None,
         seen_all: false,
+        scrolls: false,
     }
 }
 
@@ -216,7 +227,7 @@ pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
         // Writing to a String cannot fail.
         let _ = writeln!(
             text,
-            "── {} · {} bytes · SHA-256 {} ──",
+            "── {}, {} bytes, SHA-256 {} ──",
             shown_in_order(&file.path),
             file.size,
             file.sha256
@@ -247,7 +258,7 @@ fn reach(boundary: Option<&Boundary>) -> String {
         Some(boundary) if boundary.sandbox == SandboxSetting::Os => {
             let folders: Vec<String> = boundary.writable.iter().map(|path| shown(path)).collect();
             let folders = if folders.is_empty() {
-                "nothing".to_owned()
+                "no folder".to_owned()
             } else {
                 folders.join(", ")
             };
@@ -264,9 +275,11 @@ fn reach(boundary: Option<&Boundary>) -> String {
             } else {
                 places.join(", ")
             };
-            format!("In the sandbox it can write {folders} and reach {places}.")
+            format!("The sandbox lets it write to {folders} and reach {places}.")
         }
-        Some(_) | None => "No sandbox holds it: it can do what you can on this machine.".to_owned(),
+        Some(_) | None => {
+            "There is no sandbox, so it can do anything you can on this machine.".to_owned()
+        }
     }
 }
 
@@ -328,7 +341,7 @@ fn code_lines(
             beside.push(format!("{more_beside} more"));
         }
         lines.push(format!(
-            "Changed in this session beside them: {}.",
+            "Files beside them that changed in this session: {}.",
             beside.join(", ")
         ));
     }
@@ -345,9 +358,9 @@ fn script_file_line(file: &ScriptFile) -> String {
         ""
     };
     format!(
-        "It runs {} ({} bytes{changed}).",
+        "It runs {} ({}{changed}).",
         shown_in_order(&file.path),
-        file.size
+        size(file.size)
     )
 }
 
@@ -388,7 +401,7 @@ mod tests {
         );
         assert_eq!(
             question.reach,
-            "No sandbox holds it: it can do what you can on this machine."
+            "There is no sandbox, so it can do anything you can on this machine."
         );
     }
 
@@ -424,10 +437,14 @@ mod tests {
                 .reach
                 .contains("may also lead to this machine or a private network")
         );
-        assert_eq!(question.answer_keys(), HOST_KEYS);
-        assert_eq!(question.refuse_key(), KEEP_REFUSING_KEY);
-        assert_eq!(asked("terraform destroy", None).answer_keys(), ANSWER_KEYS);
-        assert_eq!(asked("terraform destroy", None).refuse_key(), DONT_RUN_KEY);
+        assert_eq!(question.allow_key(), KeyHint::new("y", ALLOW_THEM));
+        assert_eq!(
+            question.other_keys(),
+            [KeyHint::new("n", KEEP_REFUSING_THEM)]
+        );
+        let command = asked("terraform destroy", None);
+        assert_eq!(command.allow_key(), KeyHint::new("y", RUN_IT));
+        assert_eq!(command.other_keys(), [KeyHint::new("n", DONT_RUN_IT)]);
     }
 
     #[test]
@@ -508,7 +525,7 @@ mod tests {
                 "It runs b.sh (10 bytes).",
                 "It runs c.sh (10 bytes).",
                 "It runs 1 more script file.",
-                "Changed in this session beside them: lib/util.py, x\\u{1b}, 3 more.",
+                "Files beside them that changed in this session: lib/util.py, x\\u{1b}, 3 more.",
                 "It runs project code that Halter can't show.",
             ]
         );
@@ -525,7 +542,7 @@ mod tests {
         );
         assert_eq!(
             question(Vec::new(), &["lib/util.py"], false).script_files,
-            ["Changed in this session beside them: lib/util.py."]
+            ["Files beside them that changed in this session: lib/util.py."]
         );
     }
 
@@ -555,9 +572,9 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "── scripts/clean.sh · 37 bytes · SHA-256 {} ──\n\
+                "── scripts/clean.sh, 37 bytes, SHA-256 {} ──\n\
                  echo ok\\u{{1b}}[2J # \\u{{202e}} hidden\nrm -rf build\n\n\
-                 ── run.sh · 9 bytes · SHA-256 {} ──\n\
+                 ── run.sh, 9 bytes, SHA-256 {} ──\n\
                  Halter can't show its bytes here: it changed since the question, or it lies \
                  where only the sandbox sees it. The command runs only while the file has this \
                  size and SHA-256.\n\n",
@@ -610,7 +627,7 @@ mod tests {
 
         assert_eq!(
             reach(boundary("os", &["/home/dev/shop"], &[], false)),
-            "In the sandbox it can write /home/dev/shop and reach no host."
+            "The sandbox lets it write to /home/dev/shop and reach no host."
         );
         assert_eq!(
             reach(boundary(
@@ -619,12 +636,12 @@ mod tests {
                 &["pypi.org", "*.pythonhosted.org"],
                 true
             )),
-            "In the sandbox it can write /home/dev/shop, /home/dev/.cache/shop and reach \
+            "The sandbox lets it write to /home/dev/shop, /home/dev/.cache/shop and reach \
              pypi.org, *.pythonhosted.org, this machine's own ports."
         );
         assert_eq!(
             reach(boundary("os", &[], &[], true)),
-            "In the sandbox it can write nothing and reach this machine's own ports."
+            "The sandbox lets it write to no folder and reach this machine's own ports."
         );
         assert_eq!(
             reach(boundary(
@@ -633,7 +650,7 @@ mod tests {
                 &["pypi.org"],
                 true
             )),
-            "No sandbox holds it: it can do what you can on this machine."
+            "There is no sandbox, so it can do anything you can on this machine."
         );
     }
 }

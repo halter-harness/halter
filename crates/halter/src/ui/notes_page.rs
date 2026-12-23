@@ -14,8 +14,12 @@ use ratatui::text::{Line, Span};
 use crate::project_notes::{ListedNote, Standing};
 use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, wrap};
+use crate::ui::key_hints::KeyHint;
 use crate::ui::note_words::{group_words, origin_words, unsent_words};
 use crate::ui::theme::{Theme, marks};
+
+/// How to write a note, for a page that has none.
+pub(crate) const HOW_TO_ADD_A_NOTE: &str = "Type /remember and one line of text to add one.";
 
 /// How far the rows under a note's text start right of it.
 const DETAILS_INDENT: usize = 2;
@@ -138,17 +142,20 @@ impl NotesPage {
         }
     }
 
-    /// The keys that act on the chosen note, each on a row with what it does, or how to write a
-    /// first note.
-    pub(crate) fn foot(&self) -> &'static [&'static str] {
+    /// The keys that act on the chosen note, each with what it does, or none when there is no
+    /// note.
+    pub(crate) fn keys(&self) -> Vec<KeyHint> {
         match self.notes.get(self.chosen).map(|listed| &listed.standing) {
-            None => &["Type /remember and one line of text to add one."],
-            Some(Standing::Waiting) => &[
-                "y   keep this note",
-                "n   discard it",
-                "e   change it in your editor, and keep it",
+            None => Vec::new(),
+            Some(Standing::Waiting) => vec![
+                KeyHint::new("y", "keep this note"),
+                KeyHint::new("n", "discard it"),
+                KeyHint::new("e", "change it in your editor, and keep it"),
             ],
-            Some(Standing::Kept(_)) => &["e   change this note in your editor", "x   delete it"],
+            Some(Standing::Kept(_)) => vec![
+                KeyHint::new("e", "change this note in your editor"),
+                KeyHint::new("x", "delete it"),
+            ],
         }
     }
 
@@ -349,10 +356,8 @@ mod tests {
 
     #[test]
     fn the_foot_names_only_the_keys_that_fit_the_chosen_note() {
-        let keys = |page: &NotesPage| -> String {
-            let rows = page.foot().iter();
-            rows.filter_map(|row| row.chars().next()).collect()
-        };
+        let keys =
+            |page: &NotesPage| -> String { page.keys().into_iter().map(|hint| hint.key).collect() };
         let mut page = page();
         assert_eq!(keys(&page), "yne");
         for _ in 0..2 {
@@ -362,8 +367,7 @@ mod tests {
         page.take_key(DOWN);
         assert_eq!(keys(&page), "ex");
         let none = NotesPage::new(Vec::new());
-        assert_eq!(none.foot().len(), 1);
-        assert!(none.foot()[0].contains("/remember"));
+        assert_eq!(keys(&none), "");
     }
 
     #[test]

@@ -17,8 +17,9 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::grant_use::GrantUse;
-use crate::host_rule::check_host;
+use crate::host_rule::{check_host, is_public_host};
 use crate::profile::{is_variable_name, toml_problem, type_problem};
+use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::sandbox::stand_in::is_left_stand_in;
 use crate::sandbox_setting::SandboxSetting;
 use crate::sha256::sha256_hex;
@@ -26,12 +27,15 @@ use crate::when_asked::WhenAsked;
 
 mod extension_settings;
 
-use extension_settings::{HookTable, NotesTable, SearchTable, ServerTable};
+use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
 
 pub use extension_settings::{
     ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
     ServerSettings, ServerWorkspace, offered_tool_name,
 };
+
+/// The user's policy file, in Halter's home folder.
+pub const USER_POLICY_FILE: &str = "policy.toml";
 
 /// Where a project keeps its own rules, relative to the workspace.
 pub const PROJECT_RULES_FILE: &str = ".halter/policy.toml";
@@ -71,6 +75,9 @@ pub struct Policy {
     /// The hosts commands may reach, as written: the file's own and those of each project table
     /// that applies.
     pub allowed_hosts: Vec<String>,
+    /// More hosts commands may reach, as written in the project tables that apply. A name
+    /// here never leads to this machine or a private network, unless an allowed host names it too.
+    pub public_hosts: Vec<String>,
     /// The environment variables passed to every command beyond Halter's own list.
     pub pass: Vec<String>,
     /// The paths hidden from commands beyond Halter's own list: the file's own with `~`
@@ -90,6 +97,13 @@ pub struct Policy {
     pub extensions: ExtensionSettings,
     /// The files that were read, the user's first. A file that does not exist is not listed.
     pub sources: Vec<PolicySource>,
+}
+
+impl Policy {
+    /// Every host commands may reach, as written.
+    pub fn reachable_hosts(&self) -> Vec<String> {
+        [self.allowed_hosts.as_slice(), &self.public_hosts].concat()
+    }
 }
 
 /// The reviewer that answers under `WhenAsked::Review`.
@@ -282,6 +296,8 @@ struct ProjectTable {
     #[serde(default)]
     allowed_hosts: Vec<String>,
     #[serde(default)]
+    public_hosts: Vec<String>,
+    #[serde(default)]
     loopback: Loopback,
     #[serde(default)]
     hidden: Vec<String>,
@@ -289,6 +305,8 @@ struct ProjectTable {
     grant_use: BTreeMap<String, GrantUse>,
     #[serde(default)]
     mcp: Vec<String>,
+    #[serde(default)]
+    mcp_off: Vec<String>,
     #[serde(default)]
     hooks: Vec<HookTable>,
 }
@@ -499,10 +517,12 @@ fn apply_user_file(
     }
     apply_extension_tables(file.mcp, file.hooks, file.search, &file.notes, home, policy)
         .map_err(|(key, problem)| bad(&key, problem))?;
+    let mut switches = ServerSwitches::default();
     for (index, project) in file.project.into_iter().enumerate() {
-        apply_project_table(project, workspace, home, policy)
+        apply_project_table(project, workspace, home, policy, &mut switches)
             .map_err(|(key, problem)| bad(&format!("project[{index}].{key}"), problem))?;
     }
+    policy.extensions.project_servers = switches.servers_on();
     if let Some(review) = file.review {
         let profile =
             expand(&review.profile, home).map_err(|problem| bad("review.profile", problem))?;
@@ -559,6 +579,7 @@ fn apply_project_table(
     workspace: &Path,
     home: Option<&Path>,
     policy: &mut Policy,
+    switches: &mut ServerSwitches,
 ) -> Result<(), BadValue> {
     let folder = expand(&project.path, home).map_err(|problem| ("path".to_owned(), problem))?;
     let mut writable = Vec::new();
@@ -568,6 +589,7 @@ fn apply_project_table(
         writable.push(folder);
     }
     check_hosts(&project.allowed_hosts, "allowed_hosts")?;
+    check_public_hosts(&project.public_hosts)?;
     let mut hidden = Vec::new();
     for (entry, path) in project.hidden.iter().enumerate() {
         let path =
@@ -585,11 +607,13 @@ fn apply_project_table(
         }
     }
     let servers = &policy.extensions.servers;
-    extension_settings::check_project_servers(&project.mcp, servers)?;
+    extension_settings::check_project_servers("mcp", &project.mcp, servers)?;
+    extension_settings::check_project_servers("mcp_off", &project.mcp_off, servers)?;
     let hooks = extension_settings::hooks(project.hooks, servers, home)?;
     if let Some(folder) = applied_folder(&folder, workspace) {
         policy.writable.append(&mut writable);
         policy.allowed_hosts.extend(project.allowed_hosts);
+        policy.public_hosts.extend(project.public_hosts);
         policy.loopback |= project.loopback == Loopback::Open;
         policy
             .hidden
@@ -598,7 +622,7 @@ fn apply_project_table(
             let kept = policy.grant_use.entry(name).or_insert(used);
             *kept = (*kept).min(used);
         }
-        policy.extensions.project_servers.extend(project.mcp);
+        switches.add(&folder, project.mcp, project.mcp_off);
         policy.extensions.hooks.extend(hooks);
     }
     Ok(())
@@ -626,8 +650,9 @@ fn checkpoint_settings(
 }
 
 /// Whether `profile` lies outside the workspace and each of `writable`, once links are followed
-/// as far as each path exists. A profile path with `..` in it, or one that passes through a link
-/// that leads nowhere, is never taken, since where it ends cannot be known.
+/// as far as each path exists, and no link on the way to it lies in one. A profile path with `..`
+/// in it, or one that passes through a link that leads nowhere, is never taken, since where it
+/// ends cannot be known.
 fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBuf]) -> bool {
     if profile
         .components()
@@ -635,13 +660,19 @@ fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBu
     {
         return false;
     }
-    let Some(profile) = resolved(profile) else {
+    // A folder whose place can't be known could be any folder.
+    let Some(folders) = writable
+        .iter()
+        .map(|folder| resolved(folder))
+        .collect::<Option<Vec<_>>>()
+    else {
         return false;
     };
-    !profile.starts_with(workspace)
-        && writable
-            .iter()
-            .all(|folder| resolved(folder).is_some_and(|folder| !profile.starts_with(folder)))
+    let is_written = |place: &Path| {
+        place.starts_with(workspace) || folders.iter().any(|folder| place.starts_with(folder))
+    };
+    resolved(profile).is_some_and(|place| !is_written(&place))
+        && follow_unchangeable(profile, is_written).is_ok()
 }
 
 /// `path` with the links of its longest part that exists followed, and the rest as written, so a
@@ -765,6 +796,20 @@ fn check_hosts(hosts: &[String], list: &str) -> Result<(), BadValue> {
             format!("{list}[{index}]"),
             "it is not a host name, `*.` and a domain name, or an address, with an optional \
              port from 1 to 65535"
+                .to_owned(),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Checks a project's `public_hosts`: each reads as a host, and none is an address off the
+/// public internet.
+fn check_public_hosts(hosts: &[String]) -> Result<(), BadValue> {
+    check_hosts(hosts, "public_hosts")?;
+    match hosts.iter().position(|host| !is_public_host(host)) {
+        Some(index) => Err((
+            format!("public_hosts[{index}]"),
+            "it is not a public address, and this list takes only names and public addresses"
                 .to_owned(),
         )),
         None => Ok(()),
