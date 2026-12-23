@@ -237,6 +237,12 @@ impl SessionSandbox {
         &self.grants
     }
 
+    /// Whether `text` holds the value of a credential the session was granted, now or at its
+    /// start, even one too short for the mask.
+    pub(crate) fn holds_credential(&self, text: &str) -> bool {
+        self.mask.text(text) != text || self.grants.is_any_in(text)
+    }
+
     /// What the session's prompt says about the grants and the workspace, with no word on added
     /// tools, which the sandbox does not know of.
     pub(crate) fn prompt_facts(&self) -> PromptFacts {

@@ -8,6 +8,7 @@ use halter_core::sandbox::session_sandbox::SessionSandbox;
 
 use crate::halter_home::halter_home;
 use crate::os_sandbox::project_name;
+use crate::text_log::shown;
 
 /// Where the notes about the project in `workspace` are kept, or none when Halter has no home
 /// folder.
@@ -18,8 +19,8 @@ fn notes_file(workspace: &Path) -> Option<NotesFile> {
 }
 
 /// What line 0 of a new session in `workspace` says it is sent, and a sentence for each thing
-/// the user should know about it. A session with no sandbox of Halter's is sent no note, since
-/// a command there could write one.
+/// the user should know about it. A session with no sandbox of Halter's is sent no note, as it
+/// is offered no extension of any kind.
 pub(crate) fn notes_setup(
     workspace: &Path,
     sandbox: Option<&SessionSandbox>,
@@ -81,7 +82,7 @@ fn left_out_warnings(chosen: &NotesToSend) -> Vec<String> {
 )]
 pub(crate) fn warn_about_notes(warnings: &[String]) {
     for warning in warnings {
-        eprintln!("halter: {warning}");
+        eprintln!("halter: {}", shown(warning));
     }
 }
 

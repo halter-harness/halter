@@ -50,7 +50,7 @@ impl NoteText {
         if text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
             return Err(BadNoteText::ManyLines);
         }
-        if let Some(character) = text.chars().find(|character| is_unseen(*character)) {
+        if let Some(character) = first_unseen(text) {
             return Err(BadNoteText::Unseen { character });
         }
         let characters = text.chars().count();
@@ -80,10 +80,35 @@ impl From<NoteText> for String {
     }
 }
 
-/// Whether a screen shows nothing for `character` where it stands: a control character, one that
-/// sets the reading direction, or one with no width that could carry a hidden text.
+/// The first character of `text` that a screen shows nothing for where it stands.
+fn first_unseen(text: &str) -> Option<char> {
+    let before = std::iter::once(None).chain(text.chars().map(Some));
+    text.chars()
+        .zip(before)
+        .find(|(character, before)| match character {
+            // It asks for the coloured form of the sign before it, and shows nothing after
+            // anything else.
+            '\u{fe0f}' => !before.is_some_and(has_coloured_form),
+            other => is_unseen(*other),
+        })
+        .map(|(character, _)| character)
+}
+
+/// Whether `character` lies where the signs with a coloured form do.
+fn has_coloured_form(character: char) -> bool {
+    matches!(
+        character,
+        '©' | '®' | '\u{2010}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
+            | '\u{1f000}'..='\u{1faff}'
+    ) && !is_unseen(character)
+}
+
+/// Whether a screen shows nothing for `character`, wherever it stands: a control character, one
+/// that sets the reading direction, one with no width that could carry a hidden text, or a space
+/// that looks like the ordinary one.
 fn is_unseen(character: char) -> bool {
     character.is_control()
+        || (character.is_whitespace() && !matches!(character, ' ' | '\u{3000}'))
         || matches!(
             character,
             '\u{ad}'
@@ -97,9 +122,9 @@ fn is_unseen(character: char) -> bool {
                 | '\u{200b}'..='\u{200f}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
                 | '\u{3164}'
-                // The last of these asks for the coloured form of a sign and is common in text.
-                | '\u{fe00}'..='\u{fe0e}'
+                | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
                 | '\u{ffa0}'
                 | '\u{fff0}'..='\u{fffb}'
@@ -140,7 +165,7 @@ mod tests {
     #[test]
     fn a_character_that_does_not_show_is_refused_by_name() {
         // A tab, an escape, a C1 control, a reversed order, a mark, a zero width space, a byte
-        // order mark, a variation and two letters of the hidden tag alphabet.
+        // order mark, two variations, two that look like a space and two hidden tags.
         for character in [
             '\t',
             '\u{1b}',
@@ -151,6 +176,9 @@ mod tests {
             '\u{200b}',
             '\u{feff}',
             '\u{fe01}',
+            '\u{fe0f}',
+            '\u{2800}',
+            '\u{a0}',
             '\u{e0041}',
             '\u{e0100}',
         ] {
@@ -161,6 +189,11 @@ mod tests {
                 "{character:?}"
             );
         }
+        let twice = NoteText::new("⚠\u{fe0f}\u{fe0f}");
+        assert!(
+            matches!(twice, Err(BadNoteText::Unseen { .. })),
+            "{twice:?}"
+        );
         assert_eq!(
             NoteText::new("a\u{202e}b").unwrap_err().to_string(),
             "the note holds the character U+202E, which does not show on a screen"

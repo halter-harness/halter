@@ -316,7 +316,6 @@ fn seconds(millis: u64) -> f64 {
     millis as f64 / 1000.0
 }
 
-/// The line that says whether the workspace's AGENTS.md was read, and how much of it.
 /// How many of the user's notes the model is sent, or nothing when it is none.
 fn notes_line(manifest: &Manifest) -> String {
     match notes_sent(manifest) {
@@ -332,6 +331,7 @@ pub(crate) fn notes_sent(manifest: &Manifest) -> usize {
     extensions.map_or(0, |extensions| extensions.notes.len())
 }
 
+/// The line that says whether the workspace's AGENTS.md was read, and how much of it.
 fn instructions_line(instructions: &ProjectInstructions) -> String {
     match instructions {
         ProjectInstructions::Read {

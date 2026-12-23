@@ -50,8 +50,20 @@ fn keep_two(scratch: &Scratch) {
     }
 }
 
+/// Keeps one more note of the user's.
+pub(crate) fn keep(scratch: &Scratch, at: &str, text: &str) {
+    let note = NewNote {
+        text: NoteText::new(text).unwrap(),
+        writer: Writer::User,
+        about: Vec::new(),
+    };
+    notes_file(scratch)
+        .write(note, at.parse().unwrap())
+        .unwrap();
+}
+
 /// The text of each user message in a request the stand-in server got.
-fn user_texts(body: &Value) -> Vec<String> {
+pub(crate) fn user_texts(body: &Value) -> Vec<String> {
     let messages = body["messages"].as_array().unwrap().iter();
     messages
         .filter(|message| message["role"] == "user")
@@ -68,13 +80,11 @@ fn a_new_session_is_sent_the_kept_notes_after_the_instructions_and_a_resume_the_
 
     let first = output(scratch.run("say hello", &["--sandbox", "os"]));
     assert_eq!(first.status.code(), Some(0), "{}", last_error_line(&first));
-    let later = NewNote {
-        text: NoteText::new("Written after the session began.").unwrap(),
-        writer: Writer::User,
-        about: Vec::new(),
-    };
-    let at = "2027-01-13T09:00:00Z".parse().unwrap();
-    notes_file(&scratch).write(later, at).unwrap();
+    keep(
+        &scratch,
+        "2027-01-13T09:00:00Z",
+        "Written after the session began.",
+    );
     let again = output(scratch.resume(&["say it again"]));
 
     assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
@@ -93,6 +103,33 @@ fn a_new_session_is_sent_the_kept_notes_after_the_instructions_and_a_resume_the_
     let requests = server.requests();
     assert_eq!(user_texts(&requests[0].body), [opening.as_str()]);
     assert_eq!(user_texts(&requests[1].body), [&opening, "say it again"]);
+}
+
+#[test]
+fn a_note_that_holds_a_granted_credential_is_not_sent_however_short_the_value() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    keep_two(&scratch);
+    for text in ["Log in with made-up-token-01.", "The staging PIN is 4930."] {
+        keep(&scratch, "2027-01-14T09:00:00Z", text);
+    }
+
+    let mut run = scratch.run(
+        "say hello",
+        &["--sandbox", "os", "--grant", "CI_TOKEN", "--grant", "PIN"],
+    );
+    run.env("CI_TOKEN", "made-up-token-01").env("PIN", "4930");
+    let run = output(run);
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let errors = String::from_utf8(run.stderr).unwrap();
+    let warning =
+        "halter: Notes left out since they hold a credential this session was granted: 2.\n";
+    assert!(errors.contains(warning), "{errors}");
+    let sent = user_texts(&server.requests()[0].body);
+    assert_eq!(sent, [format!("{BLOCK}say hello")]);
+    let record = scratch.record();
+    assert!(!record.contains("made-up-token-01") && !record.contains("staging PIN"));
 }
 
 #[test]
@@ -121,14 +158,17 @@ fn a_session_starts_without_notes_when_the_file_is_damaged_and_says_why() {
     keep_two(&scratch);
     let halter_home = scratch.path().join("home/.halter/notes");
     let project = fs::read_dir(halter_home).unwrap().next().unwrap().unwrap();
-    fs::write(project.path().join("notes.jsonl"), "not a note\n").unwrap();
+    let damaged = "{\"type\":\"\\u001b[2Jcleared\"}\n";
+    fs::write(project.path().join("notes.jsonl"), damaged).unwrap();
 
     let run = output(scratch.run("say hello", &["--sandbox", "os"]));
 
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
     let errors = String::from_utf8(run.stderr).unwrap();
     assert!(
-        errors.contains("halter: The session starts without your notes: line 1 of the notes in "),
+        errors.contains("halter: The session starts without your notes: line 1 of the notes in ")
+            && errors.contains("\\u{1b}[2Jcleared")
+            && !errors.contains('\u{1b}'),
         "{errors}"
     );
     assert_eq!(user_texts(&server.requests()[0].body), ["say hello"]);

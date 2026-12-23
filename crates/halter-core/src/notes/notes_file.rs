@@ -16,7 +16,8 @@ use crate::workspace_path::WorkspacePath;
 ///
 /// The file only grows. A line is on the disk before a call that writes it returns, and one that
 /// was cut off by a crash is taken off by the next write and never read. Only one process
-/// writes at a time.
+/// writes at a time. After an error the file holds what it held before, unless the error is
+/// [`NotesError::MayBeWritten`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotesFile {
     path: PathBuf,
@@ -68,6 +69,14 @@ pub enum NotesError {
         /// The file.
         path: PathBuf,
         /// What the system said.
+        source: io::Error,
+    },
+    /// The system refused to finish a write and then to undo it, so the line may be there.
+    #[error("cannot write the notes in {path}, and the last one may be there or not: {source}")]
+    MayBeWritten {
+        /// The file.
+        path: PathBuf,
+        /// What the system said about the write.
         source: io::Error,
     },
     /// A line is none that this build writes.
@@ -158,7 +167,7 @@ impl NotesFile {
     }
 
     /// Writes a note and returns its number. One of the user's is kept at once, and one of a
-    /// model waits. On an error the file holds what it held before.
+    /// model waits.
     pub fn write(&self, note: NewNote, at: Timestamp) -> Result<u64, NotesError> {
         self.append(|contents| {
             Ok(NoteLine::Written {
@@ -172,7 +181,7 @@ impl NotesFile {
     }
 
     /// Writes what the user said about the note `number`. A note that another process answered
-    /// meanwhile is reported, and on any error the file holds what it held before.
+    /// meanwhile is reported.
     pub fn answer(&self, number: u64, answer: NoteAnswer, at: Timestamp) -> Result<(), NotesError> {
         self.append(|contents| {
             let note = number;
@@ -211,6 +220,10 @@ impl NotesFile {
             .map_err(|source| self.failed("read", source))?;
         let contents = self.contents(&bytes)?;
         let line = make(&contents)?;
+        if bytes.is_empty() {
+            self.flush_folders()
+                .map_err(|source| self.failed("flush the folder of", source))?;
+        }
         let mut text =
             serde_json::to_vec(&line).expect("a note's line holds no map, so it converts");
         text.push(b'\n');
@@ -219,12 +232,30 @@ impl NotesFile {
             .and_then(|()| (&*file).write_all(&text))
             .and_then(|()| file.sync_all());
         if let Err(source) = written {
-            // What is left of the line can't be read as a note. When it can't be taken off
-            // either, the next write does it.
-            let _ = file.set_len(contents.whole_bytes);
-            return Err(self.failed("write", source));
+            return Err(self.undone(file, contents.whole_bytes, source));
         }
         Ok(line.number())
+    }
+
+    /// Takes a write that failed as `source` off again, down to the first `length` bytes, and
+    /// returns the error for it.
+    fn undone(&self, file: &File, length: u64, source: io::Error) -> NotesError {
+        match file.set_len(length).and_then(|()| file.sync_all()) {
+            Ok(()) => self.failed("write", source),
+            Err(_) => NotesError::MayBeWritten {
+                path: self.path.clone(),
+                source,
+            },
+        }
+    }
+
+    /// Flushes the folders a project's first note can have made: its own, the one with every
+    /// project's and Halter's home. Without that a power cut could take the file's name away.
+    fn flush_folders(&self) -> io::Result<()> {
+        for folder in self.path.ancestors().skip(1).take(3) {
+            File::open(folder)?.sync_all()?;
+        }
+        Ok(())
     }
 
     /// Opens the file for one more line, and waits while another process writes one.
@@ -342,4 +373,30 @@ fn take(notes: &mut Vec<Note>, number: u64) -> Result<Note, String> {
     place
         .map(|place| notes.remove(place))
         .ok_or_else(|| format!("it answers note {number}, which is not there to answer"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A file opened only for reading can't be cut, as on a disk that turned read-only.
+    #[test]
+    fn a_write_that_could_not_be_undone_says_its_line_may_be_there() {
+        let path = std::env::temp_dir().join(format!("halter-undone-{}", std::process::id()));
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let notes = NotesFile::new(path.clone());
+        let full = || io::Error::from(io::ErrorKind::StorageFull);
+
+        let stuck = notes.undone(&File::open(&path).unwrap(), 4, full());
+        let left = std::fs::read(&path).unwrap();
+        let writable = OpenOptions::new().append(true).open(&path).unwrap();
+        let undone = notes.undone(&writable, 4, full());
+        let cut = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(matches!(stuck, NotesError::MayBeWritten { .. }), "{stuck}");
+        assert_eq!(left, b"one\ntwo\n");
+        assert!(matches!(undone, NotesError::Io { .. }), "{undone}");
+        assert_eq!(cut, b"one\n");
+    }
 }

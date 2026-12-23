@@ -117,6 +117,16 @@ impl Grants {
         self.0.iter().map(|grant| grant.name.clone()).collect()
     }
 
+    /// Whether `text` holds a granted value, however short it is.
+    pub(crate) fn is_any_in(&self, text: &str) -> bool {
+        let values = self.0.iter().map(|grant| grant.value.as_encoded_bytes());
+        values.filter(|value| !value.is_empty()).any(|value| {
+            text.as_bytes()
+                .windows(value.len())
+                .any(|part| part == value)
+        })
+    }
+
     /// Whether nothing was granted.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
