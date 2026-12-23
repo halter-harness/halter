@@ -89,6 +89,24 @@ async fn a_page_opens_only_once_a_search_returned_its_address_also_after_a_resum
 }
 
 #[tokio::test]
+async fn a_search_cut_off_by_a_kill_may_have_been_sent_and_is_not_sent_again() {
+    let scratch = Scratch::new();
+    let setup = scratch.setup(web_tools(&StandIn::answering([text("Found one page")])));
+    run(setup, vec![vec![search("call_1")]]).await;
+    scratch.cut_after("tool_call_started");
+    let again = StandIn::answering([]);
+
+    let setup = scratch.resume_setup(web_tools(&again));
+    let handle = resume(scratch.stopped(), setup, None, model(Vec::new()), None).unwrap();
+    let (ended, lines) = end(handle).await;
+
+    assert_eq!(ended, EndReason::Completed);
+    let told = format!("Halter stopped while this call ran. {MAY_HAVE_BEEN_DONE}");
+    assert_eq!(results(&lines), [(ToolStatus::Unknown, told)]);
+    assert_eq!(again.calls(), []);
+}
+
+#[tokio::test]
 async fn a_query_or_an_address_with_a_credential_is_never_sent() {
     let scratch = Scratch::new();
     let runner = StandIn::answering([]);

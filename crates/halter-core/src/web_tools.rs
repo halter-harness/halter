@@ -22,7 +22,7 @@ pub const MOST_QUERY_CHARACTERS: usize = 200;
 const MOST_CALLS_IN_A_PROMPT: usize = 30;
 
 /// The most calls to both web tools together in a session, on every branch of its record.
-const MOST_CALLS_IN_A_SESSION: usize = 100;
+pub const MOST_CALLS_IN_A_SESSION: usize = 100;
 
 /// The result of a fetch of an address that neither the user nor a search gave, where nobody is
 /// there to be asked about it.
@@ -188,13 +188,27 @@ fn read<T: DeserializeOwned>(input: &Value) -> Result<T, String> {
     T::deserialize(input).map_err(|error| error.to_string())
 }
 
+/// How many calls to `tool` were started in the session whose record holds `lines`, those on a
+/// branch that a rewind left too.
+pub fn calls_to(tool: WebTool, lines: &[Line]) -> usize {
+    let is_one = |line: &&Line| called(line) == Some(tool);
+    lines.iter().filter(is_one).count()
+}
+
+/// The web tool whose call starts in `line`.
+fn called(line: &Line) -> Option<WebTool> {
+    match &line.entry {
+        Entry::ToolCallStarted {
+            name, server: None, ..
+        } => WebTool::named(name),
+        _ => None,
+    }
+}
+
 /// How many web calls were started since the last prompt began, and how many in all of `lines`.
 /// One on a branch that a rewind left counts too, because it was sent.
 fn calls_made(lines: &[Line]) -> (usize, usize) {
-    let is_web_call = |line: &&Line| {
-        matches!(&line.entry, Entry::ToolCallStarted { name, server: None, .. }
-            if WebTool::named(name).is_some())
-    };
+    let is_web_call = |line: &&Line| called(line).is_some();
     let began = lines
         .iter()
         .rposition(|line| matches!(line.entry, Entry::PromptStarted { .. }));
@@ -607,6 +621,8 @@ mod tests {
             [Finding::AddressNotGiven]
         );
         assert_eq!(calls_made(&lines), (0, 1));
+        assert_eq!(calls_to(WebTool::Search, &lines), 1);
+        assert_eq!(calls_to(WebTool::Fetch, &lines), 0);
     }
 
     #[test]

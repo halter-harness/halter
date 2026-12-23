@@ -97,7 +97,7 @@ const LIGHT_THEME_FILL: &str = "48;2;243;245;242m";
 const END_MARK: &str = "[end of the test's output]";
 
 /// What halter has written to its terminal so far, read through the terminal's other end.
-struct Written {
+pub(crate) struct Written {
     screen: File,
     seen: Vec<u8>,
     /// What the terminal answers when halter asks about its background, until it has.
@@ -106,7 +106,7 @@ struct Written {
 
 impl Written {
     /// Waits until halter has written `wanted`.
-    fn wait_for(&mut self, wanted: &str) {
+    pub(crate) fn wait_for(&mut self, wanted: &str) {
         self.wait_until(wanted, || false);
     }
 
@@ -249,16 +249,16 @@ fn shown_row(written: &[u8], row: usize) -> String {
 }
 
 /// `halter` running on a pseudo-terminal of 100 by 38.
-struct OnTerminal {
+pub(crate) struct OnTerminal {
     child: Child,
     // The terminal's own end, kept open to read its settings after halter has gone.
     terminal: OwnedFd,
     keyboard: File,
-    written: Written,
+    pub(crate) written: Written,
 }
 
 impl OnTerminal {
-    fn start(scratch: &Scratch) -> OnTerminal {
+    pub(crate) fn start(scratch: &Scratch) -> OnTerminal {
         let profile = scratch.path().join("profile.toml");
         OnTerminal::start_with(scratch, &["--profile", profile.to_str().unwrap()])
     }
@@ -317,7 +317,7 @@ impl OnTerminal {
         }
     }
 
-    fn press(&mut self, keys: &str) {
+    pub(crate) fn press(&mut self, keys: &str) {
         self.keyboard.write_all(keys.as_bytes()).unwrap();
     }
 
@@ -366,7 +366,7 @@ impl OnTerminal {
     ///
     /// A terminal holds only a few kilobytes that nobody has read, 4 KiB on Linux and less on
     /// macOS, and a full one makes halter's writes wait. So the reading starts before `last`.
-    fn end_with(self, last: Last) -> (Output, String) {
+    pub(crate) fn end_with(self, last: Last) -> (Output, String) {
         let OnTerminal {
             child,
             terminal,
@@ -399,7 +399,7 @@ impl OnTerminal {
 
 /// What ends halter in a test.
 #[derive(Clone, Copy)]
-enum Last {
+pub(crate) enum Last {
     Signal(Signal),
     Keys(&'static str),
 }
