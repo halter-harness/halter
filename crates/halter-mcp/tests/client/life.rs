@@ -37,7 +37,7 @@ const TOOLS: [&str; 6] = [
 
 /// How one start of the server goes.
 #[derive(Debug, Clone)]
-enum Start {
+pub(crate) enum Start {
     /// The program runs and lists these tools.
     Runs(Speaks, Value),
     /// It does not run, for this reason.
@@ -48,29 +48,29 @@ enum Start {
 
 /// What the starter and its programs did and are to do.
 #[derive(Debug, Default)]
-struct Told {
+pub(crate) struct Told {
     /// How the next starts go. Once it is empty, the server runs as it should.
-    starts: VecDeque<Start>,
+    pub(crate) starts: VecDeque<Start>,
     /// What happened, in order: `start`, then `ended itself`, `was stopped` or `was killed`.
     events: Vec<&'static str>,
     /// Every message each started server read.
-    seen: Vec<Seen>,
+    pub(crate) seen: Vec<Seen>,
     /// The path that is open to a program that runs now.
     opened: Option<PathBuf>,
     /// The path that is open to every program from its start.
-    always_opened: Option<PathBuf>,
+    pub(crate) always_opened: Option<PathBuf>,
     network: NetworkUse,
 }
 
 #[derive(Debug, Clone, Default)]
-struct Starter(Arc<Mutex<Told>>);
+pub(crate) struct Starter(Arc<Mutex<Told>>);
 
 impl Starter {
-    fn told(&self) -> MutexGuard<'_, Told> {
+    pub(crate) fn told(&self) -> MutexGuard<'_, Told> {
         self.0.lock().expect("no test panics while it holds this")
     }
 
-    fn events(&self) -> Vec<&'static str> {
+    pub(crate) fn events(&self) -> Vec<&'static str> {
         self.told().events.clone()
     }
 
@@ -159,7 +159,7 @@ impl Drop for Program {
 }
 
 /// One tool per name, as the server lists them.
-fn offered(names: &[&str]) -> Value {
+pub(crate) fn offered(names: &[&str]) -> Value {
     names
         .iter()
         .map(|name| {

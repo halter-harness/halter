@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::install_files::{install_files, is_node_or_python, programs};
 use crate::mach_program::is_mach_program;
 use crate::pinned_files::{PinError, PinnedEntry, PinnedFiles, pin_install};
+use crate::sandbox::extension_files::system_folders;
 
 /// What checks whether the certificate of a host is to be trusted when a program connects to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,39 @@ impl ExtensionInstall {
     /// lets a program ask the system only when this is `System` and it may reach a host.
     pub fn certificate_check(&self) -> CertificateCheck {
         self.certificate_check
+    }
+
+    /// What the program sees besides the system's own folders: the files and folders the install
+    /// starts from, as the policy file and the program name them, and each place outside them that
+    /// one of them leads to when it is a link, or that a link in one of them leads to. All that
+    /// lies in one of the folders is part of the install.
+    pub fn places(&self) -> Vec<PathBuf> {
+        let mut places: Vec<PathBuf> = Vec::new();
+        for root in &self.roots {
+            if !places.contains(root) {
+                places.push(root.clone());
+            }
+        }
+        let targets = self.pinned.entries().values().filter_map(|entry| {
+            let PinnedEntry::Link(target) = entry else {
+                return None;
+            };
+            // One that leads nowhere has nothing to show.
+            Path::new(target).exists().then(|| target.into())
+        });
+        let roots = self
+            .roots
+            .iter()
+            .filter_map(|root| root.canonicalize().ok());
+        let system: Vec<&Path> = system_folders().collect();
+        for real in roots.chain(targets) {
+            let is_known = system.iter().any(|folder| real.starts_with(folder))
+                || places.iter().any(|place| real.starts_with(place));
+            if !is_known {
+                places.push(real);
+            }
+        }
+        places
     }
 
     /// What each file held, to compare with what the user approved.
@@ -153,6 +187,51 @@ mod tests {
         );
         let pinned = pin_install(&[serve.into(), data]);
         assert_eq!(install.unwrap().pinned(), &pinned.unwrap());
+    }
+
+    #[test]
+    fn a_place_that_a_link_leads_to_is_named_beside_the_install() {
+        let scratch = Scratch::new("places");
+        let serve = scratch.program("server/serve", "serve");
+        scratch.program("server/lib/a", "a");
+        scratch.program("data/words", "words");
+        let server = scratch.0.join("server");
+        let data = scratch.0.join("data");
+        symlink(&data, server.join("words")).unwrap();
+        symlink("lib/a", server.join("inside")).unwrap();
+        symlink("/usr/bin/env", server.join("env")).unwrap();
+        symlink("/no/such/file", server.join("nowhere")).unwrap();
+        let install = ExtensionInstall::read(
+            std::slice::from_ref(&serve),
+            &[server.clone(), server.clone()],
+            OsStr::new(""),
+        );
+        let places = [Path::new(&serve), &server, &data];
+        assert_eq!(install.unwrap().places(), places);
+    }
+
+    #[test]
+    fn an_install_that_is_itself_a_link_is_named_with_the_place_it_leads_to() {
+        let scratch = Scratch::new("linked");
+        let real = scratch.program("app/2.1/serve", "serve");
+        let other = scratch.program("app/2.1/other", "other");
+        fs::create_dir(scratch.0.join("bin")).unwrap();
+        let serve = scratch.0.join("bin/serve");
+        symlink(&real, &serve).unwrap();
+        let files = scratch.0.join("files");
+        symlink("app", &files).unwrap();
+        let command = [serve.display().to_string()];
+        let places = |more: &[PathBuf]| {
+            let install = ExtensionInstall::read(&command, more, OsStr::new(""));
+            install.unwrap().places()
+        };
+        assert_eq!(places(&[]), [serve.clone(), real.into()]);
+        let app = scratch.0.join("app");
+        assert_eq!(
+            places(&[other.clone().into(), files.clone()])[..3],
+            [serve, other.into(), files]
+        );
+        assert!(places(&[scratch.0.join("files")]).contains(&app));
     }
 
     #[test]

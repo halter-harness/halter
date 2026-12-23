@@ -8,7 +8,7 @@ use std::sync::Arc;
 use halter_core::clock::SystemClock;
 use halter_core::extension_install::ExtensionInstall;
 use halter_core::network_use::NetworkUse;
-use halter_core::pins::Pin;
+use halter_core::pins::{Pin, PinChange};
 use halter_core::policy::{LocalServer, Policy};
 use halter_core::proxy::password::ProxyPassword;
 use halter_core::sandbox::running_program::RunningProgram;
@@ -37,7 +37,9 @@ impl StartServer for SandboxedServer {
     fn start(&self) -> StartingServer<'_> {
         Box::pin(async move {
             let search_path = std::env::var_os("PATH").unwrap_or_default();
-            let search_path = self.sandbox.server_search_path(&search_path);
+            let search_path =
+                self.sandbox
+                    .server_search_path(&search_path, &self.policy, &self.name);
             let install = self.approved_install(search_path).await?;
             self.start_from(&install).map_err(NotStarted::Failed)
         })
@@ -59,11 +61,7 @@ impl SandboxedServer {
             .await
             .map_err(|error| NotStarted::Failed(error.to_string()))?
             .map_err(|error| NotStarted::Failed(error.to_string()))?;
-        let now = Pin {
-            files: install.pinned().clone(),
-            ..self.approved.clone()
-        };
-        match now.changes_since(&self.approved).first() {
+        match first_changed_file(&install, &self.approved) {
             Some(change) => Err(NotStarted::Changed(change.to_string())),
             None => Ok(install),
         }
@@ -88,6 +86,15 @@ impl SandboxedServer {
             program: Box::new(SandboxedProgram(running)),
         })
     }
+}
+
+/// The first file of `install` that is not as the user `approved` it.
+pub(crate) fn first_changed_file(install: &ExtensionInstall, approved: &Pin) -> Option<PinChange> {
+    let now = Pin {
+        files: install.pinned().clone(),
+        ..approved.clone()
+    };
+    now.changes_since(approved).into_iter().next()
 }
 
 /// The program of a server in its sandbox.
