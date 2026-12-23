@@ -399,7 +399,7 @@ fn npm_package<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<PackagePr
         .map_or(Some(("scope", package)), |rest| rest.split_once('/'));
     let (scope, name) = scoped?;
     let is_plain = is_plain_word(scope) && is_plain_word(name);
-    (is_plain && !first.starts_with('-')).then(|| PackageProgram {
+    (is_plain && (named.is_none() || is_plain_word(first))).then(|| PackageProgram {
         from: PackageSource::Npm,
         package: package.to_owned(),
         version,
@@ -424,7 +424,7 @@ fn python_package<'a>(mut words: impl Iterator<Item = &'a str>) -> Option<Packag
     let package = named.unwrap_or(first);
     let between = if package.contains("==") { "==" } else { "@" };
     let (package, version) = split_version(package, between)?;
-    (is_plain_word(package) && !first.starts_with('-')).then(|| PackageProgram {
+    (is_plain_word(package) && (named.is_none() || is_plain_word(first))).then(|| PackageProgram {
         from: PackageSource::Python,
         package: package.to_owned(),
         version,
@@ -763,6 +763,8 @@ pub(crate) mod tests {
             "uvx --from a --from b c",
             "uvx --from=a --from=b c",
             "uvx --from a --serve",
+            "uvx --from a ../serve",
+            "npx -p a /bin/serve",
             "uvx tracker@a/b",
             "uvx 'tracker;b'",
         ] {

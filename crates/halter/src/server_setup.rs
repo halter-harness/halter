@@ -69,6 +69,44 @@ pub(crate) enum Added {
     OtherKeyStored(String),
 }
 
+/// The variables that have a program load code from elsewhere. A yes to a server covers its files,
+/// and a value among its credentials is never shown.
+const LOADS_CODE: [&str; 17] = [
+    "BASH_ENV",
+    "CLASSPATH",
+    "ENV",
+    "GIT_SSH_COMMAND",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PERL5LIB",
+    "PERL5OPT",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "RUBYLIB",
+    "RUBYOPT",
+    "SHELLOPTS",
+    "_JAVA_OPTIONS",
+];
+
+fn loads_code(variable: &str) -> bool {
+    // Those of the system's loader, on Linux and on a Mac.
+    let is_the_loaders = variable.starts_with("LD_") || variable.starts_with("DYLD_");
+    is_the_loaders || LOADS_CODE.contains(&variable)
+}
+
+/// The variable for the key of the server `name` at an address: one that is not set, since a value
+/// that is set would go to that address in the place of the key.
+fn unset_key_name(name: &str, is_set: impl Fn(&str) -> bool) -> String {
+    let mut key = key_name(name);
+    while is_set(&key) {
+        key = format!("MCP_{key}");
+    }
+    key
+}
+
 /// The folders of a user's own programs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProgramFolders {
@@ -125,6 +163,22 @@ pub(crate) fn find(
             listed(&names)
         ));
     }
+    if let Some(variable) = keys.keys().find(|variable| loads_code(variable)) {
+        return Err(format!(
+            "That config sets {variable}, which can have the server run code that no review shows. \
+             Take it out of the config."
+        ));
+    }
+    let is_set = |name: &str| usable_credential(name, &Credentials::default()).is_ok();
+    let is_hosted = matches!(runs, Runs::Hosted(_));
+    let (keys, credentials) = if is_hosted {
+        let key = unset_key_name(&name, is_set);
+        let keys = keys.into_values().map(|value| (key.clone(), value));
+        // One that is stored may be for another server, so it is asked for again.
+        (keys.collect(), &Credentials::default())
+    } else {
+        (keys, credentials)
+    };
     let (given, mut wanted) = given_and_wanted(&keys, credentials)?;
     let to_store = given.keys().next();
     if let (SandboxSetting::Outside, Some(key)) =
@@ -156,7 +210,7 @@ pub(crate) fn find(
             let may_need_a_key = keys.is_empty() && url.to_ascii_lowercase().starts_with("https:");
             match sandbox {
                 SandboxSetting::Os if may_need_a_key => wanted.push(WantedKey {
-                    name: key_name(&name),
+                    name: unset_key_name(&name, is_set),
                     is_optional: true,
                 }),
                 SandboxSetting::Outside if may_need_a_key => notes.push(format!(
@@ -835,6 +889,11 @@ pub(crate) mod tests {
             };
             assert_eq!(server.wanted, []);
         });
+        for name in ["NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"] {
+            let config = format!(r#"{{"command": "/a", "env": {{"{name}": "made-up"}}}}"#);
+            let why = home.find(&config).unwrap_err();
+            assert!(why.contains(&format!("sets {name}, which can")), "{why}");
+        }
         let why = home.find(r#"{"command": "/a", "env": {"B": "c\nd"}}"#);
         assert!(why.unwrap_err().contains("line break"));
     }
@@ -859,6 +918,11 @@ pub(crate) mod tests {
         let with_key =
             r#"{"url": "https://mcp.tracker.example", "headers": {"Authorization": "Bearer a"}}"#;
         assert_eq!(find(with_key).place.credentials(), ["TRACKER_TOKEN"]);
+        let set = ["A_TOKEN", "MCP_A_TOKEN"];
+        let name = |set: &[&str]| unset_key_name("a", |name| set.contains(&name));
+        assert_eq!(name(&[]), "A_TOKEN");
+        assert_eq!(name(&set[..1]), "MCP_A_TOKEN");
+        assert_eq!(name(&set), "MCP_MCP_A_TOKEN");
         for refused in [
             "http://tracker.example",
             "ftp://a",

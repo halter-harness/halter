@@ -116,6 +116,23 @@ fn a_tool_that_a_new_server_has_only_with_its_key_is_listed_off_too() {
     assert_eq!(pins(&scratch), "");
 }
 
+#[test]
+fn a_key_that_is_set_already_is_never_sent_to_a_new_address() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    let mut halter = on_the_page_with(&scratch, &[("TRACKER_TOKEN", TOKEN)]);
+    let config = r#"{"tracker": {"url": "https://tracker.example/mcp",
+        "headers": {"Authorization": "Bearer <your token>"}}}"#;
+    paste(&mut halter, config);
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("tracker gets MCP_TRACKER_TOKEN");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("add a server");
+    leave(halter, &scratch);
+    assert_eq!(policy(&scratch), "");
+}
+
 // On a Mac the key would go into the Keychain of whoever runs the tests.
 #[cfg(target_os = "linux")]
 #[test]
