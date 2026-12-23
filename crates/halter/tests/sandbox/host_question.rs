@@ -131,6 +131,7 @@ impl Scratch {
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
             extensions: None,
             added_tools: Vec::new(),
+            hooks: Vec::new(),
             asks_about_hosts: true,
         }
     }
@@ -552,6 +553,7 @@ pub(crate) fn resume_setup(
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     }
 }
 

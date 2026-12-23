@@ -128,6 +128,36 @@ Each server runs in a sandbox of its own that shows it the files you approved an
 
 `read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. `off` keeps a tool from the model.
 
+## Hooks
+
+A hook is a script of yours that Halter runs before a call. It can refuse the call, such as a command you never want run, and it can't approve one. Set it in your policy file, for every project or in a project's table:
+
+```toml
+[[hooks]]
+when = "before_call"
+tools = ["shell"]                          # or "edit", or a server's tool such as "github__create_issue"
+command = ["~/hooks/no-publish.sh"]
+timeout_s = 10                             # what you get without this line
+
+[[project]]
+path = "~/code/shop"
+hooks = [{ when = "before_call", tools = ["edit"], command = ["~/hooks/no-secrets.sh"] }]
+```
+
+The script reads one line of JSON on its input, with `tool`, `arguments` and `workspace`:
+
+```bash
+#!/bin/bash
+read -r call
+[[ $call != *"npm publish"* ]] || { echo "Kim publishes by hand." >&2; exit 2; }
+```
+
+Exit status 0 lets the call go on to Halter's own rules. Exit status 2 refuses it, and the model reads what the script wrote to its error output. Any other end refuses the call too: a script that crashed or took too long may have been about to say no. A call you were asked about goes through its hooks again after your yes.
+
+`halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
+
+A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace and changes nothing there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
+
 ## Skills
 
 A skill is a folder with instructions for one kind of task, such as filling in a PDF form. Its `SKILL.md` starts with a name and a description, and scripts can sit beside it. The [format](https://agentskills.io/specification) is shared by many agents, so a skill written for another one works here unchanged. Halter looks in two places: `.agents/skills/` in the project, and `~/.agents/skills/` for the ones you want in every project.

@@ -93,8 +93,8 @@ pub(crate) fn system_folders() -> impl Iterator<Item = &'static Path> {
 ///
 /// Fails when a file of the install lies where a command can change it, since the program would
 /// then run what a command wrote, when it lies in a place that is hidden from commands, when the
-/// files lie in more places than a sandbox can show, and when the program may write a workspace
-/// with no repository of its own.
+/// files lie in more places than a sandbox can show, when the program sees the workspace and its
+/// Python loads modules from there, and when it may write a workspace with no repository of its own.
 pub(crate) fn extension_files(
     session: &FileRules,
     install: &ExtensionInstall,
@@ -107,6 +107,9 @@ pub(crate) fn extension_files(
     let access = workspace_access(session, workspace);
     let shown = shown_paths(session, install)?;
     refuse_links_through_writable(session, install)?;
+    if access.is_some() {
+        refuse_added_folders_in_reach(session, install)?;
+    }
     let mut seen: Vec<&Path> = system_folders().collect();
     seen.extend(shown.iter().map(PathBuf::as_path));
     seen.push(temp);
@@ -259,6 +262,22 @@ fn refuse_links_through_writable(
         }
     }
     Ok(())
+}
+
+/// Fails when the Python of the install loads modules from a folder that commands can write. One
+/// that sees no workspace sees no such folder either, and goes on without it.
+fn refuse_added_folders_in_reach(
+    session: &FileRules,
+    install: &ExtensionInstall,
+) -> Result<(), FileRulesError> {
+    let mut added = install.added_folders.iter();
+    match added.find(|(folder, _)| session.place_commands_reach(folder).is_some()) {
+        Some((folder, named_by)) => Err(FileRulesError::PythonLoadsFromWritable {
+            folder: folder.clone(),
+            named_by: named_by.clone(),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The real path of `path`, one of the install's. Fails when commands may write there, or when
@@ -554,6 +573,37 @@ mod tests {
     }
 
     #[test]
+    fn a_python_that_sees_the_workspace_may_load_no_modules_from_there() {
+        let scratch = Scratch::new("added");
+        for folder in ["python/bin", "python/lib/python3.13/site-packages"] {
+            fs::create_dir_all(scratch.path(folder)).unwrap();
+        }
+        for file in ["python/bin/python3.13", "python/lib/python3.13/os.py"] {
+            fs::write(scratch.path(file), "").unwrap();
+        }
+        let file = scratch.path("python/lib/python3.13/site-packages/shop.pth");
+        let files = |folder: &str, workspace| {
+            fs::write(&file, scratch.path(folder).display().to_string()).unwrap();
+            scratch.files("python/bin/python3.13", &[], workspace)
+        };
+        // Nothing is there yet, and a command can make it.
+        for (folder, workspace) in [
+            ("work/src", ServerWorkspace::Read),
+            ("work", ServerWorkspace::Write),
+        ] {
+            let refused = files(folder, workspace);
+            let expected = FileRulesError::PythonLoadsFromWritable {
+                folder: scratch.path(folder),
+                named_by: file.clone(),
+            };
+            let why = refused.unwrap_err().to_string();
+            assert_eq!(why, expected.to_string());
+        }
+        assert!(files("work/src", ServerWorkspace::None).is_ok());
+        assert!(files("other/src", ServerWorkspace::Read).is_ok());
+    }
+
+    #[test]
     fn a_device_or_a_folder_that_holds_them_is_refused() {
         let scratch = Scratch::new("devices");
         for root in ["/"].iter().chain(NEVER_SHOWN) {
@@ -561,6 +611,7 @@ mod tests {
                 roots: vec![(*root).into()],
                 left_out: Vec::new(),
                 libraries: Vec::new(),
+                added_folders: BTreeMap::new(),
                 pinned: crate::pinned_files::PinnedFiles::default(),
                 certificate_check: crate::extension_install::CertificateCheck::Program,
             };

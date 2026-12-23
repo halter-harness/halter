@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
+use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
     only_when_sent, until_done,
@@ -27,9 +28,10 @@ use crate::when_asked::WhenAsked;
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call
     /// that can't run or is refused gets only its result line, after the question about it if
-    /// there was one. A call that was `allowed` before a resume is not asked about again. Only a
-    /// call that may write in the workspace gets a snapshot before and after it. Returns the
-    /// reason the prompt ends, if it was stopped.
+    /// there was one. A call that was `allowed` before a resume is not asked about again. The
+    /// user's hooks see the call before the question, and again after a yes. Only a call that may
+    /// write in the workspace gets a snapshot before and after it. Returns the reason the prompt
+    /// ends, if it was stopped.
     pub(super) async fn run_added(
         &mut self,
         call_id: String,
@@ -65,11 +67,19 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 .await?;
             return Ok(None);
         }
-        if !allowed
-            && !findings.is_empty()
-            && let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
-        {
+        if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
+        }
+        if !allowed && !findings.is_empty() {
+            if let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
+            {
+                return Ok(ends);
+            }
+            // What a hook looks at may have changed while the question was open.
+            let hooks = self.run_hooks_before(&call_id, &name, &input).await?;
+            if let HookVerdict::Over(ends) = hooks {
+                return Ok(ends);
+            }
         }
         let mut before = None;
         if tool.writes_workspace {

@@ -122,6 +122,7 @@ fn setup(
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
         asks_about_hosts: true,
     }
 }
@@ -626,6 +627,7 @@ fn resume_setup(
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     }
 }
 

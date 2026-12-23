@@ -22,3 +22,11 @@ pub(crate) fn check_policy(workspace: &Path) -> Result<Policy, Outcome> {
     )
     .map_err(|error| Outcome::CannotRun(error.to_string()))
 }
+
+/// The policy file's path, as a page names it.
+pub(crate) fn policy_file() -> String {
+    policy_path().map_or_else(
+        || "the policy file".to_owned(),
+        |path| path.display().to_string(),
+    )
+}
