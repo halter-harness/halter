@@ -193,7 +193,7 @@ fn an_approved_servers_tools_are_offered_and_called_with_its_credential_kept_fro
         })
         .flat_map(|network| network.refused.iter().map(|refused| refused.host.clone()))
         .collect();
-    assert_eq!(refused, ["other.example:80"]);
+    assert_eq!(refused, ["other.example"]);
     let all = [scratch.record().into_bytes(), done.stdout, done.stderr].concat();
     assert!(!String::from_utf8_lossy(&all).contains(TOKEN));
 }
