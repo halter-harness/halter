@@ -1339,7 +1339,7 @@ mod tests {
                 }),
                 is_on: guard_is_on,
             };
-            match turn_on(&reviewed, policy) {
+            match turn_on(&SettingsAsk::Approve(reviewed), policy, &in_force()) {
                 SettingsAsk::Show => assert!(guard_is_on),
                 SettingsAsk::Change(_, change) => {
                     assert!(!guard_is_on);
