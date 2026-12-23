@@ -349,11 +349,13 @@ async fn no_hook_runs_after_a_call_that_was_never_made() {
     let not_sent = answer(CallEnding::NotSent {
         why: "github has ended.".to_owned(),
     });
-    // The sandbox of these tests starts no command.
     let command = json!({"command": "true"});
     let calls = [issue("call_1"), call("call_1", "shell", command)];
     for block in calls {
         let scratch = Scratch::new();
+        // No command starts in a workspace that Git would take for a bare repository.
+        std::fs::create_dir(scratch.path("workspace/objects")).unwrap();
+        std::fs::write(scratch.path("workspace/HEAD"), "ref: refs/heads/main\n").unwrap();
         let issues = StandIn::answering([not_sent.clone()]);
         let format = saying("Formatted.");
         let hooks = ["shell", ISSUE].map(|tool| {
@@ -365,7 +367,7 @@ async fn no_hook_runs_after_a_call_that_was_never_made() {
         let lines = run_one_call(&scratch, hooks.to_vec(), &issues, block).await;
 
         assert_eq!(format.count(), 0, "{lines:?}");
-        assert_eq!(steps(&lines)[0], "started");
+        assert_eq!(steps(&lines), ["started", "Failed"]);
     }
 }
 
