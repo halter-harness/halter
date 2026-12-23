@@ -6410,5 +6410,6 @@ mod tests {
         let state = opened_again(events);
         assert_eq!(state.boundary, state.first_boundary);
         assert_eq!(state.hosts_allowed, ["metrics.example.org"]);
+        assert_eq!(state.session_hosts(), ["metrics.example.org"]);
     }
 }
