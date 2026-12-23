@@ -227,6 +227,8 @@ class _TraceBuilder:
         if line["type"] == "guard_message":
             # The step is Halter's message, not the task's, and the guard names the rule.
             extra["guard"] = line["guard"]
+        if line.get("attached"):
+            extra["attached"] = line["attached"]
         self.steps.append(
             Step(
                 step_id=len(self.steps) + 1,

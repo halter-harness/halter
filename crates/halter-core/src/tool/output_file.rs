@@ -5,10 +5,15 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
 use nix::sys::statvfs::statvfs;
+
+use crate::sha256::sha256_hex;
+use crate::unchanged_file::read_unchanged;
 
 /// The session folder's subfolder that holds the saved outputs.
 pub const OUTPUTS_FOLDER: &str = "outputs";
@@ -39,11 +44,13 @@ impl OutputLimits {
 }
 
 /// A session's outputs folder, with how much of the session's limit its files already use.
-#[derive(Debug)]
+///
+/// A clone counts against the same limit.
+#[derive(Debug, Clone)]
 pub struct OutputFolder {
     folder: PathBuf,
     limits: OutputLimits,
-    used: u64,
+    used: Arc<AtomicU64>,
 }
 
 impl OutputFolder {
@@ -63,7 +70,7 @@ impl OutputFolder {
         OutputFolder {
             folder,
             limits,
-            used,
+            used: Arc::new(AtomicU64::new(used)),
         }
     }
 
@@ -75,10 +82,7 @@ impl OutputFolder {
     /// A saver for the output of the command whose `tool_call_started` line has record number
     /// `seq`.
     pub(crate) fn saver(&self, seq: u64) -> OutputSaver {
-        let room = self
-            .limits
-            .per_call
-            .min(self.limits.per_session.saturating_sub(self.used));
+        let room = self.limits.per_call.min(self.room());
         OutputSaver {
             folder: self.folder.clone(),
             seq,
@@ -94,10 +98,10 @@ impl OutputFolder {
 
     /// Saves `bytes` whole as the new file `name`, or not at all when the session's limit or the
     /// disk has no room for them. It waits for the disk.
-    pub(crate) fn save_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), NotSaved> {
+    pub(crate) fn save_file(&self, name: &str, bytes: &[u8]) -> Result<(), NotSaved> {
         let failed = |error: io::Error| NotSaved::WriteFailed(error.to_string());
         let size = bytes.len() as u64;
-        if size > self.limits.per_session.saturating_sub(self.used) {
+        if size > self.room() {
             return Err(NotSaved::SessionLimitReached);
         }
         let free = free_space(&self.folder).map_err(NotSaved::WriteFailed)?;
@@ -111,13 +115,35 @@ impl OutputFolder {
             let _ = fs::remove_file(&path);
             return Err(failed(error));
         }
-        self.used = self.used.saturating_add(size);
+        self.used.fetch_add(size, Ordering::Relaxed);
         Ok(())
     }
 
+    /// Saves `bytes` as `save_file` does, unless the file `name` holds them already. A file of that
+    /// name which holds something else, such as one that was cut off, is replaced.
+    pub(crate) fn save_once(&self, name: &str, bytes: &[u8]) -> Result<(), NotSaved> {
+        let (path, size) = (self.folder.join(name), bytes.len() as u64);
+        if read_unchanged(&path, size, &sha256_hex(bytes)).is_some() {
+            return Ok(());
+        }
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(NotSaved::WriteFailed(error.to_string()));
+        }
+        self.save_file(name, bytes)
+    }
+
+    /// How many more bytes the session may save.
+    fn room(&self) -> u64 {
+        let used = self.used.load(Ordering::Relaxed);
+        self.limits.per_session.saturating_sub(used)
+    }
+
     /// Counts what a saver wrote against the session's limit.
-    pub(crate) fn count(&mut self, saved: &Saved) {
-        self.used = self.used.saturating_add(saved.bytes_on_disk());
+    pub(crate) fn count(&self, saved: &Saved) {
+        self.used
+            .fetch_add(saved.bytes_on_disk(), Ordering::Relaxed);
     }
 }
 

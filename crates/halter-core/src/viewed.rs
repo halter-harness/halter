@@ -40,6 +40,12 @@ pub(crate) const MAY_READ_NO_PICTURES: &str = "Nobody has said whether this mode
     pictures, so it was not sent. If it can, the user can set reads_pictures = true under [model] \
     in the profile.";
 
+/// The line under a picture that came with a message, whose file was saved.
+pub(crate) const REGION_LINE: &str = "For a part of it at full size, view {file} with a region.";
+
+/// The line above the text of a PDF that came with a message, whose file was saved.
+pub(crate) const PAGE_LINE: &str = "To see a page of this PDF, view {file} with page.";
+
 /// The line under a part of a picture whose file is not the one the model was shown before.
 pub(crate) const FILE_CHANGED_LINE: &str = "The file has changed since you were last shown it, so \
     this region may hold something else.";

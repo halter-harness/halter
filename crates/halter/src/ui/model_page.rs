@@ -798,6 +798,11 @@ mod tests {
             picked(&press(&mut page, &[Down, Right, Enter])),
             Some(("deepseek-flash", Some(Effort::Max)))
         );
+        // The arrows move back as well.
+        assert_eq!(
+            picked(&press(&mut page, &[Down, Up, Left, Enter])),
+            Some(("deepseek-flash", Some(Effort::High)))
+        );
         // Back on the same row.
         press(&mut page, &[Esc, Enter]);
         assert!(shown(&page).contains("Models from DeepSeek"));
@@ -820,6 +825,7 @@ mod tests {
 
         assert_eq!(page.escape(), "clear the search");
         press(&mut page, &[Esc]);
+        assert_eq!(page.escape(), "go back");
         page.take_paste("  anthropic\nsecond line");
         assert_eq!(
             picked(&page.take_key(Enter)),
@@ -857,6 +863,62 @@ mod tests {
             panic!("one model has the whole name");
         };
         assert_eq!(picked.profile.model.id, "deepseek-chat");
+    }
+
+    #[test]
+    fn the_headings_above_a_row_end_where_the_first_row_of_its_table_begins() {
+        let mut page = page();
+        let drawn = |page: &ModelPage| {
+            let now = "2026-12-22T14:05:00Z".parse().unwrap();
+            let (_, chosen, headings) = page.lines(now, &TimeZone::UTC, 100, &DARK);
+            (chosen.start, headings)
+        };
+        let (first, headings) = drawn(&page);
+        assert_eq!(headings, first);
+        press(&mut page, &[Down]);
+        assert_eq!(drawn(&page), (first + 1, first));
+        let used = page.choices.used.len();
+        while page.chosen < used {
+            press(&mut page, &[Down]);
+        }
+        let (provider, headings) = drawn(&page);
+        assert!(provider > first + used, "{provider}");
+        assert_eq!(headings, provider);
+    }
+
+    #[test]
+    fn a_search_too_long_for_its_row_shows_its_end_and_the_cursor() {
+        let mut page = page();
+        press(&mut page, &[Char('/')]);
+        let now = "2026-12-22T14:05:00Z".parse().unwrap();
+        for typed in 1..=200 {
+            let letter = char::from(b'a' + u8::try_from(typed % 26).unwrap());
+            page.take_key(Char(letter));
+            let (lines, _, _) = page.lines(now, &TimeZone::UTC, 100, &DARK);
+            let row = lines
+                .iter()
+                .find(|line| {
+                    line.spans
+                        .iter()
+                        .any(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+                })
+                .unwrap();
+            assert_eq!(row.width(), 100, "{typed}");
+            let text = row.to_string();
+            let end = format!("{letter}{}", " ".repeat(1 + MARGIN));
+            assert!(text.trim_end().ends_with(letter), "{typed}: {text}");
+            assert!(text.contains(&end), "{typed}: {text}");
+        }
+        assert!(shown(&page).contains(marks::BAR));
+    }
+
+    #[test]
+    fn a_model_with_levels_and_none_chosen_shows_the_default() {
+        let mut choices = made_up_choices();
+        choices.used[2].profile.model.effort = None;
+        assert_ne!(choices.used[2].efforts, []);
+        let page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        assert!(shown(&page).contains(" default "));
     }
 
     #[test]

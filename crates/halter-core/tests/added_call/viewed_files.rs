@@ -9,10 +9,10 @@ use halter_core::view_tool::{ViewPlace, asked_for, is_offered, view_tool};
 
 use super::*;
 
-const VIEW: &str = "view";
+pub(crate) const VIEW: &str = "view";
 
 /// The reply that a file is a picture of 1,440 by 900 pixels, shown at 720 by 450.
-fn picture(is_flawed: bool) -> String {
+pub(crate) fn picture(is_flawed: bool) -> String {
     json!({"reply": "picture", "picture": {
         "format": "png",
         "size": {"width": 720, "height": 450},
@@ -27,18 +27,18 @@ fn unreadable(reason: &Value) -> String {
 }
 
 /// The start of every PNG, and a word that tells one from another.
-fn png(word: &str) -> Vec<u8> {
+pub(crate) fn png(word: &str) -> Vec<u8> {
     [b"\x89PNG\r\n\x1a\n", word.as_bytes()].concat()
 }
 
 /// A file that the stand-in decodes to this reply and these bytes.
-fn file(reply: &str, contents: &[u8]) -> Vec<u8> {
+pub(crate) fn file(reply: &str, contents: &[u8]) -> Vec<u8> {
     [reply.as_bytes(), b"\n", contents].concat()
 }
 
 /// A file that the stand-in takes for a PDF of 120 pages with this text, about which the reader
 /// says `more`.
-fn pdf(more: &Value, words: &str) -> Vec<u8> {
+pub(crate) fn pdf(more: &Value, words: &str) -> Vec<u8> {
     let mut text = json!({
         "pages": 120, "cut_at_page": null, "pages_to_open": [], "unseen": [], "no_shape": [],
         "unchecked_from": null,
@@ -52,7 +52,7 @@ fn pdf(more: &Value, words: &str) -> Vec<u8> {
 }
 
 /// A scratch folder whose workspace holds these files.
-fn with_files(files: &[(&str, Vec<u8>)]) -> Scratch {
+pub(crate) fn with_files(files: &[(&str, Vec<u8>)]) -> Scratch {
     let scratch = Scratch::new();
     for (name, contents) in files {
         fs::write(scratch.path("workspace").join(name), contents).unwrap();
@@ -60,9 +60,13 @@ fn with_files(files: &[(&str, Vec<u8>)]) -> Scratch {
     scratch
 }
 
+pub(crate) fn reader_stand_in() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader_stand_in.sh")
+}
+
 /// The tool, with the stand-in for the reader.
-fn viewer(scratch: &Scratch, clock: &ManualClock) -> AddedTool {
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader_stand_in.sh");
+pub(crate) fn viewer(scratch: &Scratch, clock: &ManualClock) -> AddedTool {
+    let entry = reader_stand_in();
     view_tool(
         ViewPlace::Outside(&entry),
         &scratch.path("workspace"),

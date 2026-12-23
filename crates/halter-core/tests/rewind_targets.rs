@@ -16,7 +16,7 @@ fn rewound_lines() -> Vec<Line> {
 }
 
 fn before_prompt(line: &Line) -> RewindTarget {
-    let Entry::PromptStarted { prompt, text } = line.entry.clone() else {
+    let Entry::PromptStarted { prompt, text, .. } = line.entry.clone() else {
         panic!("no prompt starts at {line:?}");
     };
     let place = TargetPlace::BeforePrompt {
