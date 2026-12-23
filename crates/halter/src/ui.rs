@@ -72,6 +72,7 @@ use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
+use crate::notes_setup::notes_setup;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -437,6 +438,8 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &checkpoints,
     );
     start_notices.extend(no_checkpoints);
+    let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
+    start_notices.extend(notes_warnings);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -454,7 +457,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: None,
+        extensions,
         added_tools: Vec::new(),
     };
     Ok(Opening {

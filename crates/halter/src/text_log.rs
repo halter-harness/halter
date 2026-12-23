@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
 use halter_core::event::{EndReason, Entry, Guard, Line, Totals};
+use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
@@ -15,7 +16,7 @@ use serde_json::Value;
 pub(crate) fn render(line: &Line) -> Option<String> {
     let text = match &line.entry {
         Entry::SessionStarted(manifest) => format!(
-            "session {} started: {} through {}, working in {}\n{}",
+            "session {} started: {} through {}, working in {}\n{}{}",
             manifest.session_id,
             manifest.profile.model.id,
             wire_name(&manifest.profile.model.provider),
@@ -23,7 +24,8 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             manifest
                 .project_instructions
                 .as_ref()
-                .map_or_else(String::new, instructions_line)
+                .map_or_else(String::new, instructions_line),
+            notes_line(manifest)
         ),
         Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
@@ -315,6 +317,21 @@ fn seconds(millis: u64) -> f64 {
 }
 
 /// The line that says whether the workspace's AGENTS.md was read, and how much of it.
+/// How many of the user's notes the model is sent, or nothing when it is none.
+fn notes_line(manifest: &Manifest) -> String {
+    match notes_sent(manifest) {
+        0 => String::new(),
+        1 => "1 note sent\n".to_owned(),
+        count => format!("{count} notes sent\n"),
+    }
+}
+
+/// How many of the user's notes the first message of the session holds.
+pub(crate) fn notes_sent(manifest: &Manifest) -> usize {
+    let extensions = manifest.extensions.as_ref();
+    extensions.map_or(0, |extensions| extensions.notes.len())
+}
+
 fn instructions_line(instructions: &ProjectInstructions) -> String {
     match instructions {
         ProjectInstructions::Read {

@@ -17,6 +17,7 @@ use crate::exit::Outcome;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::model_catalog::{self, ProviderList};
+use crate::notes_setup::{notes_setup, warn_about_notes};
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -89,6 +90,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox.as_ref(),
     );
     warn_of_no_checkpoints(no_checkpoints);
+    let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
+    warn_about_notes(&notes_warnings);
     let setup = SessionSetup {
         limits: args.common.caps.limits(&profile.model),
         profile,
@@ -106,7 +109,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: None,
+        extensions,
         added_tools: Vec::new(),
     };
     let folder = setup.sessions_dir.clone();
