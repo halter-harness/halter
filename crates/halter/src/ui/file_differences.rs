@@ -9,7 +9,7 @@ use crate::meter_line::grouped;
 use crate::ui::edit_diff::whole_file_diff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::layout::View;
-use crate::ui::rewind_receipt::{Tense, restored_words};
+use crate::ui::rewind_receipt::restored_words;
 use crate::ui::step_lines::diff_lines;
 use crate::ui::theme::{Theme, marks};
 
@@ -29,7 +29,7 @@ pub(crate) fn difference_lines(
         bold,
     );
     let signs = format!(
-        "Lines with {} go away, and lines with {} come back.",
+        "Lines marked {} will go away, and lines marked {} will come back.",
         marks::REMOVED,
         marks::ADDED
     );
@@ -55,7 +55,11 @@ fn heading(file: &FileDifference) -> String {
         (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
     };
     // A line break in a name could pass for a row of Halter's own.
-    restored_words(&file.path, action, Tense::Future).replace('\n', "\\n")
+    let path = file.path.replace('\n', "\\n");
+    match restored_words(action) {
+        Some(words) => format!("{path}   {words}"),
+        None => path,
+    }
 }
 
 fn file_lines(file: &FileDifference, width: usize, theme: &Theme) -> Vec<Line<'static>> {
@@ -186,15 +190,18 @@ mod tests {
                 text("one\nnew\nthree\n"),
                 text("one\ntwo\nthree\n")
             ),
-            ["~ src/a.py", "1   one", "2 − new", "2 + two", "3   three"]
+            ["src/a.py", "1   one", "2 − new", "2 + two", "3   three"]
         );
         assert_eq!(
             shown("made", text("new\n"), None),
-            ["− made   created since, will be removed", "1 − new"]
+            ["made   deleted, because it didn't exist yet", "1 − new"]
         );
         assert_eq!(
             shown("old", None, text("back\n")),
-            ["+ old   deleted since, comes back", "1 + back"]
+            [
+                "old   brought back, because it was deleted since",
+                "1 + back"
+            ]
         );
     }
 
@@ -203,7 +210,7 @@ mod tests {
         let with = |mode| file(mode, FileContents::Text("x\n".to_owned()));
         assert_eq!(
             shown("run.sh", with(0o100_755), with(0o100_644)),
-            ["~ run.sh", "permissions 755, then 644"]
+            ["run.sh", "permissions 755, then 644"]
         );
         assert_eq!(shown("empty", text(""), None)[1..], ["an empty file"]);
     }
@@ -212,7 +219,7 @@ mod tests {
     fn a_change_that_the_mask_hides_is_told() {
         assert_eq!(
             shown("key", text("[hidden]\n"), text("[hidden]\n")),
-            ["~ key", "only a credential that is hidden here changes"]
+            ["key", "only a credential that is hidden here changes"]
         );
     }
 
@@ -223,7 +230,7 @@ mod tests {
         };
         assert_eq!(
             shown("a", text("1234"), link),
-            ["~ a", "now: 4 bytes of text", "then: a link to ../a\\nb"]
+            ["a", "now: 4 bytes of text", "then: a link to ../a\\nb"]
         );
         let picture = file(0o644, FileContents::NotText { bytes: 1_200 });
         let long = file(0o644, FileContents::TooLong { bytes: 2_000_000 });

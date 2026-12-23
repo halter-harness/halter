@@ -213,12 +213,11 @@ pub(crate) fn rewound_lines(
         .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
         .collect();
     if view == View::Full {
-        rows.extend(rewind_receipt::rows(
-            receipt,
-            Tense::Past,
-            text_width(width),
-            theme,
-        ));
+        let parts = rewind_receipt::rows(receipt, place, Tense::Past, text_width(width), theme);
+        if !parts.is_empty() {
+            rows.push(Vec::new());
+            rows.extend(parts);
+        }
     }
     header(marks::REWOUND, rows, theme)
 }

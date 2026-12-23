@@ -1324,7 +1324,7 @@ fn the_pager_shows_what_a_rewind_would_change_in_each_file() {
     halter.press("\r");
     halter
         .written
-        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+        .wait_for_row(PAGE_ROW + 4, "deleted, because it didn't exist yet");
 
     let before_the_pager = halter.written.seen.len();
     halter.press("d");
@@ -1372,13 +1372,15 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     halter.press("\r");
     halter
         .written
-        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+        .wait_for_row(PAGE_ROW + 4, "deleted, because it didn't exist yet");
     // The page takes the key once the preview has been in sight a second with no early press.
     halter.press_every(1050, "\r", || scratch.record().contains("rewind_started"));
     halter.written.wait_until("the rewind's end", || {
         scratch.record().contains("\"rewound\"")
     });
-    halter.written.wait_for("1 file restored");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW - 2, "rewound to before prompt 1 · 1 file put back");
     // The prompt is back in the writing area, so it is cleared before the key that quits.
     halter.press("\u{3}");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));

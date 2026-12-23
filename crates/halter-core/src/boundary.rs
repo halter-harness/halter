@@ -3,6 +3,8 @@
 //! These are plain records of what a session ran under. The policy reader, the sandbox and the
 //! proxy fill them in; a reader of the record learns from them how a run was contained.
 
+use std::path::Path;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +58,20 @@ pub struct Boundary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "BoundaryReviewer")]
     pub reviewer: Option<BoundaryReviewer>,
+}
+
+impl Boundary {
+    /// Halter's home, which the session's temporary folder in it gives away, or none when no
+    /// sandbox gave the session `session_id` such a folder.
+    #[must_use]
+    pub fn halter_home(&self, session_id: &str) -> Option<&Path> {
+        let temporary = Path::new("temp").join(session_id);
+        self.writable
+            .iter()
+            .map(Path::new)
+            .find(|folder| folder.ends_with(&temporary))
+            .and_then(|folder| folder.ancestors().nth(2))
+    }
 }
 
 /// The reviewer a session was set up with.

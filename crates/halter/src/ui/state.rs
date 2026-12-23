@@ -2,7 +2,7 @@
 //! no terminal code, so tests drive it with events and keys alone.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
@@ -395,6 +395,8 @@ pub(crate) struct State {
     /// The prompt that was cut off, shown in place of the writing area until the user says what
     /// happens to it.
     pub(crate) cut_off: Option<CutOffPrompt>,
+    // The session's id from line 0.
+    session_id: String,
     // The session's boundary from line 0, which each process that takes it over starts from.
     first_boundary: Option<Boundary>,
     // The boundary the session runs under now, which says what a stopped command could reach.
@@ -454,6 +456,7 @@ impl State {
             stop_armed: false,
             question: None,
             cut_off: None,
+            session_id: String::new(),
             first_boundary: None,
             boundary: None,
             hosts_allowed: Vec::new(),
@@ -539,8 +542,9 @@ impl State {
                 self.store = told;
             }
             Event::RewindPreview { to, receipt } => {
+                let own = self.halter_home();
                 if let Some(Page::Rewind(page)) = &mut self.page {
-                    page.would(to, receipt);
+                    page.would(to, Box::new(without_own_folders(&receipt, own.as_deref())));
                 }
             }
             Event::RewindDifferences { to, differences } => {
@@ -885,8 +889,17 @@ impl State {
         }
     }
 
+    /// Halter's home, when the session's commands could write to folders in it.
+    fn halter_home(&self) -> Option<PathBuf> {
+        let boundary = self.boundary.as_ref()?;
+        boundary
+            .halter_home(&self.session_id)
+            .map(Path::to_path_buf)
+    }
+
     /// Takes in what line 0 says about the session.
     fn session_started(&mut self, manifest: &Manifest) {
+        self.session_id.clone_from(&manifest.session_id);
         self.workspace = PathBuf::from(&manifest.workspace);
         self.instructions.clone_from(&manifest.project_instructions);
         self.notes_sent = crate::text_log::notes_sent(manifest);
@@ -915,7 +928,7 @@ impl State {
         self.items.push(Item::Rewound {
             place,
             kind,
-            receipt: Box::new(receipt.clone()),
+            receipt: Box::new(without_own_folders(receipt, self.halter_home().as_deref())),
         });
         if cannot_be_undone(receipt, after) {
             self.notice(NO_UNDO.to_owned());
@@ -2064,6 +2077,17 @@ impl State {
     }
 }
 
+/// `receipt` without the folders in Halter's `home`. Commands can always write to those, so they
+/// say nothing about this rewind.
+fn without_own_folders(receipt: &Receipt, home: Option<&Path>) -> Receipt {
+    let mut receipt = receipt.clone();
+    if let Some(home) = home {
+        let folders = &mut receipt.not_tracked.outside_folders;
+        folders.retain(|folder| !Path::new(folder).starts_with(home));
+    }
+    receipt
+}
+
 /// The text blocks of a reply, joined. Tool calls show as their own steps.
 fn reply_text(blocks: &[Block]) -> String {
     let texts: Vec<&str> = blocks
@@ -2203,7 +2227,7 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
 #[cfg(test)]
 mod tests {
     use halter_core::receipt::{
-        FilesUntouched, LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath,
+        FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
     use halter_core::rewind::RewindRefused;
     use ratatui::crossterm::event::KeyEventState;
@@ -2224,6 +2248,7 @@ mod tests {
     use crate::ui::sample::{
         delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
+    use crate::ui::theme::DARK;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -4489,6 +4514,54 @@ mod tests {
             Some(Page::Rewind(page)) => page,
             other => panic!("the rewind page is not open: {other:?}"),
         }
+    }
+
+    #[test]
+    fn halters_own_folders_are_left_out_of_what_a_rewind_says() {
+        let mut lines = rewound_lines(20);
+        let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+            panic!("line 0 starts the session");
+        };
+        let home = "/home/someone/.halter";
+        let folders = [
+            format!("{home}/temp/{}", manifest.session_id),
+            format!("{home}/cache/dates"),
+            "/srv/data".to_owned(),
+        ];
+        let mut boundary = os_boundary();
+        boundary.writable = folders.to_vec();
+        manifest.boundary = Some(boundary);
+        let receipt = || Receipt {
+            not_tracked: NotTracked {
+                outside_folders: folders.to_vec(),
+                ..NotTracked::default()
+            },
+            ..Receipt::default()
+        };
+        let rewound = lines.pop().map(|mut line| {
+            if let Entry::Rewound { receipt: told, .. } = &mut line.entry {
+                **told = receipt();
+            }
+            line
+        });
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.open_rewind();
+        state.take_key(enter());
+
+        state.take_event(would(receipt()));
+        let (page, _) = rewind_page(&state).lines(Timestamp::UNIX_EPOCH, 100, &DARK);
+        let page: String = page.iter().map(ToString::to_string).collect();
+        assert!(page.contains("/srv/data"), "{page}");
+        assert!(!page.contains(home), "{page}");
+
+        state.take_event(Event::Recorded(rewound.expect("line 19 is the rewind")));
+        let Some(Item::Rewound { receipt, .. }) = state.items.last() else {
+            panic!("the rewind is shown last");
+        };
+        assert_eq!(receipt.not_tracked.outside_folders, ["/srv/data"]);
     }
 
     #[test]

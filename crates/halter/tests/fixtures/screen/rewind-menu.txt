@@ -2,14 +2,14 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
 
-      Rewind to
+      Choose where to rewind to
 
    ❯  before prompt 4   run the tests once more                    just now   1 command
       before prompt 2   also handle leap years                     just now   2 commands
       before prompt 1   make the failing test in tests/test_dat…   just now   1 edit · 2 commands
 
-      after prompt 3    before you rewound the conversation        just now   undoes that rewind
-      after prompt 2    before you rewound                         just now   undoes that rewind
+      after prompt 3    before you rewound the conversation        just now   undoes the rewind
+      after prompt 2    before you rewound                         just now   undoes the rewind
 
 
 
@@ -19,7 +19,7 @@
 
 
 
-      return shows what it would do     ↑ ↓ move
+      ↑ ↓ choose   return see what the rewind would change
 
    esc closes                                                                 cache 97%   $0.0031
 --- fills

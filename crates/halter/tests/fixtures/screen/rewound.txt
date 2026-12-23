@@ -13,7 +13,7 @@
    │
    ╰─ done · 2 turns · 11 s · $0.0016
    │
-   ↶  rewound to before prompt 2 · 1 file restored · 2 left alone
+   ↶  rewound to before prompt 2 · 1 file put back · 2 left alone
 
 
 

@@ -7,19 +7,28 @@ use halter_core::receipt::{
     RepositoryChange, RepositoryPlace, RestoreAction, RewindKind,
 };
 use halter_core::rewind::untouched_text;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use crate::text_log::shown;
-use crate::ui::item_lines::{plain, wrap};
+use crate::ui::item_lines::{display_width, plain, wrap};
 use crate::ui::short_id::short_id;
 use crate::ui::theme::{Theme, marks};
 
-/// The columns the name of a part takes, its gap included.
-const NAME_WIDTH: usize = 15;
+/// The columns an item stands in from its part's heading.
+const ITEM_INDENT: usize = 3;
+
+/// The columns between an item's name and what is said of it.
+const GAP: usize = 4;
+
+/// The empty rows between two parts.
+const ROWS_BETWEEN_PARTS: usize = 2;
 
 /// How many characters of a commit's id are shown, as Git's own short form.
 const COMMIT_SHOWN: usize = 7;
+
+/// The place before a session's first prompt, when no prompt names it.
+const THE_START: &str = "the start";
 
 /// Whether a receipt says what was done or what would be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +60,7 @@ pub(crate) fn place(record: &[RecordLine], target: u64) -> String {
         .find_map(started);
     match last {
         Some(prompt) => format!("after prompt {prompt}"),
-        None => "the start".to_owned(),
+        None => THE_START.to_owned(),
     }
 }
 
@@ -65,20 +74,20 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
         RewindKind::Files => format!("rewound the files to {place}"),
     };
     if let Some(why) = &receipt.files_untouched {
-        return format!("{start} · no file restored: {}", untouched_words(why));
+        return format!("{start} · no file put back: {}", untouched_words(why));
     }
     if let Some(why) = &receipt.files_unfinished {
         return format!(
-            "{start} · it was cut off, and some files may not be restored: {}",
+            "{start} · it was cut off, and some files may not be put back: {}",
             untouched_words(why)
         );
     }
     let restored = receipt.restored.len() as u64 + receipt.more_restored;
     let left = receipt.left_alone.len() as u64 + receipt.more_left_alone;
     let restored = match restored {
-        0 => "no file restored".to_owned(),
-        1 => "1 file restored".to_owned(),
-        more => format!("{more} files restored"),
+        0 => "no file put back".to_owned(),
+        1 => "1 file put back".to_owned(),
+        more => format!("{more} files put back"),
     };
     match left {
         0 => format!("{start} · {restored}"),
@@ -86,152 +95,214 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
     }
 }
 
-/// Every part of `receipt` in rows of at most `width` columns, each part's name beside its first
-/// row. A part with nothing in it is left out.
+/// One thing a receipt names, and what it says of it.
+struct Item {
+    /// What it is about, or nothing when `said` is about no single thing.
+    name: String,
+    said: String,
+}
+
+impl Item {
+    fn new(name: &str, said: impl Into<String>) -> Item {
+        Item {
+            name: in_one_row(name),
+            said: in_one_row(&said.into()),
+        }
+    }
+
+    /// How many `more` there are than the receipt names, if any.
+    fn more(more: u64) -> Option<Item> {
+        (more > 0).then(|| Item::new("", format!("and {more} more")))
+    }
+}
+
+/// Every part of the receipt of a rewind to `place`, in rows of at most `width` columns: what
+/// happens to a group of things as a heading, and then each of them. A part with nothing in it
+/// is left out.
 pub(crate) fn rows(
     receipt: &Receipt,
+    place: &str,
     tense: Tense,
     width: usize,
     theme: &Theme,
 ) -> Vec<Vec<Span<'static>>> {
-    let (restored, left_alone) = match tense {
-        Tense::Past => ("restored", "left alone"),
-        Tense::Future => ("restore", "leave alone"),
+    let said = |future, past| match tense {
+        Tense::Future => future,
+        Tense::Past => past,
     };
-    let mut parts = vec![
+    let untouched = match (tense, &receipt.files_untouched) {
+        (Tense::Future, Some(why)) => vec![Item::new("", untouched_words(why))],
+        // The line that sums the rewind up has said it.
+        (Tense::Past, _) | (_, None) => Vec::new(),
+    };
+    let restored = receipt.restored.iter().map(|restored| {
+        let words = restored_words(restored.action)
+            .map_or_else(|| format!("to how it was {}", when(place)), str::to_owned);
+        Item::new(&restored.path, words)
+    });
+    let left_alone = receipt.left_alone.iter().map(left_item);
+    let parts = [
+        ("Halter can't put the files back", untouched),
         (
-            restored,
-            with_more(
-                receipt
-                    .restored
-                    .iter()
-                    .map(|restored| restored_words(&restored.path, restored.action, tense)),
-                receipt.more_restored,
+            said(
+                "Halter will put these files back",
+                "Halter put these files back",
             ),
-            theme.text,
+            restored.chain(Item::more(receipt.more_restored)).collect(),
         ),
         (
-            left_alone,
-            with_more(
-                receipt.left_alone.iter().map(left_words),
-                receipt.more_left_alone,
+            said(
+                "Halter will leave these files alone",
+                "Halter left these files alone",
             ),
-            theme.amber,
-        ),
-        (
-            "not tracked",
-            not_tracked_words(&receipt.not_tracked),
-            theme.quiet,
-        ),
-        (
-            "repository",
-            receipt
-                .repository
-                .iter()
-                .flat_map(repository_words)
+            left_alone
+                .chain(Item::more(receipt.more_left_alone))
                 .collect(),
-            theme.text,
         ),
         (
-            "outside",
-            receipt.outside.iter().map(outside_words).collect(),
-            theme.text,
+            said("Halter can't undo these", "Halter couldn't undo these"),
+            not_undone(receipt),
+        ),
+        (
+            said(
+                "Checkpoints don't cover these, so changes in them will stay",
+                "Checkpoints don't cover these, so changes in them stayed",
+            ),
+            not_covered(&receipt.not_tracked),
         ),
     ];
-    if let (Tense::Future, Some(why)) = (tense, &receipt.files_untouched) {
-        let stay = format!("stay as they are: {}", untouched_words(why));
-        parts.insert(0, ("files", vec![stay], theme.amber));
+    let mut rows = Vec::new();
+    for (heading, items) in parts {
+        if items.is_empty() {
+            continue;
+        }
+        if !rows.is_empty() {
+            rows.extend(vec![Vec::new(); ROWS_BETWEEN_PARTS]);
+        }
+        let style = Style::new().fg(theme.amber).add_modifier(Modifier::BOLD);
+        rows.extend(
+            wrap(heading, width)
+                .into_iter()
+                .map(|row| vec![Span::styled(row, style)]),
+        );
+        rows.push(Vec::new());
+        rows.extend(item_rows(&items, width, theme));
     }
-    if !receipt.network_known {
-        let unknown = "the hosts that commands reached are not known".to_owned();
-        parts.push(("network", vec![unknown], theme.quiet));
-    }
-    match receipt.calls_without_checkpoint {
-        0 => {}
-        1 => parts.push((
-            "no checkpoint",
-            vec!["1 call ran without one, so what it changed stays".to_owned()],
-            theme.amber,
-        )),
-        more => parts.push((
-            "no checkpoint",
-            vec![format!(
-                "{more} calls ran without one, so what they changed stays"
-            )],
-            theme.amber,
-        )),
-    }
-    parts
-        .into_iter()
-        .flat_map(|(name, texts, colour)| part_rows(name, &texts, colour, width, theme))
-        .collect()
+    rows
 }
 
-/// One part's rows: its name, and its texts below each other.
-fn part_rows(
-    name: &'static str,
-    texts: &[String],
-    colour: Color,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Vec<Span<'static>>> {
-    let room = width.saturating_sub(NAME_WIDTH).max(1);
-    texts
-        .iter()
-        // A line break in a name could pass for a row of Halter's own.
-        .flat_map(|text| wrap(&plain(&text.replace('\n', "\\n")), room))
-        .enumerate()
-        .map(|(index, row)| {
-            let name = if index == 0 { name } else { "" };
-            vec![
-                Span::styled(format!("{name:NAME_WIDTH$}"), Style::new().fg(theme.quiet)),
-                Span::styled(row, Style::new().fg(colour)),
-            ]
-        })
-        .collect()
+/// The rows of one part's items: the names below each other, and beside them what is said of
+/// each. A name too long to leave it room has rows of its own, and what is said of it below.
+fn item_rows(items: &[Item], width: usize, theme: &Theme) -> Vec<Vec<Span<'static>>> {
+    let room = width.saturating_sub(ITEM_INDENT).max(1);
+    let widths = items.iter().map(|item| display_width(&item.name));
+    let names = widths.filter(|width| *width <= room / 3).max().unwrap_or(0);
+    let indent = |columns: usize| Span::raw(" ".repeat(columns));
+    let name = Style::new().fg(theme.text);
+    let said = Style::new().fg(theme.quiet);
+    let mut rows = Vec::new();
+    for item in items {
+        let row = |text| vec![indent(ITEM_INDENT), Span::styled(text, said)];
+        if item.name.is_empty() {
+            rows.extend(wrap(&item.said, room).into_iter().map(row));
+            continue;
+        }
+        let taken = display_width(&item.name);
+        let column = if taken <= names {
+            ITEM_INDENT + names + GAP
+        } else {
+            2 * ITEM_INDENT
+        };
+        let mut words = wrap(&item.said, width.saturating_sub(column).max(1)).into_iter();
+        if taken <= names {
+            rows.push(vec![
+                indent(ITEM_INDENT),
+                Span::styled(item.name.clone(), name),
+                indent(names - taken + GAP),
+                Span::styled(words.next().unwrap_or_default(), said),
+            ]);
+        } else {
+            rows.extend(
+                wrap(&item.name, room)
+                    .into_iter()
+                    .map(|text| vec![indent(ITEM_INDENT), Span::styled(text, name)]),
+            );
+        }
+        rows.extend(words.map(|text| vec![indent(column), Span::styled(text, said)]));
+    }
+    rows
 }
 
-/// `texts`, and one that counts how many `more` there are.
-fn with_more(texts: impl Iterator<Item = String>, more: u64) -> Vec<String> {
-    texts
-        .chain((more > 0).then(|| format!("and {more} more")))
-        .collect()
+/// `text` made safe to draw. A line break in a name could pass for a row of Halter's own.
+fn in_one_row(text: &str) -> String {
+    plain(&text.replace('\n', "\\n"))
 }
 
-/// What became, or would become, of the file at `path`.
-pub(crate) fn restored_words(path: &str, action: RestoreAction, tense: Tense) -> String {
-    let (removed, brought_back) = match tense {
-        Tense::Past => ("removed", "brought back"),
-        Tense::Future => ("will be removed", "comes back"),
-    };
+/// `place` in words that go on after "how it was".
+fn when(place: &str) -> String {
+    match place {
+        THE_START => format!("at {THE_START}"),
+        place => place.to_owned(),
+    }
+}
+
+/// What became, or would become, of a file that is there on one side only, and nothing for one
+/// that is there on both.
+pub(crate) fn restored_words(action: RestoreAction) -> Option<&'static str> {
     match action {
-        RestoreAction::ContentsPutBack => format!("~ {path}"),
-        RestoreAction::Removed => {
-            format!("{} {path}   created since, {removed}", marks::REMOVED)
-        }
-        RestoreAction::BroughtBack => {
-            format!("{} {path}   deleted since, {brought_back}", marks::ADDED)
-        }
+        RestoreAction::ContentsPutBack => None,
+        RestoreAction::Removed => Some("deleted, because it didn't exist yet"),
+        RestoreAction::BroughtBack => Some("brought back, because it was deleted since"),
     }
 }
 
-fn left_words(left: &LeftAlonePath) -> String {
+fn left_item(left: &LeftAlonePath) -> Item {
     let why = match &left.reason {
-        LeftAloneReason::ChangedOutsideHalter => "changed outside Halter".to_owned(),
-        LeftAloneReason::CoverageChanged => "not tracked all the way".to_owned(),
-        LeftAloneReason::CutOff => "changed while a command was cut off".to_owned(),
+        LeftAloneReason::ChangedOutsideHalter => "you or another program changed it".to_owned(),
+        LeftAloneReason::CoverageChanged => "not every checkpoint covers it".to_owned(),
+        LeftAloneReason::CutOff => {
+            "it changed while a command was cut off, so the change may not be Halter's".to_owned()
+        }
         LeftAloneReason::OtherSession { session_id } => {
             format!("session {} changed it too", short_id(session_id))
         }
-        LeftAloneReason::Blocked { by } => format!("{by} is in its way"),
-        LeftAloneReason::RefusedByBoundary => "the sandbox refused the write".to_owned(),
-        LeftAloneReason::ChangedDuringRewind => "changed while the rewind ran".to_owned(),
-        LeftAloneReason::WriteFailed { problem } => format!("could not be written: {problem}"),
+        LeftAloneReason::Blocked { by } => {
+            format!("{by} is in its way, and Halter didn't write that")
+        }
+        LeftAloneReason::RefusedByBoundary => "the sandbox doesn't let Halter write it".to_owned(),
+        LeftAloneReason::ChangedDuringRewind => "it changed during the rewind".to_owned(),
+        LeftAloneReason::WriteFailed { problem } => format!("it couldn't be written: {problem}"),
     };
-    format!("{} {}   {why}", marks::NOTICE, left.path)
+    Item::new(&left.path, why)
 }
 
-fn not_tracked_words(not_tracked: &NotTracked) -> Vec<String> {
+/// What commands did that no rewind takes back, as far as it is known.
+fn not_undone(receipt: &Receipt) -> Vec<Item> {
+    let mut items: Vec<Item> = receipt.outside.iter().map(outside_item).collect();
+    items.extend(receipt.repository.as_ref().map(repository_item));
+    if !receipt.network_known {
+        items.push(Item::new(
+            "",
+            "Commands ran without a sandbox, so Halter doesn't know what they reached.",
+        ));
+    }
+    match receipt.calls_without_checkpoint {
+        0 => {}
+        1 => items.push(Item::new(
+            "",
+            "1 command or edit ran without a checkpoint, so what it changed stays.",
+        )),
+        more => items.push(Item::new(
+            "",
+            format!(
+                "{more} commands or edits ran without a checkpoint, so what they changed stays."
+            ),
+        )),
+    }
+    items
+}
+
+fn not_covered(not_tracked: &NotTracked) -> Vec<Item> {
     let NotTracked {
         ignored_folders,
         changed_large_files,
@@ -240,19 +311,23 @@ fn not_tracked_words(not_tracked: &NotTracked) -> Vec<String> {
         outside_folders,
         more_paths,
     } = not_tracked;
-    let named = [
-        (ignored_folders, ""),
-        (changed_large_files, "   too large, and changed since"),
-        (unreadable_files, "   could not be read"),
-        (nested_repositories, "   a repository of its own"),
-        (outside_folders, "   outside the workspace"),
+    [
+        (ignored_folders, "ignored by Git"),
+        (
+            changed_large_files,
+            "over the size limit, and changed since",
+        ),
+        (unreadable_files, "can't be read"),
+        (nested_repositories, "a Git repository of its own"),
+        (outside_folders, "outside the project"),
     ]
     .into_iter()
-    .flat_map(|(paths, why)| paths.iter().map(move |path| format!("{path}{why}")));
-    with_more(named, *more_paths)
+    .flat_map(|(paths, why)| paths.iter().map(move |path| Item::new(path, why)))
+    .chain(Item::more(*more_paths))
+    .collect()
 }
 
-fn repository_words(change: &RepositoryChange) -> Vec<String> {
+fn repository_item(change: &RepositoryChange) -> Item {
     let RepositoryChange {
         before,
         now,
@@ -260,7 +335,10 @@ fn repository_words(change: &RepositoryChange) -> Vec<String> {
     } = change;
     let mut said = Vec::new();
     if before.branch == now.branch && before.commit != now.commit {
-        let moved = now.branch.as_deref().unwrap_or("the checked-out commit");
+        let moved = now.branch.as_ref().map_or_else(
+            || "the checked-out commit".to_owned(),
+            |branch| format!("branch {branch}"),
+        );
         said.push(format!(
             "{moved} moved from {} to {}",
             commit_words(before),
@@ -268,7 +346,7 @@ fn repository_words(change: &RepositoryChange) -> Vec<String> {
         ));
     } else if before != now {
         said.push(format!(
-            "was on {} at {}, now on {} at {}",
+            "was on {} at {}, and is now on {} at {}",
             branch_words(before),
             commit_words(before),
             branch_words(now),
@@ -278,7 +356,7 @@ fn repository_words(change: &RepositoryChange) -> Vec<String> {
     if *other_references_changed {
         said.push("another branch, a tag or a stash changed".to_owned());
     }
-    said
+    Item::new(".git", said.join("; "))
 }
 
 fn branch_words(place: &RepositoryPlace) -> &str {
@@ -292,33 +370,33 @@ fn commit_words(place: &RepositoryPlace) -> String {
     }
 }
 
-fn outside_words(action: &OutsideAction) -> String {
+fn outside_item(action: &OutsideAction) -> Item {
     let mut facts = Vec::new();
     if !action.hosts.is_empty() {
         facts.push(format!("reached {}", action.hosts.join(", ")));
     }
     match action.requests_unnamed {
         0 => {}
-        1 => facts.push("sent up to 1 request to a host not named here".to_owned()),
+        1 => facts.push("may have sent 1 request to another host".to_owned()),
         more => facts.push(format!(
-            "sent up to {more} requests to hosts not named here"
+            "may have sent up to {more} requests to other hosts"
         )),
     }
     if !action.credentials.is_empty() {
-        facts.push(format!("held {}", action.credentials.join(", ")));
+        facts.push(format!("could use {}", action.credentials.join(", ")));
     }
     if action.allowed_when_asked {
-        facts.push("was asked about and allowed".to_owned());
+        facts.push("was allowed when asked".to_owned());
     }
     if action.cut_off {
-        facts.push("was cut off, so what it reached is not known".to_owned());
+        facts.push("was cut off, so it may have changed something outside the project".to_owned());
     }
     let command = action.command.trim();
     let command = match command.split_once('\n') {
         Some((first, _)) => format!("{first} {}", marks::FOLDED),
         None => command.to_owned(),
     };
-    format!("`{command}`   {}", facts.join(", "))
+    Item::new(&command, facts.join("; "))
 }
 
 /// Why no file was touched. The reason may hold what another program said.
@@ -343,9 +421,16 @@ mod tests {
 
     /// The receipt's rows as text.
     fn text(receipt: &Receipt, width: usize) -> Vec<String> {
-        rows(receipt, Tense::Past, width, &DARK)
+        told(receipt, "before prompt 2", Tense::Past, width)
+    }
+
+    fn told(receipt: &Receipt, place: &str, tense: Tense, width: usize) -> Vec<String> {
+        rows(receipt, place, tense, width, &DARK)
             .into_iter()
-            .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+            .map(|row| {
+                let text: String = row.iter().map(|span| span.content.as_ref()).collect();
+                text.trim_end().to_owned()
+            })
             .collect()
     }
 
@@ -378,18 +463,18 @@ mod tests {
         let said = |receipt: &Receipt, kind| summary("before prompt 2", kind, receipt);
         assert_eq!(
             said(&receipt, both),
-            "rewound to before prompt 2 · no file restored"
+            "rewound to before prompt 2 · no file put back"
         );
         receipt.restored = vec![path("a")];
         assert_eq!(
             said(&receipt, RewindKind::Files),
-            "rewound the files to before prompt 2 · 1 file restored"
+            "rewound the files to before prompt 2 · 1 file put back"
         );
         receipt.more_restored = 4;
         receipt.more_left_alone = 2;
         assert_eq!(
             said(&receipt, both),
-            "rewound to before prompt 2 · 5 files restored · 2 left alone"
+            "rewound to before prompt 2 · 5 files put back · 2 left alone"
         );
         assert_eq!(
             said(&receipt, RewindKind::Conversation),
@@ -426,7 +511,7 @@ mod tests {
             receipt.files_untouched = Some(why);
             assert_eq!(
                 said(&receipt, both),
-                format!("rewound to before prompt 2 · no file restored: {words}")
+                format!("rewound to before prompt 2 · no file put back: {words}")
             );
         }
     }
@@ -449,29 +534,38 @@ mod tests {
             }],
             ..empty()
         };
-        let said = |receipt: &Receipt| -> Vec<String> {
-            rows(receipt, Tense::Future, 80, &DARK)
-                .iter()
-                .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
-                .collect()
-        };
         assert_eq!(
-            said(&receipt),
+            told(&receipt, "before prompt 1", Tense::Future, 80),
             [
-                "restore        ~ changed",
-                "               − new   created since, will be removed",
-                "               + old   deleted since, comes back",
-                "leave alone    ! mine   changed outside Halter",
+                "Halter will put these files back",
+                "",
+                "   changed    to how it was before prompt 1",
+                "   new        deleted, because it didn't exist yet",
+                "   old        brought back, because it was deleted since",
+                "",
+                "",
+                "Halter will leave these files alone",
+                "",
+                "   mine    you or another program changed it",
             ]
+        );
+        assert_eq!(
+            told(&receipt, THE_START, Tense::Future, 80)[2],
+            "   changed    to how it was at the start"
         );
         let off = Receipt {
             files_untouched: Some(FilesUntouched::CheckpointsOff),
             ..empty()
         };
         assert_eq!(
-            said(&off),
-            ["files          stay as they are: the session takes no checkpoints"]
+            told(&off, "before prompt 1", Tense::Future, 80),
+            [
+                "Halter can't put the files back",
+                "",
+                "   the session takes no checkpoints",
+            ]
         );
+        assert_eq!(text(&off, 80), [] as [String; 0], "the summary says it");
     }
 
     #[test]
@@ -520,19 +614,26 @@ mod tests {
         assert_eq!(
             text(&receipt, 80),
             [
-                "restored       ~ src/dates.py",
-                "               − src/leap.py   created since, removed",
-                "               + tests/old.py   deleted since, brought back",
-                "               and 5 more",
-                "left alone     ! a   changed outside Halter",
-                "               ! a   not tracked all the way",
-                "               ! a   changed while a command was cut off",
-                "               ! a   session 9d0e1f2a changed it too",
-                "               ! a   b is in its way",
-                "               ! a   the sandbox refused the write",
-                "               ! a   changed while the rewind ran",
-                "               ! a   could not be written: the disk is full",
-                "               and 1 more",
+                "Halter put these files back",
+                "",
+                "   src/dates.py    to how it was before prompt 2",
+                "   src/leap.py     deleted, because it didn't exist yet",
+                "   tests/old.py    brought back, because it was deleted since",
+                "   and 5 more",
+                "",
+                "",
+                "Halter left these files alone",
+                "",
+                "   a    you or another program changed it",
+                "   a    not every checkpoint covers it",
+                "   a    it changed while a command was cut off, so the change may not be",
+                "        Halter's",
+                "   a    session 9d0e1f2a changed it too",
+                "   a    b is in its way, and Halter didn't write that",
+                "   a    the sandbox doesn't let Halter write it",
+                "   a    it changed during the rewind",
+                "   a    it couldn't be written: the disk is full",
+                "   and 1 more",
             ]
         );
     }
@@ -577,25 +678,38 @@ mod tests {
         assert_eq!(
             text(&receipt, 200),
             [
-                "not tracked    node_modules/",
-                "               video\\n.mp4   too large, and changed since",
-                "               secret   could not be read",
-                "               vendor/lib/   a repository of its own",
-                "               /tmp/made-up   outside the workspace",
-                "               and 3 more",
-                "outside        `pip install example`   reached pypi.org, example.com, sent up to 7 requests to hosts not named here, held EXAMPLE_TOKEN",
-                "               `make \\ …`   was asked about and allowed, was cut off, so what it reached is not known",
-                "network        the hosts that commands reached are not known",
-                "no checkpoint  2 calls ran without one, so what they changed stays",
+                "Halter couldn't undo these",
+                "",
+                "   pip install example    reached pypi.org, example.com; may have sent up to 7 requests to other hosts; could use EXAMPLE_TOKEN",
+                "   make \\ …               was allowed when asked; was cut off, so it may have changed something outside the project",
+                "   Commands ran without a sandbox, so Halter doesn't know what they reached.",
+                "   2 commands or edits ran without a checkpoint, so what they changed stays.",
+                "",
+                "",
+                "Checkpoints don't cover these, so changes in them stayed",
+                "",
+                "   node_modules/    ignored by Git",
+                "   video\\n.mp4      over the size limit, and changed since",
+                "   secret           can't be read",
+                "   vendor/lib/      a Git repository of its own",
+                "   /tmp/made-up     outside the project",
+                "   and 3 more",
             ]
         );
         let one = Receipt {
             calls_without_checkpoint: 1,
+            outside: vec![OutsideAction {
+                requests_unnamed: 1,
+                ..action("make")
+            }],
             ..empty()
         };
         assert_eq!(
-            text(&one, 80),
-            ["no checkpoint  1 call ran without one, so what it changed stays"]
+            text(&one, 80)[2..],
+            [
+                "   make    may have sent 1 request to another host",
+                "   1 command or edit ran without a checkpoint, so what it changed stays.",
+            ]
         );
     }
 
@@ -611,34 +725,31 @@ mod tests {
                 main.clone(),
                 place(Some("main"), Some('2')),
                 false,
-                vec!["repository     main moved from 1111111 to 2222222"],
+                "branch main moved from 1111111 to 2222222",
             ),
             (
                 main.clone(),
                 place(None, Some('1')),
                 true,
-                vec![
-                    "repository     was on main at 1111111, now on no branch at 1111111",
-                    "               another branch, a tag or a stash changed",
-                ],
+                "was on main at 1111111, and is now on no branch at 1111111; another branch, a tag or a stash changed",
             ),
             (
                 place(Some("main"), None),
                 main.clone(),
                 false,
-                vec!["repository     main moved from no commit to 1111111"],
+                "branch main moved from no commit to 1111111",
             ),
             (
                 place(None, Some('1')),
                 place(None, Some('2')),
                 false,
-                vec!["repository     the checked-out commit moved from 1111111 to 2222222"],
+                "the checked-out commit moved from 1111111 to 2222222",
             ),
             (
                 main.clone(),
                 main.clone(),
                 true,
-                vec!["repository     another branch, a tag or a stash changed"],
+                "another branch, a tag or a stash changed",
             ),
         ] {
             let receipt = Receipt {
@@ -649,25 +760,28 @@ mod tests {
                 }),
                 ..empty()
             };
-            assert_eq!(text(&receipt, 80), said);
+            let rows = text(&receipt, 200);
+            assert_eq!(rows[2..], [format!("   .git    {said}")]);
         }
     }
 
     #[test]
-    fn a_long_row_goes_on_beside_its_parts_name() {
+    fn a_long_reason_goes_on_in_its_own_column_and_a_long_name_has_its_own_rows() {
+        let left = |path: &str| LeftAlonePath {
+            path: path.to_owned(),
+            reason: LeftAloneReason::ChangedOutsideHalter,
+        };
         let receipt = Receipt {
-            left_alone: vec![LeftAlonePath {
-                path: "README.md".to_owned(),
-                reason: LeftAloneReason::CutOff,
-            }],
+            left_alone: vec![left("README.md"), left("src/a/long/way/down/dates.py")],
             ..empty()
         };
         assert_eq!(
-            text(&receipt, 40),
+            text(&receipt, 40)[2..],
             [
-                "left alone     ! README.md   changed",
-                "               while a command was cut",
-                "               off",
+                "   README.md    you or another program",
+                "                changed it",
+                "   src/a/long/way/down/dates.py",
+                "      you or another program changed it",
             ]
         );
     }

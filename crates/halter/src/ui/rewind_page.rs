@@ -264,16 +264,17 @@ impl RewindPage {
         };
         let place = self.menu.chosen();
         let about = plain(place.about.trim());
-        let title = format!(
-            "Rewind to {} · {}",
-            place.name,
-            about.lines().next().unwrap_or_default()
-        );
+        let title = format!("Rewind to {}", place.name);
         let mut lines = vec![
             indented(vec![Span::styled(
                 cut(&title, room),
                 Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
             )]),
+            indented(vec![Span::styled(
+                cut(about.lines().next().unwrap_or_default(), room),
+                Style::new().fg(theme.quiet),
+            )]),
+            Line::default(),
             Line::default(),
         ];
         let said = |text: &str, colour| {
@@ -283,64 +284,67 @@ impl RewindPage {
                 .collect::<Vec<_>>()
         };
         match &preview.known {
-            Known::Awaited => lines.extend(said("Looking at what it would do …", theme.quiet)),
+            Known::Awaited => {
+                lines.extend(said("Working out what this would change …", theme.quiet));
+            }
             Known::Underway => lines.extend(said("Rewinding …", theme.quiet)),
             Known::Cannot(why) => lines.extend(said(&format!("{}.", sentence(why)), theme.amber)),
             Known::Would(receipt) => {
                 if receipt.restored.is_empty() && receipt.files_untouched.is_none() {
-                    lines.extend(said("No file to put back.", theme.quiet));
+                    lines.extend(said("There are no files to put back.", theme.text));
+                    lines.push(Line::default());
                 }
-                let rows = rewind_receipt::rows(receipt, Tense::Future, room, theme);
+                let rows = rewind_receipt::rows(receipt, &place.name, Tense::Future, room, theme);
                 lines.extend(rows.into_iter().map(indented));
             }
         }
         lines
     }
 
-    /// The keys the page takes now, in one line or two.
-    pub(crate) fn keys(&self, names: &KeyNames) -> Vec<String> {
+    /// The keys the page takes now, each with what it does.
+    pub(crate) fn keys(&self, names: &KeyNames) -> Vec<(&'static str, String)> {
         let Some(preview) = &self.preview else {
-            return vec![format!(
-                "{} shows what it would do     ↑ ↓ move",
-                names.send
-            )];
+            return vec![
+                ("↑ ↓", "choose".to_owned()),
+                (names.send, "see what the rewind would change".to_owned()),
+            ];
         };
         let mut keys = Vec::new();
         match preview.on_return() {
             Some(RewindKind::FilesAndConversation) => {
-                keys.push(format!("{} files and conversation", names.send));
-                keys.push("c conversation only".to_owned());
-                keys.push("f files only".to_owned());
+                let both = "rewind the files and the conversation";
+                keys.push((names.send, both.to_owned()));
+                keys.push(("c", "rewind only the conversation".to_owned()));
+                keys.push(("f", "rewind only the files".to_owned()));
             }
             Some(RewindKind::Conversation) => {
-                keys.push(format!("{} conversation only", names.send));
+                keys.push((names.send, "rewind only the conversation".to_owned()));
             }
             Some(RewindKind::Files) | None => {}
         }
-        let mut lines = Vec::new();
-        if preview.offers_the_cut_off() {
-            lines.push(if preview.to.include_interrupted {
-                "i leave alone what a cut-off command changed".to_owned()
-            } else {
-                "i put back what a cut-off command changed too".to_owned()
-            });
-        }
         if preview.can_show_differences() {
-            lines.push(match &preview.differences {
-                Differences::NotAsked => "d show what changes in each file".to_owned(),
+            let words = match &preview.differences {
+                Differences::NotAsked => "see the changes in each file".to_owned(),
                 Differences::Reading => "reading the files …".to_owned(),
                 Differences::Failed(why) => {
-                    format!(
-                        "the files can't be shown: {}",
-                        plain(&why.replace('\n', " "))
-                    )
+                    let why = plain(&why.replace('\n', " "));
+                    format!("the changes can't be shown: {why}")
                 }
-            });
+            };
+            keys.push(("d", words));
         }
-        if !keys.is_empty() {
-            lines.push(keys.join("     "));
+        if preview.offers_the_cut_off() {
+            let files = "the files that changed while a command was cut off";
+            keys.push((
+                "i",
+                if preview.to.include_interrupted {
+                    format!("leave alone {files}")
+                } else {
+                    format!("also put back {files}")
+                },
+            ));
         }
-        lines
+        keys
     }
 
     /// Whether Esc goes back to the menu rather than closing the page.
@@ -444,7 +448,7 @@ mod tests {
     /// What the page says below its heading.
     fn said(page: &RewindPage) -> String {
         let (lines, _) = page.lines(Timestamp::UNIX_EPOCH, 100, &DARK);
-        let rows = lines[2..].iter().map(|line| {
+        let rows = lines[4..].iter().map(|line| {
             let text: String = line.iter().map(|span| span.content.as_ref()).collect();
             text.trim().to_owned()
         });
@@ -467,15 +471,26 @@ mod tests {
         (page, to)
     }
 
+    /// What the page says `key` does.
+    fn on(page: &RewindPage, key: &str) -> Option<String> {
+        let keys = page.keys(&MAC);
+        let mut words = keys.into_iter().filter(|(name, _)| *name == key);
+        words.next().map(|(_, words)| words)
+    }
+
+    fn on_d(page: &RewindPage) -> String {
+        on(page, "d").expect("the page takes d")
+    }
+
     const D: KeyCode = KeyCode::Char('d');
 
     #[test]
     fn what_changes_in_each_file_is_read_once_and_then_shown() {
         let (mut page, to) = with_a_file();
         let place = page.menu.chosen().name.clone();
-        assert_eq!(page.keys(&MAC)[0], "d show what changes in each file");
+        assert_eq!(on_d(&page), "see the changes in each file");
         assert_eq!(page.take_key(D), Asked::Differences(to));
-        assert_eq!(page.keys(&MAC)[0], "reading the files …");
+        assert_eq!(on_d(&page), "reading the files …");
         assert_eq!(page.take_key(D), Asked::Nothing);
         assert_eq!(page.take_key(KeyCode::Down), Asked::Scroll);
 
@@ -506,7 +521,7 @@ mod tests {
             problem: "one\ntwo".to_owned(),
         };
         assert_eq!(page.differences_read(to, Some(&full)), None);
-        assert_eq!(page.keys(&MAC)[0], "the files can't be shown: one two");
+        assert_eq!(on_d(&page), "the changes can't be shown: one two");
         assert_eq!(page.take_key(D), Asked::Differences(to));
     }
 
@@ -517,7 +532,7 @@ mod tests {
         assert_eq!(page.take_key(D), Asked::Nothing);
         page.would(to, Box::default());
         assert_eq!(page.take_key(D), Asked::Nothing);
-        assert_eq!(page.keys(&MAC).len(), 1);
+        assert!(page.keys(&MAC).iter().all(|(key, _)| *key != "d"));
     }
 
     #[test]
@@ -544,11 +559,11 @@ mod tests {
         assert_ne!(first.target, second.target);
 
         page.would(first, Box::default());
-        assert_eq!(said(&page), "Looking at what it would do …");
+        assert_eq!(said(&page), "Working out what this would change …");
         assert_eq!(page.take_key(KeyCode::Enter), Asked::Nothing);
 
         page.would(second, Box::default());
-        assert!(said(&page).starts_with("No file to put back."));
+        assert!(said(&page).starts_with("There are no files to put back."));
     }
 
     #[test]
@@ -571,13 +586,15 @@ mod tests {
             ..Receipt::default()
         };
         page.would(to, Box::new(receipt));
-        assert_eq!(
-            page.take_key(KeyCode::Char('i')),
-            Asked::Preview(RewindTo {
-                include_interrupted: true,
-                ..to
-            })
-        );
+        let files = "the files that changed while a command was cut off";
+        assert_eq!(on(&page, "i"), Some(format!("also put back {files}")));
+        let with_them = RewindTo {
+            include_interrupted: true,
+            ..to
+        };
+        assert_eq!(page.take_key(KeyCode::Char('i')), Asked::Preview(with_them));
+        page.would(with_them, Box::default());
+        assert_eq!(on(&page, "i"), Some(format!("leave alone {files}")));
     }
 
     #[test]
@@ -605,7 +622,10 @@ mod tests {
             said(&page),
             "The files can't be put back: the checkpoint store no longer has the snapshots."
         );
-        assert_eq!(page.keys(&MAC), ["return conversation only"]);
+        assert_eq!(
+            page.keys(&MAC),
+            [("return", "rewind only the conversation".to_owned())]
+        );
         assert_eq!(page.take_key(KeyCode::Char('f')), Asked::Nothing);
         assert_eq!(
             page.take_key(KeyCode::Enter),
@@ -615,7 +635,7 @@ mod tests {
             })
         );
         assert_eq!(said(&page), "Rewinding …");
-        assert_eq!(page.keys(&MAC), [] as [String; 0]);
+        assert_eq!(page.keys(&MAC), []);
     }
 
     #[test]
@@ -623,7 +643,7 @@ mod tests {
         let mut page = page();
         let to = asked(&mut page);
         page.cannot(to, RewindRefused::NotATarget(to.target));
-        assert_eq!(page.keys(&MAC), [] as [String; 0]);
+        assert_eq!(page.keys(&MAC), []);
         for key in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Char('i')] {
             assert_eq!(page.take_key(key), Asked::Nothing);
         }

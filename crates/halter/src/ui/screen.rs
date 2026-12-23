@@ -38,6 +38,15 @@ use crate::ui::theme::{Theme, marks};
 /// bigger window.
 const SMALLEST: (u16, u16) = (40, 12);
 
+/// How many rows a window has when each key of a page gets a row of its own.
+const ROOM_FOR_KEY_ROWS: usize = 30;
+
+/// How many rows the keys of a page take in a lower window.
+const MOST_KEY_ROWS: usize = 3;
+
+/// The columns between a key and what it does.
+const KEY_GAP: usize = 3;
+
 /// The rows above the conversation: an empty row, the header and an empty row.
 const HEADER_ROWS: u16 = 3;
 
@@ -273,7 +282,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             page.drawn_at(now);
             let (lines, chosen) = page.lines(now, width, &look.theme);
             in_sight = chosen;
-            let keys = page.keys(&look.keys);
+            let keys = key_rows(&page.keys(&look.keys), width, usize::from(area.height));
             (lines, keys.iter().map(|keys| foot_line(keys)).collect())
         }
         Some(Page::Status) => {
@@ -894,6 +903,37 @@ fn waiting_lines(state: &State, width: usize, look: &Look) -> Vec<Line<'static>>
         ]));
     }
     lines
+}
+
+/// The keys of a page and what they do, one in a row where a window `height` rows high has
+/// room for that, and else side by side in as few rows as the `width` takes, up to
+/// `MOST_KEY_ROWS`.
+fn key_rows(keys: &[(&'static str, String)], width: usize, height: usize) -> Vec<String> {
+    if height < ROOM_FOR_KEY_ROWS {
+        let room = width.saturating_sub(TEXT_START + MARGIN);
+        let gap = " ".repeat(KEY_GAP);
+        let mut rows: Vec<String> = Vec::new();
+        for (key, words) in keys {
+            let hint = format!("{key} {words}");
+            match rows.last_mut() {
+                Some(row) if display_width(row) + KEY_GAP + display_width(&hint) <= room => {
+                    row.push_str(&gap);
+                    row.push_str(&hint);
+                }
+                _ => rows.push(hint),
+            }
+        }
+        rows.truncate(MOST_KEY_ROWS);
+        return rows;
+    }
+    let widest = keys.iter().map(|(key, _)| display_width(key)).max();
+    let widest = widest.unwrap_or(0);
+    keys.iter()
+        .map(|(key, words)| {
+            let gap = " ".repeat(widest - display_width(key) + KEY_GAP);
+            format!("{key}{gap}{words}")
+        })
+        .collect()
 }
 
 /// The keys that leave a page or move in it. The menu moves its choice and scrolls by itself.
@@ -3251,7 +3291,12 @@ mod tests {
             to,
             receipt: receipt.clone(),
         });
-        assert_fixture("rewind-preview", &drawn(&mut state, 100, 24, "55:01.000"));
+        assert_fixture("rewind-preview", &drawn(&mut state, 100, 38, "55:01.000"));
+
+        let low = drawn(&mut state, 100, 24, "55:02.000");
+        assert!(row_text(&low, 19).contains("return rewind the files and the conversation   c "));
+        let smallest = drawn(&mut state, SMALLEST.0, SMALLEST.1, "55:03.000");
+        assert!(text(&smallest).contains("Rewind to"), "{}", text(&smallest));
     }
 
     #[test]
@@ -3287,7 +3332,7 @@ mod tests {
             rows.join("\n")
         };
         let top = rows(&mut state);
-        assert!(top.contains("Rewind to") && top.contains("before prompt 29"));
+        assert!(top.contains("Choose where to rewind to") && top.contains("before prompt 29"));
         assert!(!top.contains("before prompt 1 "));
         for _ in 0..40 {
             state.take_key(key(KeyCode::Down));

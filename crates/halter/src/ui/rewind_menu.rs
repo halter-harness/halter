@@ -125,7 +125,7 @@ impl Since {
                     counted(commands, "command")
                 )
             }
-            Since::Rewind => "undoes that rewind".to_owned(),
+            Since::Rewind => "undoes the rewind".to_owned(),
         }
     }
 }
@@ -181,7 +181,7 @@ impl RewindMenu {
             Line::from(vec![
                 Span::raw(" ".repeat(TEXT_START)),
                 Span::styled(
-                    "Rewind to",
+                    "Choose where to rewind to",
                     Style::new().fg(theme.text).add_modifier(Modifier::BOLD),
                 ),
             ]),
