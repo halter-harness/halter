@@ -16,6 +16,8 @@ pub(crate) enum Speaks {
     Old,
     /// The same, saying nothing to an unknown request.
     OldAndSilent,
+    /// The version of July 2026, though it is opened in the old way.
+    NewOpenedAsOld,
     /// Neither, so it refuses both openings.
     Neither,
 }
@@ -108,7 +110,11 @@ impl Server {
                     true
                 }
                 "initialize" if matches!(self.speaks, Speaks::Old | Speaks::OldAndSilent) => {
-                    self.reply(&message, initialized()).await;
+                    self.reply(&message, initialized("2025-06-18")).await;
+                    true
+                }
+                "initialize" if self.speaks == Speaks::NewOpenedAsOld => {
+                    self.reply(&message, initialized("2026-07-28")).await;
                     true
                 }
                 "ping" if self.speaks != Speaks::New => {
@@ -136,8 +142,8 @@ impl Server {
             .map_or(0, |cursor| cursor.parse().expect("a page number"));
         let mut page = json!({ "tools": self.pages[at % self.pages.len()] });
         if self.speaks == Speaks::New {
-            page["resultType"] = json!("complete");
-            page["ttlMs"] = json!(0);
+            // Long enough that a client which keeps lists would never ask again.
+            page["ttlMs"] = json!(60_000);
             page["cacheScope"] = json!("private");
         }
         // A list with one empty page never ends.
@@ -209,7 +215,10 @@ impl Server {
         self.reply(request, result).await;
     }
 
-    async fn reply(&mut self, request: &Value, result: Value) {
+    async fn reply(&mut self, request: &Value, mut result: Value) {
+        if self.speaks == Speaks::New && result.get("resultType").is_none() {
+            result["resultType"] = json!("complete");
+        }
         let answer = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
         self.print(&answer.to_string()).await;
     }
@@ -239,9 +248,9 @@ pub(crate) fn discovered(versions: &[&str]) -> Value {
     })
 }
 
-fn initialized() -> Value {
+fn initialized(version: &str) -> Value {
     json!({
-        "protocolVersion": "2025-06-18",
+        "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "made-up", "version": "1.0.0" },
     })

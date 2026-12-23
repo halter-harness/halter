@@ -28,8 +28,9 @@ pub enum ServerError {
     /// The server answered with an error of its own. The text is the server's.
     #[error("the server refused: {0}")]
     Refused(String),
-    /// The server speaks only versions of the protocol that Halter does not.
-    #[error("the server speaks no version of the protocol that Halter does, only {}", .0.join(", "))]
+    /// The server named the versions of the protocol it speaks, and this opening offers none of
+    /// them.
+    #[error("the server speaks other versions of the protocol: {}", .0.join(", "))]
     NoSharedVersion(Vec<String>),
     /// The server kept adding pages to its list of tools.
     #[error("the server's list of tools runs past {0} pages")]

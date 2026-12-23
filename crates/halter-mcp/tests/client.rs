@@ -61,6 +61,7 @@ async fn the_new_opening_is_tried_first_and_the_old_one_after_it() {
         (Speaks::New, new, Opening::Discover, 0),
         (Speaks::Old, old, Opening::Initialize, 0),
         (Speaks::OldAndSilent, old, Opening::Initialize, 10),
+        (Speaks::NewOpenedAsOld, old, Opening::Initialize, 0),
     ];
     for (speaks, methods, opening, seconds) in versions {
         let begun = Instant::now();
@@ -162,6 +163,18 @@ async fn tools_come_from_every_page_in_the_servers_order() {
 }
 
 #[tokio::test]
+async fn the_server_is_asked_for_its_tools_each_time() {
+    let tool = json!({ "name": "get_issue", "inputSchema": { "type": "object" } });
+    let (client, seen) = open_with(Speaks::New, vec![json!([tool])]).await;
+    assert_eq!(client.tools().await.unwrap().len(), 1);
+    assert_eq!(client.tools().await.unwrap().len(), 1);
+    let asked = seen.methods();
+    assert_eq!(asked.iter().filter(|name| *name == "tools/list").count(), 2);
+    call(&client, "die", json!({})).await;
+    assert_eq!(client.tools().await, Err(ServerError::Fault(Fault::Closed)));
+}
+
+#[tokio::test]
 async fn a_list_of_tools_without_an_end_is_given_up() {
     let (client, seen) = open(Speaks::Old).await;
     assert_eq!(client.tools().await, Err(ServerError::TooManyPages(16)));
@@ -208,18 +221,73 @@ async fn an_answer_keeps_every_kind_of_content_in_order() {
 }
 
 #[tokio::test]
-async fn a_structured_result_is_text_only_when_the_server_sent_no_text() {
+async fn content_of_an_unknown_kind_does_not_cost_the_rest_of_the_answer() {
+    let sent = json!({ "content": [
+        { "type": "text", "text": "done" },
+        { "type": "video", "data": "aGk=" },
+        { "type": "image", "data": "aGk=" },
+    ] });
+    let unknown = "[The server sent a kind of content that Halter does not know.]";
+    let expected = Answer {
+        parts: ["done", unknown, unknown]
+            .map(|text| AnswerPart::Text(text.to_owned()))
+            .to_vec(),
+        is_error: false,
+    };
+    for speaks in [Speaks::New, Speaks::Old] {
+        let (client, _) = open(speaks).await;
+        assert_eq!(
+            call(&client, "answer", sent.clone()).await,
+            CallEnd::Answered(expected.clone())
+        );
+        assert!(client.answers().await);
+    }
+}
+
+#[tokio::test]
+async fn a_structured_result_is_added_when_no_text_repeats_it() {
     let (client, _) = open(Speaks::Old).await;
-    let alone = json!({ "content": [], "structuredContent": { "open": 3 } });
-    let both = json!({
-        "content": [{ "type": "text", "text": "3 open" }],
-        "structuredContent": { "open": 3 },
-    });
-    assert_eq!(
-        call(&client, "answer", alone).await,
-        text(r#"{"open":3}"#, false)
-    );
-    assert_eq!(call(&client, "answer", both).await, text("3 open", false));
+    let cases = [
+        (vec![], json!({ "open": 3 }), true),
+        (vec!["Found 3"], json!({ "open": 3 }), true),
+        (vec!["{ \"open\": 3 }"], json!({ "open": 3 }), false),
+        // Under a key of its own, as some libraries send what is no object.
+        (vec!["Ada"], json!({ "result": "Ada" }), false),
+        (vec!["3"], json!({ "result": 3 }), false),
+        (
+            vec!["Ada", "Bob"],
+            json!({ "result": ["Ada", "Bob"] }),
+            false,
+        ),
+        (vec!["Ada"], json!({ "result": ["Ada", "Bob"] }), true),
+        (
+            vec!["Bob", "Ada"],
+            json!({ "result": ["Ada", "Bob"] }),
+            true,
+        ),
+        (vec!["Ada"], json!({ "result": "Ada", "page": 1 }), true),
+        (vec!["Ada"], json!({ "name": "Ada" }), true),
+    ];
+    for (texts, structured, added) in cases {
+        let content: Vec<_> = texts
+            .iter()
+            .map(|text| json!({ "type": "text", "text": text }))
+            .collect();
+        let sent = json!({ "content": content, "structuredContent": structured });
+        let mut expected: Vec<_> = texts.iter().map(|&text| text.to_owned()).collect();
+        if added {
+            expected.push(structured.to_string());
+        }
+        let answer = Answer {
+            parts: expected.into_iter().map(AnswerPart::Text).collect(),
+            is_error: false,
+        };
+        assert_eq!(
+            call(&client, "answer", sent).await,
+            CallEnd::Answered(answer),
+            "{texts:?} {structured}"
+        );
+    }
 }
 
 #[tokio::test]

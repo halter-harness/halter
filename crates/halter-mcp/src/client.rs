@@ -1,8 +1,8 @@
 //! One open connection to a server, and the calls made over it.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig, ClientRequest,
     DiscoverRequest, DiscoverRequestParams, Implementation, PingRequest, ProtocolVersion, Tool,
@@ -11,12 +11,13 @@ use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, RunningService, ServiceError,
     serve_client_with_lifecycle,
 };
+use rmcp::{ClientCacheConfig, RoleClient};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::answer::Answer;
 use crate::fault::{Fault, ServerError};
-use crate::message_lines::{MessageLines, SharedFault};
+use crate::message_lines::{MessageLines, Watched};
 
 /// The most pages read of one list of tools. Real servers send one or two, and a list without an
 /// end would fill Halter's memory.
@@ -66,16 +67,19 @@ pub enum CallEnd {
 pub struct Client {
     connection: RunningService<RoleClient, ClientConfig>,
     opening: Opening,
-    fault: SharedFault,
+    watched: Arc<Watched>,
 }
 
 impl Client {
     /// Opens a connection over a server's output and input.
     ///
     /// Without a `known` opening the server is asked in the new way first. One that refuses, or
-    /// says nothing for 10 seconds, is then opened in the old way. An old server that instead
-    /// closes the connection at a question it does not know fails here, and can still be opened
-    /// with [`Opening::Initialize`] once it is started again.
+    /// says nothing for 10 seconds, is then opened in the old way over the same connection.
+    ///
+    /// Some servers can only be opened in the old way and still fail here: one that ends at a
+    /// question it does not know, or that names only older versions in its answer. So when this
+    /// fails without a `known` opening, the server is worth one more start with
+    /// [`Opening::Initialize`].
     pub async fn open<R, W>(
         reader: R,
         writer: W,
@@ -85,19 +89,24 @@ impl Client {
         R: AsyncRead + Send + Unpin + 'static,
         W: AsyncWrite + Send + Unpin + 'static,
     {
-        let fault = SharedFault::default();
-        let lines = MessageLines::new(reader, writer, Arc::clone(&fault));
+        let watched = Arc::new(Watched::default());
+        let lines = MessageLines::new(reader, writer, Arc::clone(&watched));
         let connection = serve_client_with_lifecycle(halter(), lines, lifecycle(known))
             .await
-            .map_err(|error| opening_error(error, &fault))?;
-        let opening = match connection.peer_info() {
-            Some(server) if server.protocol_version.has_initialize() => Opening::Initialize,
-            _ => Opening::Discover,
+            .map_err(|error| opening_error(error, watched.fault.get().copied()))?;
+        // The library keeps lists of tools and gives an old one when the server is gone.
+        connection
+            .set_response_cache_config(ClientCacheConfig::disabled())
+            .await;
+        let opening = if watched.initialized.load(Ordering::Acquire) {
+            Opening::Initialize
+        } else {
+            Opening::Discover
         };
         Ok(Self {
             connection,
             opening,
-            fault,
+            watched,
         })
     }
 
@@ -127,7 +136,7 @@ impl Client {
     /// Nothing is sent twice. Dropping the future tells the server that the call is cancelled,
     /// and the server may have finished it by then.
     pub async fn call(&self, tool: &str, arguments: Map<String, Value>) -> CallEnd {
-        if let Some(&fault) = self.fault.get() {
+        if let Some(&fault) = self.watched.fault.get() {
             return CallEnd::NeverSent(fault);
         }
         let call = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
@@ -176,8 +185,10 @@ impl Client {
     /// Closes the connection. The first thing that broke it is the one to report, so `fault` is
     /// kept only when nothing did before.
     fn break_off(&self, fault: Fault) -> Fault {
+        // Kept first: another call that waits sees the connection close, and would keep that.
+        let fault = *self.watched.fault.get_or_init(|| fault);
         self.connection.cancellation_token().cancel();
-        *self.fault.get_or_init(|| fault)
+        fault
     }
 }
 
@@ -204,14 +215,14 @@ fn lifecycle(known: Option<Opening>) -> ClientLifecycleMode {
     }
 }
 
-fn opening_error(error: ClientInitializeError, fault: &OnceLock<Fault>) -> ServerError {
-    if let Some(&fault) = fault.get() {
+fn opening_error(error: ClientInitializeError, fault: Option<Fault>) -> ServerError {
+    if let Some(fault) = fault {
         return fault.into();
     }
     match error {
         ClientInitializeError::JsonRpcError(error) => ServerError::Refused(error.message.into()),
         ClientInitializeError::LegacyFallbackFailed { fallback, .. } => {
-            opening_error(*fallback, &OnceLock::new())
+            opening_error(*fallback, None)
         }
         ClientInitializeError::NoCompatibleProtocolVersion {
             server_supported, ..

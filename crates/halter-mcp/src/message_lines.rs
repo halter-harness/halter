@@ -1,21 +1,31 @@
 //! The connection to a server: one JSON message per line, each way.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::{io, mem};
 
 use rmcp::RoleClient;
-use rmcp::model::{ClientJsonRpcMessage, ServerJsonRpcMessage};
+use rmcp::model::{
+    ClientJsonRpcMessage, ClientRequest, JsonRpcMessage, ServerJsonRpcMessage, ServerResult,
+};
 use rmcp::transport::Transport;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, Empty};
 
+use crate::answer::with_readable_content;
 use crate::fault::Fault;
 
 /// The longest line a server may send, its line ending included.
 const LINE_LIMIT: usize = 16 * 1024 * 1024;
 
-/// The first thing that broke a connection, shared with the client that reports it.
-pub(crate) type SharedFault = Arc<OnceLock<Fault>>;
+/// What the client has to know about its connection, and the library does not tell.
+#[derive(Debug, Default)]
+pub(crate) struct Watched {
+    /// The first thing that broke the connection.
+    pub(crate) fault: OnceLock<Fault>,
+    /// Whether the server was asked to open in the old way.
+    pub(crate) initialized: AtomicBool,
+}
 
 /// Reads and writes a server's messages, and stops at the first line that breaks a rule.
 ///
@@ -28,7 +38,7 @@ pub(crate) struct MessageLines<R, W: AsyncWrite> {
     line: Vec<u8>,
     /// The library's own writer, which never leaves half a message behind.
     writer: AsyncRwTransport<RoleClient, Empty, W>,
-    fault: SharedFault,
+    watched: Arc<Watched>,
 }
 
 impl<R, W> MessageLines<R, W>
@@ -36,12 +46,12 @@ where
     R: AsyncRead + Send + Unpin,
     W: AsyncWrite + Send + Unpin + 'static,
 {
-    pub(crate) fn new(reader: R, writer: W, fault: SharedFault) -> Self {
+    pub(crate) fn new(reader: R, writer: W, watched: Arc<Watched>) -> Self {
         Self {
             reader: BufReader::new(reader),
             line: Vec::new(),
             writer: AsyncRwTransport::new_client(tokio::io::empty(), writer),
-            fault,
+            watched,
         }
     }
 
@@ -68,6 +78,11 @@ where
         &mut self,
         message: ClientJsonRpcMessage,
     ) -> impl Future<Output = Result<(), io::Error>> + Send + 'static {
+        if let JsonRpcMessage::Request(sent) = &message
+            && let ClientRequest::InitializeRequest(_) = sent.request
+        {
+            self.watched.initialized.store(true, Ordering::Release);
+        }
         self.writer.send(message)
     }
 
@@ -75,7 +90,7 @@ where
         match self.next_message().await {
             Ok(message) => Some(message),
             Err(fault) => {
-                self.fault.get_or_init(|| fault);
+                self.watched.fault.get_or_init(|| fault);
                 None
             }
         }
@@ -116,9 +131,13 @@ fn read_message(line: &[u8]) -> Result<Option<ServerJsonRpcMessage>, Fault> {
     if line.trim_ascii().is_empty() {
         return Ok(None);
     }
-    serde_json::from_slice(line)
-        .map(Some)
-        .map_err(|_| Fault::NotTheProtocol)
+    let mut message = serde_json::from_slice(line).map_err(|_| Fault::NotTheProtocol)?;
+    if let JsonRpcMessage::Response(response) = &mut message
+        && let ServerResult::CustomResult(unread) = &mut response.result
+    {
+        response.result = with_readable_content(mem::take(&mut unread.0));
+    }
+    Ok(Some(message))
 }
 
 #[cfg(test)]
