@@ -653,7 +653,8 @@ mod tests {
                 let loads = compiled_with(6, &["@loader_path/libnext.dylib"], folders);
                 scratch.program(&format!("lib/{library}.dylib"), loads);
             }
-            let next = compiled_with(6, &["@rpath/liblast.dylib"], &[]);
+            // It leads back to the first, as libraries that need each other do.
+            let next = compiled_with(6, &["@rpath/liblast.dylib", "@loader_path/liba.dylib"], &[]);
             scratch.program("lib/libnext.dylib", next);
             scratch.program("lib/more/liblast.dylib", compiled(6));
             let loads = ["liba", "libb"].map(|name| format!("@loader_path/lib/{name}.dylib"));
