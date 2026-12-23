@@ -696,3 +696,57 @@ def test_an_approval_line_goes_on_the_call_it_names_among_several():
 
     assert not call_of(document, "call_9").get("extra")
     assert len(call_of(document, "call_3")["extra"]["approval"]) == 3
+
+
+EXTENDED = RECORD.with_name("extension_record.jsonl")
+
+
+def results_by_call(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        result["source_call_id"]: result["extra"]
+        for step in document["steps"]
+        for result in (step.get("observation") or {}).get("results", [])
+    }
+
+
+def test_a_record_with_extensions_makes_a_trace_that_harbors_model_accepts():
+    lines = read_record(EXTENDED)
+    document = trace_from_record(lines)
+    Trajectory.model_validate(document)
+    assert document["extra"]["extensions"] == lines[0]["extensions"]
+    assert "extensions" not in trace()["extra"]
+
+
+def test_a_call_to_a_server_names_it_and_results_say_they_are_outside_text():
+    document = trace_from_record(read_record(EXTENDED))
+    assert call_of(document, "call_1")["extra"] == {
+        "server": {"name": "github", "tool": "get_issue"}
+    }
+    assert not call_of(document, "call_2").get("extra")
+    results = results_by_call(document)
+    assert [results[call].get("outside_text") for call in ("call_1", "call_2", "call_3")] == [
+        True,
+        True,
+        None,
+    ]
+    assert results["call_2"]["addresses"] == [
+        "https://docs.example.org/http/413",
+        "https://blog.example.net/uploads?page=2",
+    ]
+
+
+def test_a_hook_goes_on_the_call_it_ran_for():
+    document = trace_from_record(read_record(EXTENDED))
+    [before] = call_of(document, "call_4")["extra"]["hooks"]
+    assert (before["when"], before["ending"]) == ("before_call", {"kind": "exited", "code": 2})
+    assert "call_id" not in before
+    [after] = call_of(document, "call_3")["extra"]["hooks"]
+    assert after["command"] == ["/home/dev/hooks/format.sh", "--quiet"]
+
+
+def test_a_hooks_line_for_an_unknown_call_is_refused():
+    lines = read_record(EXTENDED)
+    hook = next(line for line in lines if line["type"] == "hook_finished")
+    hook["call_id"] = "call_99"
+    with pytest.raises(RecordNotTraceable, match="hook_finished line for unknown call call_99"):
+        trace_of(lines)

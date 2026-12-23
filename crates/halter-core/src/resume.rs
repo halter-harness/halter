@@ -600,7 +600,8 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     // prompt, even between a call and its result, and moves the loop on only where a prompt
     // would end, so it is set aside here. So is a clear: it changes what the next request
     // holds, not which step comes next. A failed snapshot leaves the step it was taken for as
-    // it is, and a rewind sits between two prompts.
+    // it is, and a rewind sits between two prompts. A hook's line says nothing about whether its
+    // call ran: the call's own lines do.
     let lines: Vec<Line> = active_path(lines)
         .into_iter()
         .filter(|line| {
@@ -611,6 +612,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
                     | Entry::CheckpointFailed { .. }
+                    | Entry::HookFinished { .. }
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
             )
@@ -760,6 +762,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }
+        | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
@@ -996,6 +999,7 @@ mod tests {
     use super::*;
     use crate::approval::Finding;
     use crate::event::{ToolStatus, Totals};
+    use crate::extensions::{HookEnding, HookTime};
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
 
@@ -1075,6 +1079,7 @@ mod tests {
             before_sha256: None,
             after_sha256: None,
             workspace_before: None,
+            server: None,
         }
     }
 
@@ -1090,6 +1095,8 @@ mod tests {
             network: None,
             workspace_after: None,
             closed_late: false,
+            outside_text: false,
+            addresses: Vec::new(),
         }
     }
 
@@ -1221,6 +1228,33 @@ mod tests {
         let mut finished = started;
         finished.push(result("call_1"));
         assert_eq!(open_calls(after(finished)), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_hooks_line_leaves_the_step_of_its_call_as_it_is() {
+        let hook = |when| Entry::HookFinished {
+            call_id: "call_1".to_owned(),
+            when,
+            command: vec!["/home/dev/hooks/check.sh".to_owned()],
+            ending: HookEnding::Exited { code: 0 },
+            duration_ms: 12,
+        };
+        let mut entries = vec![
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["call_1"]),
+            hook(HookTime::BeforeCall),
+        ];
+        let not_started = (None, vec!["call_1".to_owned()]);
+        assert_eq!(open_calls(step(entries.clone())), not_started);
+
+        entries.push(intent("call_1"));
+        entries.push(hook(HookTime::AfterCall));
+        let in_doubt = (Some("call_1".to_owned()), Vec::new());
+        assert_eq!(open_calls(step(entries.clone())), in_doubt);
+
+        entries.push(result("call_1"));
+        assert_eq!(open_calls(step(entries)), (None, Vec::new()));
     }
 
     #[test]

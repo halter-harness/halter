@@ -1,10 +1,12 @@
 //! Reads made-up session records line by line and writes each line back.
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
-use halter_core::event::{EndReason, Entry, Line, SCHEMA_VERSION, ToolStatus};
+use halter_core::event::{CalledServer, EndReason, Entry, Line, SCHEMA_VERSION, ToolStatus};
+use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::ModelFailure;
 use halter_core::network_use::HostRefusal;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
@@ -15,6 +17,9 @@ const BOUNDARY_RECORD: &str = include_str!("fixtures/boundary_record.jsonl");
 const GUARD_RECORD: &str = include_str!("fixtures/guard_record.jsonl");
 /// A session with checkpoints: a call that was cut off, a rewind, and a rewind that undoes it.
 const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
+/// A session with an MCP server, web search, hooks, skills and a note: a call to the server, a
+/// search, an edit with a hook after it and a command a hook refused.
+const EXTENSION_RECORD: &str = include_str!("fixtures/extension_record.jsonl");
 /// A session that a build from before checkpoints wrote.
 const VERSION_2_RECORD: &str = include_str!("fixtures/version_2_record.jsonl");
 
@@ -31,6 +36,7 @@ fn every_line_is_written_back_byte_for_byte() {
         .chain(BOUNDARY_RECORD.lines())
         .chain(GUARD_RECORD.lines())
         .chain(REWOUND_RECORD.lines())
+        .chain(EXTENSION_RECORD.lines())
         .chain(VERSION_2_RECORD.lines())
     {
         let line = parse(text);
@@ -227,4 +233,129 @@ fn a_boundary_written_before_the_answer_setting_reads_with_none_and_writes_back_
     };
     assert_eq!(manifest.boundary.as_ref().unwrap().when_asked, None);
     assert!(!serde_json::to_string(&line).unwrap().contains("when_asked"));
+}
+
+#[test]
+fn line_zero_names_every_extension_with_its_pin() {
+    let first = parse(EXTENSION_RECORD.lines().next().unwrap());
+    let Entry::SessionStarted(manifest) = first.entry else {
+        panic!("line 0 is {:?}", first.entry);
+    };
+    let extensions = manifest.extensions.unwrap();
+    let github = &extensions.servers[0];
+    assert_eq!(
+        (github.name.as_str(), github.pin_sha256.as_str()),
+        ("github", "5".repeat(64).as_str())
+    );
+    let words: Vec<_> = github
+        .tools
+        .iter()
+        .map(|tool| (tool.name.as_str(), tool.tool.as_str(), tool.word))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            ("github__get_issue", "get_issue", ToolWord::Read),
+            ("github__create_issue", "create_issue", ToolWord::Ask),
+        ]
+    );
+    assert_eq!(extensions.search, Some(SearchService::Parallel));
+    assert_eq!(extensions.hooks[1].when, HookTime::AfterCall);
+    assert_eq!(extensions.hooks[1].tools, ["edit"]);
+    assert_eq!(extensions.skills[1].from, SkillPlace::Home);
+    assert_eq!(extensions.notes[0].date, "2026-12-20");
+}
+
+#[test]
+fn a_call_to_a_server_and_a_search_say_where_their_text_came_from() {
+    let lines: Vec<Line> = EXTENSION_RECORD.lines().map(parse).collect();
+    let Entry::ToolCallStarted { server, .. } = &lines[4].entry else {
+        panic!("line 4 is {:?}", lines[4].entry);
+    };
+    let expected = CalledServer {
+        name: "github".to_owned(),
+        tool: "get_issue".to_owned(),
+    };
+    assert_eq!(server.as_ref(), Some(&expected));
+    let Entry::ToolCallFinished {
+        network: Some(network),
+        outside_text: true,
+        ..
+    } = &lines[5].entry
+    else {
+        panic!("line 5 is {:?}", lines[5].entry);
+    };
+    assert_eq!(network.reached, ["api.github.com"]);
+    let Entry::ToolCallFinished {
+        outside_text: true,
+        addresses,
+        ..
+    } = &lines[9].entry
+    else {
+        panic!("line 9 is {:?}", lines[9].entry);
+    };
+    assert_eq!(
+        addresses,
+        &[
+            "https://docs.example.org/http/413",
+            "https://blog.example.net/uploads?page=2"
+        ]
+    );
+}
+
+#[test]
+fn a_hook_has_its_line_before_the_call_it_refused_or_before_the_result_it_followed() {
+    let lines: Vec<Line> = EXTENSION_RECORD.lines().map(parse).collect();
+    let ran: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::HookFinished {
+                call_id,
+                when,
+                ending,
+                duration_ms,
+                ..
+            } => Some((
+                line.seq,
+                call_id.as_str(),
+                *when,
+                ending.clone(),
+                *duration_ms,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            (
+                13,
+                "call_3",
+                HookTime::AfterCall,
+                HookEnding::Exited { code: 0 },
+                120
+            ),
+            (
+                17,
+                "call_4",
+                HookTime::BeforeCall,
+                HookEnding::Exited { code: 2 },
+                15
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_session_with_nothing_set_up_writes_no_word_about_extensions() {
+    for text in RECORD
+        .lines()
+        .chain(BOUNDARY_RECORD.lines())
+        .chain(REWOUND_RECORD.lines())
+    {
+        let written = serde_json::to_string(&parse(text)).unwrap();
+        for field in ["extensions", "\"server\"", "outside_text", "addresses"] {
+            assert!(!written.contains(field), "{field} is in {written}");
+        }
+    }
 }

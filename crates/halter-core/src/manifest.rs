@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::boundary::Boundary;
 use crate::checkpoints::Checkpoints;
 use crate::event::SCHEMA_VERSION;
+use crate::extensions::Extensions;
 use crate::limits::Limits;
 use crate::profile::{Profile, ProfileError, is_amount};
 use crate::project_instructions::ProjectInstructions;
@@ -69,6 +70,12 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Checkpoints")]
     pub checkpoints: Option<Checkpoints>,
+    /// What the session has beyond the two built-in tools, or none when nothing is set up.
+    // Left out of the line when absent, so a session with nothing set up writes line 0 as
+    // before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Extensions")]
+    pub extensions: Option<Extensions>,
 }
 
 /// Settings a profile left out, which Halter filled from a catalog of models.
@@ -144,6 +151,7 @@ impl Manifest {
             profile_defaults: None,
             boundary: None,
             checkpoints: None,
+            extensions: None,
         })
     }
 }

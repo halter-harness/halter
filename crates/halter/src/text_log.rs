@@ -56,6 +56,8 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             ..
         } => approval_decided(*decision, *decided_by, *waited_ms),
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
+        // The call's result says what a hook that stopped it had to say.
+        Entry::HookFinished { .. } => return None,
         Entry::ToolCallFinished {
             status,
             output,
