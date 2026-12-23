@@ -139,6 +139,17 @@ pub enum FileRulesError {
         /// How many a sandbox can show.
         most: usize,
     },
+    /// The way to one of an extension's files leads through a folder that commands can write.
+    #[error(
+        "the extension's file or folder {path} leads through {place}, which a command could \
+         change; install the extension without that link"
+    )]
+    LeadsThroughWritable {
+        /// The file or folder.
+        path: PathBuf,
+        /// The place on the way that commands can write.
+        place: PathBuf,
+    },
     /// A folder on the way to a protected path, or to a hidden one, or the path
     /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
     /// swap the link.
@@ -303,13 +314,24 @@ impl FileRules {
     /// Whether no command can change what is at `path`, or where it leads. A command of another
     /// session can write a workspace that is read-only in this one.
     pub(crate) fn is_out_of_commands_reach(&self, path: &Path) -> bool {
-        let is_written = |folder: &Path| {
-            self.all_writable()
-                .chain([self.workspace.as_path()])
-                .any(|writable| folder.starts_with(writable))
-        };
-        path.is_absolute()
-            && follow_links_outside(path, is_written).is_ok_and(|real| !is_written(&real))
+        path.is_absolute() && self.place_commands_reach(path).is_none()
+    }
+
+    /// The first place on the way to `path`, which counts too, that a command can change: a link
+    /// that lies in a folder it can write, or a file or folder there. `path` has to be absolute,
+    /// and a link that can't be looked at counts as one a command can change.
+    pub(crate) fn place_commands_reach(&self, path: &Path) -> Option<PathBuf> {
+        match follow_links_outside(path, |folder| self.is_written_by_commands(folder)) {
+            Ok(real) => self.is_written_by_commands(&real).then_some(real),
+            Err(link) => Some(link),
+        }
+    }
+
+    /// Whether `path`, a real one, lies in a folder that a command of some session can write.
+    pub(crate) fn is_written_by_commands(&self, path: &Path) -> bool {
+        self.all_writable()
+            .chain([self.workspace.as_path()])
+            .any(|writable| path.starts_with(writable))
     }
 
     /// The rules for the git that keeps the checkpoint store in the folder `store`, for a

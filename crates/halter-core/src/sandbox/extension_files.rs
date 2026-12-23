@@ -97,6 +97,7 @@ pub(crate) fn extension_files(
     }
     let access = workspace_access(session, workspace);
     let shown = shown_paths(session, install)?;
+    refuse_links_through_writable(session, install)?;
     let mut seen: Vec<&Path> = system_folders().collect();
     seen.extend(shown.iter().map(PathBuf::as_path));
     seen.push(temp);
@@ -223,6 +224,32 @@ fn shown_paths(
     Ok(shown)
 }
 
+/// Fails when a link of the install leads through a folder that commands can write, wherever it
+/// ends now. A command could turn it to a file of its own while the program runs. A link that
+/// itself lies in such a folder is not shown to the program as one of its files.
+fn refuse_links_through_writable(
+    session: &FileRules,
+    install: &ExtensionInstall,
+) -> Result<(), FileRulesError> {
+    let links = pinned_links(install).filter(|link| !session.is_written_by_commands(link));
+    for path in install.roots.iter().map(PathBuf::as_path).chain(links) {
+        if let Some(place) = session.place_commands_reach(path) {
+            return Err(FileRulesError::LeadsThroughWritable {
+                path: path.to_owned(),
+                place,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The links among the install's files.
+fn pinned_links(install: &ExtensionInstall) -> impl Iterator<Item = &Path> {
+    install.pinned.entries().iter().filter_map(|(path, entry)| {
+        matches!(entry, PinnedEntry::Link(_)).then_some(Path::new(path.as_str()))
+    })
+}
+
 /// The real path of `path`, one of the install's. Fails when commands may write there, or when
 /// the place is hidden from them.
 fn checked(session: &FileRules, path: &Path) -> Result<PathBuf, FileRulesError> {
@@ -253,15 +280,12 @@ fn checked(session: &FileRules, path: &Path) -> Result<PathBuf, FileRulesError> 
 
 /// The links on the way to the install's files that lie outside the folders in `seen`.
 fn links_outside(install: &ExtensionInstall, seen: &[&Path]) -> BTreeMap<PathBuf, PathBuf> {
-    let pinned_links = install.pinned.entries().iter().filter_map(|(path, entry)| {
-        matches!(entry, PinnedEntry::Link(_)).then_some(Path::new(path.as_str()))
-    });
     let mut links = BTreeMap::new();
     for path in install
         .roots
         .iter()
         .map(PathBuf::as_path)
-        .chain(pinned_links)
+        .chain(pinned_links(install))
     {
         for link in links_on_the_way(path) {
             if is_inside(&link, seen) || links.contains_key(&link) {
@@ -487,6 +511,28 @@ mod tests {
                 "{read}: {refused:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_link_that_leads_through_a_folder_commands_may_write_is_refused() {
+        let scratch = Scratch::new("through");
+        fs::create_dir(scratch.path("package")).unwrap();
+        // It ends out of their reach now, and a command can turn it.
+        symlink("../install", scratch.path("work/turned")).unwrap();
+        for target in ["../work/turned", "../work/not-there-yet"] {
+            let link = scratch.path("package/lib");
+            symlink(target, &link).unwrap();
+            for workspace in [ServerWorkspace::None, ServerWorkspace::Read] {
+                let refused = scratch.files("install/serve", &["package"], workspace);
+                assert!(
+                    matches!(refused, Err(FileRulesError::LeadsThroughWritable { .. })),
+                    "{target}: {refused:?}"
+                );
+            }
+            fs::remove_file(link).unwrap();
+        }
+        let through = scratch.files("work/turned/serve", &[], ServerWorkspace::None);
+        assert!(through.is_err(), "{through:?}");
     }
 
     #[test]
