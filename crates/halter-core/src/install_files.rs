@@ -25,7 +25,10 @@ const PYTHON_ENVIRONMENT: &str = "pyvenv.cfg";
 const NODE_ENDINGS: [&str; 6] = ["js", "mjs", "cjs", "ts", "mts", "cts"];
 
 /// The programs that run such scripts.
-const NODE_PROGRAMS: [&str; 3] = ["node", "bun", "deno"];
+const NODE_PROGRAMS: [&str; 6] = ["node", "nodejs", "tsx", "ts-node", "bun", "deno"];
+
+/// The options of `env` that take the next word as their value.
+const ENV_OPTIONS_WITH_VALUE: [&[u8]; 5] = [b"-u", b"--unset", b"-C", b"--chdir", b"-P"];
 
 /// The most of a script's first line that is read to find its interpreter. Linux reads 256
 /// bytes of it, and macOS 512.
@@ -38,64 +41,96 @@ const MOST_INTERPRETERS: usize = 4;
 /// absolute path. `search_path` is the `PATH` the program will run with.
 ///
 /// They are the program, each argument that is the absolute path of a file, and the interpreter
-/// that a script's first line names. Around each of them comes the whole install, when it has
-/// one: the outermost `node_modules` folder the file lies in, else the Python virtual environment
-/// around it, else, for a script Node runs, the nearest folder above it that holds a
-/// `node_modules` folder or, with none, a `package.json`.
+/// that `env` or a script's first line names. Each of them brings the install around it:
 ///
-/// A program that a script starts by itself, such as one a shell script names, is not found. Nor
-/// is what a program loads from the system's own folders. A path that does not exist is returned
-/// too, so that pinning it fails with its name.
+/// - The Python virtual environment it lies in.
+/// - The outermost `node_modules` folder it lies in. A script outside of one that Node runs
+///   brings the nearest folder above it that holds a `node_modules` folder or, with none, a
+///   `package.json` that names a package.
+/// - For both of these, each `node_modules` folder higher up, since Node looks there too.
+///
+/// What a program loads from anywhere else is not found: a second program it starts, a Python
+/// package installed as a link to its source, a folder it is given as an argument. A path that
+/// does not exist is returned too, so that pinning it fails with its name.
 pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
-    let mut words = command.iter().map(PathBuf::from);
-    if let Some(program) = words.next() {
+    let Some((program, arguments)) = command.split_first() else {
+        return Vec::new();
+    };
+    add_with_install(Path::new(program), &mut found);
+    let words: Vec<&[u8]> = command.iter().map(String::as_bytes).collect();
+    let mut next =
+        run_by_env(&words, search_path).or_else(|| interpreter(Path::new(program), search_path));
+    for _ in 0..MOST_INTERPRETERS {
+        let Some(program) = next else {
+            break;
+        };
         add_with_install(&program, &mut found);
-        let mut script = program;
-        for _ in 0..MOST_INTERPRETERS {
-            let Some(interpreter) = interpreter(&script, search_path) else {
-                break;
-            };
-            add_with_install(&interpreter, &mut found);
-            script = interpreter;
-        }
+        next = interpreter(&program, search_path);
     }
-    for argument in words.filter(|word| word.is_absolute() && word.is_file()) {
-        add_with_install(&argument, &mut found);
+    for argument in arguments.iter().map(Path::new) {
+        if argument.is_absolute() && argument.is_file() {
+            add_with_install(argument, &mut found);
+        }
     }
     found.into_iter().collect()
 }
 
-/// Adds `file` and the install around it. A link can lie in one install and lead into another,
-/// as a virtual environment's `python` does, so both ends are looked at.
+/// Adds `file` and the install around it.
 fn add_with_install(file: &Path, found: &mut BTreeSet<PathBuf>) {
-    found.extend(install_around(file));
+    found.insert(file.to_owned());
+    // The `python` of a virtual environment is a link that leads out of it, and Python goes by
+    // where the link lies.
+    found.extend(python_environment(file));
     // A file that cannot be resolved fails later, when it is pinned.
     if let Ok(real) = fs::canonicalize(file) {
-        found.extend(install_around(&real));
+        found.extend(python_environment(&real));
+        // Node goes by where a link leads.
+        found.extend(node_install(&real));
     }
-    found.insert(file.to_owned());
 }
 
-/// The folder of the install `file` belongs to, or none when nothing marks one.
-fn install_around(file: &Path) -> Option<PathBuf> {
-    let above = || file.ancestors().skip(1);
-    let packages = above()
+fn python_environment(file: &Path) -> Option<PathBuf> {
+    folders_above(file)
+        .find(|folder| folder.join(PYTHON_ENVIRONMENT).is_file())
+        .map(Path::to_owned)
+}
+
+/// The folders Node may load packages from for `file`, or none when it is no part of an install
+/// of Node packages.
+fn node_install(file: &Path) -> Vec<PathBuf> {
+    let around = folders_above(file)
         .filter(|folder| folder.file_name() == Some(OsStr::new(NODE_PACKAGES)))
         .last();
-    let environment = || above().find(|folder| folder.join(PYTHON_ENVIRONMENT).is_file());
-    let node_folder = || {
-        if !is_run_by_node(file) {
-            return None;
-        }
-        above()
+    let holder = || {
+        folders_above(file)
             .find(|folder| folder.join(NODE_PACKAGES).is_dir())
-            .or_else(|| above().find(|folder| folder.join(NODE_MANIFEST).is_file()))
+            .or_else(|| folders_above(file).find(|folder| names_a_package(folder)))
     };
-    packages
-        .or_else(environment)
-        .or_else(node_folder)
-        .map(Path::to_owned)
+    let Some(install) = around.or_else(|| holder().filter(|_| is_run_by_node(file))) else {
+        return Vec::new();
+    };
+    let higher_up = folders_above(install)
+        .map(|folder| folder.join(NODE_PACKAGES))
+        .filter(|packages| packages != install && packages.is_dir());
+    std::iter::once(install.to_owned())
+        .chain(higher_up)
+        .collect()
+}
+
+/// Whether `folder` is the top of a Node package. Build tools write a `package.json` beside their
+/// output too, and that one has no name in it.
+fn names_a_package(folder: &Path) -> bool {
+    let manifest = folder.join(NODE_MANIFEST);
+    manifest.is_file()
+        && fs::read(manifest)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|manifest| manifest["name"].is_string())
+}
+
+fn folders_above(file: &Path) -> impl Iterator<Item = &Path> {
+    file.ancestors().skip(1)
 }
 
 /// Whether Node or one of its relatives runs `file`, by its ending or its first line.
@@ -111,18 +146,40 @@ fn is_run_by_node(file: &Path) -> bool {
 }
 
 /// The program that the first line of `script` names after `#!`, or none when it is no script.
-/// A program that `env` looks up is searched for in `search_path`.
 fn interpreter(script: &Path, search_path: &OsStr) -> Option<PathBuf> {
-    let words = first_line_words(script);
+    let line = first_line_words(script);
+    let words: Vec<&[u8]> = line.iter().map(Vec::as_slice).collect();
     let named = PathBuf::from(OsStr::from_bytes(words.first()?));
-    if named.file_name() != Some(OsStr::new("env")) {
-        return Some(named);
+    if is_env(&named) {
+        return run_by_env(&words, search_path);
     }
-    // `env -S node --flag` and `env NAME=value node` both name the program after those words.
-    let program = words[1..]
-        .iter()
-        .find(|word| !word.starts_with(b"-") && !word.contains(&b'='))?;
-    let program = Path::new(OsStr::from_bytes(program));
+    Some(named)
+}
+
+fn is_env(program: &Path) -> bool {
+    program.file_name() == Some(OsStr::new("env"))
+}
+
+/// The program that `env` starts for the command `words`, looked up in `search_path`. None when
+/// the command is not one of `env`, or its program is nowhere.
+fn run_by_env(words: &[&[u8]], search_path: &OsStr) -> Option<PathBuf> {
+    let (first, rest) = words.split_first()?;
+    if !is_env(Path::new(OsStr::from_bytes(first))) {
+        return None;
+    }
+    let mut rest = rest.iter().copied();
+    let program = loop {
+        let word = rest.next()?;
+        if ENV_OPTIONS_WITH_VALUE.contains(&word) {
+            rest.next();
+            continue;
+        }
+        // `-S` may have the first word it is given right behind it.
+        let word = word.strip_prefix(b"-S").unwrap_or(word);
+        if !(word.is_empty() || word.starts_with(b"-") || word.contains(&b'=')) {
+            break Path::new(OsStr::from_bytes(word));
+        }
+    };
     std::env::split_paths(search_path)
         .map(|folder| folder.join(program))
         .find(|file| is_program(file))

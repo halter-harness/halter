@@ -52,10 +52,10 @@ pub struct FolderFile {
 #[derive(Debug, thiserror::Error)]
 pub enum PinError {
     /// A path does not say on its own where it is.
-    #[error("{} is not an absolute path", .0.display())]
+    #[error("{} is not an absolute path", shown(.0))]
     NotAbsolute(PathBuf),
     /// Something could not be read.
-    #[error("cannot read {}: {error}", .path.display())]
+    #[error("cannot read {}: {error}", shown(.path))]
     Unreadable {
         /// The file or folder.
         path: PathBuf,
@@ -63,13 +63,13 @@ pub enum PinError {
         error: io::Error,
     },
     /// A folder that may hold no link holds one.
-    #[error("{} is a link, which could point at any file", .0.display())]
+    #[error("{} is a link, which could point at any file", shown(.0))]
     Link(PathBuf),
     /// A pipe, a socket or a device.
-    #[error("{} is not a regular file", .0.display())]
+    #[error("{} is not a regular file", shown(.0))]
     NotAFile(PathBuf),
     /// A path is not UTF-8, so the pins file could not name it.
-    #[error("the name of {} is not UTF-8 text", .0.display())]
+    #[error("the name of {} is not UTF-8 text", shown(.0))]
     NameNotText(PathBuf),
     /// There are too many files and folders.
     #[error("it holds more than {0} files and folders")]
@@ -85,8 +85,8 @@ impl PinnedFiles {
         &self.0
     }
 
-    /// Every path a change of which would change this pin: the files and links themselves, and
-    /// where each link leads.
+    /// The path of every file and link that this pin covers, and where each link leads. A folder
+    /// is not among them, though a new file in one changes the pin too.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.0.iter().flat_map(|(path, entry)| {
             let target = match entry {
@@ -179,11 +179,14 @@ fn pin_within(roots: &[PathBuf], mut left: Allowance) -> Result<PinnedFiles, Pin
 pub fn read_folder(folder: &Path) -> Result<BTreeMap<String, FolderFile>, PinError> {
     let mut left = Allowance::new(MOST_SKILL_ENTRIES, MOST_SKILL_BYTES);
     let mut files = BTreeMap::new();
-    let found = fs::symlink_metadata(folder).map_err(|error| unreadable(folder, error))?;
+    // Without the slash that may end the path: with it, a link would be looked up as the folder
+    // behind it.
+    let folder: PathBuf = folder.components().collect();
+    let found = fs::symlink_metadata(&folder).map_err(|error| unreadable(&folder, error))?;
     if found.is_symlink() {
-        return Err(PinError::Link(folder.to_owned()));
+        return Err(PinError::Link(folder));
     }
-    let mut waiting = children(folder, &left)?;
+    let mut waiting = children(&folder, &left)?;
     while let Some(path) = waiting.pop() {
         left.take_entry()?;
         let found = fs::symlink_metadata(&path).map_err(|error| unreadable(&path, error))?;
@@ -201,7 +204,7 @@ pub fn read_folder(folder: &Path) -> Result<BTreeMap<String, FolderFile>, PinErr
             .map_err(|error| unreadable(&path, error))?;
         left.take_bytes(bytes.len() as u64)?;
         let inside = path
-            .strip_prefix(folder)
+            .strip_prefix(&folder)
             .expect("every path was found under the folder");
         let executable = opened.permissions().mode() & 0o100 != 0;
         files.insert(text(inside)?, FolderFile { bytes, executable });
@@ -262,13 +265,13 @@ impl Allowance {
     }
 }
 
-/// The paths of what is directly in `folder`, up to one more than `left` allows, so a folder of
-/// millions of files is refused without listing them all.
-fn children(folder: &Path, left: &Allowance) -> Result<Vec<PathBuf>, PinError> {
+/// The paths of what is directly in `folder`, up to one more than is allowed in all. A folder of
+/// millions of files is then not listed to its end, and what is listed is already too much.
+fn children(folder: &Path, allowance: &Allowance) -> Result<Vec<PathBuf>, PinError> {
     fs::read_dir(folder)
         .and_then(|entries| {
             entries
-                .take(left.entries.saturating_add(1))
+                .take(allowance.most_entries.saturating_add(1))
                 .map(|entry| Ok(entry?.path()))
                 .collect()
         })
@@ -299,6 +302,12 @@ fn unreadable(path: &Path, error: io::Error) -> PinError {
         path: path.to_owned(),
         error,
     }
+}
+
+/// A path in a message. It may come from a cloned repository, and the message may be printed on a
+/// terminal, so nothing in it can act there.
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().escape_debug().to_string()
 }
 
 fn text(path: &Path) -> Result<String, PinError> {
@@ -352,8 +361,21 @@ mod tests {
     #[test]
     fn a_folder_past_the_limit_is_not_listed_whole() {
         let install = Install::new("halter-long-folder");
-        let listed = children(&install.0, &Allowance::new(1, 0)).unwrap();
-        assert_eq!(listed.len(), 2);
+        let mut allowance = Allowance::new(1, 0);
+        // What was taken already makes no difference, or a file found twice could hide another.
+        allowance.take_entry().unwrap();
+        assert_eq!(children(&install.0, &allowance).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_file_found_twice_does_not_hide_that_the_limit_is_passed() {
+        let install = Install::new("halter-file-found-twice");
+        let roots = [install.0.clone(), install.0.join("a")];
+        assert!(pin_within(&roots, Allowance::new(4, 6)).is_ok());
+        assert!(matches!(
+            pin_within(&roots, Allowance::new(2, 6)),
+            Err(PinError::TooManyEntries(2))
+        ));
     }
 
     #[test]

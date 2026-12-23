@@ -265,6 +265,17 @@ fn a_folder_with_a_link_or_a_pipe_in_it_is_refused() {
     let folder_link = scratch.path("linked");
     symlink(scratch.path("home"), &folder_link).unwrap();
     assert!(matches!(read_folder(&folder_link), Err(PinError::Link(path)) if path == folder_link));
+    let with_slash = scratch.path("linked/");
+    assert!(matches!(read_folder(&with_slash), Err(PinError::Link(path)) if path == folder_link));
+}
+
+#[test]
+fn a_refused_name_cannot_write_to_the_terminal() {
+    let scratch = Scratch::new();
+    fs::create_dir(scratch.path("skill")).unwrap();
+    symlink("/", scratch.path("skill/\u{1b}[2J")).unwrap();
+    let refused = read_folder(&scratch.path("skill")).unwrap_err().to_string();
+    assert!(refused.contains(r"skill/\u{1b}[2J is a link"), "{refused}");
 }
 
 #[test]

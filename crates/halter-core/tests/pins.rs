@@ -106,8 +106,36 @@ fn what_is_written_is_read_back_and_only_the_user_can_read_it() {
 
     let mode = fs::metadata(scratch.file()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    let beside = fs::read_dir(scratch.0.join("home")).unwrap().count();
+    let home = scratch.0.join("home");
+    let beside = fs::read_dir(&home).unwrap().count();
     assert_eq!(beside, 1, "a file was left beside the pins");
+    let mode = fs::metadata(home).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn pins_that_could_not_be_read_again_are_not_written() {
+    let scratch = Scratch::new();
+    let mut pins = Pins::default();
+    pins.servers.insert("github".to_owned(), approved(github()));
+    pins.write(&scratch.file()).unwrap();
+
+    let mut deep = pins.clone();
+    let schema = (0..200).fold(json!({}), |inner, _| json!({ "items": inner }));
+    let mut pin = github();
+    pin.tools.insert(
+        "deep".to_owned(),
+        PinnedTool {
+            input_schema: schema,
+            ..tool("")
+        },
+    );
+    deep.servers.insert("deep".to_owned(), approved(pin));
+    assert!(matches!(
+        deep.write(&scratch.file()),
+        Err(PinsError::NotWritten { .. })
+    ));
+    assert_eq!(Pins::read(&scratch.file()).unwrap(), pins);
 }
 
 #[test]

@@ -5,9 +5,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -135,7 +135,8 @@ pub enum PinsError {
         /// What is wrong.
         problem: String,
     },
-    /// The file could not be written. The old one is still in place.
+    /// The file could not be written, and the old one is still in place. Only when the very last
+    /// step failed, the flush of the folder, is the new one there, and a power cut may undo it.
     #[error("cannot write the approvals to {}: {error}", .path.display())]
     NotWritten {
         /// The file.
@@ -175,6 +176,7 @@ impl Pins {
     }
 
     /// Writes the pins to `path`, readable by the user alone, making its folder when missing.
+    /// Pins that `read` could not read again are refused.
     ///
     /// The whole file is written beside the old one, which it then replaces, so a kill part way
     /// or a full disk leaves the old approvals. Of two processes that read, change and write
@@ -187,16 +189,24 @@ impl Pins {
     }
 
     fn replace(&self, path: &Path) -> io::Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
+        let bytes = serde_json::to_vec(self)?;
+        // A tool's input schema can be nested deeper than the reader goes, and one such file
+        // would cost the user every approval in it.
+        serde_json::from_slice::<Pins>(&bytes)?;
+        let folder = path.parent().unwrap_or(path);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
         let beside = path.with_extension(format!("json.{}", std::process::id()));
-        write_new(&beside, &serde_json::to_vec(self)?)
+        write_new(&beside, &bytes)
             .and_then(|()| fs::rename(&beside, path))
             .inspect_err(|_| {
                 // The first failure is the one to report. A file left behind harms nothing.
                 let _ = fs::remove_file(&beside);
-            })
+            })?;
+        // Without this a power cut could bring back an approval the user took away.
+        File::open(folder)?.sync_all()
     }
 }
 
