@@ -5082,6 +5082,14 @@ mod tests {
             with_old_settings.take_key(enter()),
             Some(Action::NewSession)
         );
+        with_old_settings.not_replaced("policy.toml has an error");
+        assert_eq!(
+            with_old_settings.start_says,
+            [
+                "The new session could not start, so you are still in this one: policy.toml has an \
+              error"
+            ]
+        );
         assert!(!with_old_settings.for_the_next_session().settings_changed);
     }
 
