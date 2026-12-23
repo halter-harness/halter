@@ -2025,6 +2025,37 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
 }
 
 #[test]
+fn a_server_is_switched_off_in_the_open_session_though_the_policy_file_can_not_be_changed() {
+    let server = ModelServer::start(vec![
+        tool_call("c1", "tracker__look", &json!({})),
+        text("It is off."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    // Halter changes no file whose lines end in two ways, since it could not keep them.
+    set_up(&scratch, "# one line that ends as on Windows\r\n");
+    approve(&scratch, &ALL_TOOLS);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let before = fs::read_to_string(&policy).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
+    halter.written.wait_for("Type what you want done");
+
+    switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
+    halter.press("look\r");
+    halter.written.wait_for("It is off.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(&policy).unwrap(), before);
+    let requests = server.requests();
+    let read = results(&requests[1].body);
+    let refused = "the user switched the MCP server tracker off";
+    assert!(read[0].contains(refused), "{}", read[0]);
+}
+
+#[test]
 fn a_server_switched_on_after_a_resume_without_it_answers_once_the_session_is_opened_again() {
     let server = ModelServer::start(vec![
         text("Hello."),

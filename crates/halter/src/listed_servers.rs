@@ -2,11 +2,16 @@
 
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::{Policy, ServerPlace, ServerSettings, offered_tool_name};
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 
 use crate::halter_home::pins_path;
 use crate::mcp_pages::first_line;
 use crate::mcp_servers::{LeftOut, check_sizes, is_switched_off, reason, size, usable};
+
+/// Why new sessions can't use what only a sandbox of Halter's makes safe.
+const NEW_SESSIONS_ARE_OUTSIDE: &str =
+    "sandbox is \"outside\" in policy.toml, so new sessions run without Halter's sandbox.";
 
 /// An MCP server of the policy file, as new sessions in the project get it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +71,8 @@ impl ListedServer {
 /// `in_session` that the file no longer has. The files of a server are not looked at, which can
 /// take seconds.
 pub(crate) fn listed_servers(policy: &Policy, in_session: &[String]) -> Vec<ListedServer> {
-    let mut listed = in_policy(policy);
+    let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
+    let mut listed = in_policy(policy, &pins);
     for name in in_session {
         if listed.iter().all(|server| server.name != *name) {
             listed.push(gone(name));
@@ -91,17 +97,15 @@ fn gone(name: &str) -> ListedServer {
     }
 }
 
-fn in_policy(policy: &Policy) -> Vec<ListedServer> {
+/// Every server in the policy file, with what `pins` say the user approved of it, or with why they
+/// can't be read.
+fn in_policy(policy: &Policy, pins: &Result<Pins, String>) -> Vec<ListedServer> {
     let extensions = &policy.extensions;
-    if extensions.servers.is_empty() {
-        return Vec::new();
-    }
-    let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
     let servers = extensions.servers.iter();
     servers
         .map(|(name, settings)| {
             let is_on = extensions.project_servers.contains(name);
-            match &pins {
+            let server = match pins {
                 Ok(pins) => listed(name, settings, is_on, pins.servers.get(name)),
                 Err(why) => ListedServer {
                     problem: Some(ServerProblem {
@@ -110,9 +114,21 @@ fn in_policy(policy: &Policy) -> Vec<ListedServer> {
                     }),
                     ..listed(name, settings, is_on, None)
                 },
+            };
+            ListedServer {
+                problem: server.problem.or_else(|| outside(policy)),
+                ..server
             }
         })
         .collect()
+}
+
+/// Why no new session uses a server, where the policy file has them run without a sandbox.
+fn outside(policy: &Policy) -> Option<ServerProblem> {
+    (policy.sandbox == Some(SandboxSetting::Outside)).then(|| ServerProblem {
+        needs_review: false,
+        reason: NEW_SESSIONS_ARE_OUTSIDE.to_owned(),
+    })
 }
 
 /// Why sessions in the project would not start with `server` switched on beside those that are on
@@ -296,6 +312,36 @@ mod tests {
             assert!(reason.contains(words), "{reason}");
             assert!(reason.ends_with('.'), "{reason}");
         }
+    }
+
+    #[test]
+    fn no_new_session_can_use_a_server_where_the_policy_file_leaves_the_sandbox_out() {
+        let settings = settings(ServerWorkspace::None, &[]);
+        let mut pins = Pins::default();
+        let yes = approved(&settings);
+        pins.servers.insert("tracker".to_owned(), yes);
+        let pins = Ok(pins);
+        let mut policy = Policy::default();
+        policy.extensions.servers = [("tracker".to_owned(), settings)].into();
+        policy.extensions.project_servers = ["tracker".to_owned()].into();
+        for (sandbox, problem) in [
+            (
+                Some(SandboxSetting::Outside),
+                Some((false, NEW_SESSIONS_ARE_OUTSIDE)),
+            ),
+            (Some(SandboxSetting::Os), None),
+            (None, None),
+        ] {
+            policy.sandbox = sandbox;
+            let listed = in_policy(&policy, &pins);
+            assert!(listed[0].is_on);
+            assert_eq!(reason_of(&listed[0]), problem);
+        }
+        let listed = in_policy(&policy, &Err("cannot read pins.toml".to_owned()));
+        assert_eq!(
+            reason_of(&listed[0]),
+            Some((false, "cannot read pins.toml."))
+        );
     }
 
     #[test]
