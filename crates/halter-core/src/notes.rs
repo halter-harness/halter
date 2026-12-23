@@ -229,6 +229,19 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_ends_right_at_8_kib_still_goes_and_one_byte_more_does_not() {
+        let workspace = Workspace::new("exact");
+        // Each line has 15 bytes beside its text, so 13 of these leave 197 bytes.
+        let long = "é".repeat(300);
+        for (length, sent) in [(182, 14), (183, 13)] {
+            let mut notes = vec![note(1, &"a".repeat(length), &[])];
+            notes.extend((2..=14).map(|number| note(number, &long, &[])));
+            let chosen = kept(notes).chosen(&workspace.0, |_| false);
+            assert_eq!(chosen.notes.len(), sent, "{length}");
+        }
+    }
+
+    #[test]
     fn the_lines_take_no_more_than_8_kib_and_no_older_note_fills_the_gap() {
         let workspace = Workspace::new("bytes");
         let long = "é".repeat(300);
