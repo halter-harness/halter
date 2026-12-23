@@ -1,9 +1,7 @@
 name: macOS on a branch
 
 # A button on the Actions page that runs the macOS check on any branch, so a change to how
-# commands run on macOS is proved before it merges. It is a workflow of its own so that a press
-# never posts a run named `check` on a pull request's commit, and never shares a group with the
-# runs on main.
+# commands run on macOS is proved before it merges when no Mac of the right chip is at hand.
 on:
   workflow_dispatch:
 

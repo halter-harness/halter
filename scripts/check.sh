@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run every check a change must pass. CI runs this same script, so a pass here is a pass there.
+# Run every check a change must pass. It runs on a change before it merges, and GitHub runs it again
+# on main after the merge.
 # Usage: scripts/check.sh
 set -euo pipefail
 
@@ -8,6 +9,15 @@ cd "$(dirname "$0")/.."
 step() {
   printf '\n== %s\n' "$1"
 }
+
+# Root passes checks that stop anyone else, so tests run by root can miss a hole in the sandbox. A
+# cloud machine often works as root: there, Cargo hands each test to a user with no rights.
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
+  mkdir -p target/tmp
+  chmod 1777 target/tmp
+  machine="$(uname -m | tr '[:lower:]' '[:upper:]')"
+  export "CARGO_TARGET_${machine}_UNKNOWN_LINUX_GNU_RUNNER=setpriv --reuid=65534 --regid=65534 --clear-groups"
+fi
 
 step "Rust: format"
 cargo fmt --all --check
@@ -31,7 +41,7 @@ step "Python: format, lint, tests"
   uv sync --locked --quiet
   uv run ruff format --check .
   uv run ruff check .
-  uv run pytest -q
+  uv run pytest -q -n auto
 )
 
 step "Experiments: plans and results"
