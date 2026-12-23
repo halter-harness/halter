@@ -23,9 +23,10 @@ const MOST_PROPOSALS: usize = 3;
 pub(crate) const REFUSED_PROPOSAL_LIMIT: &str = "Halter refused this call: 3 notes were proposed \
     in this session, which is the most. Nothing was written. Tell the user what you would note.";
 
-/// The result of a proposal in a session that read text from outside.
+/// The result of a proposal in a session that read text from outside. What a command downloads
+/// doesn't count, since nearly every session installs or fetches something.
 pub(crate) const REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT: &str = "Halter refused this call: this \
-    session has read text from the web or an MCP server, which must not end up in a note. Nothing \
+    session has used the web or an MCP server, whose text must not end up in a note. Nothing \
     was written. Tell the user what you would note, and they can keep it with /remember.";
 
 /// A note as the model proposes it.
@@ -120,14 +121,30 @@ pub(crate) fn refusal(input: &Value, lines: &[Line]) -> Option<(ToolStatus, Stri
         let text = format!("the input does not fit the {PROPOSE_NOTE} tool: {problem}");
         return Some((ToolStatus::Rejected, text));
     }
-    let is_proposal = |line: &&Line| {
-        matches!(&line.entry, Entry::ToolCallStarted { name, server: None, .. }
-            if name == PROPOSE_NOTE)
-    };
-    if lines.iter().filter(is_proposal).count() >= MOST_PROPOSALS {
+    if proposed_in(lines) >= MOST_PROPOSALS {
         return refused(REFUSED_PROPOSAL_LIMIT);
     }
     None
+}
+
+/// How many notes the record's `lines` say were proposed. One that may have been written counts.
+fn proposed_in(lines: &[Line]) -> usize {
+    let mut proposed = 0;
+    // Calls run one at a time, so a result is that of the call started last.
+    let mut is_running = false;
+    for line in lines {
+        match &line.entry {
+            Entry::ToolCallStarted { name, .. } => is_running = name == PROPOSE_NOTE,
+            Entry::ToolCallFinished { status, .. } => {
+                let is_written = matches!(status, ToolStatus::Completed | ToolStatus::Unknown);
+                if std::mem::take(&mut is_running) && is_written {
+                    proposed += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    proposed
 }
 
 #[cfg(test)]

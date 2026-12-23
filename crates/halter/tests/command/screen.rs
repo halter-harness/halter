@@ -1920,6 +1920,61 @@ fn a_note_the_model_proposes_waits_in_notes_and_goes_to_the_next_session_once_ke
 }
 
 #[test]
+fn a_session_opened_again_still_proposes_notes() {
+    let note = "Dates are in UTC.";
+    let server = ModelServer::start(vec![
+        text("The dates are fixed."),
+        tool_call("c1", "propose_note", &json!({ "text": note })),
+        text("The zones are fixed."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "[search]\nenabled = false");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_for("The dates are fixed.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    halter.written.wait_for("The dates are fixed.");
+    halter.press("fix the zones\r");
+    halter
+        .written
+        .wait_for_a_row("The model proposed a note about this project.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let waiting = notes_file(&scratch).read().unwrap().waiting;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].text.as_str(), note);
+}
+
+#[test]
+fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
+    for (policy, flags) in [
+        (
+            "[search]\nenabled = false\n[notes]\npropose = false",
+            &[][..],
+        ),
+        ("[search]\nenabled = false", &["--sandbox", "outside"]),
+    ] {
+        let server = ModelServer::start(vec![text("Hello.")]);
+        let scratch = Scratch::on_disk(&server.base_url);
+        set_policy(&scratch, policy);
+        let profile = scratch.path().join("profile.toml");
+        let flags = [&["--profile", profile.to_str().unwrap()], flags].concat();
+        let mut halter = OnTerminal::start_with(&scratch, &flags);
+        halter.written.wait_for("Type what you want done");
+        halter.press("say hello\r");
+        halter.written.wait_for("Hello.");
+        let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+        assert_eq!(ended.status.code(), Some(0), "{written:?}");
+        assert_eq!(offered(&server.requests()[0].body), ["shell", "edit"]);
+    }
+}
+
+#[test]
 fn an_editor_that_is_not_there_changes_nothing_and_says_so() {
     let server = ModelServer::start(Vec::new());
     let scratch = Scratch::new(&server.base_url);

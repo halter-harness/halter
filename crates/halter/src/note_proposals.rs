@@ -97,8 +97,8 @@ impl<C: Clock + Debug> RunTool for NoteProposals<C> {
 }
 
 impl<C: Clock> NoteProposals<C> {
-    /// Writes `proposal` and says what came of it. The write is a line on the local disk, so it
-    /// is always waited for: one given up on could still be there later.
+    /// Writes `proposal` and says what came of it. It is a line on the local disk and waits for no
+    /// other process, so nothing cuts it short: a write given up on could still be there later.
     async fn written(&self, proposal: Proposal) -> CallEnding {
         let (notes, session_id) = (Arc::clone(&self.notes), self.session_id.clone());
         let now = self.clock.now();

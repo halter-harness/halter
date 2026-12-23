@@ -74,7 +74,7 @@ impl ProjectNotes {
 
     /// Keeps `text`, which the user typed at `now`, or says in a sentence why not.
     pub(crate) fn remember(&self, text: &NoteText, now: Timestamp) -> Result<(), String> {
-        self.refuse_a_credential(text, NOT_KEPT)?;
+        self.refuse_a_credential(text.as_str(), NOT_KEPT)?;
         let note = NewNote {
             text: text.clone(),
             writer: Writer::User,
@@ -96,8 +96,12 @@ impl ProjectNotes {
     ) -> Result<(), CallEnding> {
         let not_sent = |why: String| CallEnding::NotSent { why };
         let Proposal { text, about } = proposal;
-        self.refuse_a_credential(&text, NOT_PROPOSED)
-            .map_err(not_sent)?;
+        // The user reads the paths in /notes too, so they are held to the same.
+        let paths = about.iter().map(ToString::to_string);
+        for shown in std::iter::once(text.as_str().to_owned()).chain(paths) {
+            self.refuse_a_credential(&shown, NOT_PROPOSED)
+                .map_err(not_sent)?;
+        }
         let failed = |error: &NotesError| not_sent(format!("{NOT_PROPOSED}: {error}."));
         let notes = self.read().map_err(|error| failed(&error))?;
         let mut others = notes.waiting.iter().chain(&notes.kept);
@@ -116,7 +120,7 @@ impl ProjectNotes {
                 "{NOT_PROPOSED}: nothing is at {path} in the workspace."
             )));
         }
-        match self.file.write(note, now) {
+        match self.file.write_unless_busy(note, now) {
             Ok(_) => Ok(()),
             Err(error @ NotesError::MayBeWritten { .. }) => Err(CallEnding::NoAnswer {
                 why: undone(NOT_PROPOSED, &error),
@@ -136,7 +140,7 @@ impl ProjectNotes {
     ) -> Result<(), String> {
         let not_done = match answer {
             NoteAnswer::Keep => {
-                self.refuse_a_credential(&note.text, NOT_KEPT)?;
+                self.refuse_a_credential(note.text.as_str(), NOT_KEPT)?;
                 NOT_KEPT
             }
             NoteAnswer::Drop => "The note was not discarded",
@@ -155,15 +159,15 @@ impl ProjectNotes {
         if text == note.text {
             return Ok(false);
         }
-        self.refuse_a_credential(&text, NOT_CHANGED)?;
+        self.refuse_a_credential(text.as_str(), NOT_CHANGED)?;
         self.file
             .reword(note, text, now)
             .map_err(|error| undone(NOT_CHANGED, &error))?;
         Ok(true)
     }
 
-    fn refuse_a_credential(&self, text: &NoteText, not_done: &str) -> Result<(), String> {
-        if self.granted.are_in(text.as_str()) {
+    fn refuse_a_credential(&self, text: &str, not_done: &str) -> Result<(), String> {
+        if self.granted.are_in(text) {
             return Err(format!(
                 "{not_done}: it holds a credential this session was granted."
             ));
@@ -183,7 +187,10 @@ fn undone(not_done: &str, error: &NotesError) -> String {
             "Halter can't tell whether that was saved, because writing to {} failed: {source}.",
             path.display()
         ),
-        NotesError::Io { .. } | NotesError::Damaged { .. } | NotesError::NoSuchNote { .. } => {
+        NotesError::Io { .. }
+        | NotesError::Busy { .. }
+        | NotesError::Damaged { .. }
+        | NotesError::NoSuchNote { .. } => {
             format!("{not_done}: {error}.")
         }
     }
@@ -335,6 +342,10 @@ mod tests {
         for (proposal, why) in [
             (
                 proposal("The door opens with 4711.", &[]),
+                "The note was not proposed: it holds a credential this session was granted.",
+            ),
+            (
+                proposal("The door has a PIN.", &["door-4711.txt"]),
                 "The note was not proposed: it holds a credential this session was granted.",
             ),
             (

@@ -96,7 +96,7 @@ A note is one line about a project, such as "Tests need `docker compose up db` f
 
 In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` shows them all. A note that Halter did not get from you waits there for your answer, and no session is sent it before you say yes. `y` keeps the note you are on, `n` discards it, `e` opens it in your editor and keeps what you write, and `x` deletes a kept one. A note that names a file which no longer exists is left out, and the page says so.
 
-The model can propose a note in the terminal UI, at most three in a session and each about at most three files. A line tells you when it did, and you find the note under `/notes`. Once a session has read text from the web or from an MCP server, its model can propose no more, so that such text can't plant a note. `propose = false` under `[notes]` in `~/.halter/policy.toml` switches the proposals off.
+The model can propose a note in the terminal UI, at most three in a session and each about at most three files. A line tells you when it did, and you find the note under `/notes`. Once a session has used web search or an MCP server, its model can propose no more, so that text from there can't plant a note. A page that a command downloads doesn't count, so read a note before you keep it. `propose = false` under `[notes]` in `~/.halter/policy.toml` switches the proposals off.
 
 `halter notes` prints the same list for the current folder, or for the one `--workspace` names.
 

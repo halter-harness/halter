@@ -1,6 +1,6 @@
 //! The notes about a project that the user kept, and which of them a session is sent.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -163,10 +163,23 @@ fn as_sent(note: &Note) -> SentNote {
 /// Whether nothing is at `path` any more. A path that can't be looked at counts as there, since a
 /// note is better sent than lost for a reason that has nothing to do with it.
 fn is_gone(workspace: &Path, path: &WorkspacePath) -> bool {
-    match workspace.join(path.as_path()).symlink_metadata() {
-        Ok(_) => false,
+    match is_there(workspace, path.as_path()) {
+        Ok(there) => !there,
         Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
     }
+}
+
+/// Whether something is at `path` in `workspace`. What a link in it leads to outside counts as
+/// not there, whether it is or not: the model hears the answer, and a link that a command made
+/// could lead to a folder the sandbox hides.
+fn is_there(workspace: &Path, path: &Path) -> io::Result<bool> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let folder = workspace.join(folder).canonicalize()?;
+    if !folder.starts_with(workspace.canonicalize()?) {
+        return Ok(false);
+    }
+    let name = path.file_name().unwrap_or_default();
+    folder.join(name).symlink_metadata().map(|_| true)
 }
 
 /// The block the model gets after the project instructions, or none when there are no notes.
@@ -258,10 +271,13 @@ mod tests {
         fs::write(workspace.0.join("here.py"), "").unwrap();
         // A link that leads nowhere is still there.
         std::os::unix::fs::symlink("nowhere", workspace.0.join("link")).unwrap();
+        std::os::unix::fs::symlink("/", workspace.0.join("outside")).unwrap();
+        std::os::unix::fs::symlink(".", workspace.0.join("inside")).unwrap();
         let notes = kept(vec![
-            note(1, "Both are there.", &["here.py", "link"]),
+            note(1, "All are there.", &["here.py", "link", "inside/here.py"]),
             note(2, "One is gone.", &["here.py", "gone.py"]),
             note(3, "Its folder is a file now.", &["here.py/inside.py"]),
+            note(6, "A link leads out of the project.", &["outside/etc"]),
             note(4, "Log in with made-up-token.", &[]),
             note(5, "The door opens with 4711.", &[]),
         ]);
@@ -272,8 +288,8 @@ mod tests {
 
         let chosen = notes.to_send(&workspace.0, &granted);
 
-        assert_eq!(texts(&chosen), ["Both are there."]);
-        assert_eq!(chosen.out_of_date, 2);
+        assert_eq!(texts(&chosen), ["All are there."]);
+        assert_eq!(chosen.out_of_date, 3);
         assert_eq!(chosen.with_credential, 2);
         assert_eq!(chosen.past_limit, 0);
     }

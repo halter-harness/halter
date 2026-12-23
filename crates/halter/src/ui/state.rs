@@ -474,7 +474,7 @@ pub(crate) struct State {
     calls: Vec<Call>,
     // The edit that is running, which its diff is worked out from once it ends.
     running_edit: Option<RunningEdit>,
-    // How many notes the model proposed since the prompt began.
+    // How many notes the model proposed that the end of a prompt has yet to tell of.
     notes_proposed: usize,
     /// The gate's question shown in place of the writing area, until it is answered.
     pub(crate) question: Option<GateQuestion>,
@@ -855,6 +855,7 @@ impl State {
         self.activity = Activity::Idle;
         self.cut_off = None;
         self.prompt_started = None;
+        self.notes_proposed = 0;
         self.hosts_allowed.clear();
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
@@ -5198,6 +5199,9 @@ mod tests {
         state.scrolled_to = Some(2);
         state.focus = Focus::Out;
         state.screen_action = None;
+        // A prompt that was cut off never told of it, and an earlier one that is shown again
+        // must not.
+        state.notes_proposed = 1;
 
         state.take_event(Event::Recorded(rewound_line()));
 

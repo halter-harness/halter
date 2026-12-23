@@ -71,7 +71,7 @@ tools no longer says that the user added them, since this one is Halter's own.
 | Refusal of a web call past the prompt's limit | 152 | not measured yet | d44c3c015bbde165cf7845a0597ce302ea6d24e60609686ae394a44a73282722 |
 | Refusal of a web call past the session's limit | 153 | not measured yet | 9e0b0f1d03e9a2b157e1993cd56aa92bcfc3a93638d8bbfaf6e788c1c39d35eb |
 | Refusal of a note past the session's limit | 139 | not measured yet | ea89af51474329fa664000afb5de7598c198592fd5e9753b5ccab9aa207ee71a |
-| Refusal of a note after text from outside | 209 | not measured yet | 736cd1c4d82c1a68fac343a426285c69a53e7f776e3cfcb742dbd09f6f5d9868 |
+| Refusal of a note after text from outside | 204 | not measured yet | de9efc7f187e31633da45b30a23be2777eb1ea62a8f9c822c145ec3710fc82d2 |
 | Line for a call that got no answer | 101 | not measured yet | fb7009a1fdb64b8c8d815b3d5569ebd0a5392a460f006d457b449c988c58ce29 |
 | Line for a call cut off by a stop | 35 | not measured yet | a6651bd762a3d6f9af7e1e122537bc6b16a0850a190c4808b1cab0677eac5303 |
 | Line for an answer with no text | 31 | not measured yet | 0fb1404edf89f6f87fc19e2de1064a0647a9a5962f0de1dc004c075298c920b7 |
