@@ -35,7 +35,7 @@ pub(crate) fn prices_dir() -> Result<PathBuf, String> {
     Ok(halter_home()?.join("prices"))
 }
 
-/// Where the user's approvals of extensions are kept: `pins.json` in Halter's home folder.
+/// What the user approved of servers, hooks and skills: `pins.json` in Halter's home folder.
 pub(crate) fn pins_path() -> Result<PathBuf, String> {
     Ok(halter_home()?.join("pins.json"))
 }

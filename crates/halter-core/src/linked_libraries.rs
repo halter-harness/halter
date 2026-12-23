@@ -3,7 +3,7 @@
 //! Homebrew's Node loads some forty of them, each from a folder of its own. All of them run
 //! inside the program, so they are pinned and shown as the program itself is.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::mach_file::{MachFile, read_mach_file};
@@ -45,6 +45,7 @@ pub(crate) fn linked_libraries(pinned: &PinnedFiles) -> BTreeSet<PathBuf> {
         system: system_folders().collect(),
         program_folders,
         found: BTreeSet::new(),
+        searched: BTreeMap::new(),
         waiting: Vec::new(),
     };
     // A library is also looked for in the folders that the program which loads it names.
@@ -53,8 +54,8 @@ pub(crate) fn linked_libraries(pinned: &PinnedFiles) -> BTreeSet<PathBuf> {
         .filter(|(_, file)| file.is_program)
         .flat_map(|(path, file)| search.library_folders(path, file))
         .collect();
-    for (path, file) in &compiled {
-        search.add_libraries_of(path, file, &of_programs);
+    for (path, _) in &compiled {
+        search.read_with(path.clone(), &of_programs);
     }
     while let Some((library, folders)) = search.waiting.pop() {
         search.add_openssl_files(&library);
@@ -71,8 +72,10 @@ struct Search<'a> {
     /// What `@executable_path` can stand for.
     program_folders: Vec<PathBuf>,
     found: BTreeSet<PathBuf>,
-    /// The real paths of the libraries still to be read, each with the folders that those which
-    /// led to it name for `@rpath`.
+    /// Each compiled file met so far by its real path, with the folders for `@rpath` that those
+    /// which led to it name.
+    searched: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    /// The ones among them still to be read, or to be read again with more folders.
     waiting: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
@@ -120,7 +123,9 @@ impl Search<'_> {
             .collect()
     }
 
-    /// Adds the library at `place`, unless it is known, is one of the system's or is not there.
+    /// Adds the library at `place`, unless it is pinned, is one of the system's or is not there.
+    /// A file that was not compiled for a Mac is no library, whatever a program says: the page of
+    /// a review names no library, so one that a program had asked for could be a secret.
     fn add(&mut self, place: &Path, folders: &[PathBuf]) {
         let Some(named) = without_steps_up(place) else {
             return;
@@ -132,14 +137,31 @@ impl Search<'_> {
             .to_str()
             .is_some_and(|named| self.pinned.entries().contains_key(named));
         let is_of_the_system = self.system.iter().any(|folder| real.starts_with(folder));
-        if is_known || is_of_the_system || !real.is_file() || !self.found.insert(named) {
+        if is_of_the_system || read_mach_file(&real).is_none() {
             return;
         }
-        self.waiting.push((real, folders.to_vec()));
+        if !is_known {
+            self.found.insert(named);
+        }
+        self.read_with(real, folders);
+    }
+
+    /// Has the file at the real path `file` read with `folders` for `@rpath`, besides those it was
+    /// read with before. A library can be led to from several places, and only one of them may
+    /// name the folder that holds the next.
+    fn read_with(&mut self, file: PathBuf, folders: &[PathBuf]) {
+        let is_new = !self.searched.contains_key(&file);
+        let known = self.searched.entry(file.clone()).or_default();
+        let before = known.len();
+        known.extend(folders.iter().cloned());
+        if is_new || known.len() > before {
+            self.waiting.push((file, known.iter().cloned().collect()));
+        }
     }
 
     /// Adds the settings of OpenSSL when `library` is a part of it. Homebrew keeps them in a
-    /// folder that all versions share, and the Python of python.org in its own.
+    /// folder that all versions share, and the Python of python.org in its own. A file that is a
+    /// link out of there may lead to anything, and is left out.
     fn add_openssl_files(&mut self, library: &Path) {
         let is_openssl = library
             .file_name()
@@ -151,26 +173,28 @@ impl Search<'_> {
         else {
             return;
         };
-        let settings = homebrew_settings(install).unwrap_or_else(|| install.join("etc/openssl"));
+        let (around, settings) = homebrew_settings(install)
+            .unwrap_or_else(|| (install.to_owned(), install.join("etc/openssl")));
         for file in OPENSSL_FILES {
             let file = settings.join(file);
-            if file.is_file() {
+            let real = file.canonicalize();
+            if real.is_ok_and(|real| real.starts_with(&around) && real.is_file()) {
                 self.found.insert(file);
             }
         }
     }
 }
 
-/// The folder with the settings of what Homebrew installed in `install`, which is
-/// `Cellar/NAME/VERSION` in Homebrew's own folder. None for what it did not install.
-fn homebrew_settings(install: &Path) -> Option<PathBuf> {
+/// Homebrew's own folder, and the folder in it with the settings of what it installed in
+/// `install`, which is `Cellar/NAME/VERSION` there. None for what it did not install.
+fn homebrew_settings(install: &Path) -> Option<(PathBuf, PathBuf)> {
     let formula = install.parent()?;
     let versions = formula.parent()?;
     let homebrew = versions.parent()?;
     versions.ends_with(HOMEBREW_VERSIONS).then(|| {
-        homebrew
-            .join("etc")
-            .join(formula.file_name().unwrap_or_default())
+        let settings = homebrew.join("etc");
+        let settings = settings.join(formula.file_name().unwrap_or_default());
+        (homebrew.to_owned(), settings)
     })
 }
 

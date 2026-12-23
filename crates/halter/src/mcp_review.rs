@@ -123,14 +123,19 @@ impl Reviewed {
         let install = install.map_err(|why| cannot_approve(name, &why))?;
         let projects = place.policy.extensions.projects_with(name);
         let projects = projects.map(Path::to_owned).collect();
-        let mut pins = read_pins()?;
+        let approved = read_pins()?.servers.remove(name);
+        // The page, the start and the new pin all go by this one, as a session does.
+        let install = match &approved {
+            Some(approved) => install.with_approved_caches(&approved.pin.files),
+            None => install,
+        };
         Ok(Reviewed {
             name: name.to_owned(),
             settings: settings.clone(),
             local: local.clone(),
             projects,
             install,
-            approved: pins.servers.remove(name),
+            approved,
         })
     }
 
@@ -169,11 +174,9 @@ impl Reviewed {
         let Some(approved) = &self.approved else {
             return Standing::New;
         };
-        let install = self.install.clone();
-        let install = install.with_approved_caches(&approved.pin.files);
         let now = Pin {
             settings: self.settings.pinned(),
-            files: install.pinned().clone(),
+            files: self.install.pinned().clone(),
             tools: approved.pin.tools.clone(),
         };
         Standing::since(approved.approved_at, &approved.pin, &now)

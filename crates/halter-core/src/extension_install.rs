@@ -62,7 +62,7 @@ impl ExtensionInstall {
             left_out.extend(python.unused);
         }
         // The user can still ask for them.
-        left_out.retain(|folder| !read.iter().any(|path| overlap(path, folder)));
+        left_out.retain(|folder| !read.iter().any(|path| asks_for(path, folder)));
         let mut pinned = pin_install(&roots, &left_out)?;
         let libraries: Vec<PathBuf> = linked_libraries(&pinned).into_iter().collect();
         if !libraries.is_empty() {
@@ -85,11 +85,18 @@ impl ExtensionInstall {
     ///
     /// Python writes such a folder beside a module when any program first uses it, so with the
     /// library of a shared Python they change all the time. A program that can't see one compiles
-    /// the module itself, from the source that is pinned.
+    /// the module itself, from the source that is pinned. When there are more of them than a
+    /// sandbox can hide, all of them stay, and the install counts as changed. So does one that is
+    /// not inside a folder of the install, since nothing would hide it.
     #[must_use]
     pub fn with_approved_caches(mut self, approved: &PinnedFiles) -> ExtensionInstall {
-        self.left_out
-            .extend(self.pinned.keep_approved_caches(approved));
+        let places = self.places();
+        let is_shown = |cache: &Path| {
+            let lies_in = |place: &PathBuf| cache.starts_with(place) && cache != place;
+            places.iter().any(lies_in)
+        };
+        let set_aside = self.pinned.keep_approved_caches(approved, is_shown);
+        self.left_out.extend(set_aside);
         self
     }
 
@@ -113,19 +120,15 @@ impl ExtensionInstall {
                 places.push(root.clone());
             }
         }
-        let targets = self.pinned.entries().values().filter_map(|entry| {
-            let PinnedEntry::Link(target) = entry else {
-                return None;
-            };
-            // One that leads nowhere has nothing to show.
-            Path::new(target).exists().then(|| target.into())
-        });
+        // One that leads nowhere has nothing to show.
+        let targets = self.links().map(|(_, target)| target);
+        let targets = targets.filter(|target| target.exists());
         let roots = self
             .roots
             .iter()
             .filter_map(|root| root.canonicalize().ok());
         let system: Vec<&Path> = system_folders().collect();
-        for real in roots.chain(targets) {
+        for real in roots.chain(targets.map(Path::to_owned)) {
             let is_known = is_library(&real)
                 || system.iter().any(|folder| real.starts_with(folder))
                 || places.iter().any(|place| real.starts_with(place));
@@ -160,6 +163,18 @@ impl ExtensionInstall {
     pub fn pinned(&self) -> &PinnedFiles {
         &self.pinned
     }
+
+    /// The links among the files the program is shown, each with the path it leads to.
+    pub(crate) fn links(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        let is_left_out = |path: &Path| self.left_out.iter().any(|out| path.starts_with(out));
+        let links = self.pinned.entries().iter().filter_map(|(path, entry)| {
+            let PinnedEntry::Link(target) = entry else {
+                return None;
+            };
+            Some((Path::new(path), Path::new(target)))
+        });
+        links.filter(move |(path, _)| !is_left_out(path))
+    }
 }
 
 /// What checks certificates for the program that `command` starts, whose install is `pinned`. A
@@ -192,9 +207,14 @@ fn certificate_check(
     }
 }
 
-/// Whether one of the two paths is the other or lies in it.
-fn overlap(one: &Path, other: &Path) -> bool {
-    one.starts_with(other) || other.starts_with(one)
+/// Whether `read`, a path the policy file names, is `folder`, lies in it or has it inside. Either
+/// may be named through a link, as `python-3.13` leads to `python-3.13.1`.
+fn asks_for(read: &Path, folder: &Path) -> bool {
+    let overlap = |one: &Path, other: &Path| one.starts_with(other) || other.starts_with(one);
+    let reals = fs::canonicalize(read)
+        .ok()
+        .zip(fs::canonicalize(folder).ok());
+    overlap(read, folder) || reals.is_some_and(|(read, folder)| overlap(&read, &folder))
 }
 
 #[cfg(test)]
@@ -456,6 +476,12 @@ mod tests {
             assert!(scratch.pins(&install, shared), "{read:?}");
             assert_eq!(install.left_out, [] as [PathBuf; 0]);
         }
+        scratch.link("python", "python-3.13");
+        for read in ["python-3.13", "python-3.13/lib/python3.13/site-packages"] {
+            let install = read_install(&own, &[scratch.path(read)]);
+            assert!(scratch.pins(&install, shared), "{read}");
+            assert_eq!(install.left_out, [] as [PathBuf; 0]);
+        }
     }
 
     #[test]
@@ -502,6 +528,49 @@ mod tests {
             changed.pinned().entries()[&os],
             approved.pinned().entries()[&os]
         );
+    }
+
+    #[test]
+    fn a_compiled_module_that_the_sandbox_would_still_show_is_not_set_aside() {
+        let scratch = Scratch::new("shown-cache");
+        let serve = scratch.program("server/__pycache__/serve.pyc", "serve");
+        let linked = scratch.program("tool/run", "run");
+        scratch.link("../server/__pycache__", "tool/__pycache__");
+        let below = scratch.program("__pycache__/tool/run", "run");
+        for program in [&serve, &linked, &below] {
+            let read: Vec<PathBuf> = Path::new(program)
+                .parent()
+                .map(Path::to_owned)
+                .into_iter()
+                .collect();
+            for read in [&[], read.as_slice()] {
+                let approved = read_install(program, read);
+                fs::write(&serve, "changed").unwrap();
+                fs::write(&below, "changed").unwrap();
+                let now = read_install(program, read);
+                let since = now.clone().with_approved_caches(approved.pinned());
+                assert_eq!(since, now, "{program} {read:?}");
+                fs::write(&serve, "serve").unwrap();
+                fs::write(&below, "run").unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn more_compiled_folders_than_a_sandbox_can_hide_count_as_a_change() {
+        let scratch = Scratch::new("many-caches");
+        let python = scratch.python("python");
+        let approved = read_install(&python, &[]);
+        let compile = |number: usize| {
+            let cache = format!("python/lib/python3.13/p{number}/__pycache__/a.pyc");
+            scratch.program(&cache, "a");
+        };
+        (0..500).for_each(compile);
+        let since = || read_install(&python, &[]).with_approved_caches(approved.pinned());
+        assert_eq!(since().pinned(), approved.pinned());
+        assert_eq!(since().left_out.len(), 500);
+        compile(500);
+        assert_eq!(since(), read_install(&python, &[]));
     }
 
     #[test]
@@ -568,6 +637,33 @@ mod tests {
     }
 
     #[test]
+    fn a_library_is_looked_for_in_the_folders_of_each_that_leads_to_it() {
+        for names_the_folder in ["liba", "libb"] {
+            let scratch = Scratch::new(&format!("two-ways-{names_the_folder}"));
+            for library in ["liba", "libb"] {
+                let folders: &[&str] = if library == names_the_folder {
+                    &["@loader_path/more"]
+                } else {
+                    &[]
+                };
+                let loads = compiled_with(6, &["@loader_path/libnext.dylib"], folders);
+                scratch.program(&format!("lib/{library}.dylib"), loads);
+            }
+            let next = compiled_with(6, &["@rpath/liblast.dylib"], &[]);
+            scratch.program("lib/libnext.dylib", next);
+            scratch.program("lib/more/liblast.dylib", compiled(6));
+            let loads = ["liba", "libb"].map(|name| format!("@loader_path/lib/{name}.dylib"));
+            let loads = compiled_with(2, &loads.each_ref().map(String::as_str), &[]);
+            let program = scratch.program("serve", loads);
+            let install = read_install(&program, &[]);
+            assert!(
+                scratch.pins(&install, "lib/more/liblast.dylib"),
+                "{names_the_folder}"
+            );
+        }
+    }
+
+    #[test]
     fn a_library_that_a_package_loads_is_found_and_one_inside_the_install_is_no_other() {
         let scratch = Scratch::new("package");
         let folder = scratch.path("");
@@ -579,6 +675,27 @@ mod tests {
         let serve = scratch.program("serve", "serve");
         let install = read_install(&serve, &[folder.join("server")]);
         assert_eq!(scratch.libraries(&install), ["opt/libssl.dylib"]);
+    }
+
+    #[test]
+    fn a_file_that_is_no_library_is_not_shown_because_a_program_names_it() {
+        let scratch = Scratch::new("named");
+        scratch.program("letters/secret", "made-up");
+        let part = compiled_with(8, &["@loader_path/../letters/secret"], &[]);
+        scratch.program("server/part.so", part);
+        // Nor when OpenSSL's settings lead to it.
+        scratch.program("server/lib/libcrypto.3.dylib", compiled(6));
+        scratch.program("server/etc/openssl/openssl.cnf", "settings");
+        scratch.link("../../../letters/secret", "server/etc/openssl/cert.pem");
+        let library = "@loader_path/server/lib/libcrypto.3.dylib";
+        let serve = scratch.program("serve", compiled_with(2, &[library], &[]));
+        let install = read_install(&serve, &[scratch.path("server/part.so")]);
+        let expected = [
+            "server/etc/openssl/openssl.cnf",
+            "server/lib/libcrypto.3.dylib",
+        ];
+        assert_eq!(scratch.libraries(&install), expected);
+        assert!(!scratch.pins(&install, "letters/secret"));
     }
 
     #[test]

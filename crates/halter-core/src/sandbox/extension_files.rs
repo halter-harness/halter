@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::extension_install::ExtensionInstall;
-use crate::pinned_files::PinnedEntry;
 use crate::policy::ServerWorkspace;
 use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::file_rules::{FileRules, FileRulesError, WorkspaceAccess};
@@ -215,11 +214,7 @@ fn shown_paths(
     for root in &install.roots {
         shown.push(checked(session, root)?);
     }
-    for entry in install.pinned.entries().values() {
-        let PinnedEntry::Link(target) = entry else {
-            continue;
-        };
-        let target = Path::new(target);
+    for (_, target) in install.links() {
         // One that leads nowhere has nothing to show.
         if is_inside(target, &shown) || !target.exists() {
             continue;
@@ -253,7 +248,8 @@ fn refuse_links_through_writable(
         link.parent()
             .is_some_and(|folder| session.is_written_by_commands(folder))
     };
-    let links = pinned_links(install).filter(|link| !in_their_reach(link));
+    let links = install.links().map(|(link, _)| link);
+    let links = links.filter(|link| !in_their_reach(link));
     for path in install.roots.iter().map(PathBuf::as_path).chain(links) {
         if let Some(place) = session.place_commands_reach(path) {
             return Err(FileRulesError::InstallLeadsThroughWritable {
@@ -263,13 +259,6 @@ fn refuse_links_through_writable(
         }
     }
     Ok(())
-}
-
-/// The links among the install's files.
-fn pinned_links(install: &ExtensionInstall) -> impl Iterator<Item = &Path> {
-    install.pinned.entries().iter().filter_map(|(path, entry)| {
-        matches!(entry, PinnedEntry::Link(_)).then_some(Path::new(path.as_str()))
-    })
 }
 
 /// The real path of `path`, one of the install's. Fails when commands may write there, or when
@@ -307,7 +296,7 @@ fn links_outside(install: &ExtensionInstall, seen: &[&Path]) -> BTreeMap<PathBuf
         .roots
         .iter()
         .map(PathBuf::as_path)
-        .chain(pinned_links(install))
+        .chain(install.links().map(|(link, _)| link))
     {
         for link in links_on_the_way(path) {
             if is_inside(&link, seen) || links.contains_key(&link) {

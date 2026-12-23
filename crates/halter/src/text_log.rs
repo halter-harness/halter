@@ -16,7 +16,7 @@ use serde_json::Value;
 pub(crate) fn render(line: &Line) -> Option<String> {
     let text = match &line.entry {
         Entry::SessionStarted(manifest) => format!(
-            "session {} started: {} through {}, working in {}\n{}{}",
+            "session {} started: {} through {}, working in {}\n{}{}{}",
             manifest.session_id,
             manifest.profile.model.id,
             wire_name(&manifest.profile.model.provider),
@@ -25,6 +25,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
                 .project_instructions
                 .as_ref()
                 .map_or_else(String::new, instructions_line),
+            skills_line(manifest),
             notes_line(manifest)
         ),
         Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
@@ -314,6 +315,20 @@ fn json_of(value: &impl Serialize) -> Value {
 )]
 fn seconds(millis: u64) -> f64 {
     millis as f64 / 1000.0
+}
+
+/// Which skills the model is told of, or nothing when it is none.
+fn skills_line(manifest: &Manifest) -> String {
+    let skills = manifest
+        .extensions
+        .iter()
+        .flat_map(|extensions| &extensions.skills);
+    let names: Vec<&str> = skills.map(|skill| skill.name.as_str()).collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("skills offered: {}\n", shown(&names.join(", ")))
+    }
 }
 
 /// How many of the user's notes the model is sent, or nothing when it is none.

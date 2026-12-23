@@ -255,6 +255,11 @@ impl GrantedValues {
         &self.mask
     }
 
+    /// `text` with each of them replaced by its name, apart from one too short for the mask.
+    pub fn masked(&self, text: &str) -> String {
+        self.mask.text(text)
+    }
+
     /// Whether `text` holds one of them, as it is, escaped or as it stands in a URL. One too
     /// short for the mask is found as it is.
     pub fn are_in(&self, text: &str) -> bool {
@@ -531,6 +536,10 @@ mod tests {
         for text in ["The door opens with 4712.", "It is not 9999.", ""] {
             assert!(!granted.are_in(text), "{text}");
         }
+        assert_eq!(
+            granted.masked(&format!("Log in with {TOKEN}.")),
+            "Log in with [CI_TOKEN]."
+        );
         let shown = format!("{granted:?}");
         assert!(!shown.contains("4711") && !shown.contains(TOKEN), "{shown}");
     }

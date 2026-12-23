@@ -32,4 +32,5 @@ mod run;
 mod sandbox;
 mod scratch;
 mod screen;
+mod skills;
 mod when_asked;
