@@ -481,14 +481,15 @@ fn fits(tokens: u64, picked: &Picked, lines: &[RecordLine]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use halter_core::profile::Prices;
+    use halter_core::profile::{ContextSettings, Prices};
     use halter_core::receipt::FilesUntouched;
     use halter_core::session::Event;
+    use serde_json::json;
 
     use super::*;
     use crate::model_choices::PickedFor;
     use crate::model_choices::tests::made_up_choices;
-    use crate::ui::sample::turn_started;
+    use crate::ui::sample::{call_finished, reply_with_calls, turn_started};
     use crate::ui::sample::{changed_to, prompt_ended, prompt_started, reply, session_started};
 
     /// The lines of a session with one prompt, whose last call held and gave `tokens` and 180 more.
@@ -592,6 +593,68 @@ mod tests {
             picked.window_tokens = Some(window);
             let page = page(picked.clone(), &record(9_820));
             assert_eq!(page.choices.len(), choices, "{window}");
+        }
+    }
+
+    #[test]
+    fn old_output_that_can_be_cleared_takes_no_room() {
+        let mut lines = record(9_820);
+        let last = [
+            reply_with_calls(4, "00:01.000", "", &[("c1", "shell", json!({}))]),
+            call_finished(
+                5,
+                "00:02.000",
+                "c1",
+                "completed",
+                &"a".repeat(4_003),
+                Some(0),
+                Some(1),
+            ),
+            turn_started(6, "00:02.000"),
+            reply(7, "00:04.000", "Done.", 9_820),
+        ];
+        lines.truncate(4);
+        lines.extend(last.into_iter().filter_map(|event| match event {
+            Event::Recorded(line) => Some(line),
+            _ => None,
+        }));
+        let mut picked = picked();
+        picked.profile.model.max_output_tokens = 1_000;
+        picked.profile.context = Some(ContextSettings {
+            clear_at_tokens: 9_000,
+            keep_results: 0,
+            clear_at_least_tokens: 1,
+        });
+        for (window, choices) in [(9_999, 1), (10_000, 2)] {
+            picked.window_tokens = Some(window);
+            let page = page(picked.clone(), &lines);
+            assert_eq!(page.choices.len(), choices, "{window}");
+        }
+    }
+
+    #[test]
+    fn the_chosen_answer_is_kept_in_sight_with_what_it_does() {
+        let mut page = page(picked(), &record(0));
+        for (key, name, says) in [
+            (
+                KeyCode::Up,
+                Choice::Keep.name(),
+                page.explained(Choice::Keep),
+            ),
+            (
+                KeyCode::Down,
+                Choice::TryAgain.name(),
+                page.explained(Choice::TryAgain),
+            ),
+        ] {
+            page.take_key(key);
+            let (lines, chosen, _) = page.lines(400, &crate::ui::theme::DARK);
+            let text =
+                |line: &Line<'_>| line.spans.iter().map(|it| &*it.content).collect::<String>();
+            let kept: Vec<_> = lines[chosen].iter().map(text).collect();
+            assert_eq!(kept.len(), 2, "{kept:?}");
+            assert!(kept[0].contains(name), "{kept:?}");
+            assert!(kept[1].contains(&says), "{kept:?}");
         }
     }
 

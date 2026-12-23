@@ -21,7 +21,7 @@ use crate::standing::day;
 /// The servers as text of `width` columns, and a line that says how many can be used. The files
 /// of each approved one are read, which can take seconds for a large install.
 pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
-    let place = ReviewPlace::new()?;
+    let place = ReviewPlace::new(None)?;
     let sandbox = place.sandbox()?;
     let extensions = &place.policy.extensions;
     let pins = read_pins()?;

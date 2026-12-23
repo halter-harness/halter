@@ -657,6 +657,7 @@ fn in_force(
         servers: servers_of(tools),
         first_servers: servers_of(tools),
         servers_off: BTreeSet::new(),
+        approved_anew: BTreeSet::new(),
         has_outside_text: false,
         told_of: tools.iter().map(|tool| tool.spec.name.clone()).collect(),
         joining: BTreeSet::new(),

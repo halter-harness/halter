@@ -4,9 +4,10 @@
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::ExitStatus;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use ratatui::crossterm::event::{self, Event as TerminalEvent};
+use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate,
@@ -45,8 +46,10 @@ use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
 use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
+use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
+use crate::server_review::{ReadServer, Started};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
@@ -502,15 +505,28 @@ fn do_with_settings(
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
-    let (ask, approved) = once_approved(ask, settings, &facts.workspace, clock);
-    let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
+    let (ask, approved) = once_approved(state, facts, handover, settings, clock, ask);
     let mut in_force = in_force_now(state, facts, handover);
+    let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
     let mut changed = None;
     let mut policy = None;
-    let mut asks_about = None;
+    let mut next = None;
     match ask {
         // A yes has become what is left to do after it.
-        SettingsAsk::Show | SettingsAsk::Approve(_) => {}
+        SettingsAsk::Show | SettingsAsk::Approve(_) | SettingsAsk::ApproveServer(_) => {}
+        ask @ (SettingsAsk::Review(_)
+        | SettingsAsk::ReadServer(_)
+        | SettingsAsk::StartServer(..)) => {
+            match step_of_a_review(screen, state, facts, handover, clock, ask)? {
+                Ok(step) => next = step,
+                Err(why) => said = Some(why),
+            }
+        }
+        ask @ (SettingsAsk::ShowSkill(_)
+        | SettingsAsk::ShowScript(_)
+        | SettingsAsk::ShowInFull(_)) => {
+            said = show_from_the_page(screen, state, handover, ask)?;
+        }
         SettingsAsk::Change(shown, change) => {
             let answer = settings.change(&shown, &change, clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
@@ -545,27 +561,12 @@ fn do_with_settings(
             changed = switched.into_action();
             in_force = in_force_now(state, facts, handover);
         }
-        SettingsAsk::ShowSkill(found) => match Skill::read(&found) {
-            Ok(skill) => {
-                let text = skill_page(&skill, usize::from(screen.size()?.width));
-                show_in_pager(screen, state, handover, &state.glyphs.text(text))?;
-            }
-            Err(why) => said = Some(skill_not_shown(&found.name, &why.to_string())),
-        },
-        SettingsAsk::Review(it) => match shown_whole(screen, state, facts, handover, it)? {
-            Ok(reviewed) => asks_about = reviewed,
-            Err(why) => said = Some(why),
-        },
         SettingsAsk::SwitchHook(settings_sha256, on) => {
             if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
                 said = Some(hook_switched_here(&set.command, on));
                 changed = Some(state.switch_hook(set, on));
                 in_force = in_force_now(state, facts, handover);
             }
-        }
-        SettingsAsk::ShowScript(command) => {
-            let text = state.glyphs.text(hook_scripts::scripts_text(&command));
-            show_in_pager(screen, state, handover, &text)?;
         }
         SettingsAsk::SetToolHere(name, word) => {
             changed = Some(state.give_words([(name.clone(), word)].into()));
@@ -593,10 +594,155 @@ fn do_with_settings(
     let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = page_file(policy, settings, facts, handover, &in_force);
     state.show_settings(file, in_force, said);
-    if let Some(reviewed) = asks_about {
-        state.ask_about(reviewed);
+    if let (Some(step), Some(page)) = (next, state.settings_page()) {
+        match step {
+            Step::Question(reviewed) => page.ask_about(reviewed),
+            Step::First(server) => page.show_server(server),
+            Step::Second(started) => page.show_started(started),
+        }
     }
     Ok(changed)
+}
+
+/// Shows in the user's pager what `ask` asks to see, or returns a sentence on why it can't be shown.
+fn show_from_the_page(
+    screen: &mut Screen,
+    state: &mut State,
+    handover: &Handover,
+    ask: SettingsAsk,
+) -> io::Result<Option<String>> {
+    let text = match ask {
+        SettingsAsk::ShowSkill(found) => match Skill::read(&found) {
+            Ok(skill) => skill_page(&skill, usize::from(screen.size()?.width)),
+            Err(why) => return Ok(Some(skill_not_shown(&found.name, &why.to_string()))),
+        },
+        SettingsAsk::ShowScript(command) => hook_scripts::scripts_text(&command),
+        SettingsAsk::ShowInFull(text) => text,
+        _ => return Ok(None),
+    };
+    let ended = show_in_pager(screen, state, handover, &state.glyphs.text(text))?;
+    let was_shown = ended.is_some_and(|status| status.success());
+    if let Some(page) = state.settings_page().filter(|_| was_shown) {
+        page.was_read();
+    }
+    Ok(None)
+}
+
+/// What a review shows next.
+enum Step {
+    /// The question whether the user approves what their pager has just shown.
+    Question(Reviewed),
+    /// What a server is.
+    First(ReadServer),
+    /// What came of starting it.
+    Second(Started),
+}
+
+/// Does what `ask` is for in a review, and returns what comes next, or none when the user stopped
+/// it or their pager could not start. The inner failure is a sentence on what is in the way.
+fn step_of_a_review(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    clock: &impl Clock,
+    ask: SettingsAsk,
+) -> io::Result<Result<Option<Step>, String>> {
+    let width = usize::from(screen.size()?.width);
+    Ok(match ask {
+        SettingsAsk::Review(it) => {
+            shown_whole(screen, state, facts, handover, it)?.map(|shown| shown.map(Step::Question))
+        }
+        SettingsAsk::ReadServer(name) => {
+            ReadServer::read(&name, &facts.workspace, width).map(|server| Some(Step::First(server)))
+        }
+        SettingsAsk::StartServer(server, with_credentials) => {
+            let stopped = format!("{} was stopped. Nothing was approved.", server.name);
+            match started(
+                screen,
+                state,
+                facts,
+                handover,
+                clock,
+                *server,
+                with_credentials,
+            )? {
+                Some(started) => started.map(|started| Some(Step::Second(started))),
+                None => Err(stopped),
+            }
+        }
+        _ => Ok(None),
+    })
+}
+
+/// Starts the server for its review while the page says so, with its credentials or without. When
+/// the user presses Esc, it ends the server and returns none. The inner failure says why the server
+/// can't be approved.
+fn started(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    clock: &impl Clock,
+    server: ReadServer,
+    with_credentials: bool,
+) -> io::Result<Option<Result<Started, String>>> {
+    let width = usize::from(screen.size()?.width);
+    if let Some(page) = state.settings_page() {
+        page.show_starting(&server.name);
+    }
+    let keys = key_names::this_machine();
+    let mut show = |state: &mut State| {
+        let drawn = screen.draw(|frame| draw(frame, state, facts, &keys, clock.now()));
+        drawn.map(|_| ())
+    };
+    show(state)?;
+    let starts = async {
+        let mut started = pin!(server.start(with_credentials, width));
+        while !handover.stop_picking.load(Ordering::Relaxed) {
+            tokio::select! {
+                started = &mut started => return Ok(Some(started)),
+                () = clock.sleep(FRAME) => match heard_meanwhile(state)? {
+                    Heard::Nothing => {}
+                    Heard::Something => show(state)?,
+                    Heard::Stop => return Ok(None),
+                },
+            }
+        }
+        Ok(None)
+    };
+    wait_here(starts).map_err(io::Error::other)?
+}
+
+/// What came from the terminal while the page waits.
+enum Heard {
+    Nothing,
+    /// Something that the screen may show.
+    Something,
+    /// A key that stops what the page waits for.
+    Stop,
+}
+
+/// Takes in what came from the terminal since the last look. Keys that stop nothing are dropped,
+/// since there is nothing they could act on. Fails once the terminal has hung up.
+fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
+    wait_for_the_terminal(io::stdin().as_fd(), Duration::ZERO)?;
+    let mut heard = Heard::Nothing;
+    while event::poll(Duration::ZERO)? {
+        match event::read()? {
+            TerminalEvent::Key(key) if stops_the_wait(key) => return Ok(Heard::Stop),
+            TerminalEvent::FocusGained => state.focus = Focus::In,
+            TerminalEvent::FocusLost => state.focus = Focus::Out,
+            TerminalEvent::Resize(..) => heard = Heard::Something,
+            TerminalEvent::Key(_) | TerminalEvent::Paste(_) | TerminalEvent::Mouse(_) => {}
+        }
+    }
+    Ok(heard)
+}
+
+fn stops_the_wait(key: KeyEvent) -> bool {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c'))
 }
 
 /// What the page says when a pager that was to show something for a review ended with a failure.
@@ -627,8 +773,8 @@ fn shown_whole(
 
 /// What came of the user's yes to what a review showed them.
 enum Approval {
-    /// The yes to this is kept, with what there is to say where nothing is left to do.
-    Kept(Reviewed, &'static str),
+    /// The yes to what has this name is kept, with what there is to say where nothing is left to do.
+    Kept(String, &'static str),
     /// It is not, as this sentence says.
     NotKept(String),
 }
@@ -637,57 +783,97 @@ impl Approval {
     /// What the page says of it, with what it `said` of turning it on.
     fn said_with(self, said: Option<&str>) -> String {
         match self {
-            Approval::Kept(reviewed, then) => reviewed.approved(said.unwrap_or(then)),
+            Approval::Kept(name, then) => {
+                format!("{name} is approved. {}", said.unwrap_or(then))
+            }
             Approval::NotKept(why) => why,
         }
     }
 }
 
 /// `ask`, or where it is a yes to what a review showed, what is left to do once that is kept: to
-/// turn it on in the policy file or, for a skill that the file has on, in the open session.
+/// turn it on in the policy file or, where the file has it on, in the open session.
 fn once_approved(
-    ask: SettingsAsk,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
     settings: &PolicySettings,
-    workspace: &Path,
     clock: &impl Clock,
+    ask: SettingsAsk,
 ) -> (SettingsAsk, Option<Approval>) {
-    let SettingsAsk::Approve(reviewed) = ask else {
-        return (ask, None);
+    let (name, kept) = match &ask {
+        SettingsAsk::Approve(reviewed) => {
+            (reviewed.name(), reviewed.approve(&facts.workspace, clock))
+        }
+        SettingsAsk::ApproveServer(yes) => {
+            let name = yes.server.read.name.clone();
+            (name, yes.server.approve(&yes.tools, clock))
+        }
+        _ => return (ask, None),
     };
-    if let Err(why) = reviewed.approve(workspace, clock) {
-        let why = reviewed.not_approved(&why);
+    if let Err(why) = kept {
+        let why = format!("Your yes to {name} was not kept: {why}.");
         return (SettingsAsk::Show, Some(Approval::NotKept(why)));
     }
+    if let SettingsAsk::ApproveServer(_) = &ask {
+        state.server_approved(&name);
+    }
+    let in_force = in_force_now(state, facts, handover);
     let (left, then) = match settings.read() {
-        Ok(policy) => (turn_on(&reviewed, policy), NEW_ONES_RUN_IT),
+        Ok(policy) => (turn_on(&ask, policy, &in_force), new_ones_have_it(&ask)),
         // The page says what is wrong with the file.
         Err(_) => (SettingsAsk::Show, NOT_TURNED_ON),
     };
-    (left, Some(Approval::Kept(reviewed, then)))
+    (left, Some(Approval::Kept(name, then)))
 }
 
 /// What the page says once something is approved and the policy file can't be read.
 const NOT_TURNED_ON: &str = "Halter can't read policy.toml now, so it could not turn it on.";
 
-/// What turns on something that the user approved, as `policy` has it.
-fn turn_on(reviewed: &Reviewed, policy: Policy) -> SettingsAsk {
+/// What the page says once something is approved that the policy file has on and the open session
+/// does without.
+fn new_ones_have_it(yes: &SettingsAsk) -> &'static str {
+    match yes {
+        SettingsAsk::ApproveServer(_) => "New sessions get its tools, such as the one /new starts.",
+        _ => NEW_ONES_RUN_IT,
+    }
+}
+
+/// What turns on what the user approved with this yes, as `policy` has it and where the open session
+/// goes by `in_force`.
+fn turn_on(yes: &SettingsAsk, policy: Policy, in_force: &InForce) -> SettingsAsk {
     let on = true;
-    let change = match reviewed {
-        Reviewed::Skill(skill) => {
+    let extensions = &policy.extensions;
+    let change = match yes {
+        SettingsAsk::Approve(Reviewed::Skill(skill)) => {
             let name = skill.found.name.clone();
-            if !policy.extensions.skills_off.contains(&name) {
+            if !extensions.skills_off.contains(&name) {
                 return SettingsAsk::SwitchSkill(name, on);
             }
             PolicyChange::Skill { name, on }
         }
-        Reviewed::Hook { hook, .. } => {
+        SettingsAsk::Approve(Reviewed::Hook { hook, .. }) => {
             let hook = hook.settings.pinned();
-            let mut hooks = policy.extensions.hooks.iter();
+            let mut hooks = extensions.hooks.iter();
             if hooks.any(|other| other.enabled && other.pinned() == hook) {
                 return SettingsAsk::Show;
             }
             PolicyChange::Hook { hook, on }
         }
+        SettingsAsk::ApproveServer(yes) => {
+            let name = yes.server.read.name.clone();
+            if extensions.project_servers.contains(&name) {
+                // A session keeps the version of the server that it was set up with.
+                let server = Addition::Server(name.clone());
+                return if in_force.can_get(&server) && !in_force.has(&server) {
+                    SettingsAsk::SwitchServer(name, on)
+                } else {
+                    SettingsAsk::Show
+                };
+            }
+            PolicyChange::Server { name, on }
+        }
+        _ => return SettingsAsk::Show,
     };
     SettingsAsk::Change(Box::new(policy), change)
 }
@@ -794,6 +980,10 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::ShowSkill(_)
         | SettingsAsk::Review(_)
         | SettingsAsk::Approve(_)
+        | SettingsAsk::ReadServer(_)
+        | SettingsAsk::StartServer(..)
+        | SettingsAsk::ApproveServer(_)
+        | SettingsAsk::ShowInFull(_)
         | SettingsAsk::SwitchHook(_, false)
         | SettingsAsk::ShowScript(_)
         | SettingsAsk::SetToolHere(..)
@@ -1004,6 +1194,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.approved_anew.clone_from(state.servers_approved());
     in_force.has_outside_text = state.has_outside_text();
     in_force.joining.clone_from(state.joining());
     in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
@@ -1216,7 +1407,7 @@ mod tests {
                 }),
                 is_on: guard_is_on,
             };
-            match turn_on(&reviewed, policy) {
+            match turn_on(&SettingsAsk::Approve(reviewed), policy, &in_force()) {
                 SettingsAsk::Show => assert!(guard_is_on),
                 SettingsAsk::Change(_, change) => {
                     assert!(!guard_is_on);
@@ -1224,6 +1415,59 @@ mod tests {
                 }
                 other => panic!("{other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn only_escape_and_control_c_stop_the_wait_for_a_server() {
+        let (none, control) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
+        for (code, modifiers, stops) in [
+            (KeyCode::Esc, none, true),
+            (KeyCode::Char('c'), control, true),
+            (KeyCode::Char('c'), none, false),
+            (KeyCode::Char('x'), control, false),
+            (KeyCode::Enter, none, false),
+        ] {
+            let key = KeyEvent::new(code, modifiers);
+            assert_eq!(stops_the_wait(key), stops, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_yes_to_a_server_turns_it_on_wherever_it_is_off_and_can_be_on() {
+        use crate::server_review::tests::offering;
+        use crate::ui::settings_page::ApprovedServer;
+
+        let yes = SettingsAsk::ApproveServer(Box::new(ApprovedServer {
+            server: offering(Vec::new()),
+            tools: [].into(),
+        }));
+        let name = || vec!["tracker".to_owned()];
+        let policy = |on: Vec<String>| {
+            let mut policy = Policy::default();
+            policy.extensions.project_servers = on.into_iter().collect();
+            policy
+        };
+        let session = |has: Vec<String>, first: Vec<String>| InForce {
+            servers: has,
+            first_servers: first,
+            approved_anew: name().into_iter().collect(),
+            ..in_force()
+        };
+        let lacks_it = session(Vec::new(), Vec::new());
+        let SettingsAsk::Change(_, change) = turn_on(&yes, policy(Vec::new()), &lacks_it) else {
+            panic!("the file has it off");
+        };
+        assert_eq!(change, server("tracker", true));
+        let switches = SettingsAsk::SwitchServer("tracker".to_owned(), true);
+        assert_eq!(turn_on(&yes, policy(name()), &lacks_it), switches);
+        for keeps in [
+            session(name(), Vec::new()),
+            session(name(), name()),
+            session(Vec::new(), name()),
+        ] {
+            let does = turn_on(&yes, policy(name()), &keeps);
+            assert_eq!(does, SettingsAsk::Show);
         }
     }
 
