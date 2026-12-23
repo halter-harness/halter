@@ -504,6 +504,7 @@ fn take_over<C: Clock, M, T>(
         review,
         // `halter resume` runs headless, whatever mode line 0 names.
         finish_check: checks_finish(&manifest.profile),
+        reads_pictures: manifest.profile.model.reads_pictures,
         person: PersonAt::Nowhere,
         added_tools,
         hooks: hooks_in(setting, setup.hooks),
@@ -1192,6 +1193,7 @@ mod tests {
         Entry::PromptStarted {
             prompt: number,
             text: "make the made-up test pass".to_owned(),
+            attached: Vec::new(),
         }
     }
 
@@ -1725,6 +1727,7 @@ mod tests {
         Entry::UserMessage {
             prompt: 1,
             text: "also check leap years".to_owned(),
+            attached: Vec::new(),
         }
     }
 

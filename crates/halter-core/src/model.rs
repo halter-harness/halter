@@ -239,6 +239,10 @@ pub enum Message {
     User {
         /// The user's text.
         text: String,
+        /// The pictures the user added to it, in their order.
+        // Left out of the JSON when there are none, so a request without one keeps its hash.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<Picture>,
     },
     /// An earlier reply from the model.
     Assistant {
