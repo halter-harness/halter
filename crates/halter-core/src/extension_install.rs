@@ -479,6 +479,10 @@ mod tests {
         let packages = scratch.path("python/lib/python3.13/site-packages");
         assert_eq!(install.left_out, std::slice::from_ref(&packages));
 
+        scratch.program("words", "words");
+        let install = read_install(&own, &[scratch.path("words")]);
+        assert_eq!(install.left_out, std::slice::from_ref(&packages));
+
         // One that uses them has them, and so does one whose policy names them or a folder
         // around them.
         let both = scratch.environment("both", &python, true);
@@ -661,7 +665,8 @@ mod tests {
                 let loads = compiled_with(6, &["@loader_path/libnext.dylib"], folders);
                 scratch.program(&format!("lib/{library}.dylib"), loads);
             }
-            let next = compiled_with(6, &["@rpath/liblast.dylib"], &[]);
+            // It leads back to the first, as libraries that need each other do.
+            let next = compiled_with(6, &["@rpath/liblast.dylib", "@loader_path/liba.dylib"], &[]);
             scratch.program("lib/libnext.dylib", next);
             scratch.program("lib/more/liblast.dylib", compiled(6));
             let loads = ["liba", "libb"].map(|name| format!("@loader_path/lib/{name}.dylib"));

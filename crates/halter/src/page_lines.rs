@@ -2,7 +2,8 @@
 //!
 //! Names, descriptions and scripts can be somebody else's words, so all of it is escaped here.
 
-use crate::ui::gate_question::shown_in_order;
+use halter_core::unseen_characters::with_unseen_written_out;
+
 use crate::ui::item_lines::wrap;
 
 /// The columns of a label with the empty ones after it.
@@ -187,7 +188,7 @@ pub(crate) fn size_words(bytes: u64) -> String {
 /// since a terminal gives it more columns than a line is counted to have, and the rest of the line
 /// would then start at the left edge, where Halter's own words are.
 pub(crate) fn safe(text: &str) -> String {
-    shown_in_order(text).replace('\t', "    ")
+    with_unseen_written_out(text).replace('\t', "    ")
 }
 
 /// Each of `entries` on a line of its own.

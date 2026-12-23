@@ -5,13 +5,16 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::notes::NoteAnswer;
 use halter_core::policy::ChangeOutcome;
+use halter_core::record::in_use;
 use halter_core::session::Event;
+use halter_core::session_list::sessions_of;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -30,9 +33,10 @@ use crate::ui::file_differences::difference_lines;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
 use crate::ui::item_lines::conversation_lines;
-use crate::ui::key_names::KeyNames;
+use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
+use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, PolicyFile, saved};
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -59,6 +63,10 @@ pub(crate) struct Handover {
     pub(crate) notes: Result<ProjectNotes, String>,
     /// The user's policy file, or none when Halter has no home folder.
     pub(crate) policy: Option<PolicySettings>,
+    /// The folder the sessions are in, or why there is none.
+    pub(crate) sessions: Result<PathBuf, String>,
+    /// Set by the session's side to close the list of earlier sessions.
+    pub(crate) stop_picking: Arc<AtomicBool>,
 }
 
 /// What the screen hears while it runs.
@@ -66,8 +74,8 @@ pub(crate) struct Handover {
 pub(crate) enum News {
     /// An event of the session it shows.
     Session(Event),
-    /// The new session the user asked for could not start, for this reason.
-    NoNewSession(String),
+    /// The session the user asked for could not take this one's place, for this reason.
+    NotReplaced(String),
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -108,12 +116,10 @@ pub(crate) fn run_screen(
                 Ok(news) => {
                     match news {
                         News::Session(event) => state.take_event(event),
-                        News::NoNewSession(why) => state.no_new_session(&why),
+                        News::NotReplaced(why) => state.not_replaced(&why),
                     }
                     changed = true;
-                    if let Some(action) = state.screen_action.take() {
-                        do_screen_action(screen, state, facts, handover, clock, action)?;
-                    }
+                    do_screen_action(screen, state, facts, handover, clock, actions)?;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
@@ -141,16 +147,12 @@ pub(crate) fn run_screen(
                         // closes too.
                         let _ = actions.blocking_send(action);
                     }
-                    if let Some(action) = state.screen_action.take() {
-                        do_screen_action(screen, state, facts, handover, clock, action)?;
-                    }
+                    do_screen_action(screen, state, facts, handover, clock, actions)?;
                 }
                 TerminalEvent::Paste(text) => state.take_paste(&text),
                 TerminalEvent::Mouse(mouse) => {
                     state.take_mouse(mouse, clock.now());
-                    if let Some(action) = state.screen_action.take() {
-                        do_screen_action(screen, state, facts, handover, clock, action)?;
-                    }
+                    do_screen_action(screen, state, facts, handover, clock, actions)?;
                 }
                 TerminalEvent::Resize(..) => {}
                 TerminalEvent::FocusGained => state.focus = Focus::In,
@@ -160,15 +162,18 @@ pub(crate) fn run_screen(
     }
 }
 
-/// Does what a key asked of the screen itself.
+/// Does what the last key asked of the screen itself, if anything.
 fn do_screen_action(
     screen: &mut Screen,
     state: &mut State,
     facts: &Facts,
     handover: &Handover,
     clock: &impl Clock,
-    action: ScreenAction,
+    actions: &Sender<Action>,
 ) -> io::Result<()> {
+    let Some(action) = state.screen_action.take() else {
+        return Ok(());
+    };
     match action {
         ScreenAction::Pager => {
             let width = usize::from(screen.size()?.width);
@@ -243,6 +248,12 @@ fn do_screen_action(
                 );
             }
         },
+        ScreenAction::Sessions => {
+            if let Some(session_id) = pick_session(screen, state, facts, handover, clock)? {
+                // The send fails only once the session has ended, as in `run_screen`.
+                let _ = actions.blocking_send(state.open_session(session_id));
+            }
+        }
         ScreenAction::Bell => {
             let out = screen.backend_mut();
             out.write_all(BELL)?;
@@ -250,6 +261,55 @@ fn do_screen_action(
         }
     }
     Ok(())
+}
+
+/// Shows the project's earlier sessions over the open one until the user picks one or goes back,
+/// and returns the id of the one they picked. Says in a note why there is none to pick.
+fn pick_session(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    clock: &impl Clock,
+) -> io::Result<Option<String>> {
+    let sessions = handover.sessions.as_ref().map_err(Clone::clone);
+    let listed = sessions.and_then(|sessions| {
+        sessions_of(sessions, &facts.workspace)
+            .map(|list| (sessions, list))
+            .map_err(|error| error.to_string())
+    });
+    let (sessions, mut list) = match listed {
+        Ok(listed) => listed,
+        Err(why) => {
+            state.note = Some(format!("Halter can't list the earlier sessions: {why}."));
+            return Ok(None);
+        }
+    };
+    list.sessions
+        .retain(|session| session.session_id != facts.session_id);
+    if list.sessions.is_empty() {
+        state.note = Some(match list.unreadable {
+            0 => "This project has no earlier session.".to_owned(),
+            _ => "This version of Halter can't read the project's earlier sessions.".to_owned(),
+        });
+        return Ok(None);
+    }
+    let look = session_picker::Look {
+        theme: state.colours(),
+        glyphs: state.glyphs,
+        keys: key_names::this_machine(),
+        time_zone: facts.time_zone.clone(),
+    };
+    // A lock that can't be tried is no reason to refuse here: opening the session says what is
+    // wrong with it.
+    let in_use = |session_id: &str| in_use(sessions, session_id).unwrap_or(false);
+    Picker::new(list, facts.folder.clone(), LeavesTo::TheSession).run(
+        screen,
+        &look,
+        clock,
+        in_use,
+        &handover.stop_picking,
+    )
 }
 
 /// Does what a key asked of the user's `notes`, and says in a note what came of it.

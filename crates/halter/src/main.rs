@@ -62,6 +62,10 @@ mod sandboxed_server;
 mod seatbelt_entry;
 mod session_hooks;
 mod signals;
+mod skill_commands;
+mod skill_page;
+mod skills_list;
+mod skills_review;
 mod skills_setup;
 mod snapshot_entry;
 mod standing;
@@ -196,6 +200,8 @@ enum Command {
     Mcp(McpArgs),
     /// List the hooks in your policy file, and look at each script before you approve it.
     Hooks,
+    /// List the skills a project's sessions can get, and read and approve new ones.
+    Skills(SkillsArgs),
     /// Print the gate's verdict on each command read from standard input, one JSON string per
     /// line. For measuring the gate.
     #[command(hide = true)]
@@ -316,6 +322,27 @@ enum McpCommand {
     Review {
         /// The server's name in the policy file, as in `[mcp.NAME]`.
         name: String,
+    },
+}
+
+/// What `halter skills` takes.
+#[derive(Args)]
+struct SkillsArgs {
+    /// The project's folder.
+    #[arg(long, value_name = "DIR", default_value = ".", global = true)]
+    workspace: PathBuf,
+    #[command(subcommand)]
+    command: Option<SkillsCommand>,
+}
+
+/// What can be done with the skills beside listing them.
+#[derive(Subcommand)]
+enum SkillsCommand {
+    /// Read each skill that needs a review, and say whether Halter may use it. It needs a
+    /// terminal.
+    Review {
+        /// Only the skill of this name, also when you approved it before.
+        name: Option<String>,
     },
 }
 
@@ -516,6 +543,12 @@ fn main() -> ExitCode {
                 command: Some(McpCommand::Review { name }),
             })) => mcp::mcp_review(&name),
             Some(Command::Hooks) => hooks::hooks(),
+            Some(Command::Skills(args)) => match args.command {
+                None => skills_list::list_skills(&args.workspace),
+                Some(SkillsCommand::Review { name }) => {
+                    skills_review::review_skills(&args.workspace, name.as_deref())
+                }
+            },
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(
                 &args.profile,

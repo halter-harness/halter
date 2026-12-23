@@ -3,8 +3,9 @@
 
 use halter_core::approval::Question;
 use jiff::Timestamp;
+use ratatui::crossterm::event::KeyCode;
 
-use crate::ui::gate_question::{SETTLE, settled};
+use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{display_width, plain};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
@@ -53,10 +54,15 @@ impl CutOffPrompt {
         }
     }
 
-    /// Whether a key pressed at `now` counts: once the bar has been on the screen a moment, so a
-    /// second press of the key that opened the session can't carry the prompt on.
-    pub(crate) fn takes_keys_at(&self, now: Timestamp) -> bool {
-        settled(self.shown_at, SETTLE, now)
+    /// Whether the key `code` pressed at `now` counts: once the bar has been on the screen a
+    /// moment, and for the send key longer, since that key also opens a session.
+    pub(crate) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
+        let wait = if code == KeyCode::Enter {
+            SETTLE_AFTER_THE_SAME_KEY
+        } else {
+            SETTLE
+        };
+        settled(self.shown_at, wait, now)
     }
 
     /// What was cut off, when and during what, as a sentence at `now` cut to `width` columns.
@@ -234,16 +240,18 @@ mod tests {
     }
 
     #[test]
-    fn keys_count_half_a_second_after_the_bar_shows_with_the_session_open() {
+    fn keys_count_a_moment_after_the_bar_shows_with_the_session_open() {
         let mut bar = cut_off(None);
         bar.open = false;
         bar.drawn_at(at("2026-12-22T14:14:00Z"));
-        assert!(!bar.takes_keys_at(at("2026-12-22T14:20:00Z")));
+        assert!(!bar.takes_key_at(KeyCode::Char('s'), at("2026-12-22T14:20:00Z")));
 
         bar.open = true;
         bar.drawn_at(at("2026-12-22T14:20:00Z"));
         bar.drawn_at(at("2026-12-22T14:20:01Z"));
-        assert!(!bar.takes_keys_at(at("2026-12-22T14:20:00.499Z")));
-        assert!(bar.takes_keys_at(at("2026-12-22T14:20:00.500Z")));
+        assert!(!bar.takes_key_at(KeyCode::Char('s'), at("2026-12-22T14:20:00.499Z")));
+        assert!(bar.takes_key_at(KeyCode::Char('s'), at("2026-12-22T14:20:00.500Z")));
+        assert!(!bar.takes_key_at(KeyCode::Enter, at("2026-12-22T14:20:00.999Z")));
+        assert!(bar.takes_key_at(KeyCode::Enter, at("2026-12-22T14:20:01Z")));
     }
 }

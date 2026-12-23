@@ -221,6 +221,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_program_with_a_hundred_libraries_has_each_of_them_read() {
+        let names: Vec<String> = (0..100)
+            .map(|number| format!("/opt/lib/{number}"))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let read = read_bytes(compiled_with(2, &names, &[])).unwrap();
+        assert_eq!(
+            read.libraries,
+            names.iter().map(PathBuf::from).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn the_libraries_for_each_processor_are_read() {
         let file = for_processors(&[
             compiled_with(2, &["/for/one"], &[]),

@@ -95,6 +95,7 @@ mod tests {
         REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
+    use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN};
@@ -214,7 +215,7 @@ mod tests {
     }
 
     /// The texts around what is sent with the user's words.
-    fn texts_around_words() -> [(&'static str, Vec<u8>); 6] {
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 7] {
         let file = Attached {
             name: "notes.md".to_owned(),
             uri: "file:///work/notes.md".to_owned(),
@@ -234,6 +235,10 @@ mod tests {
             (
                 "What an editor attaches, around a made-up file",
                 with_attached("Follow [1].", &[file]).into_bytes(),
+            ),
+            (
+                "A skill the user calls, around made-up instructions",
+                with_skill("/pdf fill it in", "pdf", "Run fill.py.").into_bytes(),
             ),
             (
                 "Reviewer line before attached names",
