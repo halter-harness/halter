@@ -16,6 +16,7 @@ mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
 mod inherited_files;
+mod listed_servers;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;

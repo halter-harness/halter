@@ -3,6 +3,8 @@
 //! Each line is one JSON object. A client sees the same bytes the record holds, and the record's
 //! JSON Schema, `schemas/record.schema.json`, is generated from these types.
 
+use std::collections::BTreeMap;
+
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -79,6 +81,10 @@ pub struct SessionChange {
     /// it again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts_taken_back: Vec<String>,
+    /// The MCP servers that the user switched on (`true`) or off (`false`), by name. The model
+    /// keeps the tools of one that is off, and each call to them is refused.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, bool>,
 }
 
 /// What a line of the record says happened.

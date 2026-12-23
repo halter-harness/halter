@@ -48,6 +48,7 @@ pub(crate) mod step_lines;
 mod terminal;
 mod theme;
 
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::AsFd;
@@ -58,6 +59,7 @@ use std::sync::mpsc as std_mpsc;
 use std::thread;
 use std::time::Duration;
 
+use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::{Entry, Line};
 use halter_core::extensions::{Extensions, OfferedSkill};
@@ -477,6 +479,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
             &setup.checkpoints,
             &setup.policy,
             setup.when_asked,
+            &setup.added_tools,
         ),
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
@@ -539,6 +542,7 @@ fn in_force(
     checkpoints: &CheckpointSetup,
     policy: &Policy,
     when_asked: WhenAsked,
+    tools: &[AddedTool],
 ) -> InForce {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     InForce {
@@ -546,6 +550,11 @@ fn in_force(
         host_rule: None,
         policy_hosts: policy.allowed_hosts.clone(),
         session_hosts: Vec::new(),
+        servers: tools
+            .iter()
+            .filter_map(|tool| Some(tool.server.as_ref()?.name.clone()))
+            .collect(),
+        servers_off: BTreeSet::new(),
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
@@ -586,6 +595,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             &setup.checkpoints,
             &setup.policy,
             setup.when_asked,
+            &setup.added_tools,
         ),
     );
     let granted = granted_values(setup.os_sandbox.as_ref());

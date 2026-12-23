@@ -4,10 +4,13 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::{Before, Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
+use super::{
+    Before, Session, SessionError, Watched, finished, millis, only_when_sent, recorded_servers_off,
+    until_done,
+};
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
-    REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
+    REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off,
 };
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
@@ -137,6 +140,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
         match self.added_tools.iter().find(|tool| tool.spec.name == name) {
             None => refused(REFUSED_NOT_SET_UP),
+            Some(AddedTool {
+                server: Some(server),
+                ..
+            }) if recorded_servers_off(&self.log.lines).contains(&server.name) => {
+                refused(&switched_off(&server.name))
+            }
             Some(tool) => match tool.word {
                 ToolWord::Read => Ok(tool.clone()),
                 ToolWord::Ask | ToolWord::Free => refused(REFUSED_NEEDS_A_YES),

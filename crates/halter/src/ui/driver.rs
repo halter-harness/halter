@@ -27,6 +27,7 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
+use crate::listed_servers::listed_servers;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::ui::ansi_text::ansi_text;
@@ -40,7 +41,7 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, taken_back,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, switched_here, taken_back,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -394,7 +395,7 @@ fn do_with_settings(
     let mut said = None;
     let mut changed = None;
     let mut policy = None;
-    let mut in_force = in_force_now(facts, handover);
+    let mut in_force = in_force_now(state, facts, handover);
     match ask {
         SettingsAsk::Show => {}
         SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
@@ -403,12 +404,18 @@ fn do_with_settings(
                     (&change, &handover.public_hosts)
                 {
                     hosts.update(host, &new.public_hosts);
-                    in_force = in_force_now(facts, handover);
+                    in_force = in_force_now(state, facts, handover);
                     state.policy_hosts_are(in_force.policy_hosts.clone());
                     changed = Some(Action::Change(SessionChange {
                         public_hosts: Some(hosts.as_written()),
                         ..SessionChange::default()
                     }));
+                }
+                if let PolicyChange::Server { name, on } = &change
+                    && in_force.servers.contains(name)
+                {
+                    changed = Some(state.switch_server(name, *on));
+                    in_force = in_force_now(state, facts, handover);
                 }
                 said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
@@ -423,7 +430,7 @@ fn do_with_settings(
         SettingsAsk::TakeBack(host) => {
             if let Some(hosts) = &handover.public_hosts {
                 hosts.take_back(&host);
-                in_force = in_force_now(facts, handover);
+                in_force = in_force_now(state, facts, handover);
                 said = Some(taken_back(&host, &in_force));
                 changed = Some(Action::Change(SessionChange {
                     hosts_taken_back: vec![host],
@@ -431,13 +438,20 @@ fn do_with_settings(
                 }));
             }
         }
+        SettingsAsk::SwitchServer(name, on) => {
+            changed = Some(state.switch_server(&name, on));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(switched_here(&name, on));
+        }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
             state.settings_changed = true;
         }
     }
+    let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = PolicyFile {
-        policy: policy.map_or_else(|| settings.read(), Ok).map_err(|error| {
+        servers: policy.as_ref().map_or_else(|_| Vec::new(), listed_servers),
+        policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,
                 &settings.file,
@@ -451,8 +465,9 @@ fn do_with_settings(
 }
 
 /// What the open session goes by now, with the hosts that were allowed since it started.
-fn in_force_now(facts: &Facts, handover: &Handover) -> InForce {
+fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
+    in_force.servers_off = state.servers_off();
     if let Some(hosts) = &handover.public_hosts {
         in_force.policy_hosts.extend(hosts.as_written());
         in_force.host_rule = Some(hosts.rule());

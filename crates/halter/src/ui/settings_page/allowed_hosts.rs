@@ -86,6 +86,7 @@ pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
         about: vec![more.unwrap_or_else(|| about.to_owned())],
         does: "open the allowed hosts".to_owned(),
         then: OnReturn::Open(Sheet::Hosts),
+        more: Vec::new(),
         removes: None,
     }
 }
@@ -190,6 +191,7 @@ fn host_row(ListedHost { host, scope }: ListedHost, policy: &Policy, in_force: &
         about,
         does: "allow it for this project".to_owned(),
         then,
+        more: Vec::new(),
         removes: match scope {
             Scope::ThisProject => Some(Removal::ProjectHost(host)),
             Scope::ThisSession => Some(Removal::SessionHost(host)),
@@ -209,6 +211,7 @@ pub(super) fn add_row(in_force: &InForce) -> Row {
         )],
         does: "type a host".to_owned(),
         then: OnReturn::Open(Sheet::AddHost(String::new())),
+        more: Vec::new(),
         removes: None,
     }
 }
@@ -359,7 +362,7 @@ public_hosts = ["docs.example"]
     /// The list of hosts, with the row `down` below the first chosen.
     fn on_hosts(in_force: InForce, down: usize) -> SettingsPage {
         let mut page = SettingsPage::new(file(HOSTS), in_force);
-        press(&mut page, RETURN);
+        press_all(&mut page, &[DOWN, RETURN]);
         for _ in 0..down {
             press(&mut page, DOWN);
         }
@@ -560,7 +563,7 @@ public_hosts = ["docs.example"]
             (4, "dark.example", "A rule refuses dark.example"),
         ] {
             let mut page = SettingsPage::new(file(policy), here.clone());
-            press(&mut page, RETURN);
+            press_all(&mut page, &[DOWN, RETURN]);
             press_all(&mut page, &vec![DOWN; down]);
             let shown = text(&page);
             assert!(shown.contains(&format!("❯  {host}")), "{shown}");

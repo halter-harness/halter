@@ -117,7 +117,11 @@ fn session_changed(change: &SessionChange) -> String {
         let hosts = listed(&change.hosts_taken_back);
         format!("hosts allowed for the session taken back: {hosts}\n")
     });
-    now.into_iter().chain(back).collect()
+    let servers = change.servers.iter().map(|(server, is_on)| {
+        let switched = if *is_on { "on" } else { "off" };
+        format!("MCP server {server} switched {switched}\n")
+    });
+    now.into_iter().chain(back).chain(servers).collect()
 }
 
 fn rewound(target: u64, receipt: &Receipt) -> String {
@@ -531,9 +535,22 @@ mod tests {
             let change = SessionChange {
                 public_hosts,
                 hosts_taken_back: taken_back,
+                ..SessionChange::default()
             };
             assert_eq!(session_changed(&change), text);
         }
+    }
+
+    #[test]
+    fn a_server_that_was_switched_is_named_with_its_new_state() {
+        let change = SessionChange {
+            servers: [("docs".to_owned(), true), ("github".to_owned(), false)].into(),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "MCP server docs switched on\nMCP server github switched off\n"
+        );
     }
 
     #[test]

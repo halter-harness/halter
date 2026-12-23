@@ -880,6 +880,24 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
     (session, events_receiver, commands_sender)
 }
 
+/// The MCP servers that the person switched off in the session of `lines` and has not switched on
+/// again. A rewind changes nothing about them.
+pub fn recorded_servers_off(lines: &[Line]) -> BTreeSet<String> {
+    let mut servers_off = BTreeSet::new();
+    for line in lines {
+        if let Entry::SessionChanged(change) = &line.entry {
+            for (server, is_on) in &change.servers {
+                if *is_on {
+                    servers_off.remove(server);
+                } else {
+                    servers_off.insert(server.clone());
+                }
+            }
+        }
+    }
+    servers_off
+}
+
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
 /// asked about, without the ones taken back since. A host allowed on a branch the user rewound
@@ -3630,6 +3648,26 @@ mod tests {
             recorded_allowed_hosts(&lines),
             ["kept.example", "after.example"]
         );
+    }
+
+    #[test]
+    fn a_servers_last_switch_counts_whatever_a_rewind_leaves() {
+        let switched = |servers: &[(&str, bool)]| {
+            let servers = servers.iter().map(|&(name, on)| (name.to_owned(), on));
+            Entry::SessionChanged(SessionChange {
+                servers: servers.collect(),
+                ..SessionChange::default()
+            })
+        };
+        let mut lines = recorded(vec![
+            asked_hosts("w", &[]),
+            switched(&[("docs", false), ("github", false)]),
+            switched(&[("github", true)]),
+            asked_hosts("x", &[]),
+        ]);
+        // The last line follows the first, as after a rewind.
+        lines[3].parent = Some(0);
+        assert_eq!(recorded_servers_off(&lines), ["docs".to_owned()].into());
     }
 
     #[test]

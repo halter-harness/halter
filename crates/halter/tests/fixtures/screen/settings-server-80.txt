@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      MCP server github
+
+      Setting        Now
+   ❯  Status         On
+
+
+      Tool           Permission     Definition
+      create_issue   Ask            Not reviewed yet
+      get_issue      Always allow   212 tokens
+
+
+      Turning github off takes effect now and costs nothing. Its tools stay
+      in the prompt so the cache still hits, and Halter refuses every call to
+      them.
+
+      ↑ ↓      choose a row
+      return   turn github off
+      e        open policy.toml in your editor
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -17,6 +17,14 @@ pub(crate) const REFUSED_NEEDS_A_YES: &str = "Halter refused this call: the user
     this tool as one that runs without a question, and Halter can't ask about it. Nothing was \
     done. Go on without it, or say what you need.";
 
+/// The result of a call to a tool of `server`, which the user switched off in the session.
+pub(crate) fn switched_off(server: &str) -> String {
+    format!(
+        "Halter refused this call: the user switched the MCP server {server} off. Nothing was \
+         done. Go on without it, or say what you need."
+    )
+}
+
 /// The result of a call to a tool the session started with and this process does not have.
 pub(crate) const REFUSED_NOT_SET_UP: &str = "Halter refused this call: this tool was there when \
     the session started and is not set up now. Nothing was done. Go on without it, or say what \

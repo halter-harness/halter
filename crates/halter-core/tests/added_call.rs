@@ -22,7 +22,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::context::request_sha256;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{CalledServer, EndReason, Entry, Line, ToolStatus};
+use halter_core::event::{CalledServer, EndReason, Entry, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{
     Extensions, HookTime, OfferedServer, OfferedSkill, OfferedTool, SearchService, SentNote,
     SetHook, SkillPlace,
@@ -795,6 +795,58 @@ async fn a_tool_that_needs_a_yes_or_is_off_is_refused_and_never_called() {
         assert_eq!(started(&lines), 0);
         assert_eq!(runner.calls(), []);
     }
+}
+
+/// Switches the made-up server on or off in the open session.
+fn switch_github(on: bool) -> Command {
+    Command::Change(SessionChange {
+        servers: [("github".to_owned(), on)].into(),
+        ..SessionChange::default()
+    })
+}
+
+#[tokio::test]
+async fn a_server_that_is_switched_off_gets_no_call_until_it_is_on_again_a_resume_included() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("closed")]);
+    let tools = || vec![issue_tool(&runner)];
+    let first = model(vec![vec![issue("call_1")]]);
+    let prompt = "read issue 413".to_owned();
+    let handle = start(scratch.setup(tools()), prompt, first.clone(), None).unwrap();
+    handle.commands.send(switch_github(false)).await.unwrap();
+    let (_, lines) = end(handle).await;
+
+    let (status, refused) = &results(&lines)[0];
+    assert_eq!(*status, ToolStatus::RefusedByBoundary);
+    let reason = "the user switched the MCP server github off";
+    assert!(refused.contains(reason), "{refused}");
+    assert_eq!(started(&lines), 0);
+    // The tools stay as they are, so the provider's cache still holds them.
+    for request in first.requests() {
+        assert!(request.tools.iter().any(|tool| tool.name == ISSUE));
+    }
+
+    let resumed = |id: &str| {
+        let setup = scratch.resume_setup(tools());
+        let again = model(vec![vec![issue(id)]]);
+        resume(
+            scratch.stopped(),
+            setup,
+            Some("again".to_owned()),
+            again,
+            None,
+        )
+        .unwrap()
+    };
+    let (_, lines) = end(resumed("call_2")).await;
+    assert_eq!(&results(&lines)[0].1, refused);
+    assert_eq!(runner.calls(), []);
+
+    let handle = resumed("call_3");
+    handle.commands.send(switch_github(true)).await.unwrap();
+    let (_, lines) = end(handle).await;
+    let answered = (ToolStatus::Completed, "closed".to_owned());
+    assert_eq!(results(&lines), [answered]);
 }
 
 #[tokio::test]

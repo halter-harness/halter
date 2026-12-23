@@ -1,12 +1,12 @@
 
    ◆ halter   ~/code/dates  on branch ma
 
-   ❯  Allowed hosts   None
+   ❯  MCP servers     None
+      Allowed hosts   None
 
 
       All projects    Now
       ↑ ↓ choose a row
-      return open the allowed hosts
       e open policy.toml in your editor
 
    esc close             cost $0.0041
