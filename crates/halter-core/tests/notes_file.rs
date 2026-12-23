@@ -129,6 +129,14 @@ fn only_the_user_can_read_the_file_and_its_folder() {
 }
 
 #[test]
+fn notes_that_are_there_but_cannot_be_read_are_not_taken_for_none() {
+    let home = Home::new();
+    fs::create_dir_all(home.path()).unwrap();
+    let error = home.file().read().unwrap_err();
+    assert!(error.to_string().starts_with("cannot read the notes in "));
+}
+
+#[test]
 fn an_answer_moves_a_note_and_the_kept_ones_stay_in_the_order_they_were_written() {
     let home = Home::new();
     let file = home.file();
