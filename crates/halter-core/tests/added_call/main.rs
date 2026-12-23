@@ -361,6 +361,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
         server: Some(CalledServer {
             name: "github".to_owned(),
             tool: "get_issue".to_owned(),
+            host: None,
         }),
         own: None,
         word: ToolWord::Read,

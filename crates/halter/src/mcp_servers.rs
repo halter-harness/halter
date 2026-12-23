@@ -18,10 +18,11 @@ use halter_core::policy::{
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool::ToolSpec;
 use halter_core::tool_word::ToolWord;
-use halter_mcp::{ServerLife, StartServer};
+use halter_mcp::{HostedServerError, ServerLife, StartServer};
 
 use crate::exit::Outcome;
 use crate::halter_home::pins_path;
+use crate::hosted_servers::hosted_server;
 use crate::sandboxed_server::SandboxedServer;
 
 /// The most tools of servers one session offers. Models choose worse among more.
@@ -51,8 +52,8 @@ pub(crate) enum LeftOut {
     NotApproved,
     /// Its settings are not those the user said yes to.
     Changed(PinChange),
-    /// It runs on another machine.
-    Hosted,
+    /// Its address can't be used.
+    Address(HostedServerError),
     /// The policy lists none of its tools.
     NoTools,
     /// The user has not said yes to any tool that the policy lists.
@@ -68,6 +69,10 @@ pub(crate) enum CredentialProblem {
     NotSet(String),
     /// Its value holds a line break, which hiding it in what the server answers could miss.
     LineBreak(String),
+    /// Its value holds a character that no request can carry.
+    NotSendable(String),
+    /// Its value starts or ends with a space.
+    OuterSpace(String),
 }
 
 impl fmt::Display for CredentialProblem {
@@ -78,6 +83,13 @@ impl fmt::Display for CredentialProblem {
                 formatter,
                 "the value of {name} holds a line break, so it cannot be masked in output"
             ),
+            CredentialProblem::NotSendable(name) => write!(
+                formatter,
+                "the value of {name} holds a character that can't be sent in a request"
+            ),
+            CredentialProblem::OuterSpace(name) => {
+                write!(formatter, "the value of {name} starts or ends with a space")
+            }
         }
     }
 }
@@ -199,10 +211,8 @@ fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
     let mut notices = Vec::new();
     for server in used {
         let settings = policy.extensions.servers.get(&server.name);
-        let Some(ServerPlace::Local(local)) = settings.map(|settings| &settings.place) else {
-            continue;
-        };
-        for name in short_credentials(local) {
+        let place = settings.map(|settings| &settings.place);
+        for name in place.into_iter().flat_map(short_credentials) {
             notices.push(format!(
                 "The value of {name}, which the MCP server {} gets, is shorter than \
                  {SHORTEST_MASKED} characters, so it is not masked in output.",
@@ -213,11 +223,11 @@ fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
     notices
 }
 
-/// The credentials of a server whose values are too short to look for in what it writes.
-pub(crate) fn short_credentials(server: &LocalServer) -> impl Iterator<Item = &String> {
+/// The credentials of a server whose values are too short to look for in what it says.
+pub(crate) fn short_credentials(server: &ServerPlace) -> impl Iterator<Item = &String> {
     let is_short =
         |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
-    server.credentials.iter().filter(is_short)
+    server.credentials().iter().filter(is_short)
 }
 
 /// No servers, because what the user approved can't be read, for this reason.
@@ -259,17 +269,23 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
         let Some(settings) = settings.filter(|settings| !is_switched_off(settings)) else {
             continue;
         };
-        match usable(settings, pins.servers.get(name)) {
-            Ok((local, approved)) => {
-                let starter = SandboxedServer {
+        let used = usable(settings, pins.servers.get(name)).and_then(|approved| {
+            let starter: Box<dyn StartServer> = match &settings.place {
+                ServerPlace::Local(local) => Box::new(SandboxedServer {
                     name: name.clone(),
-                    settings: local.clone(),
+                    settings: with_credentials(local)?.clone(),
                     approved: approved.pin.clone(),
                     policy: Arc::clone(&shared_policy),
                     sandbox: sandbox.clone(),
-                };
-                servers.add(name, settings, approved, Box::new(starter));
-            }
+                }),
+                ServerPlace::Hosted { url, token } => {
+                    Box::new(hosted_server(url.as_str(), token.as_deref(), policy)?)
+                }
+            };
+            Ok((approved, starter))
+        });
+        match used {
+            Ok((approved, starter)) => servers.add(name, settings, approved, starter),
             Err(why) => others.push((name.clone(), why)),
         }
     }
@@ -287,14 +303,12 @@ pub(crate) fn switched_on(settings: &ServerSettings) -> impl Iterator<Item = (&S
     tools.filter(|(_, word)| **word != ToolWord::Off)
 }
 
-/// A server that may be started, or why it may not. Its files are not looked at.
+/// The yes to a server with these settings, or why it can't be used. Neither its files nor its
+/// credentials are looked at.
 pub(crate) fn usable<'a>(
-    settings: &'a ServerSettings,
+    settings: &ServerSettings,
     approved: Option<&'a ApprovedServer>,
-) -> Result<(&'a LocalServer, &'a ApprovedServer), LeftOut> {
-    let ServerPlace::Local(local) = &settings.place else {
-        return Err(LeftOut::Hosted);
-    };
+) -> Result<&'a ApprovedServer, LeftOut> {
     let approved = approved.ok_or(LeftOut::NotApproved)?;
     let now = Pin {
         settings: settings.pinned(),
@@ -309,13 +323,18 @@ pub(crate) fn usable<'a>(
     if !switched_on(settings).any(|(tool, _)| approved.pin.tools.contains_key(tool)) {
         return Err(LeftOut::NoToolApproved);
     }
+    Ok(approved)
+}
+
+/// The server, once each of its credentials is known to be one that it can be given.
+pub(crate) fn with_credentials(local: &LocalServer) -> Result<&LocalServer, LeftOut> {
     for name in &local.credentials {
         let value = std::env::var_os(name).unwrap_or_default();
         if let Some(problem) = credential_problem(name, &value) {
             return Err(LeftOut::Credential(problem));
         }
     }
-    Ok((local, approved))
+    Ok(local)
 }
 
 /// What is wrong with `value` as the credential in the variable `name`.
@@ -344,8 +363,8 @@ pub(crate) fn reason(server: &str, why: &LeftOut) -> String {
         LeftOut::Changed(change) => {
             format!("{change} since you approved it. {review}")
         }
-        LeftOut::Hosted => {
-            "this version of Halter does not use servers on other machines yet.".to_owned()
+        LeftOut::Address(problem) => {
+            format!("{problem}.")
         }
         LeftOut::NoTools => format!(
             "the policy file lists none of its tools. Add the ones you want to its tools there. \
@@ -390,6 +409,10 @@ impl Servers {
             &settings.place,
             ServerPlace::Local(local) if local.workspace == ServerWorkspace::Write
         );
+        let host = match &settings.place {
+            ServerPlace::Local(_) => None,
+            ServerPlace::Hosted { url, .. } => url.host_str().map(str::to_owned),
+        };
         let mut offered = Vec::new();
         for (tool, word) in listed {
             let (tool, pinned) = pinned(tool);
@@ -411,6 +434,7 @@ impl Servers {
                 server: Some(CalledServer {
                     name: name.to_owned(),
                     tool,
+                    host: host.clone(),
                 }),
                 own: None,
                 word: *word,
@@ -583,24 +607,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_server_is_usable_only_as_it_was_approved_and_with_its_credentials() {
+    fn a_server_is_usable_only_as_it_was_approved() {
         let with = |credentials: &[&str]| settings(ServerWorkspace::None, credentials);
         let plain = with(&[]);
         let yes = approved(&plain);
         assert!(usable(&plain, Some(&yes)).is_ok());
         assert_eq!(usable(&plain, None).unwrap_err(), LeftOut::NotApproved);
-        let missing = with(&["HALTER_TEST_NOT_SET"]);
+        let more = with(&["PATH"]);
         assert!(matches!(
-            usable(&missing, Some(&yes)),
+            usable(&more, Some(&yes)),
             Err(LeftOut::Changed(change)) if change.name == "credentials"
         ));
-        assert_eq!(
-            usable(&missing, Some(&approved(&missing))).unwrap_err(),
-            LeftOut::Credential(CredentialProblem::NotSet("HALTER_TEST_NOT_SET".to_owned()))
-        );
-        // Every test run has this one.
-        let set = with(&["PATH"]);
-        assert!(usable(&set, Some(&approved(&set))).is_ok());
         let hosted = ServerSettings {
             place: ServerPlace::Hosted {
                 url: "https://tracker.example/mcp".parse().unwrap(),
@@ -608,7 +625,29 @@ pub(crate) mod tests {
             },
             ..plain
         };
-        assert_eq!(usable(&hosted, None).unwrap_err(), LeftOut::Hosted);
+        assert!(usable(&hosted, Some(&approved(&hosted))).is_ok());
+        assert!(matches!(
+            usable(&hosted, Some(&yes)),
+            Err(LeftOut::Changed(_))
+        ));
+    }
+
+    #[test]
+    fn a_server_waits_for_each_of_its_credentials() {
+        let with = |names: &[&str]| {
+            let settings = settings(ServerWorkspace::None, names);
+            let ServerPlace::Local(local) = settings.place else {
+                panic!("the server runs here");
+            };
+            with_credentials(&local).map(|local| local.credentials.len())
+        };
+        // Every test run has this one.
+        assert_eq!(with(&["PATH"]), Ok(1));
+        let missing = CredentialProblem::NotSet("HALTER_TEST_NOT_SET".to_owned());
+        assert_eq!(
+            with(&["PATH", "HALTER_TEST_NOT_SET"]),
+            Err(LeftOut::Credential(missing))
+        );
     }
 
     #[test]

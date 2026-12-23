@@ -747,6 +747,7 @@ mod tests {
             server: CalledServer {
                 name: "github".to_owned(),
                 tool: tool.to_owned(),
+                host: None,
             },
             allowed_when_asked,
             outcome,

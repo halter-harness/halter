@@ -1396,6 +1396,10 @@
       "description": "The MCP server a call goes to.",
       "type": "object",
       "properties": {
+        "host": {
+          "description": "The host of a server at an address, or none for a program that Halter runs.",
+          "type": "string"
+        },
         "name": {
           "description": "The name the user gave the server in the policy file.",
           "type": "string"

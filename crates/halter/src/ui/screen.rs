@@ -4031,6 +4031,51 @@ mod tests {
     }
 
     #[test]
+    fn a_question_scrolls_only_when_one_row_is_missing() {
+        let steps: Vec<String> = (1..=10).map(|n| format!("echo step {n}")).collect();
+        let question = questioned(&steps.join("\n")).question.unwrap();
+        let width = 60;
+        let drawn_in = |room: usize| {
+            let command = command_rows(&question, width);
+            let after = wrap("It would tear down.", width);
+            tight_question_lines(&question, command, after, width, room, &DARK)
+        };
+        let words = |view: &QuestionView| -> Vec<String> {
+            view.lines
+                .iter()
+                .map(|row| row.iter().map(|span| span.content.as_ref()).collect())
+                .collect()
+        };
+        // The heading, the ten steps, what follows them and the two rows set aside for the keys.
+        let all = 1 + 10 + 1 + 2;
+
+        let whole = drawn_in(all);
+        assert!(!whole.scrolls && whole.shows_the_end);
+        let rows = words(&whole);
+        assert_eq!(rows[0], "Halter stopped this command before it ran:");
+        assert_eq!(rows[11], "It would tear down.");
+
+        // The heading counts the rows now, and takes a second row of its own for that.
+        let short = drawn_in(all - 1);
+        assert!(short.scrolls && !short.shows_the_end);
+        let rows = words(&short);
+        assert_eq!(rows.len(), all - 1);
+        assert_eq!(
+            rows[..2].join(" "),
+            "Halter stopped this command before it ran (rows 1 to 8 of 10):"
+        );
+        assert_eq!(rows[9], "  echo step 8");
+        assert_eq!(rows[10], "It would tear down.");
+    }
+
+    #[test]
+    fn a_line_is_split_after_as_many_columns_as_fit() {
+        assert_eq!(split_at_column("repo   acme", 7), ("repo   ", "acme"));
+        assert_eq!(split_at_column("字字 a", 3), ("字", "字 a"));
+        assert_eq!(split_at_column("ab", 9), ("ab", ""));
+    }
+
+    #[test]
     fn a_question_that_fits_can_be_answered_at_every_width() {
         let scripts = json!([
             {"path": "deploy.sh", "size": 412, "sha256": "ab", "changed_in_session": true}

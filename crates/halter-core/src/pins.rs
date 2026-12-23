@@ -89,7 +89,7 @@ pub struct Pin {
     /// The extension's settings in the policy file, by key. Empty for one that has none there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, serde_json::Value>,
-    /// The files it is made of. Empty for a server on another machine.
+    /// The files it is made of. Empty for a server at an address.
     #[serde(default)]
     pub files: PinnedFiles,
     /// The tools it may offer the model, by the names the server gives them.
