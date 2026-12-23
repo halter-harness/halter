@@ -13,9 +13,9 @@
       get_issue      Always allow   212 tokens
 
 
-      Turning github off takes effect now and costs nothing. Its tools stay
-      in the prompt so the cache still hits, and Halter refuses every call to
-      them.
+      Turning github off takes effect now and costs nothing. Halter ends its
+      program and refuses every call to its tools. They stay in the prompt so
+      the cache still hits.
 
       ↑ ↓      choose a row
       return   turn github off

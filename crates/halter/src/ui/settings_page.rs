@@ -113,8 +113,11 @@ pub(crate) struct InForce {
     pub(crate) policy_hosts: Vec<String>,
     /// The hosts that the user allowed for the session alone.
     pub(crate) session_hosts: Vec<String>,
-    /// The MCP servers whose tools it started with and can still call.
+    /// The MCP servers it has now, those that are switched off included.
     pub(crate) servers: Vec<String>,
+    /// The MCP servers it had when it began. One that was off when the session was opened again
+    /// is not there now.
+    pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
     /// What is around the session's commands.
@@ -644,15 +647,10 @@ impl SettingsPage {
         keys
     }
 
-    /// The sheet's lines for a window `width` columns wide, which of them have to be in sight
-    /// together, and how many stand above the first row. What the last change came to is what
-    /// has to be in sight, where there is something to say of one.
-    pub(crate) fn lines(
-        &self,
-        look: Appearance,
-        width: usize,
-        theme: &Theme,
-    ) -> (Vec<Line<'static>>, Range<usize>, usize) {
+    /// The sheet's lines for a window `width` columns wide. What the last change came to is what
+    /// has to be in sight, where there is something to say of one, and else the chosen row with
+    /// what is said of it.
+    pub(crate) fn lines(&self, look: Appearance, width: usize, theme: &Theme) -> PageLines {
         let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
         let policy = match &self.file.policy {
             Ok(policy) => policy,
@@ -668,7 +666,7 @@ impl SettingsPage {
                 lines.push(Line::default());
                 lines.extend(paragraph(STOPS_NEW_SESSIONS, room, theme.quiet));
                 let end = lines.len();
-                return (lines, 0..end, 0);
+                return PageLines::all_in_sight(lines, 0..end);
             }
         };
         let sheet = self.sheet();
@@ -680,12 +678,12 @@ impl SettingsPage {
                 theme.text,
             ));
             let end = lines.len();
-            return (lines, 0..end, 0);
+            return PageLines::all_in_sight(lines, 0..end);
         }
         if let Sheet::AddHost(typed) = &sheet.sheet {
             let (lines, field) = text_field(typed, self.said.as_deref(), width, room, theme);
             let end = lines.len();
-            return (lines, field..end, 0);
+            return PageLines::all_in_sight(lines, field..end);
         }
         let tables = tables(
             &sheet.sheet,
@@ -699,11 +697,15 @@ impl SettingsPage {
         let chosen_row = push_tables(&mut lines, &tables, sheet.chosen, width, theme);
         let rows: Vec<Row> = tables.into_iter().flat_map(|table| table.rows).collect();
         lines.extend([Line::default(), Line::default()]);
+        let words_from = lines.len();
         if let Some(said) = &self.said {
-            let start = lines.len();
             lines.extend(paragraph(said, room, theme.quiet));
-            let end = lines.len();
-            return (lines, start..end, first_row);
+            return PageLines {
+                in_sight: words_from..lines.len(),
+                lines,
+                first_row,
+                words_from,
+            };
         }
         let words = rows.get(sheet.chosen).map(|row| row.about.clone());
         let words = words.unwrap_or_default();
@@ -718,8 +720,55 @@ impl SettingsPage {
             let words = format!("policy.toml is a link, so changes go to {target}.");
             lines.extend(paragraph(&words, room, theme.quiet));
         }
-        let end = lines.len();
-        (lines, chosen_row..end, first_row)
+        PageLines {
+            in_sight: chosen_row..lines.len(),
+            lines,
+            first_row,
+            words_from,
+        }
+    }
+}
+
+/// The lines of a sheet, and what a window that is too low for them has to show.
+pub(crate) struct PageLines {
+    /// All of them.
+    pub(crate) lines: Vec<Line<'static>>,
+    /// Which have to be in sight together.
+    pub(crate) in_sight: Range<usize>,
+    /// The line of the first row, under its heading.
+    pub(crate) first_row: usize,
+    /// Where the words under the tables start.
+    words_from: usize,
+}
+
+impl PageLines {
+    /// The lines of a sheet that has no table.
+    fn all_in_sight(lines: Vec<Line<'static>>, in_sight: Range<usize>) -> PageLines {
+        PageLines {
+            lines,
+            in_sight,
+            first_row: 0,
+            words_from: 0,
+        }
+    }
+
+    /// The lines for a window with room for `rows` of them. Where the chosen row and the words
+    /// about it don't both fit, a mark takes the place of the rows just above the words.
+    pub(crate) fn folded_into(mut self, rows: usize) -> PageLines {
+        let too_many = self.in_sight.len().saturating_sub(rows);
+        // One empty line stays above the words.
+        let between = self.in_sight.start + 1..self.words_from.saturating_sub(1);
+        if too_many == 0 || between.len() < 2 {
+            return self;
+        }
+        // The mark takes a line too.
+        let left_out = between.end - (too_many + 1).min(between.len())..between.end;
+        let fewer = left_out.len() - 1;
+        let mark = format!("{}{}", " ".repeat(TEXT_START), marks::FOLDED);
+        self.lines.splice(left_out, [Line::from(mark)]);
+        self.in_sight.end -= fewer;
+        self.words_from -= fewer;
+        self
     }
 }
 
@@ -1407,6 +1456,7 @@ pub(crate) mod tests {
             policy_hosts: Vec::new(),
             session_hosts: Vec::new(),
             servers: Vec::new(),
+            first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
@@ -1446,7 +1496,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn text(page: &SettingsPage) -> String {
-        let (lines, _, _) = page.lines(LOOK, 100, &DARK);
+        let PageLines { lines, .. } = page.lines(LOOK, 100, &DARK);
         let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
         lines.join("\n")
     }
@@ -1818,7 +1868,9 @@ pub(crate) mod tests {
             )),
             LOOK,
         );
-        let (lines, in_sight, _) = page.lines(LOOK, 40, &DARK);
+        let PageLines {
+            lines, in_sight, ..
+        } = page.lines(LOOK, 40, &DARK);
         let seen: String = lines[in_sight].iter().map(ToString::to_string).collect();
         assert!(seen.contains("Saved to policy.toml."), "{seen}");
         press(&mut page, KeyCode::Up);

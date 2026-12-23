@@ -2,10 +2,10 @@
    ◆ halter   ~/code/dates  on branch ma
 
    ❯  MCP servers     None
-      Allowed hosts   None
+      …
 
-
-      All projects    Now
+      Programs that give the model
+      more tools, over the Model
       ↑ ↓ choose a row
       e open policy.toml in your editor
 

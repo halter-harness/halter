@@ -412,7 +412,7 @@ fn do_with_settings(
                     }));
                 }
                 if let PolicyChange::Server { name, on } = &change
-                    && in_force.servers.contains(name)
+                    && (in_force.servers.contains(name) || in_force.servers_off.contains(name))
                 {
                     changed = Some(state.switch_server(name, *on));
                     in_force = in_force_now(state, facts, handover);
@@ -450,7 +450,10 @@ fn do_with_settings(
     }
     let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = PolicyFile {
-        servers: policy.as_ref().map_or_else(|_| Vec::new(), listed_servers),
+        servers: policy.as_ref().map_or_else(
+            |_| Vec::new(),
+            |policy| listed_servers(policy, &in_force.servers),
+        ),
         policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,

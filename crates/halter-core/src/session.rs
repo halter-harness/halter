@@ -1107,6 +1107,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn serve(&mut self) -> Result<(), SessionError> {
         loop {
             self.checkpoints.tell_newest();
+            self.rest_servers_off().await;
             let Some(asked) = self.inbox.next_while_idle().await else {
                 return Ok(());
             };
@@ -1407,6 +1408,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs turns from `turn` on until something ends the prompt.
     async fn run_turns(&mut self, mut turn: u32) -> Result<EndReason, SessionError> {
         loop {
+            self.rest_servers_off().await;
             // Checked before each turn rather than after, so a cap of 0 allows no turn at all.
             if let Some(cap) = self.limits.reached(&self.used()) {
                 return self.end_unless_checked(cap).await;

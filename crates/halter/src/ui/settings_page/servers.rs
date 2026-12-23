@@ -142,14 +142,14 @@ pub(super) fn server_tables(
 fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForce) -> Row {
     let name = &server.name;
     let here = in_force.uses(name);
-    let started_with = in_force.servers.contains(name);
+    let has_it = in_force.servers.contains(name);
     let in_file = |on| {
         OnReturn::Change(PolicyChange::Server {
             name: name.clone(),
             on,
         })
     };
-    let turns_on = if started_with { !here } else { !server.is_on };
+    let turns_on = if has_it { !here } else { !server.is_on };
     let blocked = if turns_on && !server.is_on {
         let past_a_limit = past_a_limit(servers, name);
         let past_a_limit = past_a_limit.map(|why| format!("{name} can't be turned on: {why}."));
@@ -161,12 +161,12 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
     } else {
         None
     };
-    let (about, then) = match (blocked, turns_on, started_with) {
+    let (about, then) = match (blocked, turns_on, has_it) {
         (Some(why), _, _) => (why, OnReturn::Nothing),
         (None, true, true) => (
             format!(
                 "Turning {name} on takes effect now and costs nothing. Its tools are still in the \
-                 prompt."
+                 prompt, and its program starts at the first call."
             ),
             if server.is_on {
                 OnReturn::SwitchServer(name.clone(), true)
@@ -177,8 +177,8 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
         (None, true, false) => (new_sessions_only(name, in_force), in_file(true)),
         (None, false, true) => (
             format!(
-                "Turning {name} off takes effect now and costs nothing. Its tools stay in the \
-                 prompt so the cache still hits, and Halter refuses every call to them."
+                "Turning {name} off takes effect now and costs nothing. Halter ends its program and \
+                 refuses every call to its tools. They stay in the prompt so the cache still hits."
             ),
             if server.is_on {
                 in_file(false)
@@ -188,7 +188,7 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
         ),
         (None, false, false) => (
             format!(
-                "This session started without {name}. Turning it off keeps it out of new sessions \
+                "This session goes on without {name}. Turning it off keeps it out of new sessions \
                  too."
             ),
             in_file(false),
@@ -215,6 +215,12 @@ fn on_or_off(on: bool) -> &'static str {
 
 /// Why a server that is turned on now works in new sessions only.
 fn new_sessions_only(name: &str, in_force: &InForce) -> String {
+    if in_force.first_servers.iter().any(|server| server == name) {
+        return format!(
+            "{name} was off when this session was opened again, so it works here once you leave \
+             and open the session once more. New sessions get its tools too."
+        );
+    }
     match in_force.sandbox {
         SandboxSetting::Os => format!(
             "This session started without {name}, so it keeps going without it. New sessions get \
@@ -264,8 +270,8 @@ fn permission(word: ToolWord) -> &'static str {
 /// What the page says once the policy file has the server `name` on or off, and the open session
 /// goes by `in_force`.
 pub(super) fn saved_server(name: &str, on: bool, in_force: &InForce) -> String {
-    let started_with = in_force.servers.iter().any(|server| server == name);
-    let now = match (on, started_with) {
+    let has_it = in_force.servers.iter().any(|server| server == name);
+    let now = match (on, has_it) {
         (true, true) => format!("{name} is on in this session and in new ones."),
         (true, false) => new_sessions_only(name, in_force),
         (false, true) => format!(
@@ -347,6 +353,7 @@ pub(crate) mod tests {
     pub(crate) fn here() -> InForce {
         InForce {
             servers: ["github", "docs"].map(str::to_owned).to_vec(),
+            first_servers: ["github", "docs", "crm"].map(str::to_owned).to_vec(),
             servers_off: ["docs".to_owned()].into(),
             ..in_force()
         }
@@ -434,6 +441,12 @@ pub(crate) mod tests {
         assert!(text(&page).contains("such as the one /new starts"));
         let asked = press(&mut page, RETURN);
         assert!(switches(&asked, "wiki", true), "{asked:?}");
+        // The session had it before it was opened again.
+        let shown = text(&on(server("crm", false), here()));
+        assert!(
+            shown.contains("crm was off when this session was opened"),
+            "{shown}"
+        );
         // One that can't be used can still be taken off the project.
         let asked = press(&mut on(unreviewed("wiki", true), here()), RETURN);
         assert!(switches(&asked, "wiki", false), "{asked:?}");

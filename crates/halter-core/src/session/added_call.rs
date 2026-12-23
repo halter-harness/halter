@@ -41,6 +41,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
+            // The user can switch the server off while the snapshot is taken.
+            if let Some((status, text)) = self.refused_as_off(&tool) {
+                self.write(finished(call_id, status, text)).await?;
+                return Ok(None);
+            }
         }
         self.write(Entry::ToolCallStarted {
             call_id: call_id.clone(),
@@ -74,6 +79,31 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let line = self.answer_line(call_id, seq, answer, asked_to_stop, lasted, after);
         self.write(line).await?;
         Ok(ends)
+    }
+
+    /// The status and the text of the result of a call to `tool` while its server is switched off,
+    /// or none while it is on.
+    fn refused_as_off(&self, tool: &AddedTool) -> Option<(ToolStatus, String)> {
+        let server = &tool.server.as_ref()?.name;
+        recorded_servers_off(&self.log.lines)
+            .contains(server)
+            .then(|| (ToolStatus::RefusedByBoundary, switched_off(server)))
+    }
+
+    /// Ends the programs of the servers that are switched off. The first call to one that is on
+    /// again starts it.
+    pub(super) async fn rest_servers_off(&self) {
+        if self.added_tools.is_empty() {
+            return;
+        }
+        let servers_off = recorded_servers_off(&self.log.lines);
+        for tool in &self.added_tools {
+            if let Some(server) = &tool.server
+                && servers_off.contains(&server.name)
+            {
+                tool.runner.rest().await;
+            }
+        }
     }
 
     /// The result line of a call that was made, whose `tool_call_started` line is `seq`. Its text
@@ -141,10 +171,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let Some(tool) = self.added_tools.iter().find(|tool| tool.spec.name == name) else {
             return refused(REFUSED_NOT_SET_UP);
         };
-        if let Some(server) = &tool.server
-            && recorded_servers_off(&self.log.lines).contains(&server.name)
-        {
-            return refused(&switched_off(&server.name));
+        if let Some(refusal) = self.refused_as_off(tool) {
+            return Err(refusal);
         }
         match tool.word {
             ToolWord::Read => {}

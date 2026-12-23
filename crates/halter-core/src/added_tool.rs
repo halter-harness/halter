@@ -94,6 +94,14 @@ pub trait RunTool: Debug + Send + Sync {
         stop: StopCall<'a>,
     ) -> RunningCall<'a>;
 
+    /// Ends what the calls left running, such as a server, until the next call starts it again.
+    /// The session calls it between two calls while the tool's server is switched off, as often
+    /// as it likes, and waits for it. Hosts that were asked for since the last call are in the
+    /// next answer.
+    fn rest(&self) -> EndingTool<'_> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// Ends what the calls left running, such as a server. The session calls it once it makes no
     /// more calls, once for each of its tools, and waits for it. Hosts that are asked for after
     /// the last call are in no answer, so the record does not have them.

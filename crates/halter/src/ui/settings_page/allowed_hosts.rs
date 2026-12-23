@@ -596,8 +596,11 @@ public_hosts = ["docs.example"]
     #[test]
     fn a_page_says_which_line_its_first_row_is_on() {
         for page in [SettingsPage::new(file(HOSTS), here()), on_hosts(here(), 0)] {
-            let (_, in_sight, first_row) = page.lines(LOOK, 100, &crate::ui::theme::DARK);
-            assert_eq!(in_sight.start, first_row, "the first row is chosen");
+            let shown = page.lines(LOOK, 100, &crate::ui::theme::DARK);
+            assert_eq!(
+                shown.in_sight.start, shown.first_row,
+                "the first row is chosen"
+            );
         }
     }
 
@@ -606,7 +609,7 @@ public_hosts = ["docs.example"]
         let mut here = here();
         here.session_hosts = vec!["aaaaaaaaaaaa.example".to_owned()];
         let page = on_hosts(here, 0);
-        let (lines, _, _) = page.lines(LOOK, 40, &crate::ui::theme::DARK);
+        let lines = page.lines(LOOK, 40, &crate::ui::theme::DARK).lines;
         let host = lines.iter().find(|line| line.to_string().contains("aaa"));
         assert_eq!(host.unwrap().width(), 40 - crate::ui::item_lines::MARGIN);
     }
@@ -616,7 +619,7 @@ public_hosts = ["docs.example"]
         let mut page = on_hosts(here(), 6);
         press(&mut page, RETURN);
         page.take_paste(&format!("{}.the-end", "a".repeat(60)));
-        let (lines, _, _) = page.lines(LOOK, 40, &crate::ui::theme::DARK);
+        let lines = page.lines(LOOK, 40, &crate::ui::theme::DARK).lines;
         let field = lines
             .iter()
             .find(|line| line.to_string().contains("the-end"));

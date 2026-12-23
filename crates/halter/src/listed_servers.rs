@@ -62,9 +62,36 @@ impl ListedServer {
     }
 }
 
-/// Every server in the policy file, with what the user has approved of it. The files of a server
-/// are not looked at, which can take seconds.
-pub(crate) fn listed_servers(policy: &Policy) -> Vec<ListedServer> {
+/// Every server in the policy file, with what the user has approved of it, and those of
+/// `in_session` that the file no longer has. The files of a server are not looked at, which can
+/// take seconds.
+pub(crate) fn listed_servers(policy: &Policy, in_session: &[String]) -> Vec<ListedServer> {
+    let mut listed = in_policy(policy);
+    for name in in_session {
+        if listed.iter().all(|server| server.name != *name) {
+            listed.push(gone(name));
+        }
+    }
+    listed.sort_by(|one, other| one.name.cmp(&other.name));
+    listed
+}
+
+/// A server that the open session has and the policy file does not.
+fn gone(name: &str) -> ListedServer {
+    ListedServer {
+        name: name.to_owned(),
+        is_on: false,
+        problem: Some(ServerProblem {
+            needs_review: false,
+            reason: format!("policy.toml has no [mcp.{name}] table any more."),
+        }),
+        tools: Vec::new(),
+        hosts: Vec::new(),
+        credentials: Vec::new(),
+    }
+}
+
+fn in_policy(policy: &Policy) -> Vec<ListedServer> {
     let extensions = &policy.extensions;
     if extensions.servers.is_empty() {
         return Vec::new();
@@ -220,6 +247,17 @@ mod tests {
                 &read_it.input_schema
             ))
         );
+    }
+
+    #[test]
+    fn a_server_that_only_the_open_session_has_is_listed_too() {
+        let in_session = ["tracker".to_owned(), "tracker".to_owned()];
+        let listed = listed_servers(&Policy::default(), &in_session);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "tracker");
+        assert!(!listed[0].is_on);
+        let why = "policy.toml has no [mcp.tracker] table any more.";
+        assert_eq!(reason_of(&listed[0]), Some((false, why)));
     }
 
     #[test]

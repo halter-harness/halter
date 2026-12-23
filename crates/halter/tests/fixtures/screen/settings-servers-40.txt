@@ -2,9 +2,9 @@
    ◆ halter   ~/code/dates  on branch ma
 
    ❯  github   On
-      linear   Needs review
+      …
 
-
+      github runs in its own sandbox.
       ↑ ↓ choose a row
       return open github
       e open policy.toml in your editor
