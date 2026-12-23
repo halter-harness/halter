@@ -4,16 +4,19 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use halter_core::event::{Entry, ToolStatus};
 use halter_core::extensions::HookEnding;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::json;
 
 use crate::dialog::Dialog;
+use crate::mcp_review::wait_until;
 use crate::mcp_servers::write_script;
 use crate::model_server::{ModelServer, text, tool_call};
-use crate::scratch::{Scratch, last_error_line, output, statuses};
+use crate::scratch::{Scratch, finish, last_error_line, output, statuses};
 
 /// A guard that refuses each command with `deploy` in it.
 const GUARD: &str = r#"#!/bin/bash
@@ -475,6 +478,16 @@ fn a_hook_after_a_call_that_breaks_is_told_of_and_the_work_goes_on() {
     );
 }
 
+/// Leaves the record as it is when Halter is killed after the first line that is `last`.
+fn kill_after(scratch: &Scratch, last: impl Fn(&Entry) -> bool) {
+    let lines = scratch.lines();
+    let last = lines.iter().position(|line| last(&line.entry)).unwrap();
+    let record = scratch.record();
+    let left: String = record.split_inclusive('\n').take(last + 1).collect();
+    let path = scratch.sessions().join(scratch.session_id());
+    fs::write(path.join("record.jsonl"), left).unwrap();
+}
+
 #[test]
 fn an_edit_that_its_hook_took_back_is_not_made_again_after_a_kill() {
     let edit = json!({"path": "notes.txt", "old_text": "Milk.\n", "new_text": "Milk.\nEggs.\n"});
@@ -486,15 +499,9 @@ fn an_edit_that_its_hook_took_back_is_not_made_again_after_a_kill() {
     let scratch = with_formatter(&server.base_url, "echo Milk. > notes.txt");
     assert_eq!(run(&scratch).status.code(), Some(0));
     assert_eq!(notes(&scratch), "Milk.\n");
-    let hook_ended = scratch
-        .lines()
-        .iter()
-        .position(|line| matches!(line.entry, Entry::HookFinished { .. }))
-        .unwrap();
-    let record = scratch.record();
-    let left: String = record.split_inclusive('\n').take(hook_ended + 1).collect();
-    let path = scratch.sessions().join(scratch.session_id());
-    fs::write(path.join("record.jsonl"), left).unwrap();
+    kill_after(&scratch, |entry| {
+        matches!(entry, Entry::HookFinished { .. })
+    });
 
     let ended = output(scratch.resume(&[]));
 
@@ -511,6 +518,35 @@ fn an_edit_that_its_hook_took_back_is_not_made_again_after_a_kill() {
         read.contains("A hook of the user's that ran after the edit may have undone it"),
         "{read}"
     );
+}
+
+#[test]
+fn ctrl_c_during_the_hook_of_an_edit_made_on_the_resume_ends_the_prompt() {
+    let edit = json!({"path": "notes.txt", "old_text": "Milk.\n", "new_text": "Milk.\nEggs.\n"});
+    let edits = tool_call("call_1", "edit", &edit);
+    let server = ModelServer::start(vec![edits, text("Done."), text("Never asked.")]);
+    let waits = "[ ! -e wait ] || { touch begun; exec sleep 30; }";
+    let scratch = with_formatter(&server.base_url, waits);
+    assert_eq!(run(&scratch).status.code(), Some(0));
+    kill_after(&scratch, |entry| {
+        matches!(entry, Entry::ToolCallStarted { .. })
+    });
+    fs::write(scratch.workspace().join("notes.txt"), "Milk.\n").unwrap();
+    fs::write(scratch.workspace().join("wait"), "").unwrap();
+
+    let mut resumed = scratch.resume(&[]);
+    resumed.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let resumed = resumed.spawn().unwrap();
+    let begun = scratch.workspace().join("begun");
+    wait_until("the hook runs", || begun.exists());
+    kill(Pid::from_raw(resumed.id().cast_signed()), Signal::SIGINT).unwrap();
+    let ended = finish(resumed);
+
+    assert_eq!(ended.status.code(), Some(130), "{ended:?}");
+    assert_eq!(notes(&scratch), "MILK.\nEGGS.\n");
+    assert_eq!(last_error_line(&ended), "halter: prompt ended: cancelled");
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+    assert_eq!(server.requests().len(), 2);
 }
 
 #[test]
