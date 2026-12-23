@@ -3256,6 +3256,13 @@ mod tests {
         state.screen_action = None;
         press(&mut state, &[Y]);
         assert!(state.screen_action.is_none());
+        // Every row is in sight here, but the column with the tools' permissions is not.
+        drawn(&mut state, 40, 60, "00:52.500");
+        state.note = None;
+        press(&mut state, &[Y]);
+        assert!(state.screen_action.is_none());
+        let why = state.note.clone().unwrap_or_default();
+        assert!(why.contains("Not all of it is in sight."), "{why}");
         // What the server is was there to read in the first step, so its tools are enough here.
         drawn(&mut state, 80, 24, "00:53.000");
         press(&mut state, &[Y]);
