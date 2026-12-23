@@ -20,6 +20,8 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the places the session can be rewound to.
     Rewind,
+    /// Shows Halter's settings.
+    Settings,
     /// Shows the user's notes about the project.
     Notes,
     /// Keeps this note about the project.
@@ -52,7 +54,7 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 9] = [
+static COMMANDS: [Choice; 10] = [
     Choice {
         label: "/view",
         about: "choose how much of each step to show",
@@ -77,6 +79,11 @@ static COMMANDS: [Choice; 9] = [
         label: "/rewind",
         about: "rewind the files and the conversation to an earlier prompt",
         then: Then::Run(SlashCommand::Rewind),
+    },
+    Choice {
+        label: "/settings",
+        about: "change checkpoints, approvals and appearance",
+        then: Then::Run(SlashCommand::Settings),
     },
     Choice {
         label: "/notes",
@@ -268,6 +275,7 @@ mod tests {
                 "/theme",
                 "/status",
                 "/rewind",
+                "/settings",
                 "/notes",
                 "/remember",
                 "/help",
@@ -278,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_list_keeps_the_commands_that_start_with_what_is_typed() {
-        assert_eq!(labels("/s"), ["/spacing", "/status"]);
+        assert_eq!(labels("/s"), ["/spacing", "/status", "/settings"]);
         assert_eq!(labels("/sp"), ["/spacing"]);
         assert_eq!(labels("/x"), Vec::<&str>::new());
     }

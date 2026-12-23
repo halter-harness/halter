@@ -37,6 +37,7 @@ mod screen_fixture;
 mod selection;
 mod session_picker;
 mod settings;
+mod settings_page;
 mod short_id;
 mod slash_command;
 mod small_file;
@@ -63,6 +64,7 @@ use halter_core::resume::reopen;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, sessions_of};
+use halter_core::when_asked::WhenAsked;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
@@ -73,6 +75,7 @@ use crate::grant_warning::{grant_warning, unhidden_warning};
 use crate::halter_home::{sessions_dir, ui_settings_path};
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
+use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
@@ -323,6 +326,8 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         session_id,
         args.session.session_dir.as_deref(),
         &setup.checkpoints,
+        setup.policy.checkpoints.keep_days,
+        setup.when_asked,
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
@@ -347,6 +352,8 @@ fn facts(
     session_id: &str,
     session_dir: Option<&Path>,
     checkpoints: &CheckpointSetup,
+    keep_days: u32,
+    when_asked: WhenAsked,
 ) -> Facts {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     Facts {
@@ -364,6 +371,8 @@ fn facts(
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
+        keep_days,
+        when_asked,
         time_zone: jiff::tz::TimeZone::system(),
     }
 }
@@ -392,6 +401,8 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &setup.session_id,
         session_dir.as_deref(),
         &setup.checkpoints,
+        setup.policy.checkpoints.keep_days,
+        setup.when_asked,
     );
     let notes = ProjectNotes::new(&setup.workspace, granted_values(setup.os_sandbox.as_ref()));
     Ok(Opening {
@@ -659,6 +670,7 @@ fn handover(
     open_program: Arc<foreground::OpenProgram>,
     editor_file: PathBuf,
     notes: Result<ProjectNotes, String>,
+    workspace: &Path,
 ) -> driver::Handover {
     driver::Handover {
         open_program,
@@ -667,6 +679,7 @@ fn handover(
         mouse,
         pager: user_command(&["PAGER"], pager::DEFAULT_PAGER),
         settings_file: ui_settings_path(),
+        policy: PolicySettings::new(workspace),
         clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
             std::env::var(name).ok()
         }),
@@ -717,7 +730,13 @@ async fn run_both(
     let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = editor_file(&std::env::temp_dir(), &facts.session_id);
-    let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone(), notes);
+    let handover = handover(
+        mouse,
+        Arc::clone(&open_program),
+        editor_file.clone(),
+        notes,
+        &facts.workspace,
+    );
     let (settings, settings_problem) = match &handover.settings_file {
         Ok(path) => settings::read(path),
         Err(_) => (settings::Settings::default(), None),

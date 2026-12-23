@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Settings
+
+      policy.toml has an error on line 3, so Halter can't change its settings.
+
+      unknown field `alowed_hosts`, expected `allowed_hosts`
+
+      This session keeps the settings it started with. New sessions won't start until the error
+      is fixed.
+
+
+
+
+
+
+
+
+
+      e   open policy.toml at line 3
+
+   esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

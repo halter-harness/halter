@@ -184,15 +184,14 @@ pub(crate) fn settled(shown_at: Option<Timestamp>, wait: SignedDuration, now: Ti
         .is_some_and(|from| now >= from)
 }
 
-/// What the hosts question says above the policy line. A host listed there by name may lead
-/// to this machine or a private network, which a host allowed for the session may not.
-const HOSTS_IN_THE_POLICY: &str = "To allow them in every session, put them in the allowed_hosts \
-    list of the [network] table in your policy file. A host listed there may also lead to this \
-    machine or a private network, so list only names you trust:";
+/// What the hosts question says above the policy line. A host listed there leads only to public
+/// addresses, as one allowed for the session does.
+const HOSTS_IN_THE_POLICY: &str = "To allow them in every session of this project, add this line \
+    to its [[project]] table in your policy file. Commands can then send data to them without \
+    asking:";
 
 /// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
-/// also gives the line that allows them in every session, since Halter never writes the
-/// policy file.
+/// also gives the line that allows them in every session, since the answer covers only this one.
 fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
     let shown_hosts: Vec<String> = hosts.iter().map(|host| shown_in_order(host)).collect();
     let listed: Vec<String> = shown_hosts
@@ -205,10 +204,7 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
         command: shown_hosts.join("\n"),
         finding: HOSTS_FINDING.to_owned(),
         reach: HOSTS_IN_THE_POLICY.to_owned(),
-        script_files: vec![
-            "[network]".to_owned(),
-            format!("allowed_hosts = [{}]", listed.join(", ")),
-        ],
+        script_files: vec![format!("public_hosts = [{}]", listed.join(", "))],
         files: Vec::new(),
         command_top: 0,
         shown_at: None,
@@ -427,16 +423,9 @@ mod tests {
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
         assert_eq!(
             question.script_files,
-            [
-                "[network]",
-                "allowed_hosts = [\"pypi.org\", \"files.example:8443\"]"
-            ]
+            ["public_hosts = [\"pypi.org\", \"files.example:8443\"]"]
         );
-        assert!(
-            question
-                .reach
-                .contains("may also lead to this machine or a private network")
-        );
+        assert!(question.reach.contains("[[project]] table"));
         assert_eq!(question.allow_key(), KeyHint::new("y", ALLOW_THEM));
         assert_eq!(
             question.other_keys(),

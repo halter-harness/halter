@@ -99,7 +99,7 @@ const THEMES: [ThemeName; 4] = [
 ];
 const THEME_NAMES: [&str; 4] = ["auto", "dark", "light", "terminal"];
 
-fn spacing_name(spacing: Spacing) -> &'static str {
+pub(crate) fn spacing_name(spacing: Spacing) -> &'static str {
     match spacing {
         Spacing::Roomy => SPACING_NAMES[0],
         Spacing::Compact => SPACING_NAMES[1],
