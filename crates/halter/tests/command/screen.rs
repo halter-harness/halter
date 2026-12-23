@@ -1139,6 +1139,106 @@ fn a_new_session_after_a_read_only_one_says_that_it_can_change_files() {
 }
 
 #[test]
+fn an_earlier_session_picked_over_the_open_one_takes_its_place() {
+    let server = ModelServer::start(vec![
+        text("The dates are fixed."),
+        text("The time zones are fixed."),
+        text("Test added."),
+    ]);
+    let scratch = with_one_session(&server);
+    let profile = scratch.path().join("profile.toml");
+    // The earlier session began without this credential, so it goes without it.
+    let flags = [
+        "--profile",
+        profile.to_str().unwrap(),
+        "--grant",
+        "EXAMPLE_TOKEN",
+    ];
+    let env = [("EXAMPLE_TOKEN", "example-token-not-real")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the time zones\r");
+    halter.written.wait_for("The time zones are fixed.");
+    halter.written.wait_for(PROMPT_END_MARK);
+
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    let list = shown_row(&halter.written.seen, FIRST_SESSION_ROW + 1);
+    assert!(!list.contains("fix the time zones"), "{list}");
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_a_row("Type what you want done next");
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    halter.press("\r");
+    halter.written.wait_for_a_row("The dates are fixed.");
+    let shown_so_far = halter.written.seen.len();
+    halter.press("add a test\r");
+    halter.written.wait_until("the second prompt's end", || {
+        records(&scratch)[0].matches("prompt_ended").count() == 2
+    });
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    assert_eq!(written.matches(ENTER_ALTERNATE_SCREEN).count(), 1);
+    let records = records(&scratch);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1].matches("prompt_ended").count(), 1);
+    let third = server.requests()[2].body.to_string();
+    assert!(third.contains("fix the dates"), "{third}");
+    assert!(!third.contains("fix the time zones"), "{third}");
+}
+
+#[test]
+fn halter_started_read_only_opens_no_earlier_session_that_can_change_files() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let id = scratch.session_id();
+    let before = scratch.record();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap(), "--read-only"];
+    let mut halter = OnTerminal::start_with(&scratch, &flags);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    halter.press("\r");
+    halter.written.wait_for_a_row("can change files");
+    // The command may be cut over two rows, but an id never is.
+    halter.written.wait_for_a_row(&id);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(records(&scratch)[0], before);
+}
+
+#[test]
+fn a_terminate_signal_while_the_list_is_over_a_session_ends_both() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+}
+
+#[test]
 fn a_quit_while_a_new_session_is_got_ready_leaves_halter() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = with_one_session(&server);

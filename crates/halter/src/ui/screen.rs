@@ -561,8 +561,8 @@ fn project_words(
 }
 
 /// The start screen: Halter's name and version, and the ruled table of project, model and
-/// checkpoints, each with what it means for the user under it. What to know about the session
-/// before this one goes below.
+/// checkpoints, each with what it means for the user under it. What to know as this
+/// session begins goes below.
 fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
     let table = Table::fitting(width);
@@ -597,10 +597,10 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     lines.push(table.rule('┼', theme));
     lines.extend(table.row("Checkpoints", checkpoints, &checkpoints_words, theme));
     lines.push(table.rule('┴', theme));
-    if !state.in_place_of.is_empty() {
+    if !state.start_says.is_empty() {
         lines.push(Line::default());
     }
-    for said in &state.in_place_of {
+    for said in &state.start_says {
         lines.push(Line::default());
         lines.extend(
             wrap(said, table.right.saturating_sub(TABLE_LEFT))
@@ -1450,7 +1450,7 @@ mod tests {
     #[test]
     fn a_new_session_says_where_the_one_before_it_is() {
         let mut state = State::new();
-        state.in_place_of = vec![
+        state.start_says = vec![
             crate::ui::NEW_SESSION.to_owned(),
             crate::ui::NO_LONGER_READ_ONLY.to_owned(),
         ];

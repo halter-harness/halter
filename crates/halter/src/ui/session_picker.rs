@@ -21,7 +21,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::driver::{FRAME, wait_for_the_terminal};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{MARGIN, display_width, plain};
-use crate::ui::key_hints::{KeyHint, first_that_fit};
+use crate::ui::key_hints::{KeyHint, first_that_fit, one_to_a_row};
 use crate::ui::key_names::KeyNames;
 use crate::ui::step_lines::cut;
 use crate::ui::terminal::Screen;
@@ -30,8 +30,11 @@ use crate::ui::theme::{Theme, marks};
 /// The rows above the list: an empty row, the title, an empty row and the columns' headings.
 const ABOVE: u16 = 4;
 
-/// The rows below the list: an empty row, the note, an empty row and the keys.
-const BELOW: u16 = 4;
+/// The rows below the list beside the keys: an empty row, the note and an empty row.
+const ABOVE_KEYS: u16 = 3;
+
+/// The fewest rows a window needs for each key to have one of its own.
+const ROOMY_HEIGHT: u16 = 16;
 
 /// The columns between two columns of the list.
 const GAP: usize = 3;
@@ -52,12 +55,23 @@ pub(crate) struct Look {
     pub(crate) time_zone: TimeZone,
 }
 
+/// Where leaving the list goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeavesTo {
+    /// Out of Halter, for a list opened from the shell.
+    TheShell,
+    /// The open session, for a list opened over it.
+    TheSession,
+}
+
 /// The list and where the user is in it.
 pub(crate) struct Picker {
     /// At least one session, the one used last first.
     list: SessionList,
     /// The workspace, as a person writes it.
     folder: String,
+    /// Where Esc goes.
+    leaves_to: LeavesTo,
     /// The row the send key opens.
     chosen: usize,
     /// Whether the last key asked for a session that another Halter has open.
@@ -75,10 +89,11 @@ enum Picked {
 
 impl Picker {
     /// A list on its newest session. `list` holds at least one.
-    pub(crate) fn new(list: SessionList, folder: String) -> Picker {
+    pub(crate) fn new(list: SessionList, folder: String, leaves_to: LeavesTo) -> Picker {
         Picker {
             list,
             folder,
+            leaves_to,
             chosen: 0,
             refused: false,
         }
@@ -153,7 +168,10 @@ impl Picker {
         let width = usize::from(area.width);
         let buffer = frame.buffer_mut();
         buffer.set_style(area, Style::new().bg(theme.background).fg(theme.text));
-        let rows = area.height.saturating_sub(ABOVE + BELOW).max(1);
+        let keys = self.keys(area.height, width, look);
+        let keys_height = u16::try_from(keys.len()).unwrap_or(0);
+        let keys_top = area.height.saturating_sub(keys_height);
+        let rows = keys_top.saturating_sub(ABOVE + ABOVE_KEYS).max(1);
         // The chosen row is the last one shown once the list is too long for the window.
         let first = (self.chosen + 1).saturating_sub(usize::from(rows));
         let columns = Columns::for_sessions(&self.list.sessions, width, look, now);
@@ -171,8 +189,10 @@ impl Picker {
                 &columns.line(session, index == self.chosen, theme, look, now),
             );
         }
-        put(area.height.saturating_sub(3), &self.note(theme));
-        put(area.height.saturating_sub(1), &keys_line(look, width));
+        put(keys_top.saturating_sub(2), &self.note(theme));
+        for (row, line) in (keys_top..).zip(&keys) {
+            put(row, line);
+        }
         // The chosen row is one of the `rows` shown, so its place among them fits their type.
         let chosen = u16::try_from(self.chosen - first).unwrap_or(0);
         let margin = u16::try_from(MARGIN).unwrap_or(0);
@@ -188,7 +208,7 @@ impl Picker {
 
     /// What the list is of.
     fn title(&self, width: usize, look: &Look) -> Line<'static> {
-        let title = "Sessions in ";
+        let title = "Open an earlier session in ";
         let room = width.saturating_sub(2 * MARGIN + display_width(title));
         let folder = cut(&plain(&self.folder), room);
         Line::from(vec![
@@ -196,6 +216,41 @@ impl Picker {
             Span::styled(title, Style::new().add_modifier(Modifier::BOLD)),
             Span::styled(folder, Style::new().fg(look.theme.quiet)),
         ])
+    }
+
+    /// The keys, at the foot of the list: one to a row with what it does, or as many as fit in
+    /// one row of a low or narrow window.
+    fn keys(&self, height: u16, width: usize, look: &Look) -> Vec<Line<'static>> {
+        let room = width.saturating_sub(2 * MARGIN);
+        let line = |spans: Vec<Span<'static>>| {
+            let mut line = Line::raw(" ".repeat(MARGIN));
+            line.extend(spans);
+            line
+        };
+        let leave = match self.leaves_to {
+            LeavesTo::TheShell => "quit without opening one",
+            LeavesTo::TheSession => "go back to where you were",
+        };
+        let hints = [
+            KeyHint::new(look.keys.send, "open this session"),
+            KeyHint::new("↑ ↓", "choose another"),
+            KeyHint::new(look.keys.escape, leave),
+        ];
+        let rows = one_to_a_row(&hints, &look.theme);
+        let fits = |row: &Vec<Span>| row.iter().map(Span::width).sum::<usize>() <= room;
+        if height >= ROOMY_HEIGHT && rows.iter().all(fits) {
+            return rows.into_iter().map(line).collect();
+        }
+        let short_leave = match self.leaves_to {
+            LeavesTo::TheShell => "quit",
+            LeavesTo::TheSession => "go back",
+        };
+        let short = [
+            KeyHint::new(look.keys.send, "open"),
+            KeyHint::new(look.keys.escape, short_leave),
+            KeyHint::new("↑ ↓", "choose"),
+        ];
+        vec![line(first_that_fit(&short, room, &look.theme))]
     }
 
     /// Why the last key opened nothing, or how many sessions are missing from the list.
@@ -222,36 +277,20 @@ impl Picker {
     }
 }
 
-/// The keys, at the foot of the list.
-fn keys_line(look: &Look, width: usize) -> Line<'static> {
-    let hints = [
-        KeyHint::new(look.keys.send, "open"),
-        KeyHint::new("↑ ↓", "choose"),
-        KeyHint::new(look.keys.escape, "quit"),
-    ];
-    let mut spans = vec![Span::raw(" ".repeat(MARGIN))];
-    spans.extend(first_that_fit(
-        &hints,
-        width.saturating_sub(2 * MARGIN),
-        &look.theme,
-    ));
-    Line::from(spans)
-}
-
 /// The headings of the list's columns, in their order.
-const HEADINGS: [&str; 5] = ["Last used", "Latest prompt", "Prompts", "Cost", "State"];
+const HEADINGS: [&str; 5] = ["Last prompt", "Last used", "Prompts", "Cost", "State"];
 
 /// How wide each column of the list is. A column of width 0 is left out.
 struct Columns {
-    time: usize,
     prompt: usize,
+    time: usize,
     prompts: usize,
     cost: usize,
     standing: usize,
 }
 
 impl Columns {
-    /// Columns that fit the widest entry of each, with the rest of `width` for the prompt. In a
+    /// Columns that fit the widest entry of each, as far as `width` has room for the prompt. In a
     /// narrow window the count of prompts goes first and the cost next. Whether a session can
     /// be opened always shows.
     fn for_sessions(
@@ -273,12 +312,12 @@ impl Columns {
                 widest.max(display_width(heading))
             }
         };
-        let [time, _, prompts, cost, standing] = HEADINGS;
+        let [prompt, time, prompts, cost, standing] = HEADINGS;
         let mut columns = Columns {
+            prompt: 0,
             time: widest(time, &|session| {
                 time_words(session.last_used, now, &look.time_zone)
             }),
-            prompt: 0,
             prompts: widest(prompts, &|session| session.prompts.to_string()),
             cost: widest(cost, &|session| cost_words(session.cost_usd)),
             standing: widest(standing, &|session| {
@@ -294,6 +333,8 @@ impl Columns {
             columns.cost = 0;
             columns.prompt = columns.room(width);
         }
+        let longest = widest(prompt, &|session| first_line(&session.prompt));
+        columns.prompt = columns.prompt.min(longest);
         columns
     }
 
@@ -311,11 +352,11 @@ impl Columns {
 
     /// The row of headings, each over its column.
     fn headings(&self, theme: &Theme) -> Line<'static> {
-        let [time, prompt, prompts, cost, standing] = HEADINGS;
+        let [prompt, time, prompts, cost, standing] = HEADINGS;
         let mut words = " ".repeat(MARGIN + 2);
-        words.push_str(&left(time, self.time));
-        words.push_str(&" ".repeat(GAP));
         words.push_str(&left(&cut(prompt, self.prompt), self.prompt));
+        words.push_str(&" ".repeat(GAP));
+        words.push_str(&left(time, self.time));
         for (heading, width) in [
             (right(prompts, self.prompts), self.prompts),
             (right(cost, self.cost), self.cost),
@@ -348,12 +389,15 @@ impl Columns {
             Standing::Ended | Standing::InUse => theme.quiet,
             Standing::CutOff => theme.red,
         };
-        let first_line = plain(session.prompt.trim());
-        let first_line = first_line.lines().next().unwrap_or_default();
         let mut spans = vec![
             Span::raw(" ".repeat(MARGIN)),
             Span::styled(mark, Style::new().fg(theme.amber)),
             Span::raw(" "),
+            Span::styled(
+                left(&cut(&first_line(&session.prompt), self.prompt), self.prompt),
+                prompt,
+            ),
+            Span::raw(" ".repeat(GAP)),
             Span::styled(
                 left(
                     &time_words(session.last_used, now, &look.time_zone),
@@ -361,8 +405,6 @@ impl Columns {
                 ),
                 quiet,
             ),
-            Span::raw(" ".repeat(GAP)),
-            Span::styled(left(&cut(first_line, self.prompt), self.prompt), prompt),
         ];
         for (words, width, style) in [
             (
@@ -388,6 +430,15 @@ impl Columns {
         }
         Line::from(spans)
     }
+}
+
+/// The first line of a prompt, as the screen can show it.
+fn first_line(prompt: &str) -> String {
+    plain(prompt.trim())
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// `words` with empty columns after them, up to `width`.
@@ -508,7 +559,7 @@ mod tests {
             sessions,
             unreadable,
         };
-        Picker::new(list, "~/work/shop".to_owned())
+        Picker::new(list, "~/work/shop".to_owned(), LeavesTo::TheShell)
     }
 
     fn look(glyphs: Glyphs, time_zone: TimeZone) -> Look {
@@ -583,7 +634,7 @@ mod tests {
 
         let screen = text(&drawn(&picker(0), 100, 18, &look));
 
-        assert!(screen.contains("   > today 14:02"), "{screen}");
+        assert!(screen.contains("   > add retries"), "{screen}");
         assert!(screen.is_ascii(), "{screen}");
     }
 
@@ -675,7 +726,7 @@ mod tests {
         }
 
         let screen = shown(&picker);
-        assert!(screen.contains("❯ 18 Dec 2025"), "{screen}");
+        assert!(screen.contains("❯ a "), "{screen}");
         assert!(screen.contains("make the failing test"), "{screen}");
         assert!(!screen.contains("why does"), "{screen}");
         // The fill is on the chosen row, the second of the two shown.
@@ -689,13 +740,36 @@ mod tests {
     }
 
     #[test]
-    fn a_key_shows_only_where_it_leaves_the_right_margin_free() {
+    fn each_key_has_a_row_of_its_own_where_there_is_room() {
         let look = look(Glyphs::Unicode, TimeZone::UTC);
-        let all = "   return open   ↑ ↓ choose   esc quit";
-        let room = display_width(all) + MARGIN;
-        assert_eq!(keys_line(&look, room).to_string(), all);
-        let narrower = keys_line(&look, room - 1).to_string();
-        assert_eq!(narrower, "   return open   ↑ ↓ choose");
+        let mut picker = picker(0);
+        let keys = |picker: &Picker, height, width| {
+            let rows = picker.keys(height, width, &look);
+            rows.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
+        let shell = [
+            "   return   open this session",
+            "   ↑ ↓      choose another",
+            "   esc      quit without opening one",
+        ];
+        let room = display_width(shell[2]) + MARGIN;
+        assert_eq!(keys(&picker, ROOMY_HEIGHT, room), shell);
+        let short = "   return open   esc quit   ↑ ↓ choose";
+        assert_eq!(keys(&picker, ROOMY_HEIGHT - 1, 80), [short]);
+        assert_eq!(
+            keys(&picker, ROOMY_HEIGHT, room - 1),
+            ["   return open   esc quit"]
+        );
+
+        picker.leaves_to = LeavesTo::TheSession;
+        assert_eq!(
+            keys(&picker, ROOMY_HEIGHT, 80)[2],
+            "   esc      go back to where you were"
+        );
+        assert_eq!(
+            keys(&picker, 10, 80),
+            ["   return open   esc go back   ↑ ↓ choose"]
+        );
     }
 
     #[test]
@@ -708,7 +782,7 @@ mod tests {
 
         assert_eq!(
             screen.lines().nth(1),
-            Some("   Sessions in ~/work/clients/the-ex…")
+            Some("   Open an earlier session in ~/work…")
         );
     }
 
