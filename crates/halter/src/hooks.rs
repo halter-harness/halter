@@ -246,7 +246,7 @@ fn approve(settings: &HookSettings, pin: Pin) -> Result<(), Outcome> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use halter_core::extensions::HookTime;
@@ -254,7 +254,8 @@ mod tests {
 
     use super::*;
 
-    fn hook(command: &str) -> HookSettings {
+    /// A hook that runs `command` before each command, for ten seconds at most, and is on.
+    pub(crate) fn hook(command: &str) -> HookSettings {
         HookSettings {
             when: HookTime::BeforeCall,
             tools: vec!["shell".to_owned()],

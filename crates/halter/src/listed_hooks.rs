@@ -177,3 +177,152 @@ pub(crate) fn in_the_session<'a>(
     let key = pinned_key(settings);
     hooks.iter().find(|hook| hook.settings_sha256 == key)
 }
+
+#[cfg(test)]
+mod tests {
+    use halter_core::pins::{ApprovedPin, Pin};
+    use halter_core::policy::ProjectExtensions;
+
+    use super::*;
+    use crate::hooks::tests::hook;
+
+    /// A session's hook with these settings.
+    fn in_session(settings: &HookSettings) -> SessionHook {
+        SessionHook {
+            settings_sha256: hook_key(settings),
+            set: SetHook {
+                when: settings.when,
+                tools: settings.tools.clone(),
+                command: settings.command.clone(),
+                pin_sha256: "a".repeat(64),
+            },
+            is_on: true,
+        }
+    }
+
+    /// A yes to each of `hooks`.
+    fn yes_to(hooks: &[&HookSettings]) -> Result<Pins, String> {
+        let yes = |settings: &&HookSettings| {
+            let approved = ApprovedPin {
+                approved_at: jiff::Timestamp::UNIX_EPOCH,
+                pin: Pin::default(),
+            };
+            (hook_key(settings), approved)
+        };
+        let mut pins = Pins::default();
+        pins.hooks = hooks.iter().map(yes).collect();
+        Ok(pins)
+    }
+
+    fn with(hooks: Vec<HookSettings>) -> Policy {
+        let mut policy = Policy::default();
+        policy.extensions.hooks = hooks;
+        policy
+    }
+
+    fn listed(
+        policy: &Policy,
+        pins: &Result<Pins, String>,
+        in_session: &[SessionHook],
+    ) -> Vec<ListedHook> {
+        in_policy_and_session(policy, |_| Vec::new(), pins, in_session)
+    }
+
+    #[test]
+    fn a_hook_that_only_the_open_session_has_comes_after_those_of_the_file() {
+        let (kept, gone) = (hook("/kept"), hook("/gone"));
+        let session = [&gone, &kept].map(in_session);
+
+        let listed = listed(&with(vec![kept.clone()]), &yes_to(&[&kept]), &session);
+
+        let found: Vec<_> = listed
+            .iter()
+            .map(|hook| (hook.command[0].as_str(), hook.in_file.is_some()))
+            .collect();
+        assert_eq!(found, [("/kept", true), ("/gone", false)]);
+        let of_kept = listed[0].in_file.as_ref().unwrap();
+        assert_eq!(of_kept.pinned, kept.pinned());
+        assert_eq!(in_the_session(&session, &of_kept.pinned), Some(&session[1]));
+        assert_eq!(in_the_session(&session, &hook("/other").pinned()), None);
+    }
+
+    #[test]
+    fn two_tables_that_say_the_same_are_one_hook_that_is_on_when_either_is() {
+        let mut off = hook("/guard");
+        off.enabled = false;
+        let is_on = |hooks: &[&HookSettings]| {
+            let hooks = hooks.iter().map(|&hook| hook.clone()).collect();
+            let listed = listed(&with(hooks), &yes_to(&[]), &[]);
+            assert_eq!(listed.len(), 1);
+            listed[0].in_file.as_ref().unwrap().is_on
+        };
+        let on = hook("/guard");
+        assert!(is_on(&[&on, &off]));
+        assert!(is_on(&[&off, &on]));
+        assert!(!is_on(&[&off, &off]));
+    }
+
+    #[test]
+    fn a_hook_says_why_new_sessions_can_not_run_it() {
+        let guard = hook("/guard");
+        let mut policy = with(vec![guard.clone()]);
+        let problem = |policy: &Policy, pins: &Result<Pins, String>| {
+            let listed = listed(policy, pins, &[]);
+            listed[0].in_file.as_ref().unwrap().problem.clone()
+        };
+        let mut other = guard.clone();
+        other.tools.push("edit".to_owned());
+        let unread = Err("the file is torn".to_owned());
+
+        assert_eq!(problem(&policy, &yes_to(&[&guard])), None);
+        assert_eq!(
+            problem(&policy, &yes_to(&[&other])),
+            Some(HookProblem::NotApproved)
+        );
+        assert_eq!(
+            problem(&policy, &unread),
+            Some(HookProblem::ApprovalsUnread("the file is torn".to_owned()))
+        );
+        policy.sandbox = Some(SandboxSetting::Outside);
+        assert_eq!(
+            problem(&policy, &yes_to(&[&guard])),
+            Some(HookProblem::Outside)
+        );
+    }
+
+    #[test]
+    fn the_folders_of_a_hook_are_those_whose_tables_set_it_up_here() {
+        let home = std::env::temp_dir().join(format!("halter-folders-{}", std::process::id()));
+        let (shop, blog) = (home.join("shop"), home.join("blog"));
+        fs::create_dir_all(&shop).unwrap();
+        fs::create_dir_all(&blog).unwrap();
+        let home = fs::canonicalize(&home).unwrap();
+        let project = |folder: &Path, hooks: &[&str]| ProjectExtensions {
+            folder: folder.to_owned(),
+            on: Vec::new(),
+            off: Vec::new(),
+            hooks: hooks.iter().map(|command| hook(command)).collect(),
+            writable: Vec::new(),
+        };
+        // What the policy reads in the shop: its own table and the one of the folder above.
+        let mut policy = with(["/all", "/some", "/both", "/all"].map(hook).to_vec());
+        policy.extensions.projects = vec![
+            project(&home, &["/some"]),
+            project(&home.join("shop"), &["/both", "/all"]),
+            project(&home.join("blog"), &["/all", "/both"]),
+            project(&home.join("missing"), &["/both"]),
+        ];
+        let workspace = home.join("shop");
+        let folders = |command: &str, home: Option<&Path>| {
+            let home = home.map(Path::as_os_str);
+            folders_of(&hook(command), &policy, &workspace, home)
+        };
+
+        assert_eq!(folders("/all", Some(&home)), [""; 0]);
+        assert_eq!(folders("/some", Some(&home)), ["~"]);
+        assert_eq!(folders("/both", Some(&home)), ["~/shop"]);
+        let whole = workspace.display().to_string();
+        assert_eq!(folders("/both", None), [whole]);
+        fs::remove_dir_all(&home).unwrap();
+    }
+}
