@@ -56,6 +56,9 @@ pub struct ExtensionSettings {
     /// The names of the servers that are on in this workspace. Where the project tables that
     /// apply differ on one, the table of the deepest folder decides.
     pub project_servers: BTreeSet<String>,
+    /// The folder of each project table that turns a server on, by the server's name, with `~`
+    /// expanded. These are of every project, whichever the workspace is.
+    pub server_folders: BTreeMap<String, Vec<PathBuf>>,
     /// The hooks, in the order they run: the file's own, then those of each project table that
     /// applies.
     pub hooks: Vec<HookSettings>,
@@ -519,7 +522,7 @@ fn is_server_name(name: &str) -> bool {
 }
 
 /// Whether every model provider takes the name `tool` is offered under.
-fn is_tool_name(server: &str, tool: &str) -> bool {
+pub fn is_tool_name(server: &str, tool: &str) -> bool {
     !tool.is_empty()
         && offered_tool_name(server, tool).len() <= LONGEST_TOOL_NAME
         && tool

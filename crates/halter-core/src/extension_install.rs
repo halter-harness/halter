@@ -58,6 +58,12 @@ impl ExtensionInstall {
         self.certificate_check
     }
 
+    /// The files and folders that the install starts from, as the policy file and the program
+    /// name them. All that lies in one of the folders is part of it.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
     /// What each file held, to compare with what the user approved.
     pub fn pinned(&self) -> &PinnedFiles {
         &self.pinned

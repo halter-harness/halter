@@ -22,7 +22,7 @@ use crate::fault::Fault;
 use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
 
 /// How long a server gets from its start until it has listed its tools.
-const START_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const START_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long a server gets to answer a question after a call it did not finish in time.
 const STILL_THERE_LIMIT: Duration = Duration::from_secs(5);
@@ -415,7 +415,7 @@ impl<C: Clock> ServerLife<C> {
 }
 
 /// `text` from `program`, with the secrets that it was given hidden.
-fn without_secrets(program: &dyn ServerProgram, text: &str) -> String {
+pub(crate) fn without_secrets(program: &dyn ServerProgram, text: &str) -> String {
     String::from_utf8_lossy(&program.hide_secrets(text.as_bytes())).into_owned()
 }
 
@@ -428,7 +428,7 @@ async fn end(running: Running, network: &mut NetworkUse) -> String {
 }
 
 /// `why` with the last a server wrote to its error output, when it wrote anything.
-fn with_last_words(why: &str, words: &str) -> String {
+pub(crate) fn with_last_words(why: &str, words: &str) -> String {
     match words.trim() {
         "" => why.to_owned(),
         words => format!("{why} The end of its error output is \"{words}\"."),

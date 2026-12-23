@@ -15,8 +15,8 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output, statuses};
 
 /// The variable the server is given, and its made-up value.
-const TOKEN_NAME: &str = "EXAMPLE_TRACKER_TOKEN";
-const TOKEN: &str = "made-up-tracker-token";
+pub(crate) const TOKEN_NAME: &str = "EXAMPLE_TRACKER_TOKEN";
+pub(crate) const TOKEN: &str = "made-up-tracker-token";
 
 /// The server. Its tools say what it was given, ask for a host it may not reach, and end it.
 const TRACKER: &str = r#"#!/bin/bash
@@ -40,7 +40,7 @@ done
 "#;
 
 /// Puts the server in the home folder and in the policy, with `more` in its table.
-fn set_up(scratch: &Scratch, more: &str) {
+pub(crate) fn set_up(scratch: &Scratch, more: &str) {
     let home = scratch.path().join("home");
     fs::create_dir_all(home.join(".halter")).unwrap();
     fs::create_dir_all(home.join("tracker")).unwrap();
@@ -63,7 +63,7 @@ fn program(scratch: &Scratch) -> PathBuf {
 
 /// Another process writes the program, since the system starts none that is open for writing, and
 /// a child of a test beside this one can hold it open.
-fn write_program(scratch: &Scratch, script: &str) {
+pub(crate) fn write_program(scratch: &Scratch, script: &str) {
     let written = Command::new("sh")
         .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
         .arg(program(scratch))
@@ -114,7 +114,7 @@ fn approve(scratch: &Scratch, tools: &[&str]) {
 const ALL_TOOLS: [&str; 3] = ["look", "fetch", "end"];
 
 /// Runs a session in Halter's own sandbox, with the credential set.
-fn run(scratch: &Scratch) -> Output {
+pub(crate) fn run(scratch: &Scratch) -> Output {
     run_with(scratch, TOKEN)
 }
 
@@ -125,7 +125,7 @@ fn run_with(scratch: &Scratch, credential: &str) -> Output {
 }
 
 /// The names of the tools a request offers, in order.
-fn offered(body: &Value) -> Vec<&str> {
+pub(crate) fn offered(body: &Value) -> Vec<&str> {
     let tools = body["tools"].as_array().unwrap().iter();
     tools
         .map(|tool| tool["function"]["name"].as_str().unwrap())

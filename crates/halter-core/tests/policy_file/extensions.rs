@@ -111,6 +111,8 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
             ("issue-tracker_2".to_owned(), tracker),
         ]),
         project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
+        // Another test says which folders these are.
+        server_folders: read.server_folders.clone(),
         hooks: vec![
             HookSettings {
                 when: HookTime::BeforeCall,
@@ -498,4 +500,34 @@ fn a_project_table_that_does_not_apply_is_still_checked() {
         "{project}hooks = [{{ when = \"after_call\", tools = [\"edit\"], command = [] }}]\n"
     ));
     assert_eq!(key, "project[0].hooks[0].command");
+}
+
+#[test]
+fn the_folders_of_every_project_that_uses_a_server_are_known_wherever_the_workspace_is() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        r#"
+mcp = { github = { command = ["/opt/github"] }, wiki = { command = ["/opt/wiki"] }, idle = { command = ["/opt/idle"] } }
+
+[[project]]
+path = "~/elsewhere"
+mcp = ["github", "wiki"]
+
+[[project]]
+path = "/srv/site"
+mcp = ["github"]
+mcp_off = ["wiki"]
+"#,
+    );
+    let read = scratch.read().unwrap().extensions;
+    assert_eq!(read.project_servers, BTreeSet::new());
+    let elsewhere = scratch.home().join("elsewhere");
+    let folders = BTreeMap::from([
+        (
+            "github".to_owned(),
+            vec![elsewhere.clone(), PathBuf::from("/srv/site")],
+        ),
+        ("wiki".to_owned(), vec![elsewhere]),
+    ]);
+    assert_eq!(read.server_folders, folders);
 }

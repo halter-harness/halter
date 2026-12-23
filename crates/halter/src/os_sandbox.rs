@@ -167,7 +167,8 @@ fn left_by_servers(temp: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn session_sandbox(
+/// The sandbox of a session, with nothing granted and not checked yet. Makes the folders it needs.
+pub(crate) fn session_sandbox(
     places: &SandboxPlaces<'_>,
     policy: &Policy,
     hidden_env: &[String],
@@ -222,7 +223,7 @@ fn session_sandbox(
 
 /// Runs the start-up checks on a runtime of their own, on this thread, so every sandbox they
 /// start is tied to a thread that waits for it.
-fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
+pub(crate) fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
     let checked = wait_here(sandbox.check(&SystemClock)).map_err(Outcome::CannotRun)?;
     checked.map_err(|error| Outcome::CannotRun(error.to_string()))
 }
@@ -233,7 +234,7 @@ fn temp_folder(halter_home: &Path, session_id: &str) -> PathBuf {
 }
 
 /// The project's cache folder.
-fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
+pub(crate) fn cache_folder(halter_home: &Path, workspace: &Path) -> PathBuf {
     halter_home.join("cache").join(project_name(workspace))
 }
 
@@ -258,7 +259,7 @@ pub(crate) fn project_name(workspace: &Path) -> String {
 }
 
 /// Makes `folder` and its parents, readable by the user only.
-fn private_folder(folder: &Path) -> std::io::Result<()> {
+pub(crate) fn private_folder(folder: &Path) -> std::io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
