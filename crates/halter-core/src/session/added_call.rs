@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::hooks_before::AfterHooks;
+use super::hooks_before::HookVerdict;
 use super::{Before, Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
@@ -34,7 +34,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
         };
         let hooks = self.run_hooks_before(&call_id, &name, &input).await?;
-        if let AfterHooks::Over(ends) = hooks {
+        if let HookVerdict::Over(ends) = hooks {
             return Ok(ends);
         }
         let mut before = None;

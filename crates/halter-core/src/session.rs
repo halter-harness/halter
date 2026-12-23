@@ -67,7 +67,7 @@ use crate::rewind::{PlannedFiles, RewindRefused, RewindTo};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
-use crate::session::hooks_before::AfterHooks;
+use crate::session::hooks_before::HookVerdict;
 use crate::session::masked_line::masked_line;
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
@@ -1599,7 +1599,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Some(Answer::Allowed(shown)) => Some(shown),
             Some(Answer::Refused(ends)) => return Ok(ends),
         };
-        if let AfterHooks::Over(ends) = self.run_hooks_for(&call).await? {
+        if let HookVerdict::Over(ends) = self.run_hooks_for(&call).await? {
             return Ok(ends);
         }
         match call.checked {
@@ -1650,7 +1650,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     };
                     // What a hook looks at may have changed too.
                     let hooks = self.run_hooks_before(&call.id, &call.name, &input).await?;
-                    if let AfterHooks::Over(ends) = hooks {
+                    if let HookVerdict::Over(ends) = hooks {
                         return Ok(ends);
                     }
                     Some(shown)

@@ -15,7 +15,7 @@ use crate::tool_call::{Call, Checked};
 
 /// What the hooks before a call make of it.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum AfterHooks {
+pub(super) enum HookVerdict {
     /// No hook refused it.
     GoesOn,
     /// It does not run, and its result is written. This holds the reason the prompt ends, if it
@@ -34,12 +34,12 @@ struct CallLine<'a> {
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Runs the hooks before a shell call or an edit. A call to another tool meets its hooks once
     /// the session knows that it has the tool.
-    pub(super) async fn run_hooks_for(&mut self, call: &Call) -> Result<AfterHooks, SessionError> {
+    pub(super) async fn run_hooks_for(&mut self, call: &Call) -> Result<HookVerdict, SessionError> {
         match &call.checked {
             Checked::Shell { input, .. } | Checked::Edit { input, .. } => {
                 self.run_hooks_before(&call.id, &call.name, input).await
             }
-            Checked::Other { .. } | Checked::Rejected(_) => Ok(AfterHooks::GoesOn),
+            Checked::Other { .. } | Checked::Rejected(_) => Ok(HookVerdict::GoesOn),
         }
     }
 
@@ -52,7 +52,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call_id: &str,
         name: &str,
         input: &serde_json::Value,
-    ) -> Result<AfterHooks, SessionError> {
+    ) -> Result<HookVerdict, SessionError> {
         let hooks: Vec<Hook> = self
             .hooks
             .iter()
@@ -72,16 +72,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             };
             if let Some(end) = ends {
                 let over = self.end_before(call_id.to_owned(), end).await?;
-                return Ok(AfterHooks::Over(over));
+                return Ok(HookVerdict::Over(over));
             }
             if let Some(why) = why_refused(&hook, &run) {
                 let status = ToolStatus::RefusedByBoundary;
                 self.write(finished(call_id.to_owned(), status, why))
                     .await?;
-                return Ok(AfterHooks::Over(None));
+                return Ok(HookVerdict::Over(None));
             }
         }
-        Ok(AfterHooks::GoesOn)
+        Ok(HookVerdict::GoesOn)
     }
 
     /// Runs one hook and writes its line. Returns what came of it, and whether a cancel asked it
