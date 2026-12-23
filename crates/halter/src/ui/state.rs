@@ -1255,7 +1255,9 @@ impl State {
 
     /// What keeps the session from being rewound or replaced now, in a sentence.
     fn busy_with(&self) -> Option<&'static str> {
-        if self.runs() {
+        // The session starts a prompt from a message that came just as the last one ended.
+        let about_to_run = self.waiting.iter().any(|message| !message.recorded);
+        if self.runs() || about_to_run {
             return Some("Halter is still working. Press esc twice to stop it.");
         }
         if let Some(replaced_by) = self.replaced_by {
@@ -2979,6 +2981,9 @@ mod tests {
         typed(&mut state, "now the docs");
         state.take_key(press(KeyCode::Enter));
         state.take_event(prompt_ended(3, "00:04.000"));
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.page, None, "Halter is about to work on it");
 
         state.take_event(prompt_started(4, "00:05.000", "now the docs"));
 
