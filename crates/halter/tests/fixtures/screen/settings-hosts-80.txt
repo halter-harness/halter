@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Allowed hosts
+
+      Host                     Scope
+      pypi.org                 All projects
+      files.pythonhosted.org   All projects
+      api.dates.example        This project
+
+   ❯  Add a host
+
+
+      Lets commands in ~/code/dates reach one more host, in this session and
+      in new ones.
+
+
+
+      ↑ ↓      choose a row
+      return   type a host
+      e        open policy.toml in your editor
+
+   esc go back                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+

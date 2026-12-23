@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Add a host
+
+
+      Lets commands in ~/code/dates
+      ↑ ↓ choose a row
+      return type a host
+      e open policy.toml in your editor
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

@@ -532,3 +532,80 @@ async fn a_change_waits_two_seconds_for_another_halter_and_then_gives_up() {
     scratch.change(&change).await.unwrap();
     assert_eq!(scratch.text(), "[search]\nenabled = true\n");
 }
+
+fn host(host: &str, allowed: bool) -> PolicyChange {
+    PolicyChange::Host {
+        host: host.to_owned(),
+        allowed,
+    }
+}
+
+#[tokio::test]
+async fn a_host_is_allowed_and_taken_away_in_this_projects_table_alone() {
+    let before = "[network]\nallowed_hosts = [\"pypi.org\"]   # everywhere\n\n\
+        [[project]]\npath = \"~/work\"\npublic_hosts = [\"docs.example\"]\n";
+    let allowed = format!(
+        "{before}\n[[project]]\npath = \"~/work/shop\"\npublic_hosts = [\"api.example:8443\"]\n"
+    );
+    assert_change(before, host("api.example:8443", true), &allowed).await;
+    let two = allowed.replace("8443\"]", "8443\", \"cdn.example\"] # both");
+    assert_change(
+        &allowed.replace("8443\"]", "8443\"] # both"),
+        host("cdn.example", true),
+        &two,
+    )
+    .await;
+    assert_change(
+        &two,
+        host("api.example:8443", false),
+        &two.replace("\"api.example:8443\", ", ""),
+    )
+    .await;
+
+    let scratch = Scratch::with(&two);
+    let policy = scratch.read();
+    assert_eq!(policy.own_public_hosts, ["api.example:8443", "cdn.example"]);
+    assert_eq!(policy.hosts_everywhere, ["pypi.org"]);
+    assert_eq!(
+        policy.reachable_hosts(),
+        [
+            "pypi.org",
+            "docs.example",
+            "api.example:8443",
+            "cdn.example"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_host_is_kept_for_a_project_whatever_its_folder_is_called() {
+    let scratch = Scratch::with("");
+    let folder = scratch
+        .home()
+        .join("Mon\u{a0}projet \u{202e}a\\\"\n[network]");
+    fs::create_dir(&folder).unwrap();
+    let outcome = change_policy(
+        &scratch.file(),
+        &folder,
+        Some(&scratch.home()),
+        &scratch.read_in(&folder),
+        &host("pypi.org", true),
+        &clock(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ChangeOutcome::Written(scratch.read_in(&folder)));
+    assert_eq!(scratch.read_in(&folder).own_public_hosts, ["pypi.org"]);
+    assert_eq!(scratch.read().own_public_hosts, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_host_that_no_new_session_could_use_leaves_the_file_as_it_is() {
+    let before = "when_asked = \"ask\"\n";
+    for bad in ["10.0.0.7", "https://pypi.org", ""] {
+        let scratch = Scratch::with(before);
+        let outcome = scratch.change(&host(bad, true)).await;
+        assert!(outcome.is_err(), "{bad:?}: {outcome:?}");
+        assert_eq!(scratch.text(), before);
+    }
+}
