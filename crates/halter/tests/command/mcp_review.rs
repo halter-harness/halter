@@ -422,7 +422,10 @@ fn a_review_neither_starts_nor_approves_a_module_that_was_compiled_since() {
     fs::write(&compiled, "another").unwrap();
     let mut dialog = Dialog::start(&scratch);
     let page = flat(&dialog.page());
-    assert!(page.contains("Its settings and files are the same"), "{page}");
+    assert!(
+        page.contains("Its settings and files are the same"),
+        "{page}"
+    );
     let page = dialog.answer("y");
     assert!(page.contains("Looks with [none].\n"), "{page}");
     dialog.end_with("y");
