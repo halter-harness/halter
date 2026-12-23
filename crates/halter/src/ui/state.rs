@@ -1243,11 +1243,11 @@ impl State {
     }
 
     /// Gives the text of a note that could not be kept to the writing area, where the user can
-    /// put it right, and says why.
+    /// put it right, and says `why` in a sentence.
     pub(crate) fn not_kept(&mut self, text: &str, why: &str) {
         self.page = None;
         self.set_text(&format!("/remember {text}"));
-        self.note = Some(format!("The note was not kept: {why}."));
+        self.note = Some(why.to_owned());
     }
 
     /// Takes a key while the rewind page is shown.
@@ -3685,7 +3685,10 @@ mod tests {
         assert!(state.writing.is_empty());
 
         state.show_notes(made_up_notes());
-        state.not_kept(text.as_str(), "it holds a credential");
+        state.not_kept(
+            text.as_str(),
+            "The note was not kept: it holds a credential.",
+        );
 
         assert_eq!(state.page, None);
 

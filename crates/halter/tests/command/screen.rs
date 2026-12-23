@@ -1353,10 +1353,9 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
         texts() == (unanswered(), kept(&["The tests need a database."]))
     });
     halter.press("q/remember Log in with made-up-token-01.\r");
-    halter.written.wait_for_row(
-        STATUS_ROW,
-        "The note was not kept: the note holds a credential",
-    );
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "The note was not kept: it holds a credential");
     // Esc empties the writing area, which had the refused note back.
     halter.press("\u{1b}");
     halter
@@ -1372,6 +1371,23 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
     let last = ["The tests need a database.", "Run make before a commit."];
     assert_eq!(texts(), (unanswered(), kept(&last)));
     assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn an_editor_that_is_not_there_leaves_the_prompt_and_says_so() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", "no-such-editor")]);
+    halter.written.wait_for("Say what you want done");
+    halter.press("Fix the dates.\u{7}");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "Your prompt was not changed: ");
+    halter.written.wait_for_row(WRITING_ROW, "Fix the dates.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]
@@ -1393,7 +1409,7 @@ fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
         .written
         .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
     halter.press("e");
-    let why = "The note was not kept: a note is one line, and this has more";
+    let why = "The note was not changed: a note is one line, and this has more";
     halter.written.wait_for_row(STATUS_ROW, why);
     halter.written.wait_for_row(WRITING_ROW, "Not one.");
     let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));

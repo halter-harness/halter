@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 
 use halter_core::grant::GrantedValues;
 use halter_core::notes::{
-    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Writer,
+    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Sending, Writer,
 };
-use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 
 use crate::halter_home::halter_home;
@@ -34,10 +33,8 @@ pub(crate) struct ListedNote {
 pub(crate) enum Standing {
     /// It waits for the user's yes, and no session is sent it.
     Waiting,
-    /// It is kept, and new sessions are sent it.
-    Kept,
-    /// It is kept, and no session is sent it since this path is gone from the workspace.
-    OutOfDate(WorkspacePath),
+    /// It is kept, and new sessions are sent it or not, as this says.
+    Kept(Sending),
 }
 
 impl ProjectNotes {
@@ -59,23 +56,22 @@ impl ProjectNotes {
 
     /// The ones that wait, the oldest first, and then the kept ones, the newest first.
     pub(crate) fn list(&self) -> Result<Vec<ListedNote>, String> {
-        let Notes { waiting, kept } = self.read().map_err(|error| error.to_string())?;
-        let waiting = waiting.into_iter().map(|note| ListedNote {
-            note,
+        let notes = self.read().map_err(|error| error.to_string())?;
+        let waiting = notes.waiting.iter().map(|note| ListedNote {
+            note: note.clone(),
             standing: Standing::Waiting,
         });
-        let kept = kept.into_iter().rev().map(|note| ListedNote {
-            standing: note
-                .gone(&self.workspace)
-                .map_or(Standing::Kept, |path| Standing::OutOfDate(path.clone())),
-            note,
+        let kept = notes.kept_and_whether_sent(&self.workspace, &self.granted);
+        let kept = kept.into_iter().map(|(note, sending)| ListedNote {
+            note: note.clone(),
+            standing: Standing::Kept(sending),
         });
         Ok(waiting.chain(kept).collect())
     }
 
-    /// Keeps `text`, which the user typed at `now`.
+    /// Keeps `text`, which the user typed at `now`, or says in a sentence why not.
     pub(crate) fn remember(&self, text: &NoteText, now: Timestamp) -> Result<(), String> {
-        self.refuse_a_credential(text)?;
+        self.refuse_a_credential(text, NOT_KEPT)?;
         let note = NewNote {
             text: text.clone(),
             writer: Writer::User,
@@ -84,50 +80,76 @@ impl ProjectNotes {
         self.file
             .write(note, now)
             .map(drop)
-            .map_err(|error| error.to_string())
+            .map_err(|error| undone(NOT_KEPT, &error))
     }
 
     /// Writes what the user said about `note` at `now`. A note that holds a granted credential
-    /// can't be kept, since a later session may not know to leave it out.
+    /// can't be kept, since a later session may not know to leave it out. An answer that was not
+    /// written comes back as a sentence on why.
     pub(crate) fn answer(
         &self,
         note: &Note,
         answer: NoteAnswer,
         now: Timestamp,
     ) -> Result<(), String> {
-        match answer {
-            NoteAnswer::Keep => self.refuse_a_credential(&note.text)?,
-            NoteAnswer::Drop | NoteAnswer::Delete => {}
-        }
+        let not_done = match answer {
+            NoteAnswer::Keep => {
+                self.refuse_a_credential(&note.text, NOT_KEPT)?;
+                NOT_KEPT
+            }
+            NoteAnswer::Drop => "The note was not discarded",
+            NoteAnswer::Delete => "The note was not deleted",
+        };
         self.file
             .answer(note, answer, now)
-            .map_err(|error| error.to_string())
+            .map_err(|error| undone(not_done, &error))
     }
 
     /// Keeps `edited`, what the user made of `note` at `now`, in its place. Returns whether it
-    /// says something else than before; when it does not, the note stays as it was.
+    /// says something else than before; when it does not, the note stays as it was. An edit that was not kept comes back as
+    /// a sentence on why.
     pub(crate) fn reword(&self, note: &Note, edited: &str, now: Timestamp) -> Result<bool, String> {
-        let text = NoteText::new(edited).map_err(|why| why.to_string())?;
+        let text = NoteText::new(edited).map_err(|why| format!("{NOT_CHANGED}: {why}."))?;
         if text == note.text {
             return Ok(false);
         }
-        self.refuse_a_credential(&text)?;
+        self.refuse_a_credential(&text, NOT_CHANGED)?;
         self.file
             .reword(note, text, now)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| undone(NOT_CHANGED, &error))?;
         Ok(true)
     }
 
-    fn refuse_a_credential(&self, text: &NoteText) -> Result<(), String> {
+    fn refuse_a_credential(&self, text: &NoteText, not_done: &str) -> Result<(), String> {
         if self.granted.are_in(text.as_str()) {
-            return Err("the note holds a credential this session was granted".to_owned());
+            return Err(format!(
+                "{not_done}: it holds a credential this session was granted."
+            ));
         }
         Ok(())
     }
 }
 
+const NOT_KEPT: &str = "The note was not kept";
+const NOT_CHANGED: &str = "The note was not changed";
+
+/// A sentence that says `not_done` and why, or that nobody can tell when a write failed half-way.
+fn undone(not_done: &str, error: &NotesError) -> String {
+    match error {
+        NotesError::MayBeWritten { path, source } => format!(
+            "Halter can't tell whether that was saved, because writing to {} failed: {source}.",
+            path.display()
+        ),
+        NotesError::Io { .. } | NotesError::Damaged { .. } | NotesError::NoSuchNote { .. } => {
+            format!("{not_done}: {error}.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use halter_core::workspace_path::WorkspacePath;
+
     use super::*;
 
     /// The credential a made-up session was granted, too short to be masked.
@@ -178,13 +200,49 @@ mod tests {
         "2027-01-10T09:00:00Z".parse().unwrap()
     }
 
-    const REFUSED: &str = "the note holds a credential this session was granted";
+    #[test]
+    fn a_kept_note_past_the_limit_is_listed_as_one_no_session_gets() {
+        let Scratch(notes, _) = &Scratch::new("limit");
+        for number in 1..=41 {
+            let text = NoteText::new(&format!("Note {number}.")).unwrap();
+            notes.remember(&text, at()).unwrap();
+        }
+
+        let listed = notes.list().unwrap();
+
+        let sent = Standing::Kept(Sending::Sent);
+        assert!(listed[..40].iter().all(|listed| listed.standing == sent));
+        assert_eq!(listed[40].note.number, 1);
+        assert_eq!(listed[40].standing, Standing::Kept(Sending::PastLimit));
+    }
+
+    #[test]
+    fn a_write_that_failed_half_way_is_never_said_to_have_done_nothing() {
+        let half_way = NotesError::MayBeWritten {
+            path: "notes.jsonl".into(),
+            source: std::io::Error::other("the disk is full"),
+        };
+        assert_eq!(
+            undone(NOT_KEPT, &half_way),
+            "Halter can't tell whether that was saved, because writing to notes.jsonl failed: \
+             the disk is full."
+        );
+        let answered = NotesError::NoSuchNote {
+            number: 3,
+            to: "keep",
+        };
+        assert_eq!(
+            undone(NOT_KEPT, &answered),
+            "The note was not kept: note 3 is no longer there to keep."
+        );
+    }
 
     #[test]
     fn a_typed_note_with_a_credential_is_not_written() {
         let Scratch(notes, _) = &Scratch::new("credential");
         let text = NoteText::new("The door opens with 4711.").unwrap();
-        assert_eq!(notes.remember(&text, at()), Err(REFUSED.to_owned()));
+        let refused = "The note was not kept: it holds a credential this session was granted.";
+        assert_eq!(notes.remember(&text, at()), Err(refused.to_owned()));
         assert_eq!(notes.list(), Ok(Vec::new()));
     }
 
@@ -196,9 +254,10 @@ mod tests {
         let note = &before[0].note;
 
         let kept = notes.answer(note, NoteAnswer::Keep, at());
-        assert_eq!(kept, Err(REFUSED.to_owned()));
+        let because = "it holds a credential this session was granted.";
+        assert_eq!(kept, Err(format!("The note was not kept: {because}")));
         let edited = notes.reword(note, "It opens with 4711.", at());
-        assert_eq!(edited, Err(REFUSED.to_owned()));
+        assert_eq!(edited, Err(format!("The note was not changed: {because}")));
         let long = notes.reword(note, &"a".repeat(301), at());
         assert!(long.unwrap_err().contains("the most is 300"));
         assert_eq!(
@@ -237,8 +296,8 @@ mod tests {
             listed,
             [
                 (1, Standing::Waiting),
-                (3, Standing::OutOfDate(gone)),
-                (2, Standing::Kept)
+                (3, Standing::Kept(Sending::OutOfDate(gone))),
+                (2, Standing::Kept(Sending::Sent))
             ]
         );
     }

@@ -26,7 +26,6 @@ use crate::ui::item_lines::{
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
-use crate::ui::notes_page;
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::short_id::short_id;
@@ -281,8 +280,8 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             (lines, keys.iter().map(|keys| foot_line(keys)).collect())
         }
         Some(Page::Notes(page)) => {
-            let (lines, chosen) = page.lines(now, &facts.time_zone, width, &look.theme);
-            in_sight = Some((chosen, notes_page::HEADING));
+            let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
+            in_sight = Some((chosen, heading));
             (
                 lines,
                 page.foot().iter().map(|row| foot_line(row)).collect(),
@@ -2610,6 +2609,23 @@ mod tests {
         assert!(back.contains("Notes on this project"), "{back}");
         state.show_notes(Vec::new());
         assert_fixture("notes-none", &drawn(&mut state, 60, 14, "00:50.000"));
+    }
+
+    #[test]
+    fn the_first_note_brings_the_title_back_however_narrow_the_window_is() {
+        for (width, height) in [(80, 18), (45, 22), (SMALLEST.0, 22)] {
+            let mut state = on_the_notes_page();
+            for _ in 0..3 {
+                state.take_key(KeyEvent::from(KeyCode::Down));
+            }
+            let end = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(!end.contains("Notes on this project"), "{end}");
+            for _ in 0..3 {
+                state.take_key(KeyEvent::from(KeyCode::Up));
+            }
+            let start = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(start.contains("Notes on this project"), "{start}");
+        }
     }
 
     #[test]

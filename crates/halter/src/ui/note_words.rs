@@ -1,6 +1,6 @@
 //! What is said about a note: who wrote it and when, what it is about and whether it is sent.
 
-use halter_core::notes::Writer;
+use halter_core::notes::{Sending, Writer};
 use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -13,7 +13,7 @@ use crate::ui::session_picker::time_words;
 pub(crate) fn group_words(standing: &Standing) -> &'static str {
     match standing {
         Standing::Waiting => "Halter won't send these until you keep them.",
-        Standing::Kept | Standing::OutOfDate(_) => "Halter sends these to every new session.",
+        Standing::Kept(_) => "Halter sends these to every new session.",
     }
 }
 
@@ -24,7 +24,7 @@ pub(crate) fn origin_words(listed: &ListedNote, now: Timestamp, time_zone: &Time
     let day = day_words(note.at, now, time_zone);
     let kept = match listed.standing {
         Standing::Waiting => false,
-        Standing::Kept | Standing::OutOfDate(_) => true,
+        Standing::Kept(_) => true,
     };
     match note.writer {
         Writer::User => format!("You wrote this {day}."),
@@ -42,13 +42,17 @@ pub(crate) fn origin_words(listed: &ListedNote, now: Timestamp, time_zone: &Time
 
 /// Why no session is sent a kept note, or none for one that is sent or waits.
 pub(crate) fn unsent_words(standing: &Standing) -> Option<String> {
-    match standing {
-        Standing::Waiting | Standing::Kept => None,
-        Standing::OutOfDate(path) => Some(format!(
-            "Halter leaves this one out, because {} no longer exists.",
-            path_words(path)
-        )),
-    }
+    let why = match standing {
+        Standing::Waiting | Standing::Kept(Sending::Sent) => return None,
+        Standing::Kept(Sending::OutOfDate(path)) => {
+            format!("{} no longer exists", path_words(path))
+        }
+        Standing::Kept(Sending::PastLimit) => "the newer notes take all the room".to_owned(),
+        Standing::Kept(Sending::HoldsCredential) => {
+            "it holds a credential this session was granted".to_owned()
+        }
+    };
+    Some(format!("Halter leaves this one out, because {why}."))
 }
 
 /// The day of `then` as a sentence has it: `today`, `on 20 Dec`, or `on 20 Dec 2025` in another
@@ -119,7 +123,7 @@ pub(crate) fn made_up_notes() -> Vec<ListedNote> {
                 false,
                 &[],
             ),
-            Standing::Kept,
+            Standing::Kept(Sending::Sent),
         ),
         listed(
             note(
@@ -129,7 +133,7 @@ pub(crate) fn made_up_notes() -> Vec<ListedNote> {
                 true,
                 &["src/legacy"],
             ),
-            Standing::OutOfDate(path("src/legacy")),
+            Standing::Kept(Sending::OutOfDate(path("src/legacy"))),
         ),
     ]
 }
@@ -137,6 +141,26 @@ pub(crate) fn made_up_notes() -> Vec<ListedNote> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_note_that_is_not_sent_says_why() {
+        for (sending, why) in [
+            (Sending::Sent, None),
+            (
+                Sending::PastLimit,
+                Some("Halter leaves this one out, because the newer notes take all the room."),
+            ),
+            (
+                Sending::HoldsCredential,
+                Some(
+                    "Halter leaves this one out, because it holds a credential this session was \
+                     granted.",
+                ),
+            ),
+        ] {
+            assert_eq!(unsent_words(&Standing::Kept(sending)).as_deref(), why);
+        }
+    }
 
     #[test]
     fn where_a_note_comes_from_is_said_in_full_sentences() {
@@ -164,11 +188,21 @@ mod tests {
                 "The model proposed this today. It is about a.py and b.py.",
             ),
             (
-                said("2026-12-20T09:00:00Z", &["a.py"], model(), Standing::Kept),
+                said(
+                    "2026-12-20T09:00:00Z",
+                    &["a.py"],
+                    model(),
+                    Standing::Kept(Sending::Sent),
+                ),
                 "The model proposed this on 20 Dec, and you kept it.",
             ),
             (
-                said("2025-12-20T09:00:00Z", &[], Writer::User, Standing::Kept),
+                said(
+                    "2025-12-20T09:00:00Z",
+                    &[],
+                    Writer::User,
+                    Standing::Kept(Sending::Sent),
+                ),
                 "You wrote this on 20 Dec 2025.",
             ),
         ] {
