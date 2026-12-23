@@ -13,12 +13,12 @@ use halter_core::added_tool::{
 };
 use halter_core::clock::Clock;
 use halter_core::network_use::NetworkUse;
-use halter_core::pins::{Changed, PinChange, PinnedPart, PinnedTool};
+use halter_core::pins::{Changed, Opening, PinChange, PinnedPart, PinnedTool};
 use halter_core::policy::offered_tool_name;
 use serde_json::Value;
 
 use crate::answer::{Answer, AnswerPart};
-use crate::client::{CallEnd, Client, Opening, ServerTool};
+use crate::client::{CallEnd, Client, ServerTool};
 use crate::fault::{Fault, ServerError};
 use crate::server_start::{NotStarted, ServerProgram, StartServer, StartedServer};
 
@@ -180,7 +180,9 @@ impl<C: Clock> ServerLife<C> {
                 cut = patience.run_out() => Err(cut),
             };
             let why = match sent {
-                Ok(CallEnd::Answered(answer)) => return self.read(answer),
+                Ok(CallEnd::Answered(answer)) => {
+                    return self.read(answer, running.program.as_deref());
+                }
                 // It is gone since the last call, or has forgotten it.
                 Ok(CallEnd::NeverSent(fault)) => {
                     let why = self.give_up(state, fault).await;
@@ -306,6 +308,13 @@ impl<C: Clock> ServerLife<C> {
                 program: Some(program),
             }),
             Err(problem) => {
+                // It can repeat what the server said.
+                let problem = match problem {
+                    NotReady::Failed(why) => {
+                        NotReady::Failed(without_secrets(program.as_ref(), &why))
+                    }
+                    NotReady::NotTried(_) | NotReady::Changed(_) => problem,
+                };
                 network.add(program.take_network_use());
                 let words = program.end().await;
                 Err(match problem {
@@ -424,15 +433,30 @@ impl<C: Clock> ServerLife<C> {
     }
 
     /// The server's answer as the model reads it, under a line that names the server, and the
-    /// files that came with it.
-    fn read(&self, answer: Answer) -> (CallEnding, Vec<AnsweredFile>) {
+    /// files that came with it. The secrets that `program` was given are hidden in both. A hosted
+    /// server has no program here, and what it says stays as it is.
+    fn read(
+        &self,
+        answer: Answer,
+        program: Option<&dyn ServerProgram>,
+    ) -> (CallEnding, Vec<AnsweredFile>) {
+        let text = |text: String| match program {
+            Some(program) => without_secrets(program, &text),
+            None => text,
+        };
         let mut texts = Vec::new();
         let mut files = Vec::new();
         for part in answer.parts {
             match part {
-                AnswerPart::Text(text) => texts.push(text),
+                AnswerPart::Text(said) => texts.push(text(said)),
                 AnswerPart::Binary { mime_type, bytes } => {
-                    files.push(AnsweredFile { mime_type, bytes });
+                    files.push(AnsweredFile {
+                        mime_type: text(mime_type),
+                        bytes: match program {
+                            Some(program) => program.hide_secrets(&bytes),
+                            None => bytes,
+                        },
+                    });
                 }
             }
         }
@@ -445,6 +469,11 @@ impl<C: Clock> ServerLife<C> {
         let is_error = answer.is_error;
         (CallEnding::Answered { text, is_error }, files)
     }
+}
+
+/// `text` from `program`, with the secrets that it was given hidden.
+fn without_secrets(program: &dyn ServerProgram, text: &str) -> String {
+    String::from_utf8_lossy(&program.hide_secrets(text.as_bytes())).into_owned()
 }
 
 /// Ends a server and returns its last words. The hosts it asked for go to `network`.

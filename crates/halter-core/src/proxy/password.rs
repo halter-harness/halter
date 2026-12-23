@@ -32,6 +32,16 @@ impl ProxyPassword {
         format!("http://{USER}:{}@127.0.0.1:{port}", self.0)
     }
 
+    /// The forms the password has in what a client says of its requests: as it is in the proxy's
+    /// address, and as it is in a header.
+    pub(crate) fn forms(&self) -> [String; 2] {
+        [self.0.clone(), self.in_header()]
+    }
+
+    fn in_header(&self) -> String {
+        STANDARD.encode(format!("{USER}:{}", self.0))
+    }
+
     /// Whether `header`, the value of a `Proxy-Authorization` header, gives this password.
     pub(crate) fn is_given_by(&self, header: &[u8]) -> bool {
         let Some((scheme, given)) = std::str::from_utf8(header)
@@ -40,7 +50,7 @@ impl ProxyPassword {
         else {
             return false;
         };
-        let expected = STANDARD.encode(format!("{USER}:{}", self.0));
+        let expected = self.in_header();
         // Hashes take the same time to compare wherever a guess goes wrong.
         scheme.eq_ignore_ascii_case("basic")
             && sha256_hex(given.trim().as_bytes()) == sha256_hex(expected.as_bytes())

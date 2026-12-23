@@ -415,6 +415,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         model,
         reviewer,
         no_checkpoints,
+        server_notices,
     } = get_ready(
         &sessions_folder,
         session_id,
@@ -435,6 +436,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
     }
     start_notices.extend(no_checkpoints);
+    start_notices.extend(server_notices);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
