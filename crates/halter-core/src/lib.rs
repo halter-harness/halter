@@ -87,6 +87,7 @@ pub mod sandbox;
 pub mod sandbox_setting;
 mod script_file;
 pub mod scripted_model;
+pub mod sent_as;
 pub mod server_url;
 pub mod session;
 mod session_boundary;
