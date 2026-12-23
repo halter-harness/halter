@@ -293,4 +293,48 @@ mod tests {
             expected.map(|(name, projects)| (name, projects.to_owned()))
         );
     }
+
+    #[test]
+    fn other_settings_make_another_hook_and_another_time_limit_does_not() {
+        let key = |change: fn(&mut HookSettings)| {
+            let mut settings = hook("/opt/guard.sh");
+            change(&mut settings);
+            hook_key(&settings)
+        };
+        let approved = key(|_| {});
+        assert_eq!(
+            key(|hook| hook.time_limit = Duration::from_secs(60)),
+            approved
+        );
+        assert_eq!(key(|hook| hook.enabled = false), approved);
+        assert_ne!(key(|hook| hook.when = HookTime::AfterCall), approved);
+        assert_ne!(key(|hook| hook.tools.push("edit".to_owned())), approved);
+        assert_ne!(key(|hook| hook.command.push("-v".to_owned())), approved);
+        assert_ne!(key(|hook| hook.read.push("/opt/tools".into())), approved);
+    }
+
+    #[test]
+    fn a_script_is_shown_whole_up_to_32_kib_and_only_when_it_is_text() {
+        let path = std::env::temp_dir().join(format!("halter-hook-text-{}", std::process::id()));
+        let shown = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            script_text(path.to_str().unwrap(), &sha256_hex(bytes))
+        };
+        let most = "x".repeat(32 * 1024);
+        assert_eq!(shown(most.as_bytes()), Ok(ScriptText::Whole(most.clone())));
+        let longer = most + "x";
+        assert_eq!(
+            shown(longer.as_bytes()),
+            Ok(ScriptText::TooLong(32 * 1024 + 1))
+        );
+        assert_eq!(shown(b"echo \0"), Ok(ScriptText::NotText));
+        assert_eq!(shown(b"\xff\xfe"), Ok(ScriptText::NotText));
+        let changed = script_text(path.to_str().unwrap(), "77aa");
+        assert!(
+            changed
+                .unwrap_err()
+                .contains("changed while Halter read it")
+        );
+        fs::remove_file(&path).unwrap();
+    }
 }

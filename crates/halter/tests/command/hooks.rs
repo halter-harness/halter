@@ -532,3 +532,22 @@ fn no_hook_runs_after_an_edit_that_could_not_be_made() {
     assert_eq!(notes(&scratch), "Milk.\n");
     server.finish();
 }
+
+#[test]
+fn each_script_that_a_command_names_is_shown_once() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let guard = script(&scratch).display().to_string();
+    let rules = scratch.path().join("home/hooks/rules.sh");
+    write_script(&rules, "echo 'the rules'\n");
+    let command = [&guard, &rules.display().to_string(), &guard];
+    let table =
+        format!("[[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\ncommand = {command:?}\n");
+    write_policy(&scratch, &table);
+
+    let mut dialog = look(&scratch);
+    let page = dialog.page();
+
+    assert_eq!(page.matches("read -r call").count(), 1, "{page}");
+    assert_eq!(page.matches("echo 'the rules'").count(), 1, "{page}");
+    dialog.end_with("n");
+}
