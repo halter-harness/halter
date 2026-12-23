@@ -135,6 +135,7 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
         ]),
         project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
         skills_off: BTreeSet::from(["pdf".to_owned()]),
+        skills_off_above: BTreeSet::new(),
         // Another test says what is in these.
         projects: read.projects.clone(),
         hooks: the_two_hooks(home("hooks/no-publish.sh")),

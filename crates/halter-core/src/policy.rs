@@ -721,6 +721,10 @@ fn apply_project_table(
             *kept = (*kept).min(used);
         }
         switches.add(&folder, project.mcp, project.mcp_off);
+        if folder != workspace {
+            let above = project.skills_off.iter().cloned();
+            policy.extensions.skills_off_above.extend(above);
+        }
         policy.extensions.skills_off.extend(project.skills_off);
         policy.extensions.hooks.extend(hooks);
     }

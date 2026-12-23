@@ -661,7 +661,7 @@ fn the_mouse_wheel_scrolls_back_through_a_long_reply() {
 }
 
 /// The mark at the end of a prompt on the screen.
-const PROMPT_END_MARK: &str = "╰─";
+pub(crate) const PROMPT_END_MARK: &str = "╰─";
 
 /// Waits until the record says the prompt has ended and the screen has drawn its end.
 ///

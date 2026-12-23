@@ -16,7 +16,7 @@ use crate::model::{
 use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
 use crate::project_instructions::ProjectInstructions;
-use crate::session_skills::told_before_prompts;
+use crate::session_skills::told_before_words;
 use crate::sha256::sha256_hex;
 use crate::skills;
 use crate::tool::{BUILT_IN_TOOLS, ToolSpec};
@@ -60,8 +60,8 @@ pub enum ContextError {
 /// - The project instructions line 0 holds, if it holds any, go in a labelled block at the top
 ///   of the first user message, whether that is a prompt or a message. The user's notes follow
 ///   them in a block of their own.
-/// - Where the user switched skills since the prompt before, a block at the top of the next prompt
-///   says which are on and off now.
+/// - Where the user switched skills since they last wrote, a block at the top of their next prompt
+///   or message says which are on and off now.
 /// - Each prompt becomes a user message, and so does each message the user added while a
 ///   prompt ran. Such a message goes after the reply of the turn it arrived in and after that
 ///   reply's results, even when its line sits between a call and its result, so the history
@@ -99,7 +99,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let mut messages = Messages {
         opening: opening(manifest),
         cleared_through: cleared_through(rest),
-        before_prompts: told_before_prompts(lines, &path),
+        before_words: told_before_words(lines, &path),
         offered: &tools,
         ..Messages::default()
     };
@@ -168,8 +168,8 @@ struct Messages<'a> {
     waiting: Vec<String>,
     /// The blocks that go at the top of the first user message, until they are there.
     opening: String,
-    /// What goes above the user's words in a prompt, by the prompt's line.
-    before_prompts: BTreeMap<u64, String>,
+    /// What goes above the user's words in a prompt or a message, by its line.
+    before_words: BTreeMap<u64, String>,
     /// The newest result line whose output is cleared.
     cleared_through: Option<u64>,
     /// The tools the model is offered.
@@ -189,8 +189,8 @@ impl Messages<'_> {
             Entry::PromptStarted { text, .. } => {
                 self.close_reply()?;
                 self.end_turn();
-                let above = self.before_prompts.remove(&line.seq).unwrap_or_default();
-                self.push_user(&(above + text));
+                let text = self.with_what_goes_above(line.seq, text);
+                self.push_user(&text);
             }
             // A rewind runs between two prompts, so a turn still open when it came has ended.
             Entry::Rewound { message, .. } => {
@@ -202,10 +202,11 @@ impl Messages<'_> {
             }
             // A guard's message reaches the model the way a user's message does.
             Entry::UserMessage { text, .. } | Entry::GuardMessage { text, .. } => {
+                let text = self.with_what_goes_above(line.seq, text);
                 if self.in_turn {
-                    self.waiting.push(text.clone());
+                    self.waiting.push(text);
                 } else {
-                    self.push_user(text);
+                    self.push_user(&text);
                 }
             }
             Entry::TurnStarted { .. } => {
@@ -263,6 +264,11 @@ impl Messages<'_> {
             | Entry::PromptEnded { .. } => {}
         }
         Ok(())
+    }
+
+    /// The user's words of the line `seq`, below what the model is told with them.
+    fn with_what_goes_above(&mut self, seq: u64, words: &str) -> String {
+        self.before_words.remove(&seq).unwrap_or_default() + words
     }
 
     fn answer(

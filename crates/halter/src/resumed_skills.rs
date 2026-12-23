@@ -27,7 +27,8 @@ pub(crate) struct ResumedSkills {
 /// Checks each skill that the session `stopped` was given against what the user approves now, and
 /// takes the ones that no yes covers any more out of its commands' reach. One that is approved
 /// again comes back. One that `policy` has off, or that the user switched off in the session, is
-/// taken away without a word. The next prompt tells the model of each.
+/// taken away without a word. The next prompt tells the model of each. So is a copy that the
+/// record does not name.
 ///
 /// It moves folders of the session, so the caller holds the session's lock. Fails when a skill
 /// can't be taken away.
@@ -49,6 +50,10 @@ pub(crate) fn skills_for_a_resume(
     let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
     let switched_off = recorded_skills_off(stopped.lines());
     let is_off = |name| switched_off.contains(name) || policy.extensions.skills_off.contains(name);
+    // A Halter that was killed after it copied a skill in may have left no line that names it.
+    let named: Vec<&str> = offered.iter().map(|skill| &*skill.name).collect();
+    let closed = copies.close_all_but(&named);
+    closed.map_err(|error| format!("can't move a skill that the record does not name: {error}"))?;
     let mut usable = Vec::new();
     let mut notices = Vec::new();
     if let Err(error) = &pins {

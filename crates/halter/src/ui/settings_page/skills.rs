@@ -74,7 +74,8 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
     let name = shown_name(&skill.found.name);
     let here = here(skill, in_force);
     let turns_on = !here && (!skill.is_on || in_force.may_get_skills);
-    let then = if !here && skill.problem.is_some() {
+    let is_held_off = turns_on && skill.is_off_above;
+    let then = if is_held_off || (!here && skill.problem.is_some()) {
         OnReturn::Nothing
     } else if skill.is_on == turns_on {
         OnReturn::SwitchSkill(skill.found.name.clone(), turns_on)
@@ -85,6 +86,12 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
         })
     };
     let mut about = Vec::from_iter(why_not(skill, &name, here));
+    if is_held_off {
+        about.push(format!(
+            "A [[project]] table for a folder above this one has {name} off. To turn it on here, \
+             take it out of that table."
+        ));
+    }
     if !matches!(then, OnReturn::Nothing) {
         about.push(effect(&name, turns_on, here, in_force));
     }
@@ -115,8 +122,10 @@ fn status(skill: &ListedSkill, here: bool) -> &'static str {
 
 /// Why new sessions can't use the skill, or why this one can't get it either.
 fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
-    let review =
-        format!("To read and approve it, run `halter skills review {name}` in a terminal.");
+    let review = format!(
+        "To read and approve it, run `{}` in a terminal.",
+        review_command(&skill.found.name)
+    );
     Some(match skill.problem.as_ref()? {
         SkillProblem::NotApproved => format!("You have not approved {name}. {review}"),
         SkillProblem::Changed(change) => format!(
@@ -132,6 +141,17 @@ fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
             }
         }
     })
+}
+
+/// The command that shows the skill `name` for a review. A folder can have a name that a shell would
+/// take for more than one word, and the command without it shows each skill that waits.
+fn review_command(name: &str) -> String {
+    let is_plain = |character: char| character.is_ascii_alphanumeric() || character == '-';
+    if name.chars().all(is_plain) && !name.starts_with('-') {
+        format!("halter skills review {name}")
+    } else {
+        "halter skills review".to_owned()
+    }
 }
 
 /// What the switch does in the open session, which has the skill on `here` or not.
@@ -234,6 +254,7 @@ pub(crate) mod tests {
                 from,
             },
             is_on,
+            is_off_above: false,
             problem: None,
         }
     }
@@ -312,6 +333,10 @@ pub(crate) mod tests {
             sandbox,
             ..in_force()
         };
+        let off_above = || ListedSkill {
+            is_off_above: true,
+            ..pdf(false)
+        };
         let goes = "Commands can't read its files any more, /pdf is gone, and your next prompt";
         let comes = "/pdf works at once, and your next prompt tells the model";
         for row in [
@@ -352,6 +377,20 @@ pub(crate) mod tests {
                 "Off",
                 "so it gets no skill",
                 InTheFile(true),
+            ),
+            (
+                off_above(),
+                here(false),
+                "Off",
+                "has pdf off. To turn it on here, take it out of that table.",
+                Nothing,
+            ),
+            (
+                off_above(),
+                here(true),
+                "On. Off in new sessions.",
+                goes,
+                HereAlone(false),
             ),
         ] {
             assert_row(row);
@@ -459,6 +498,24 @@ pub(crate) mod tests {
             shown.contains("a\\nb\\u{202e}-and-a-name-that-…"),
             "{shown}"
         );
+    }
+
+    #[test]
+    fn the_command_for_a_review_names_a_skill_whole_or_not_at_all() {
+        let long = "convert-spreadsheets-to-quarterly-reports";
+        for (name, command) in [
+            (long, format!("review {long}`")),
+            ("$(reboot)", "review`".to_owned()),
+            ("--help", "review`".to_owned()),
+        ] {
+            let new = ListedSkill {
+                problem: Some(SkillProblem::NotApproved),
+                ..skill(name, SkillPlace::Workspace, true)
+            };
+            let shown = in_one_line(&text(&page(vec![new], in_force())));
+            let wanted = format!("`halter skills {command} in a terminal.");
+            assert!(shown.contains(&wanted), "{shown}");
+        }
     }
 
     #[test]

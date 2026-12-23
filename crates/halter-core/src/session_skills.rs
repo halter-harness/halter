@@ -81,23 +81,28 @@ fn take_in(skills: &mut BTreeMap<String, SessionSkill>, entry: &Entry) {
     }
 }
 
-/// What the model is told of the session's skills before each prompt on `path`, by the prompt's
-/// line, where they are not as it heard last. `lines` is the whole record, since a switch holds
-/// whatever a rewind takes back, and `path` is its active path.
-pub(crate) fn told_before_prompts(lines: &[Line], path: &[&Line]) -> BTreeMap<u64, String> {
+/// What the model is told of the session's skills above each prompt and message of the user on
+/// `path`, by its line, where they are not as it heard last. `lines` is the whole record, since a
+/// switch holds whatever a rewind takes back, and `path` is its active path.
+pub(crate) fn told_before_words(lines: &[Line], path: &[&Line]) -> BTreeMap<u64, String> {
     let mut told = BTreeMap::new();
     let mut now = BTreeMap::new();
     let mut heard = None;
-    let mut prompts = path
+    let mut words = path
         .iter()
-        .filter(|line| matches!(line.entry, Entry::PromptStarted { .. }))
+        .filter(|line| {
+            matches!(
+                line.entry,
+                Entry::PromptStarted { .. } | Entry::UserMessage { .. }
+            )
+        })
         .map(|line| line.seq)
         .peekable();
     for line in lines {
         take_in(&mut now, &line.entry);
         // The first message lists the skills of the first line.
         let heard = heard.get_or_insert_with(|| now.clone());
-        if prompts.next_if_eq(&line.seq).is_some() {
+        if words.next_if_eq(&line.seq).is_some() {
             if let Some(text) = difference(heard, &now) {
                 told.insert(line.seq, text);
             }

@@ -9,7 +9,9 @@ use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::notes::user_texts;
 use crate::scratch::{Scratch, last_error_line, output};
-use crate::screen::{CLEAR_SCREEN, Last, OnTerminal, PAGER_READY, start_with_saving_pager};
+use crate::screen::{
+    CLEAR_SCREEN, Last, OnTerminal, PAGER_READY, PROMPT_END_MARK, start_with_saving_pager,
+};
 use crate::skills::{PDF, approve_all, put_pdf};
 use crate::web_search::set_policy;
 
@@ -40,10 +42,12 @@ fn send(halter: &mut OnTerminal, scratch: &Scratch, prompt: &str, prompts: usize
     halter.written.wait_for_a_row("Approvals");
     halter.press("\u{1b}");
     halter.written.wait_for_a_row("Type what you want done");
+    let before = halter.written.seen.len();
     halter.press(&format!("{prompt}\r"));
     halter.written.wait_until("the end of the answer", || {
         scratch.record().matches("prompt_ended").count() == prompts
     });
+    halter.written.wait_for_after(PROMPT_END_MARK, before);
 }
 
 /// Which way each switch of a skill in the record turned it.
@@ -250,5 +254,31 @@ fn a_skill_that_changed_while_the_page_was_open_stays_off_and_the_page_says_why(
     assert!(
         gone.contains("end") && !gone.contains("Run scripts"),
         "{gone}"
+    );
+}
+
+#[test]
+fn a_copy_that_a_killed_halter_left_out_of_the_record_is_out_of_reach_in_a_resume() {
+    let server = ModelServer::start(vec![text("Hello."), reads("c1"), text("It is pdf alone.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+        panic!("line 0 is not the start");
+    };
+    let skills = scratch.sessions().join(&manifest.session_id).join("skills");
+    assert!(skills.join("pdf/SKILL.md").exists());
+    fs::create_dir(skills.join("release")).unwrap();
+    fs::write(skills.join("release/SKILL.md"), "Push the tag.").unwrap();
+
+    let again = output(scratch.resume(&["Read it."]));
+
+    assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
+    let read = last_result(&server, 2);
+    assert!(
+        read.contains("Run scripts") && !read.contains("Push the tag"),
+        "{read}"
     );
 }

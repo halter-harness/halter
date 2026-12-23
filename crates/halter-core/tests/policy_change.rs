@@ -5,6 +5,7 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -461,10 +462,18 @@ async fn a_skill_is_switched_in_this_project_alone() {
     assert_change(&off, skill(true), &on).await;
 
     let scratch = Scratch::with(&off);
-    let shop = scratch.read().extensions.skills_off;
-    assert_eq!(shop, ["changelog", "pdf"].map(str::to_owned).into());
+    let changelog = BTreeSet::from(["changelog".to_owned()]);
+    let shop = scratch.read().extensions;
+    assert_eq!(
+        shop.skills_off,
+        ["changelog", "pdf"].map(str::to_owned).into()
+    );
+    assert_eq!(shop.skills_off_above, changelog);
     let blog = scratch.read_in(&scratch.home().join("work/blog"));
-    assert_eq!(blog.extensions.skills_off, ["changelog".to_owned()].into());
+    assert_eq!(blog.extensions.skills_off, changelog);
+    let work = scratch.read_in(&scratch.home().join("work")).extensions;
+    assert_eq!(work.skills_off, changelog);
+    assert_eq!(work.skills_off_above, BTreeSet::new());
 }
 
 #[tokio::test]

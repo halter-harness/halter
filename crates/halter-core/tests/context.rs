@@ -770,6 +770,17 @@ fn a_prompt_says_which_skills_were_switched_since_the_one_before_it_on_its_branc
         again.contains("- pdf: ") && again.contains("- release: "),
         "{again}"
     );
+
+    // A message is told of it too, and then the next prompt is not.
+    push(&mut lines, said("4"));
+    push(&mut lines, switched(&[(&pdf, false)]));
+    push(&mut lines, message("and this"));
+    let with_the_message = last_prompt_sent(&lines);
+    let end = "can't use them: pdf.\n</skills_changed>\n\nand this";
+    assert!(with_the_message.ends_with(end), "{with_the_message}");
+    push(&mut lines, said("5"));
+    push(&mut lines, prompt(3, "five"));
+    assert_eq!(last_prompt_sent(&lines), "five");
 }
 
 #[test]

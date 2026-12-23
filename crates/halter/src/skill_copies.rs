@@ -51,6 +51,25 @@ impl Copies {
         moved(&self.open.join(name), &self.closed.join(name))
     }
 
+    /// Puts every copy that commands can read where they can't, but for those of the skills in
+    /// `names`.
+    pub(crate) fn close_all_but(&self, names: &[&str]) -> io::Result<()> {
+        let open = match fs::read_dir(&self.open) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            open => open?,
+        };
+        for copy in open {
+            let name = copy?.file_name();
+            if !names.iter().any(|kept| name == *kept) {
+                private_folder(&self.closed)?;
+                let closed = self.closed.join(&name);
+                removed(&closed)?;
+                moved(&self.open.join(&name), &closed)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes a copy of `skill` where commands can read it, in place of any copy of that name. After
     /// a failure commands read either the copy from before or none.
     pub(crate) fn put(&self, skill: &Skill) -> io::Result<()> {
@@ -136,6 +155,15 @@ mod tests {
         assert!(!copies.in_reach().join("pdf/old.py").exists());
         assert!(!session.join(COMING_FOLDER).exists());
         copies.close("pdf").unwrap();
+        assert!(in_reach().is_err());
+        copies.open("pdf").unwrap();
+        assert!(in_reach().unwrap().ends_with("The third."));
+
+        copies.close_all_but(&["notes", "pdf"]).unwrap();
+        assert!(in_reach().unwrap().ends_with("The third."));
+        // As after a Halter that was killed while it took an older copy's place.
+        fs::create_dir_all(session.join(CLOSED_FOLDER).join("pdf/old")).unwrap();
+        copies.close_all_but(&["notes"]).unwrap();
         assert!(in_reach().is_err());
         copies.open("pdf").unwrap();
         assert!(in_reach().unwrap().ends_with("The third."));

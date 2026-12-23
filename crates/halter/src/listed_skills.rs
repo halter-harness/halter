@@ -20,6 +20,8 @@ pub(crate) struct ListedSkill {
     pub(crate) found: FoundSkill,
     /// Whether the policy file leaves it on.
     pub(crate) is_on: bool,
+    /// Whether the table of a folder above the project has it off there.
+    pub(crate) is_off_above: bool,
     /// Why new sessions can't use it, where they can't.
     pub(crate) problem: Option<SkillProblem>,
 }
@@ -52,6 +54,7 @@ pub(crate) fn listed_skills(
         .filter(|place| listed.iter().all(|listed| listed.found != *place))
         .map(|found| ListedSkill {
             is_on: !policy.extensions.skills_off.contains(&found.name),
+            is_off_above: policy.extensions.skills_off_above.contains(&found.name),
             found,
             problem: Some(SkillProblem::CanNotBeUsed("its folder is gone".to_owned())),
         })
@@ -83,6 +86,7 @@ fn in_folders(
     skills
         .map(|(found, problem)| ListedSkill {
             is_on: !off.contains(&found.name),
+            is_off_above: policy.extensions.skills_off_above.contains(&found.name),
             found,
             problem,
         })
@@ -182,11 +186,15 @@ mod tests {
         let pins = Ok(project.pins());
 
         let on = project.listed(&Policy::default(), &pins);
-        let off = project.listed(&with_off(&["changed", "ready"]), &pins);
+        let mut policy = with_off(&["changed", "ready"]);
+        policy.extensions.skills_off_above = ["ready".to_owned()].into();
+        let off = project.listed(&policy, &pins);
 
         let switches = |listed: &[ListedSkill; 3]| listed.each_ref().map(|skill| skill.is_on);
         assert_eq!(switches(&on), [true; 3]);
         assert_eq!(switches(&off), [false, true, false]);
+        let above = off.each_ref().map(|skill| skill.is_off_above);
+        assert_eq!(above, [false, false, true]);
         for listed in [on, off] {
             let [changed, new, ready] = listed.map(|skill| skill.problem);
             assert!(
