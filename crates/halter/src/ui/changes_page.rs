@@ -645,6 +645,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_long_place_that_checkpoints_leave_out_fills_a_narrow_window_and_no_more() {
+        let changes = SessionChanges {
+            not_tracked: NotTracked {
+                ignored_folders: vec!["b".repeat(40)],
+                ..NotTracked::default()
+            },
+            ..SessionChanges::default()
+        };
+        let rows = rows(changes, 40);
+        let name: Vec<_> = rows.iter().filter(|row| row.starts_with("bb")).collect();
+        let widest = 40 - TEXT_START - MARGIN;
+        assert_eq!(name, [&"b".repeat(widest), &"b".repeat(40 - widest)]);
+    }
+
+    #[test]
     fn why_nothing_is_known_is_said_and_git_diff_named_in_a_repository() {
         let say = |reason, in_git| {
             let project = Project { in_git, ..PROJECT };
