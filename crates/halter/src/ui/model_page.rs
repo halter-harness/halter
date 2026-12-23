@@ -1212,10 +1212,13 @@ mod tests {
         assert_eq!(press(&mut page, &[Enter, Char('n'), Down]), Asked::Nothing);
         page.drawn_at(at(0), false);
         assert_eq!(page.take_key(Char('y')), Asked::NotInSight);
-        page.drawn_at(at(0), true);
-        assert!(!page.takes_key_at(Char('y'), at(0)));
-        assert!(page.takes_key_at(Esc, at(0)));
-        assert!(page.takes_key_at(Char('y'), at(1)));
+        // The time to read it starts when all of it is in sight.
+        page.drawn_at(at(10), true);
+        page.drawn_at(at(10), true);
+        assert!(!page.takes_key_at(Char('y'), at(10)));
+        assert!(page.takes_key_at(Esc, at(10)));
+        page.drawn_at(at(11), true);
+        assert!(page.takes_key_at(Char('y'), at(11)));
         let Asked::Use(picked) = page.take_key(Char('y')) else {
             panic!("a yes uses the model");
         };
