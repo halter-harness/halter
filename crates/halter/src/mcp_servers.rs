@@ -783,9 +783,11 @@ pub(crate) mod tests {
                 assert_eq!(key_in(NEVER_SET, credentials), key);
             },
         );
-        with_stored("short-credential", "short", |credentials, _| {
-            assert_eq!(short(credentials), 1);
-        });
+        for (value, how_many) in [("7 bytes", 1), ("of eight", 0)] {
+            with_stored("short-credential", value, |credentials, _| {
+                assert_eq!(short(credentials), how_many);
+            });
+        }
         assert_eq!(short(&Credentials::default()), 0);
     }
 
