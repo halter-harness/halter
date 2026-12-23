@@ -32,6 +32,14 @@ fn own_profile(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/.halter/profile.toml")
 }
 
+/// Keeps the conversation when the page asks, and waits for the change from one model to another.
+fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
+    halter.written.wait_for_a_row("Keep the conversation");
+    // An answer that comes too soon doesn't count, so it is pressed until it does.
+    let changed = format!("You switched from {before} to {after}.");
+    halter.press_until_a_row("\r", &changed);
+}
+
 /// Starts Halter with the user's own profile file.
 fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
     let own = own_profile(scratch);
@@ -62,9 +70,7 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
     halter.written.wait_for_a_row("Choose a model");
     halter.written.wait_for_a_row("ANTHROPIC_API_KEY");
     halter.press("\u{1b}[B\r");
-    halter
-        .written
-        .wait_for_a_row("You switched from example-model-1 to example-model-2.");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     halter.press("look at the keys\r");
     halter
         .written
@@ -194,17 +200,13 @@ fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() 
         .written
         .wait_for_a_row("New ones use example-model-2.");
     halter.press("\u{1b}[Bs");
-    halter
-        .written
-        .wait_for_a_row("You switched from example-model-1 to example-model-2.");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     assert_eq!(fs::read_to_string(own_profile(&scratch)).unwrap(), other);
 
     halter.press("/model\r");
     halter.written.wait_for_a_row("and so do new ones.");
     halter.press("\u{1b}[B\r");
-    halter
-        .written
-        .wait_for_a_row("You switched from example-model-2 to example-model-1.");
+    keep_the_conversation(&mut halter, "example-model-2", "example-model-1");
     let saved = fs::read_to_string(own_profile(&scratch)).unwrap();
     let wanted = other
         .replace("example-model-2", "example-model-1")
@@ -228,9 +230,7 @@ fn a_session_started_with_a_profile_flag_saves_no_model() {
     wait_for_the_prompts_end(&mut halter, &scratch);
 
     halter.press("/model claude-opus-5-5\r");
-    halter
-        .written
-        .wait_for_a_row("You switched from example-model-1 to claude-opus-5-5.");
+    keep_the_conversation(&mut halter, "example-model-1", "claude-opus-5-5");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -238,4 +238,44 @@ fn a_session_started_with_a_profile_flag_saves_no_model() {
     let home = scratch.path().join("home/.halter");
     assert!(!home.join("profile.toml").exists());
     assert!(!home.join("models.toml").exists());
+}
+
+#[test]
+fn the_last_prompt_is_taken_back_and_tried_again_on_the_picked_model() {
+    let server = ModelServer::start(vec![
+        tool_call("c1", "shell", &json!({"command": "echo new > made.txt"})),
+        text("The file is made."),
+        text("The file is made better."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let made = scratch.workspace().join("made.txt");
+    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    halter.press("make a file\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    assert!(made.exists());
+    save_another_model(&scratch, true);
+
+    halter.press("/model example-model-2\r");
+    halter
+        .written
+        .wait_for_a_row("Undoes its 2 turns and its changes to 1 file.");
+    halter.press("\u{1b}[B");
+    halter.press_until("\r", || scratch.record().contains("rewind_started"));
+    halter
+        .written
+        .wait_for_a_row("You switched from example-model-1 to example-model-2.");
+    assert!(!made.exists());
+    // The prompt is back in the writing area, so the send key alone sends it.
+    halter.press_until("\r", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let again = &requests[2].body;
+    assert_eq!(again["model"], "example-model-2");
+    let messages = again["messages"].to_string();
+    assert!(messages.contains("make a file"), "{messages}");
+    assert!(!messages.contains("The file is made"), "{messages}");
 }

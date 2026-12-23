@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Switch to claude-example-5?
+
+      The conversation is 3.1K tokens. claude-example-5 has a context window
+      of 2K, so it doesn't fit, even without old command output.
+
+
+   ❯  Start a new session on it
+      This session stays saved, and /resume opens it again.
+
+
+
+
+
+
+
+
+
+      return   do this
+
+   esc stay with deepseek-flash          context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+

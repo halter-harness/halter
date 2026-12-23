@@ -448,6 +448,15 @@ pub(crate) fn duration(seconds: u64) -> String {
     }
 }
 
+/// What `tokens` cost at `price` per million.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "no conversation has the 2^53 tokens past which a count is rounded"
+)]
+pub(crate) fn cost_of(tokens: u64, price: f64) -> f64 {
+    tokens as f64 * price / 1_000_000.0
+}
+
 /// A cost in US dollars to four decimals, such as `$0.0041`.
 pub(crate) fn dollars(cost: f64) -> String {
     format!("${cost:.4}")

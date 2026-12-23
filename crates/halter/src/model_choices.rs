@@ -112,6 +112,10 @@ pub(crate) struct Picked {
     pub(crate) agreed: Option<AddedServer>,
     /// Where it counts.
     pub(crate) counts: PickedFor,
+    /// What it costs per million tokens, when that is known.
+    pub(crate) prices: Option<Prices>,
+    /// Its context window in tokens, when that is known.
+    pub(crate) window_tokens: Option<u64>,
 }
 
 /// A provider with its key and what a catalog says of its models.
@@ -163,6 +167,8 @@ impl ModelChoice {
             profile: self.profile.clone(),
             agreed: None,
             counts,
+            prices: self.prices,
+            window_tokens: self.window_tokens,
         }
     }
 

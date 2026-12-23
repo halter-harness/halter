@@ -3,6 +3,7 @@
 mod local_list;
 mod looked;
 mod question;
+pub(crate) mod switch;
 
 use std::ops::Range;
 

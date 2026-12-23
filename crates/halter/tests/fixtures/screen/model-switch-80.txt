@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Switch to claude-example-5?
+
+      The conversation is 3.1K tokens. None of it is in claude-example-5's
+      prompt cache yet, so the next request costs about $0.0125. Later
+      requests hit the cache again.
+
+
+   ❯  Keep the conversation
+      claude-example-5 continues from here with the full context.
+
+      Rewind the last prompt and try it again
+      Undoes its 1 turn. There are no files to restore. The prompt goes back
+      in the writing area, where you can edit it before sending.
+
+
+
+      return   do this
+      ↑ ↓      choose
+
+   esc stay with deepseek-flash          context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+

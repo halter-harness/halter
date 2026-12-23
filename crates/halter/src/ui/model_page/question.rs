@@ -13,11 +13,10 @@ use crate::ui::model_page::{Asked, Drawn};
 /// The question about one model, while it stands on the page.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Question {
-    profile: Profile,
+    /// What a yes goes on with, but for the server it is remembered for.
+    picked: Picked,
     runs_on: String,
     here: OnThisMachine,
-    /// Where the model counts after a yes.
-    counts: PickedFor,
     /// Since when it is in sight.
     shown_at: Option<Timestamp>,
     /// Whether the last draw had room for all of it.
@@ -37,10 +36,9 @@ impl Question {
         }
         let here = choice.on_this_machine.clone()?;
         (here.asks != Asks::No).then(|| Question {
-            profile: choice.profile.clone(),
+            picked: choice.picked(counts),
             runs_on: choice.runs_on.clone(),
             here,
-            counts,
             shown_at: None,
             whole_in_sight: false,
         })
@@ -65,9 +63,8 @@ impl Question {
             Asks::EachTime | Asks::No => None,
         };
         Asked::Use(Box::new(Picked {
-            profile: self.profile.clone(),
             agreed,
-            counts: self.counts,
+            ..self.picked.clone()
         }))
     }
 
@@ -93,7 +90,7 @@ impl Question {
             "{who} Halter didn't start it and can't check it. It gets the whole conversation, with \
              the files and the command output in it."
         )];
-        let id = plain(&self.profile.model.id);
+        let id = plain(&self.picked.profile.model.id);
         match (self.here.leaves, self.here.program) {
             (Some(false), _) => {}
             (Some(true), program) => words.push(format!(

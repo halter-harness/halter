@@ -15,7 +15,6 @@ use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
-use halter_core::meter::CallOutcome;
 use halter_core::notes::NoteAnswer;
 use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
 use halter_core::proxy::public_hosts::PublicHosts;
@@ -55,10 +54,11 @@ use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
-use crate::ui::item_lines::plain;
 use crate::ui::item_lines::{conversation_lines, dollars, token_count};
+use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::model_page::switch::last_request_tokens;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
@@ -1028,25 +1028,12 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
 /// What a model call costs more that reads the conversation without the cache, whose tokens each
 /// cost `price` more per million then, when that is known. None before the first call.
 fn uncached_once(state: &State, price: Option<f64>) -> Option<String> {
-    let rows = state.meter_rows();
-    let mut calls = rows.iter().rev();
-    let tokens = calls
-        .find(|row| row.outcome == CallOutcome::Reply)?
-        .request_tokens?;
+    let tokens = last_request_tokens(state.lines())?;
     let count = format!("{} tokens", token_count(tokens));
     Some(match price {
         Some(price) => format!("{count}, about {} more", dollars(cost_of(tokens, price))),
         None => count,
     })
-}
-
-/// What `tokens` cost at `price` per million.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "no conversation has the 2^53 tokens past which a count is rounded"
-)]
-fn cost_of(tokens: u64, price: f64) -> f64 {
-    tokens as f64 * price / 1_000_000.0
 }
 
 /// Opens `file` in the user's editor, and says why where it could not. The outer error is the
