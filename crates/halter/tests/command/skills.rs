@@ -15,7 +15,7 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::user_texts;
 use crate::scratch::{Scratch, last_error_line, output};
 
-const PDF: &str = "---\nname: pdf\ndescription: Fills in PDF forms.\nallowed-tools: Bash\n---\n\
+pub(crate) const PDF: &str = "---\nname: pdf\ndescription: Fills in PDF forms.\nallowed-tools: Bash\n---\n\
     Run scripts/fill.py.\n";
 
 pub(crate) const LIST: &str = "<skills>\nA skill is a folder with instructions for one kind of task. When a \
@@ -136,7 +136,8 @@ fn a_skill_nobody_approved_is_named_to_the_user_and_nowhere_else() {
 
     let errors = run_without_a_skill(&scratch, &server);
 
-    let notice = "halter: Halter leaves out the skill pdf, because you have not approved it.\n";
+    let notice = "halter: Halter leaves out the skill pdf, because you have not approved it. \
+                  To read and approve it, run halter skills review in a terminal.\n";
     assert!(errors.contains(notice), "{errors}");
 }
 
@@ -151,7 +152,8 @@ fn a_skill_that_changed_since_the_yes_is_left_out_and_the_change_is_named() {
     let errors = run_without_a_skill(&scratch, &server);
 
     let notice = "halter: Halter leaves out the skill pdf, because it changed since you approved \
-                  it: the file scripts/fill.py has changed.\n";
+                  it: the file scripts/fill.py has changed. To read and approve it, run halter \
+                  skills review in a terminal.\n";
     assert!(errors.contains(notice), "{errors}");
 }
 
@@ -244,7 +246,8 @@ fn a_projects_skill_that_nobody_approved_leaves_the_users_own_in_place() {
     assert_eq!(offered(&scratch)[0].from, SkillPlace::Home);
     let errors = String::from_utf8(run.stderr).unwrap();
     let notice = "halter: Halter leaves out the skill pdf (this project's), because you have not \
-                  approved it.\n";
+                  approved it. To read and approve it, run halter skills review in a \
+                  terminal.\n";
     assert!(errors.contains(notice), "{errors}");
     assert!(!errors.contains("your own"), "{errors}");
 }
@@ -339,7 +342,8 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
              its file .env.",
             "halter: Halter leaves out the skill pin-4930, because its name holds a credential \
              this session was granted.",
-            "halter: Halter leaves out the skill x-[CI_TOKEN], because you have not approved it.",
+            "halter: Halter leaves out the skill x-[CI_TOKEN], because you have not approved it. \
+             To read and approve it, run halter skills review in a terminal.",
         ]
     );
     assert_eq!(user_texts(&server.requests()[0].body), ["Say hello."]);
@@ -366,4 +370,87 @@ fn without_halters_sandbox_no_skill_is_offered_and_the_user_is_told() {
     );
     let left: Vec<_> = fs::read_dir(scratch.sessions()).unwrap().collect();
     assert_eq!(left.len(), 1, "{left:?}");
+}
+
+/// What `halter skills` prints for the scratch project, and its last line.
+fn listed(scratch: &Scratch) -> (String, String) {
+    let workspace = scratch.workspace();
+    let args = ["skills", "--workspace", workspace.to_str().unwrap()];
+    let ended = output(scratch.halter(&args));
+    assert_eq!(ended.status.code(), Some(0), "{ended:?}");
+    let printed = String::from_utf8(ended.stdout.clone()).unwrap();
+    (printed, last_error_line(&ended))
+}
+
+#[test]
+fn the_list_says_which_skills_are_on_and_what_to_do_about_the_others() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    assert_eq!(
+        listed(&scratch),
+        (
+            String::new(),
+            "halter: there are no skills yet. Put one in .agents/skills in the project, or in \
+             ~/.agents/skills for all your projects."
+                .to_owned()
+        )
+    );
+
+    put_pdf(&scratch, "workspace");
+    put_pdf(&scratch, "home");
+    let folder = |name: &str| scratch.workspace().join(".agents/skills").join(name);
+    let put = |name: &str, about: &str| {
+        fs::create_dir_all(folder(name)).unwrap();
+        let text = format!("---\nname: {name}\ndescription: {about}\n---\n");
+        fs::write(folder(name).join("SKILL.md"), text).unwrap();
+    };
+    put("deploy", "Deploys the shop.");
+    approve_all(&scratch);
+    put("deploy", "Deploys anything.");
+    put("sql", "Writes queries.");
+    fs::create_dir_all(folder("empty")).unwrap();
+
+    assert_eq!(
+        listed(&scratch),
+        (
+            "Skill    Status           Source\n\
+             deploy   Needs review     .agents/skills in this project\n\
+             empty    Can't be used    .agents/skills in this project\n\
+             pdf      On               .agents/skills in this project\n\
+             pdf      Left out         ~/.agents/skills\n\
+             sql      Needs review     .agents/skills in this project\n\
+             \n\
+             Halter leaves out the skill deploy, because it changed since you approved it: the \
+             file SKILL.md has changed.\n\
+             \n\
+             Halter leaves out the skill empty, because it has no SKILL.md.\n\
+             \n\
+             Halter leaves out your own skill pdf, because this project has one named pdf.\n"
+                .to_owned(),
+            "halter: 1 on, 2 need review. To read and approve them, run halter skills review."
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_review_without_a_terminal_approves_nothing() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    put_pdf(&scratch, "workspace");
+    let workspace = scratch.workspace();
+    let args = [
+        "skills",
+        "review",
+        "--workspace",
+        workspace.to_str().unwrap(),
+    ];
+
+    let ended = output(scratch.halter(&args));
+
+    assert_eq!(ended.status.code(), Some(2));
+    assert_eq!(
+        last_error_line(&ended),
+        "halter: halter skills review needs a terminal, because a person has to read a skill \
+         before Halter uses it. Nothing was approved."
+    );
+    assert!(!pins_file(&scratch).exists());
 }
