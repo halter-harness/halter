@@ -137,7 +137,13 @@ pub(crate) fn after_the_call(
     let failed = FAILED
         .replace("{hook}", hook.program())
         .replace("{problem}", &problem);
-    Some(with_errors(failed, "It wrote", &run.errors))
+    // Many checkers write what they found to their standard output and end with status 1.
+    let wrote = if run.errors.is_empty() {
+        &run.output
+    } else {
+        &run.errors
+    };
+    Some(with_errors(failed, "It wrote", wrote))
 }
 
 /// What the result of a call that was cut off says of `hook`, which runs after it.

@@ -126,6 +126,13 @@ async fn the_result_says_how_a_hook_after_the_call_failed() {
             failed("ended with exit status 2") + "\n\nIt wrote:\nno such command: ruff",
         ),
         (
+            HookRun {
+                output: "a.py:1: unused import".to_owned(),
+                ..HookRun::silent(HookEnding::Exited { code: 1 })
+            },
+            failed("ended with exit status 1") + "\n\nIt wrote:\na.py:1: unused import",
+        ),
+        (
             HookRun::silent(HookEnding::Signalled { signal: 11 }),
             failed("was ended by signal 11"),
         ),

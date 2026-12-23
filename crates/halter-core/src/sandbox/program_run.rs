@@ -21,9 +21,10 @@ use crate::tool::shell::bubblewrap_run::read_all;
 const SIGKILL: i32 = 9;
 
 impl ProgramSandbox {
-    /// Runs the program once with `input` on its standard input. It is stopped once `limit` has passed or `stop` has resolved. When this
-    /// returns, everything it started has ended, but for what `start` says of macOS. Dropping the
-    /// future stops it too.
+    /// Runs the program once with `input` on its standard input. It is stopped once `limit` has
+    /// passed or `stop` has resolved, and what it wrote to its standard output is dropped then.
+    /// When this returns, everything it started has ended, but for what `start` says of macOS.
+    /// Dropping the future stops it too.
     pub async fn run_once(
         &self,
         input: &str,

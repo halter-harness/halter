@@ -129,8 +129,8 @@ impl ProgramSandbox {
         self.start_telling(None)
     }
 
-    /// As `start`, in a workspace without a repository too. What runs inside to start the program writes on `status`, when there is one,
-    /// how the program ended, as `EntryReport` reads it.
+    /// As `start`, in a workspace without a repository too. What runs inside to start the program
+    /// writes on `status`, when there is one, how the program ended, as `EntryReport` reads it.
     pub(crate) fn start_telling(
         &self,
         status: Option<PipeWriter>,

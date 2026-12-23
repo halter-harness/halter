@@ -163,7 +163,7 @@ file=$(jq -r .arguments.path <<< "$call")
 ~/tools/ruff format --quiet -- "$file" && echo "Formatted $file. Read it again before the next edit."
 ```
 
-With exit status 0, up to 2 KiB of what the script writes to its output is added to the call's result, for the model to read. With any other end the result says that the hook failed and what it wrote to its error output, and the work goes on. A rewind takes back what the hook changed along with the call. The hook doesn't run after a call that was refused, that you stopped or that used up the prompt's time.
+With exit status 0, up to 2 KiB of what the script writes to its output is added to the call's result, for the model to read. With any other end the result says that the hook failed and what it wrote to its error output, or to its output when that is empty, and the work goes on. A rewind takes back what the hook changed along with the call. The hook doesn't run after a call that was refused, that you stopped or that used up the prompt's time.
 
 `halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
 
