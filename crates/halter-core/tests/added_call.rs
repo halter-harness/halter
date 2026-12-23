@@ -6,6 +6,9 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "added_call/web_calls.rs"]
+mod web_calls;
+
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -334,6 +337,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
             name: "github".to_owned(),
             tool: "get_issue".to_owned(),
         }),
+        web: None,
         word: ToolWord::Read,
         writes_workspace: false,
         limit: Duration::from_secs(60),
