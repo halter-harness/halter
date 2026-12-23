@@ -131,6 +131,11 @@ impl ServerProgram for Program {
         std::mem::take(&mut self.starter.told().network)
     }
 
+    fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
+        let written = String::from_utf8_lossy(written);
+        written.replace("made-up-token", "[TOKEN]").into_bytes()
+    }
+
     fn end(mut self: Box<Self>) -> EndingProgram {
         let task = self.task.take().expect("a program ends once");
         Box::pin(async move {
@@ -319,6 +324,25 @@ async fn texts_are_joined_and_files_are_kept_apart() {
             "The MCP server github answered with no text."
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_secret_that_the_server_was_given_is_hidden_in_all_it_answers() {
+    let life = Life::new([]);
+    let content = json!([
+        { "type": "text", "text": "sent with made-up-token" },
+        { "type": "image", "mimeType": "image/made-up-token", "data": "bWFkZS11cC10b2tlbg==" },
+    ]);
+    let answer = life.call("answer", json!({ "content": content })).await;
+    let file = AnsweredFile {
+        mime_type: "image/[TOKEN]".to_owned(),
+        bytes: b"[TOKEN]".to_vec(),
+    };
+    assert_eq!(answer.files, [file]);
+    assert_eq!(
+        answered(answer),
+        "The MCP server github answered:\nsent with [TOKEN]"
+    );
 }
 
 #[tokio::test(start_paused = true)]

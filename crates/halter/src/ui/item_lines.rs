@@ -146,7 +146,10 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
             Some((text, "the prompt", below))
         }
         Item::Reply { text } => Some((text, "the reply", 0)),
-        Item::Command { command, .. } => Some((command, "the command", 0)),
+        Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
+            Some((command, "the command", 0))
+        }
+        Item::Command { command, .. } => Some((command, "the call", 0)),
         Item::Edit { .. }
         | Item::NotRun { .. }
         | Item::Notice { .. }
@@ -168,6 +171,7 @@ fn item_lines(
         Item::Prompt { text } => band(text, width, layout.spacing, theme),
         Item::Reply { text } => reply(text, width, theme).0,
         Item::Command {
+            mark,
             command,
             started,
             live,
@@ -175,6 +179,7 @@ fn item_lines(
             ..
         } => {
             let run = Run {
+                mark,
                 started: *started,
                 live,
                 unended,
@@ -225,11 +230,20 @@ fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> L
         }
         Item::Reply { text } => outline_lines::reply_line(text, width, theme),
         Item::Command {
+            mark,
             command,
             started,
             end,
             ..
-        } => outline_lines::command_line(command, *started, end.as_ref(), unended, width, theme),
+        } => outline_lines::command_line(
+            mark,
+            command,
+            *started,
+            end.as_ref(),
+            unended,
+            width,
+            theme,
+        ),
         Item::Edit {
             path, diff, end, ..
         } => outline_lines::edit_line(path, diff.as_ref(), end.as_ref(), unended, width, theme),

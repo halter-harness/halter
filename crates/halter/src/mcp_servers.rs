@@ -1,12 +1,15 @@
 //! Which MCP servers a session may use: those the policy names for its project and the user
 //! approved as they are now.
 
+use std::ffi::OsStr;
+use std::fmt;
 use std::sync::Arc;
 
 use halter_core::added_tool::{AddedTool, RunTool};
 use halter_core::clock::SystemClock;
 use halter_core::event::CalledServer;
 use halter_core::extensions::{Extensions, OfferedServer, OfferedTool};
+use halter_core::grant::SHORTEST_MASKED;
 use halter_core::manifest::Manifest;
 use halter_core::pins::{ApprovedServer, Pin, PinChange, Pins};
 use halter_core::policy::{
@@ -49,13 +52,37 @@ enum LeftOut {
     Changed(PinChange),
     /// It runs on another machine.
     Hosted,
-    /// The variable that holds a credential of its is not set.
-    NoCredential(String),
+    /// One of its credentials can't be given to it.
+    Credential(CredentialProblem),
 }
+
+/// Why a variable can't serve as a server's credential.
+#[derive(Debug, PartialEq, Eq)]
+enum CredentialProblem {
+    /// It is not set, or empty.
+    NotSet(String),
+    /// Its value holds a line break, which hiding it in what the server answers could miss.
+    LineBreak(String),
+}
+
+impl fmt::Display for CredentialProblem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CredentialProblem::NotSet(name) => write!(formatter, "{name} is not set or empty"),
+            CredentialProblem::LineBreak(name) => write!(
+                formatter,
+                "the value of {name} holds a line break, so it cannot be masked in output"
+            ),
+        }
+    }
+}
+
+/// The servers of the project that can be used now, and why each other one can't.
+type Found = (Servers, Vec<(String, LeftOut)>);
 
 /// The servers a new session in `sandbox` gets, which are none without a sandbox of Halter's.
 ///
-/// Fails when a credential of an approved server is not set, and when the tools would take too
+/// Fails when a credential of an approved server is not set or cannot be masked, and when the tools would take too
 /// much of every request.
 pub(crate) fn servers_for_a_new_session(
     policy: &Policy,
@@ -64,14 +91,21 @@ pub(crate) fn servers_for_a_new_session(
     let Some(sandbox) = sandbox else {
         return Ok(Servers::default());
     };
-    let (servers, without_credential) = servers(policy, sandbox);
-    if let Some((server, variable)) = without_credential.first() {
-        return Err(Outcome::CannotRun(format!(
-            "the MCP server {server} needs the credential {variable}, and that variable is not \
-             set or empty; set it, or take {server} out of the project's mcp list in the policy"
-        )));
+    let (mut servers, others) = match servers(policy, sandbox) {
+        Ok(found) => found,
+        Err(problem) => return Ok(none_used(&problem)),
+    };
+    for (server, why) in &others {
+        if let LeftOut::Credential(problem) = why {
+            return Err(Outcome::CannotRun(format!(
+                "the MCP server {server} cannot get its credential: {problem}; set it, or take \
+                 {server} out of the project's mcp list in the policy"
+            )));
+        }
+        servers.notices.push(left_out(server, why));
     }
     check_sizes(&servers.tools).map_err(Outcome::CannotRun)?;
+    servers.notices.extend(unmasked(policy, &servers.offered));
     Ok(servers)
 }
 
@@ -90,32 +124,97 @@ pub(crate) fn servers_for_a_resume(
     let (Some(sandbox), false) = (sandbox, at_start.is_empty()) else {
         return Servers::default();
     };
-    let (mut now, _) = servers(policy, sandbox);
-    let is_as_at_start = |name: &str| {
-        let pin_in = |list: &[OfferedServer]| {
-            let server = list.iter().find(|server| server.name == name);
-            server.map(|server| server.pin_sha256.clone())
-        };
-        let before = pin_in(at_start);
-        before.is_some() && before == pin_in(&now.offered)
-    };
-    let mut notices = Vec::new();
-    for server in at_start
-        .iter()
-        .filter(|server| !is_as_at_start(&server.name))
-    {
-        notices.push(format!(
-            "The tools of the MCP server {} are off in this session: it is not set up and \
-             approved now as it was when the session started.",
-            server.name
-        ));
+    match servers(policy, sandbox) {
+        Ok((now, others)) => {
+            let mut servers = as_at_start(at_start, now, &others);
+            servers.notices.extend(unmasked(policy, &servers.offered));
+            servers
+        }
+        Err(problem) => none_used(&problem),
     }
-    now.tools.retain(|tool| {
-        let server = tool.server.as_ref();
-        server.is_some_and(|server| is_as_at_start(&server.name))
+}
+
+/// Of the servers and tools that can be used `now`, those the session has had `at_start`, with a
+/// sentence for the user about each one that it had and can't use any more. `others` says why a
+/// server can't be used at all.
+fn as_at_start(
+    at_start: &[OfferedServer],
+    mut now: Servers,
+    others: &[(String, LeftOut)],
+) -> Servers {
+    let mut notices = Vec::new();
+    let mut kept = Vec::new();
+    for server in at_start {
+        let name = &server.name;
+        let same_name = now.offered.iter().find(|offered| offered.name == *name);
+        let why = others.iter().find(|(other, _)| other == name);
+        match (same_name, why) {
+            (Some(offered), _) if offered.pin_sha256 == server.pin_sha256 => {
+                for tool in &server.tools {
+                    if offered
+                        .tools
+                        .iter()
+                        .any(|offered| offered.name == tool.name)
+                    {
+                        kept.push(tool.name.as_str());
+                    } else {
+                        notices.push(format!(
+                            "The tool {} of the MCP server {name} is off: the policy does not \
+                             list it any more.",
+                            tool.tool
+                        ));
+                    }
+                }
+            }
+            (Some(_), _) => notices.push(format!(
+                "The MCP server {name} is off in this session: you approved a change to it since \
+                 the session started. A new session can use it."
+            )),
+            (None, Some((_, why))) => notices.push(left_out(name, why)),
+            (None, None) => notices.push(format!(
+                "The MCP server {name} is off: the policy does not give this project any of its \
+                 tools any more."
+            )),
+        }
+    }
+    now.tools
+        .retain(|tool| kept.contains(&tool.spec.name.as_str()));
+    now.offered.retain(|server| {
+        let mut tools = server.tools.iter();
+        tools.any(|tool| kept.contains(&tool.name.as_str()))
     });
     now.notices = notices;
     now
+}
+
+/// A sentence for each credential of the servers `used` that is too short to look for in what
+/// they answer.
+fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
+    let is_short =
+        |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
+    let mut notices = Vec::new();
+    for server in used {
+        let settings = policy.extensions.servers.get(&server.name);
+        let Some(ServerPlace::Local(local)) = settings.map(|settings| &settings.place) else {
+            continue;
+        };
+        for name in local.credentials.iter().filter(is_short) {
+            notices.push(format!(
+                "The value of {name}, which the MCP server {} gets, is shorter than \
+                 {SHORTEST_MASKED} characters, so it is not masked in output.",
+                server.name
+            ));
+        }
+    }
+    notices
+}
+
+/// No servers, because what the user approved can't be read, for this reason.
+fn none_used(problem: &str) -> Servers {
+    Servers {
+        notices: vec![format!("No MCP server is used: {problem}.")],
+        ..Servers::default()
+    }
 }
 
 /// What line 0 says of a session that also has the servers `offered`.
@@ -132,25 +231,16 @@ pub(crate) fn with_servers(
     })
 }
 
-/// The servers of the project that are approved and complete, and those that lack a credential,
-/// each with the variable.
-fn servers(policy: &Policy, sandbox: &SessionSandbox) -> (Servers, Vec<(String, String)>) {
+/// Looks up each server that the policy gives the project among those the user approved. Fails
+/// with the reason when what the user approved can't be read.
+fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
     let mut servers = Servers::default();
-    let mut without_credential = Vec::new();
+    let mut others = Vec::new();
     let extensions = &policy.extensions;
     if extensions.project_servers.is_empty() {
-        return (servers, without_credential);
+        return Ok((servers, others));
     }
-    let pins =
-        match pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string())) {
-            Ok(pins) => pins,
-            Err(problem) => {
-                servers
-                    .notices
-                    .push(format!("No MCP server is used: {problem}."));
-                return (servers, without_credential);
-            }
-        };
+    let pins = Pins::read(&pins_path()?).map_err(|error| error.to_string())?;
     let shared_policy = Arc::new(policy.clone());
     for name in &extensions.project_servers {
         let Some(settings) = extensions.servers.get(name) else {
@@ -167,13 +257,10 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> (Servers, Vec<(String, 
                 };
                 servers.add(name, settings, approved, Box::new(starter));
             }
-            Err(LeftOut::NoCredential(variable)) => {
-                without_credential.push((name.clone(), variable));
-            }
-            Err(why) => servers.notices.push(left_out(name, &why)),
+            Err(why) => others.push((name.clone(), why)),
         }
     }
-    (servers, without_credential)
+    Ok((servers, others))
 }
 
 /// A server that may be started, or why it may not.
@@ -192,10 +279,24 @@ fn usable<'a>(
     if let Some(change) = now.changes_since(&approved.pin).into_iter().next() {
         return Err(LeftOut::Changed(change));
     }
-    let is_set = |name: &&String| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    match local.credentials.iter().find(|name| !is_set(name)) {
-        Some(name) => Err(LeftOut::NoCredential(name.clone())),
-        None => Ok((local, approved)),
+    for name in &local.credentials {
+        let value = std::env::var_os(name).unwrap_or_default();
+        if let Some(problem) = credential_problem(name, &value) {
+            return Err(LeftOut::Credential(problem));
+        }
+    }
+    Ok((local, approved))
+}
+
+/// What is wrong with `value` as the credential in the variable `name`.
+fn credential_problem(name: &str, value: &OsStr) -> Option<CredentialProblem> {
+    let bytes = value.as_encoded_bytes();
+    if bytes.is_empty() {
+        Some(CredentialProblem::NotSet(name.to_owned()))
+    } else if bytes.iter().any(|byte| b"\n\r".contains(byte)) {
+        Some(CredentialProblem::LineBreak(name.to_owned()))
+    } else {
+        None
     }
 }
 
@@ -212,8 +313,8 @@ fn left_out(server: &str, why: &LeftOut) -> String {
             "The MCP server {server} is off: this version of Halter does not use servers on \
              other machines yet."
         ),
-        LeftOut::NoCredential(variable) => {
-            format!("The MCP server {server} is off: {variable} is not set.")
+        LeftOut::Credential(problem) => {
+            format!("The MCP server {server} is off: {problem}.")
         }
     }
 }
@@ -422,7 +523,7 @@ mod tests {
         ));
         assert_eq!(
             usable(&missing, Some(&approved(&missing))).unwrap_err(),
-            LeftOut::NoCredential("HALTER_TEST_NOT_SET".to_owned())
+            LeftOut::Credential(CredentialProblem::NotSet("HALTER_TEST_NOT_SET".to_owned()))
         );
         // Every test run has this one.
         let set = with(&["PATH"]);
@@ -435,6 +536,111 @@ mod tests {
             ..plain
         };
         assert_eq!(usable(&hosted, None).unwrap_err(), LeftOut::Hosted);
+    }
+
+    #[test]
+    fn a_credential_that_is_empty_or_holds_a_line_break_is_no_use() {
+        let problem = |value: &str| {
+            let problem = credential_problem("TRACKER_TOKEN", OsStr::new(value));
+            problem.map(|problem| problem.to_string())
+        };
+        assert_eq!(problem("made-up-token"), None);
+        assert_eq!(
+            problem("").as_deref(),
+            Some("TRACKER_TOKEN is not set or empty")
+        );
+        for broken in ["made-up\ntoken", "made-up-token\r"] {
+            let problem = problem(broken).unwrap();
+            assert!(problem.contains("holds a line break"), "{problem}");
+            assert!(!problem.contains("made-up"), "{problem}");
+        }
+    }
+
+    /// The servers of a project whose one server, `tracker`, was approved with its settings.
+    fn tracker(settings: &ServerSettings) -> Servers {
+        let mut servers = Servers::default();
+        servers.add(
+            "tracker",
+            settings,
+            &approved(settings),
+            Box::new(NeverStarted),
+        );
+        servers
+    }
+
+    #[test]
+    fn a_resumed_session_keeps_what_it_had_and_says_why_the_rest_is_off() {
+        let as_started = settings(ServerWorkspace::None, &[]);
+        let at_start = tracker(&as_started).offered;
+        let resumed = |now: Servers, others: &[(String, LeftOut)]| {
+            let servers = as_at_start(&at_start, now, others);
+            let tools = servers.tools.iter().map(|tool| tool.spec.name.clone());
+            (tools.collect::<Vec<_>>(), servers.notices)
+        };
+
+        let (tools, notices) = resumed(tracker(&as_started), &[]);
+        assert_eq!(tools, ["tracker__change_it", "tracker__read_it"]);
+        assert_eq!(notices, [""; 0]);
+
+        let mut other_pin = tracker(&as_started);
+        other_pin.offered[0].pin_sha256 = "f".repeat(64);
+        let (tools, notices) = resumed(other_pin, &[]);
+        assert_eq!(tools, [""; 0]);
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].contains("A new session can use it"),
+            "{notices:?}"
+        );
+
+        let mut one_tool = tracker(&as_started);
+        one_tool.offered[0].tools.remove(0);
+        one_tool.tools.remove(0);
+        let (tools, notices) = resumed(one_tool, &[]);
+        assert_eq!(tools, ["tracker__read_it"]);
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0].starts_with("The tool change_it of"),
+            "{notices:?}"
+        );
+
+        let unset = CredentialProblem::NotSet("TRACKER_TOKEN".to_owned());
+        for (others, why) in [
+            (
+                vec![("tracker".to_owned(), LeftOut::Credential(unset))],
+                "TRACKER_TOKEN is not set",
+            ),
+            (
+                vec![("tracker".to_owned(), LeftOut::NotApproved)],
+                "you have not approved it",
+            ),
+            (Vec::new(), "does not give this project any of its tools"),
+        ] {
+            let (tools, notices) = resumed(Servers::default(), &others);
+            assert_eq!(tools, [""; 0]);
+            assert_eq!(notices.len(), 1);
+            assert!(notices[0].contains(why), "{notices:?}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_session_gets_no_tool_that_it_did_not_start_with() {
+        let settings = settings(ServerWorkspace::None, &[]);
+        let mut at_start = tracker(&settings).offered;
+        at_start[0].tools.remove(0);
+        let mut now = tracker(&settings);
+        now.offered.push(OfferedServer {
+            name: "wiki".to_owned(),
+            ..now.offered[0].clone()
+        });
+        now.offered[1].tools[0].name = "wiki__find".to_owned();
+        let mut other = now.tools[0].clone();
+        other.spec.name = "wiki__find".to_owned();
+        now.tools.push(other);
+
+        let servers = as_at_start(&at_start, now, &[]);
+        let tools: Vec<_> = servers.tools.iter().map(|tool| &tool.spec.name).collect();
+        assert_eq!(tools, ["tracker__read_it"]);
+        assert_eq!(servers.notices, [""; 0]);
     }
 
     /// Tools that take `sizes` bytes of each request.

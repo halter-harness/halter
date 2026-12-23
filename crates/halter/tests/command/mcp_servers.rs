@@ -288,7 +288,9 @@ fn a_session_does_not_start_while_the_credential_of_an_approved_server_is_not_se
 
     let error = last_error_line(&done);
     assert!(
-        error.contains("the MCP server tracker needs the credential EXAMPLE_TRACKER_TOKEN"),
+        error.contains(
+            "the MCP server tracker cannot get its credential: EXAMPLE_TRACKER_TOKEN is not set"
+        ),
         "{error}"
     );
     assert_ne!(done.status.code(), Some(0));
@@ -328,7 +330,7 @@ fn a_resume_has_the_servers_of_the_start_that_are_still_approved_as_they_were() 
     let read = results(&requests[4].body);
     assert!(read[0].contains("the key is"), "{}", read[0]);
     assert!(read[1].contains("is not set up now"), "{}", read[1]);
-    let off = "The tools of the MCP server tracker are off in this session";
+    let off = "you approved a change to it since the session started";
     assert!(!same.contains(off), "{same}");
     assert!(another.contains(off), "{another}");
     // The model is told of the same tools all along, so its cache holds.

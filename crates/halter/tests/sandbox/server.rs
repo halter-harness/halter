@@ -573,6 +573,34 @@ async fn a_server_gets_its_own_credential_and_no_command_can_see_it_or_use_its_p
 }
 
 #[tokio::test]
+async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
+    let (listed, _listed) = local_server().await;
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    settings.hosts = vec![listed.to_string()];
+    let mut server = place.start(&settings);
+    let line = format!(
+        "echo ${TOKEN_NAME} $HTTP_PROXY; curl -sv http://{listed}/ 2>&1 | grep -i 'authorization: basic'"
+    );
+    let written = server.does(&line).await;
+    let password = "07".repeat(16);
+    let in_header = "aGFsdGVyOjA3";
+    for secret in [TOKEN, &password, in_header] {
+        assert!(written.contains(secret), "{written}");
+    }
+
+    let hidden = server.running.hide_secrets(written.as_bytes());
+    let hidden = String::from_utf8(hidden).unwrap();
+    for secret in [TOKEN, &password, in_header] {
+        assert!(!hidden.contains(secret), "{hidden}");
+    }
+    assert!(hidden.contains(&format!("[{TOKEN_NAME}]")), "{hidden}");
+    assert!(hidden.contains("[proxy password]"), "{hidden}");
+    server.end().await;
+}
+
+#[tokio::test]
 async fn a_credential_is_on_no_command_line_of_the_machine() {
     let place = Place::new();
     let mut settings = place.settings();

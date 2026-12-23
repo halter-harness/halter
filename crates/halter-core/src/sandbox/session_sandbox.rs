@@ -386,7 +386,9 @@ impl SessionSandbox {
         let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
         let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        let mask = mask_for(&settings.credentials, &current);
+        let password = server.password;
+        let mask = mask_for(&settings.credentials, &current)
+            .also_hiding(&password.forms(), "[proxy password]");
         let mut environment =
             clean_environment(current, &settings.credentials, &temp.join("cache"), &temp)
                 .with_paths_that(
@@ -400,7 +402,6 @@ impl SessionSandbox {
                 return Err(ServerSandboxError::NoCredential(name.clone()));
             }
         }
-        let password = server.password;
         let way_out = if settings.hosts.is_empty() {
             None
         } else {

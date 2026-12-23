@@ -59,7 +59,7 @@ pub struct ProgramSandbox {
     pub(crate) temp: PathBuf,
     /// The program's own proxy. None when it may reach no host.
     pub(crate) proxy: Option<Arc<RunningProxy>>,
-    /// Hides the program's credentials in what it writes to its error output.
+    /// Hides the program's credentials and its proxy's password in what it writes.
     pub(crate) mask: Mask,
 }
 
@@ -82,6 +82,7 @@ pub struct RunningProgram {
     closed: ClosedNames,
     temp: PathBuf,
     last_words: LastWords,
+    mask: Mask,
     /// Kept open for as long as the program runs.
     proxy: Option<Arc<RunningProxy>>,
 }
@@ -147,6 +148,7 @@ impl ProgramSandbox {
             closed,
             temp: self.temp.clone(),
             last_words: LastWords::of(errors, self.mask.fresh()),
+            mask: self.mask.fresh(),
             proxy: self.proxy.clone(),
         };
         Ok((running, ProgramPipes { input, output }))
@@ -219,6 +221,12 @@ impl RunningProgram {
     pub fn take_network_use(&self) -> NetworkUse {
         let proxy = self.proxy.as_ref();
         proxy.map_or_else(NetworkUse::default, |proxy| proxy.take_network_use())
+    }
+
+    /// `written`, which came from the program, with a name in place of each secret that Halter gave
+    /// it: its credentials and the password of its proxy.
+    pub fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
+        self.mask.whole(written)
     }
 
     /// Ends the program and everything it started, but for what `start` says of macOS, and returns

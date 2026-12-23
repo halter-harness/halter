@@ -110,6 +110,10 @@ impl ServerProgram for SandboxedProgram {
         self.0.take_network_use()
     }
 
+    fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
+        self.0.hide_secrets(written)
+    }
+
     fn end(self: Box<Self>) -> EndingProgram {
         Box::pin(self.0.end(&SystemClock))
     }

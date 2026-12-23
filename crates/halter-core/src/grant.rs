@@ -277,6 +277,14 @@ impl Mask {
         }
     }
 
+    /// This mask, which also puts `replacement` in place of each of `values`.
+    pub(crate) fn also_hiding(self, values: &[String], replacement: &str) -> Mask {
+        let more = values
+            .iter()
+            .map(|value| (value.clone().into_bytes(), replacement.as_bytes().to_vec()));
+        Mask::new(self.values.into_iter().chain(more).collect())
+    }
+
     /// A fresh mask with the same values and nothing held, for one more stream.
     pub(crate) fn fresh(&self) -> Mask {
         Mask::new(self.values.clone())

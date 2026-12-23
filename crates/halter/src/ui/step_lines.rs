@@ -34,6 +34,8 @@ const LIVE_LINES: usize = 5;
 
 /// What the screen knows of a command while it runs.
 pub(crate) struct Run<'a> {
+    /// The mark in front of it.
+    pub(crate) mark: &'static str,
     /// When it started.
     pub(crate) started: Timestamp,
     /// Its newest output.
@@ -54,7 +56,7 @@ pub(crate) enum Unended {
 /// What a step that never ended shows for its result.
 pub(crate) const CUT_OFF: &str = "cut off";
 
-/// A shell command: the command, then its newest output and how long it has run, or its
+/// A shell command or a call to another tool: its text, then its newest output and how long it has run, or its
 /// output and how it ended. The full view shows all of the output, and the others fold it.
 pub(crate) fn command_lines(
     command: &str,
@@ -64,7 +66,7 @@ pub(crate) fn command_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let mut lines = header(marks::COMMAND, command_spans(command, width), theme);
+    let mut lines = header(run.mark, command_spans(command, width), theme);
     match end {
         None => {
             for text in newest_lines(run.live) {
@@ -87,7 +89,7 @@ pub(crate) fn command_lines(
                     }
                 }
                 View::Folded | View::Outline => {
-                    for row in folded(&body, !passed(end)) {
+                    for row in folded(&body, !end.passed) {
                         lines.push(output_row(row, width, theme));
                     }
                 }
@@ -341,11 +343,6 @@ fn command_output(output: &str) -> Vec<String> {
     body
 }
 
-/// Whether a command ran to its end and exited with status 0.
-pub(crate) fn passed(end: &StepEnd) -> bool {
-    end.status == ToolStatus::Completed && end.exit_code == Some(0)
-}
-
 /// One row of a folded output: a line, or a note of how many lines are left out there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Folded<'a> {
@@ -404,14 +401,10 @@ fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
 /// How a command ended: ok or failed with its exit code, or the first line of its output when
 /// it did not exit on its own, then how long it ran.
 fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
-    let (mark, words, colour) = match (end.status, end.exit_code) {
-        (ToolStatus::Completed, Some(0)) => (marks::PASSED, "ok".to_owned(), theme.green),
+    let (result, words, colour) = match (end.status, end.exit_code) {
+        _ if end.passed => (marks::PASSED, "ok".to_owned(), theme.green),
         (ToolStatus::Completed, Some(_)) => (marks::FAILED, "failed".to_owned(), theme.red),
-        _ => (
-            marks::FAILED,
-            plain(end.output.lines().next().unwrap_or_default()),
-            theme.red,
-        ),
+        _ => (marks::FAILED, why_it_failed(end), theme.red),
     };
     let mut facts = Vec::new();
     if let Some(code) = end.exit_code {
@@ -421,7 +414,7 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
         facts.push(run_time(milliseconds));
     }
     let mut spans = vec![Span::styled(
-        format!("{mark} {words}"),
+        format!("{result} {words}"),
         Style::new().fg(colour),
     )];
     if !facts.is_empty() {
@@ -431,6 +424,17 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
         ));
     }
     spans
+}
+
+/// Why a step that didn't exit on its own went wrong: the first line of its output. When that line
+/// only leads to the ones below it, as with an error that an MCP server answered, they say why.
+pub(crate) fn why_it_failed(end: &StepEnd) -> String {
+    let first = plain(end.output.lines().next().unwrap_or_default());
+    if first.ends_with(':') {
+        "failed".to_owned()
+    } else {
+        first
+    }
 }
 
 /// A step's run time: tenths of a second under ten seconds, whole seconds and minutes above.
@@ -570,6 +574,7 @@ mod tests {
         let output = format!("exit code 2\n{}", lines(40).join("\n"));
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let run = Run {
+            mark: marks::COMMAND,
             started: at,
             live: "",
             unended: Unended::Running(at),
@@ -612,6 +617,7 @@ mod tests {
         let long = "e".repeat(200);
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let run = Run {
+            mark: marks::COMMAND,
             started: at,
             live: "",
             unended: Unended::Running(at),
@@ -726,6 +732,7 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: output.to_owned(),
+            passed: status == ToolStatus::Completed && exit_code == Some(0),
         }
     }
 
@@ -735,6 +742,7 @@ mod tests {
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
         let rows = |end: &StepEnd| {
             let run = Run {
+                mark: marks::COMMAND,
                 started: at,
                 live: "",
                 unended: Unended::Running(at),

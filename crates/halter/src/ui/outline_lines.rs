@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{CUT_OFF, Unended, cut, passed, run_time};
+use crate::ui::step_lines::{CUT_OFF, Unended, cut, run_time, why_it_failed};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -33,6 +33,7 @@ pub(crate) fn reply_line(text: &str, width: usize, theme: &Theme) -> Line<'stati
 
 /// A command's line: the command and how it ended, or how long it has run.
 pub(crate) fn command_line(
+    mark: &'static str,
     command: &str,
     started: Timestamp,
     end: Option<&StepEnd>,
@@ -51,14 +52,7 @@ pub(crate) fn command_line(
         (None, Unended::CutOff) => vec![cut_off(theme)],
         (Some(end), _) => command_result(end, theme),
     };
-    step_line(
-        marks::COMMAND,
-        theme.teal,
-        &first_line(command),
-        result,
-        width,
-        theme,
-    )
+    step_line(mark, theme.teal, &first_line(command), result, width, theme)
 }
 
 /// An edit's line: the path and the lines added and removed, or that it failed.
@@ -121,7 +115,7 @@ fn cut_off(theme: &Theme) -> Span<'static> {
 
 /// How a command ended, shortly: ok or failed, and how long it ran.
 fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
-    let (words, colour) = if passed(end) {
+    let (words, colour) = if end.passed {
         (format!("{} ok", marks::PASSED), theme.green)
     } else if end.status == ToolStatus::Completed {
         (format!("{} failed", marks::FAILED), theme.red)
@@ -130,10 +124,7 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
             format!(
                 "{} {}",
                 marks::FAILED,
-                cut(
-                    &plain(end.output.lines().next().unwrap_or_default()),
-                    REASON_WIDTH
-                )
+                cut(&why_it_failed(end), REASON_WIDTH)
             ),
             theme.red,
         )
@@ -210,12 +201,14 @@ mod tests {
             exit_code,
             duration_ms: Some(800),
             output: format!("exit code {}\nF.", exit_code.unwrap_or_default()),
+            passed: status == ToolStatus::Completed && exit_code == Some(0),
         }
     }
 
     #[test]
     fn a_command_ends_at_the_right_margin_with_how_it_ended() {
         let line = command_line(
+            marks::COMMAND,
             "python3 -m pytest",
             at("00"),
             Some(&ended(Some(1), ToolStatus::Completed)),
@@ -234,6 +227,7 @@ mod tests {
     #[test]
     fn a_running_command_counts_its_seconds() {
         let line = command_line(
+            marks::COMMAND,
             "cargo test",
             at("00"),
             None,
@@ -251,6 +245,7 @@ mod tests {
         let long = "x".repeat(200);
 
         let line = command_line(
+            marks::COMMAND,
             &long,
             at("00"),
             Some(&ended(Some(0), ToolStatus::Completed)),
@@ -270,6 +265,7 @@ mod tests {
     #[test]
     fn a_command_that_did_not_exit_says_why() {
         let end = StepEnd {
+            passed: false,
             status: ToolStatus::TimedOut,
             exit_code: None,
             duration_ms: None,
@@ -277,6 +273,7 @@ mod tests {
         };
 
         let line = command_line(
+            marks::COMMAND,
             "sleep 99",
             at("00"),
             Some(&end),
@@ -331,6 +328,7 @@ mod tests {
     #[test]
     fn a_window_too_narrow_for_both_keeps_only_the_result() {
         let line = command_line(
+            marks::COMMAND,
             "make",
             at("00"),
             Some(&ended(Some(0), ToolStatus::Completed)),
@@ -359,6 +357,7 @@ mod tests {
     #[test]
     fn a_long_reason_is_cut_so_the_command_still_shows() {
         let end = StepEnd {
+            passed: false,
             status: ToolStatus::Failed,
             exit_code: None,
             duration_ms: None,
@@ -369,6 +368,7 @@ mod tests {
         };
 
         let line = command_line(
+            marks::COMMAND,
             "cargo test",
             at("00"),
             Some(&end),
