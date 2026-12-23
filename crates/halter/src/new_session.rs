@@ -1,0 +1,144 @@
+//! Gets a new session ready to start, for the commands that keep one open: the terminal UI and
+//! `halter acp`.
+
+use std::path::{Path, PathBuf};
+
+use halter_core::clock::{Clock, SystemClock};
+use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
+use halter_core::reviewer::Reviewer;
+use halter_core::session::SessionSetup;
+use uuid::Uuid;
+
+use crate::adapter::Adapter;
+use crate::checkpoint_setup::checkpoint_setup;
+use crate::credential_warning::credential_warning;
+use crate::environment_names::environment_names;
+use crate::exit::Outcome;
+use crate::gate_environment::gate_environment;
+use crate::grant_warning::grant_warning;
+use crate::halter_home::{profile_path, sessions_dir};
+use crate::notes_setup::notes_setup;
+use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
+use crate::policy_file::check_policy;
+use crate::price_list;
+use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
+use crate::run::{profile, utc_day};
+use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
+use crate::when_asked_choice::{
+    Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
+};
+use crate::{NewSessionArgs, build_info};
+
+/// A new session with everything it needs to start.
+pub(crate) struct ReadyToStart {
+    pub(crate) setup: SessionSetup<SystemClock>,
+    pub(crate) model: Adapter,
+    pub(crate) reviewer: Option<Reviewer<Adapter>>,
+    /// What the user should know before the first prompt, a sentence or two each.
+    pub(crate) notices: Vec<String>,
+    /// The file the profile came from.
+    pub(crate) profile_file: PathBuf,
+}
+
+/// Gets a new session in `workspace` ready, or says why it can't start.
+///
+/// `when_asked` is the `--when-asked` flag, and `answering` where a person can answer. This
+/// reads files, starts programs to check the sandbox and may download a price list, so it can
+/// take seconds, and it can't be called inside an async runtime's own thread.
+pub(crate) fn ready_to_start(
+    args: &NewSessionArgs,
+    workspace: &Path,
+    when_asked: Option<WhenAskedChoice>,
+    answering: Answering,
+) -> Result<ReadyToStart, Outcome> {
+    let profile_file = profile_path(args.profile.clone()).map_err(Outcome::CannotRun)?;
+    let now = SystemClock.now();
+    let (profile, profile_defaults) = profile(
+        &profile_file,
+        args.model.clone(),
+        args.base_url.clone(),
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
+    let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
+    let workspace = absolute_workspace(workspace);
+    clear_left_stand_ins(&workspace);
+    let policy = check_policy(&workspace)?;
+    let sandbox = sandbox_setting(args.sandbox, &policy)?;
+    check_unread_commands_have_an_answer(when_asked, &policy, answering, sandbox)?;
+    let who_answers = when_asked_setting(when_asked, &policy, answering)?;
+    let reviewer = reviewer(
+        who_answers,
+        &policy,
+        fallback(when_asked, answering),
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
+    // A version 7 id starts with the time, so session folders list in the order they began.
+    let session_id = Uuid::now_v7().to_string();
+    let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let places = SandboxPlaces {
+        workspace: &workspace,
+        sessions_dir: &sessions_dir,
+        session_id: &session_id,
+        profile: &profile_file,
+        workspace_access: workspace_access(args.read_only),
+    };
+    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
+    let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
+    let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
+    let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    notices.extend(unapplied_settings_warnings(sandbox, &policy));
+    notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
+    if let Some(sandbox) = &os_sandbox {
+        notices.extend(grant_warning(sandbox.grants()));
+    }
+    let (checkpoints, no_checkpoints) = checkpoint_setup(
+        args.no_checkpoints,
+        &policy,
+        &workspace,
+        os_sandbox.as_ref(),
+    );
+    notices.extend(no_checkpoints);
+    let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
+    notices.extend(notes_warnings);
+    let setup = SessionSetup {
+        limits: args.caps.limits(&profile.model),
+        profile,
+        workspace,
+        sessions_dir,
+        halter: build_info(),
+        session_id,
+        clock: SystemClock,
+        profile_defaults,
+        sandbox,
+        when_asked: who_answers,
+        policy,
+        environment_names: environment_names(),
+        gate_environment: gate_environment(),
+        os_sandbox,
+        credential_files,
+        checkpoints,
+        extensions,
+        added_tools: Vec::new(),
+        asks_about_hosts: match answering {
+            Answering::AtTheTerminal => true,
+            Answering::Later | Answering::InAnEditor => false,
+        },
+    };
+    Ok(ReadyToStart {
+        setup,
+        model,
+        reviewer,
+        notices,
+        profile_file,
+    })
+}
+
+/// The workspace with its links followed, as a session's first line has it. One that can't be
+/// followed stays as given, and starting the session then says what is wrong with it.
+pub(crate) fn absolute_workspace(workspace: &Path) -> PathBuf {
+    workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf())
+}

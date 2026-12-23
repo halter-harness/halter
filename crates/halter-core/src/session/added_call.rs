@@ -42,7 +42,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.write(Entry::ToolCallStarted {
             call_id: call_id.clone(),
             name: name.clone(),
-            input: input.clone(),
+            input: Box::new(input.clone()),
             before_sha256: None,
             after_sha256: None,
             workspace_before: before,

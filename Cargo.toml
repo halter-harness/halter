@@ -9,6 +9,8 @@ license = "Apache-2.0"
 repository = "https://github.com/halter-harness/halter"
 
 [workspace.dependencies]
+# The protocol's own library. It changes often, so a new version is read before it is taken.
+agent-client-protocol = { version = "=5.9.0", default-features = false }
 base64 = "0.23"
 brush-parser = "0.5"
 clap = { version = "4.6", features = ["derive", "string"] }
@@ -31,7 +33,9 @@ rustls = { version = "0.23", default-features = false }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 # float_roundtrip reads every number back exactly, so a cost read from a record equals the one written.
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+# The editor protocol's library turns `preserve_order` on for the whole program. Naming it here
+# gives a crate that is built or tested alone the same behaviour.
+serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.11"
 similar = { version = "3.3", default-features = false, features = ["text"] }
 # Pure-Rust regexes, so the build needs no C library.

@@ -111,6 +111,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         checkpoints,
         extensions,
         added_tools: Vec::new(),
+        asks_about_hosts: false,
     };
     let folder = setup.sessions_dir.clone();
     let outcome = run_session(

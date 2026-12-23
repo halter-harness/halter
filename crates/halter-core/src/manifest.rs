@@ -177,7 +177,7 @@ pub(crate) fn check_cost_cap(profile: &Profile, limits: &Limits) -> Result<(), M
 pub enum Mode {
     /// Nobody is watching: the session runs to its end on its own.
     Headless,
-    /// A person is at the terminal: the session stays open and takes prompts one after another.
+    /// The session stays open and takes prompts one after another, from the terminal or an editor.
     Interactive,
 }
 

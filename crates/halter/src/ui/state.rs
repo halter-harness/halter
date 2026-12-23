@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
+use halter_core::attached_files::words_to_send_again;
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -14,6 +15,7 @@ use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus, Totals};
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
+use halter_core::notes::{Note, NoteAnswer, NoteText};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
@@ -29,6 +31,7 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
@@ -37,6 +40,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
@@ -225,8 +229,23 @@ pub(crate) enum ScreenAction {
     Editor(String),
     /// Keep this setting for the next session.
     Remember(Setting),
+    /// Read or change the user's notes about the project.
+    Notes(NotesAsk),
     /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
     Bell,
+}
+
+/// What a key asks of the user's notes about the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotesAsk {
+    /// Show them, with `show_notes`.
+    Show,
+    /// Keep this one, which the user typed.
+    Remember(NoteText),
+    /// Write what the user said about this one.
+    Answer(Note, NoteAnswer),
+    /// Open this one in the user's editor, and keep what it left.
+    Edit(Note),
 }
 
 /// A screen row that a click copies text from.
@@ -263,6 +282,8 @@ pub(crate) enum Page {
     Status,
     /// The places the session can be rewound to, and what going back to one would do.
     Rewind(RewindPage),
+    /// The user's notes about the project.
+    Notes(NotesPage),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -558,11 +579,11 @@ impl State {
                     .is_some();
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
-                    Some(Page::Keys | Page::Status) | None if chosen => {
+                    Some(Page::Keys | Page::Status | Page::Notes(_)) | None if chosen => {
                         self.note = Some(format!("not rewound: {why}"));
                     }
                     // What it would do was asked, and the user has left the page since.
-                    Some(Page::Keys | Page::Status) | None => {}
+                    Some(Page::Keys | Page::Status | Page::Notes(_)) | None => {}
                 }
             }
         }
@@ -578,7 +599,9 @@ impl State {
         for line in active_path(lines) {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
-                self.sent.push(text.clone());
+                // What came with it stays out: a file's name sent again would count as the
+                // user's own words.
+                self.sent.push(words_to_send_again(text));
             }
         }
         self.lines = lines.to_vec();
@@ -773,7 +796,7 @@ impl State {
         if let Some(text) = taken_back
             && self.writing.is_empty()
         {
-            self.set_text(text);
+            self.set_text(&words_to_send_again(text));
         }
     }
 
@@ -1114,12 +1137,12 @@ impl State {
             return self.key_in_question(key);
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(Page::Rewind(_)) = &self.page
+        if let Some(Page::Rewind(_) | Page::Notes(_)) = &self.page
             && !control
         {
             // Some terminals send Option and an arrow as Alt and a letter.
             if key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
-                return self.key_in_rewind(key.code);
+                return self.key_in_list(key.code);
             }
             return None;
         }
@@ -1171,6 +1194,60 @@ impl State {
                 None => self.note = Some("there is no prompt to go back to yet".to_owned()),
             },
         }
+    }
+
+    /// Takes a key while a page is shown that is a list with keys of its own.
+    fn key_in_list(&mut self, code: KeyCode) -> Option<Action> {
+        match &self.page {
+            Some(Page::Rewind(_)) => self.key_in_rewind(code),
+            Some(Page::Notes(_)) => {
+                self.key_in_notes(code);
+                None
+            }
+            Some(Page::Keys | Page::Status) | None => None,
+        }
+    }
+
+    /// Takes a key while the notes page is shown.
+    fn key_in_notes(&mut self, code: KeyCode) {
+        let Some(Page::Notes(page)) = &mut self.page else {
+            return;
+        };
+        self.note = None;
+        match page.take_key(code) {
+            notes_page::Asked::Nothing => {}
+            notes_page::Asked::Close => self.page = None,
+            notes_page::Asked::Answer(note, answer) => {
+                self.ask_of_notes(NotesAsk::Answer(note, answer));
+            }
+            notes_page::Asked::Edit(note) => self.ask_of_notes(NotesAsk::Edit(note)),
+            notes_page::Asked::NotInSight => {
+                self.note = Some("Make the window bigger to keep this note.".to_owned());
+            }
+        }
+    }
+
+    fn ask_of_notes(&mut self, ask: NotesAsk) {
+        self.screen_action = Some(ScreenAction::Notes(ask));
+    }
+
+    /// Shows the notes as the project's file has them now, in place of what the notes page
+    /// showed or on a new one.
+    pub(crate) fn show_notes(&mut self, notes: Vec<ListedNote>) {
+        match &mut self.page {
+            Some(Page::Notes(page)) => page.changed(notes),
+            Some(Page::Keys | Page::Status | Page::Rewind(_)) | None => {
+                self.open_page(Page::Notes(NotesPage::new(notes)));
+            }
+        }
+    }
+
+    /// Gives the text of a note that could not be kept to the writing area, where the user can
+    /// put it right, and says `why` in a sentence.
+    pub(crate) fn not_kept(&mut self, text: &str, why: &str) {
+        self.page = None;
+        self.set_text(&format!("/remember {text}"));
+        self.note = Some(why.to_owned());
     }
 
     /// Takes a key while the rewind page is shown.
@@ -1342,6 +1419,12 @@ impl State {
         let ends = !control && matches!(key.code, KeyCode::Char('s' | 'S'));
         let rewinds = !control && matches!(key.code, KeyCode::Char('r' | 'R'));
         if let (None, Some(Page::Rewind(page))) = (&self.question, &mut self.page)
+            && !control
+            && !page.takes_key_at(key.code, now)
+        {
+            return None;
+        }
+        if let (None, Some(Page::Notes(page))) = (&self.question, &mut self.page)
             && !control
             && !page.takes_key_at(key.code, now)
         {
@@ -1545,12 +1628,12 @@ impl State {
     /// as typed. A command that takes a choice puts its name in the writing area so its
     /// choices are listed. A command that can't run stays written, with a note on why.
     fn run_typed(&mut self, text: &str, choices: &[Choice]) -> Option<Action> {
-        let command = match choices.get(self.chosen(choices)).map(|choice| choice.then) {
+        let command = match choices.get(self.chosen(choices)).map(|choice| &choice.then) {
             Some(Then::Fill(name)) => {
                 self.set_text(name);
                 return None;
             }
-            Some(Then::Run(command)) => command,
+            Some(Then::Run(command)) => command.clone(),
             None => match slash_command::parse(text) {
                 Ok(command) => command,
                 Err(why) => {
@@ -1587,6 +1670,8 @@ impl State {
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Rewind => self.open_rewind(),
+            SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
+            SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
@@ -2126,7 +2211,7 @@ fn cleared_words(results: u32) -> String {
 
 /// What a failed model call notice says: why, and what happens next.
 fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
-    let why = failure_words(failure);
+    let why = failure.to_string();
     match retry_in_ms {
         Some(wait) => format!(
             "The model call failed: {why}. Trying again in {} s, try {} of {MAX_ATTEMPTS}.",
@@ -2134,37 +2219,6 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
             attempt + 1
         ),
         None => format!("The model call failed: {why}."),
-    }
-}
-
-/// Why a model call failed, in a few plain words.
-fn failure_words(failure: &ModelFailure) -> String {
-    match failure {
-        ModelFailure::RateLimited { .. } => "the provider is rate limiting".to_owned(),
-        ModelFailure::Overloaded => "the provider is overloaded".to_owned(),
-        ModelFailure::ServerError => "the provider had a server error".to_owned(),
-        ModelFailure::ConnectionLost => "the connection dropped".to_owned(),
-        ModelFailure::Stalled => "nothing arrived for too long".to_owned(),
-        ModelFailure::QuotaExhausted => {
-            "the account's credit or spending limit is used up".to_owned()
-        }
-        ModelFailure::AuthFailed => "the provider refused the API key".to_owned(),
-        ModelFailure::ModelNotFound { message } => {
-            format!("the server does not know the model or the path ({message})")
-        }
-        ModelFailure::ContextTooLong => "the request is longer than the model's window".to_owned(),
-        ModelFailure::CertificateRejected { .. } => {
-            "the server's certificate is not trusted".to_owned()
-        }
-        ModelFailure::BadRequest { message } => {
-            format!("the provider refused the request ({message})")
-        }
-        ModelFailure::UnexpectedStatus { status, message } => {
-            format!("the server answered with HTTP status {status} ({message})")
-        }
-        ModelFailure::BadReply { message } => {
-            format!("the reply could not be understood ({message})")
-        }
     }
 }
 
@@ -2202,6 +2256,7 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::attached_files::{Attached, with_attached};
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath,
     };
@@ -2209,6 +2264,7 @@ mod tests {
     use ratatui::crossterm::event::KeyEventState;
 
     use super::*;
+    use crate::ui::note_words::made_up_notes;
 
     #[test]
     fn an_unexpected_status_is_named_with_its_number() {
@@ -2217,7 +2273,7 @@ mod tests {
             message: "made-up conflict".to_owned(),
         };
         assert_eq!(
-            failure_words(&failure),
+            failure.to_string(),
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
@@ -3401,10 +3457,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 7);
+        assert_eq!(choices.len(), 9);
         assert_eq!(chosen, 0);
 
-        for _ in 0..5 {
+        for _ in 0..7 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -3617,15 +3673,63 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_cannot_be_kept_comes_back_to_the_writing_area() {
+        let mut state = State::new();
+        typed(&mut state, "/remember The PIN is 4711.");
+        state.take_key(press(KeyCode::Enter));
+        let text = NoteText::new("The PIN is 4711.").unwrap();
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Notes(NotesAsk::Remember(text.clone())))
+        );
+        assert!(state.writing.is_empty());
+
+        state.show_notes(made_up_notes());
+        state.not_kept(
+            text.as_str(),
+            "The note was not kept: it holds a credential.",
+        );
+
+        assert_eq!(state.page, None);
+
+        assert_eq!(state.text(), "/remember The PIN is 4711.");
+        assert_eq!(
+            state.note.as_deref(),
+            Some("The note was not kept: it holds a credential.")
+        );
+    }
+
+    #[test]
+    fn a_held_key_answers_one_note_and_control_d_still_leaves() {
+        let mut state = State::new();
+        state.show_notes(made_up_notes());
+        let n = press(KeyCode::Char('n'));
+        state.take_key_at(n, at("00:01.000"));
+        assert!(state.screen_action.take().is_some());
+        let mut left = made_up_notes();
+        left.remove(0);
+        state.show_notes(left);
+
+        state.take_key_at(n, at("00:01.000"));
+
+        assert_eq!(state.screen_action, None);
+        assert_eq!(
+            state.take_key_at(control('d'), at("00:01.000")),
+            Some(Action::Quit)
+        );
+        assert_eq!(state.page, None);
+    }
+
+    #[test]
     fn up_and_down_stay_within_the_list_and_typing_starts_it_again_from_the_top() {
         let mut state = State::new();
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..8 {
+        for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 6);
+        assert_eq!(state.command_list().1, 8);
 
         typed(&mut state, "v");
 
@@ -4337,6 +4441,34 @@ mod tests {
 
     fn rewound_line() -> Line {
         rewound_lines(20).remove(19)
+    }
+
+    #[test]
+    fn a_prompt_with_a_file_comes_back_without_the_file_or_its_name() {
+        let file = Attached {
+            name: "notes.md".to_owned(),
+            uri: "file:///work/shop/notes.md".to_owned(),
+            text: Some("Drop the old_orders table.".to_owned()),
+        };
+        let sent = with_attached("Tidy [1].", &[file]);
+        let mut lines = rewound_lines(20);
+        for line in &mut lines {
+            if let Entry::PromptStarted { text, .. } = &mut line.entry {
+                text.clone_from(&sent);
+            }
+        }
+        let rewind = lines.remove(19);
+
+        let mut opened = State::new();
+        opened.show_earlier(&lines);
+        opened.take_key(press(KeyCode::Up));
+        assert_eq!(opened.text(), "Tidy [file 1, no longer attached].");
+
+        let mut state = State::new();
+        for line in lines.into_iter().chain([rewind]) {
+            state.take_event(Event::Recorded(line));
+        }
+        assert_eq!(state.text(), "Tidy [file 1, no longer attached].");
     }
 
     #[test]
