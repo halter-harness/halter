@@ -31,6 +31,7 @@ use crate::price_list;
 use crate::prompt_text::read_prompt;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::run::utc_day;
+use crate::sandbox_choice::warn_of_unapplied_settings;
 use crate::when_asked_choice::{Answering, WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
@@ -60,6 +61,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         args.no_checkpoints,
         &args.common.caps,
     )?;
+    warn_of_unapplied_settings(recorded_sandbox(stopped.manifest()), &setup.policy);
     if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
         warn_of_unhidden(stopped.manifest(), sandbox.grants());
@@ -138,12 +140,7 @@ pub(crate) fn get_ready(
         Some(who) => who,
         None => who_answers(&policy)?,
     };
-    let sandbox = stopped
-        .manifest()
-        .boundary
-        .as_ref()
-        .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
-    warn_of_allow(when_asked, sandbox);
+    warn_of_allow(when_asked, recorded_sandbox(stopped.manifest()));
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
     let (checkpoints, no_checkpoints) = checkpoint_setup(
@@ -183,6 +180,15 @@ fn resume_decision(allow: Option<String>, refuse: Option<String>) -> Option<Resu
         .or_else(|| refuse.map(|call_id| decide(call_id, Decision::Refused)))
 }
 
+/// The sandbox setting that the session's first line names. One written before the setting
+/// existed ran with none.
+pub(crate) fn recorded_sandbox(manifest: &Manifest) -> SandboxSetting {
+    manifest
+        .boundary
+        .as_ref()
+        .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox)
+}
+
 /// The policy for the session's workspace, and the checked sandbox with the credentials named
 /// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy now says, so a session never
 /// leaves its sandbox part way.
@@ -195,10 +201,7 @@ pub(crate) fn prepare(
     let workspace = Path::new(&manifest.workspace);
     clear_left_stand_ins(workspace);
     let policy = check_policy(workspace)?;
-    let setting = manifest
-        .boundary
-        .as_ref()
-        .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
+    let setting = recorded_sandbox(manifest);
     // The profile was read when the session began. Its usual place is kept out of the writable
     // folders all the same, since the next session reads it.
     let profile = profile_path(None).map_err(Outcome::CannotRun)?;

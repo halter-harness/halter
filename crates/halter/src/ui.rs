@@ -81,14 +81,14 @@ use crate::os_sandbox::{
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::project_notes::ProjectNotes;
-use crate::resume::{ReadyToResume, get_ready};
+use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::run::{profile, utc_day};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 
 use crate::credential_warning::credential_warning;
 use crate::grant_warning::{grant_warning, unhidden_warning};
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
-use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
+use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
@@ -325,7 +325,11 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         &args.caps,
     )?;
     let manifest = stopped.manifest();
-    let mut start_notices = reviewer_warnings(reviewer.as_ref(), &manifest.profile.model.id);
+    let mut start_notices = unapplied_settings_warnings(recorded_sandbox(manifest), &setup.policy);
+    start_notices.extend(reviewer_warnings(
+        reviewer.as_ref(),
+        &manifest.profile.model.id,
+    ));
     if let Some(sandbox) = &setup.os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
         start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
@@ -400,7 +404,6 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     clear_left_stand_ins(&workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
-    warn_of_unapplied_settings(sandbox, &policy);
     let when_asked = when_asked_setting(args.when_asked, &policy, Answering::AtTheTerminal)?;
     warn_of_allow(when_asked, sandbox);
     let reviewer = reviewer(
@@ -428,6 +431,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     // session shows it as its first notice.
     let mut start_notices =
         credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    start_notices.extend(unapplied_settings_warnings(sandbox, &policy));
     start_notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     if let Some(sandbox) = &os_sandbox {
         start_notices.extend(grant_warning(sandbox.grants()));
