@@ -5057,6 +5057,22 @@ mod tests {
     }
 
     #[test]
+    fn the_next_session_keeps_the_users_place_among_commands_and_earlier_texts() {
+        let mut state = starting_new();
+        state.sent = vec!["fix the dates".to_owned(), "add a test".to_owned()];
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "add a test");
+        let mut next = state.for_the_next_session();
+        next.take_key(press(KeyCode::Up));
+        assert_eq!(written(&next), "fix the dates");
+
+        let mut state = starting_new();
+        typed(&mut state, "/s");
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(state.for_the_next_session().command_list().1, 1);
+    }
+
+    #[test]
     fn the_rewind_command_says_why_there_is_nothing_to_choose() {
         let rewind = |state: &mut State| {
             typed(state, "/rewind");
