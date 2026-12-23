@@ -356,9 +356,12 @@ impl FileRules {
     }
 
     /// Whether no command can change what is at `path`, or where it leads. A command of another
-    /// session can write a workspace that is read-only in this one.
+    /// session can write a workspace that is read-only in this one. A path that can't be followed
+    /// to its end counts as in their reach, since nobody can say where it leads later.
     pub(crate) fn is_out_of_commands_reach(&self, path: &Path) -> bool {
-        path.is_absolute() && self.place_commands_reach(path).is_none()
+        path.is_absolute()
+            && follow_unchangeable(path, |folder| self.is_written_by_commands(folder))
+                .is_ok_and(|real| !self.is_written_by_commands(&real))
     }
 
     /// The first place on the way to `path`, which counts too, that a command can change: a link
@@ -378,11 +381,12 @@ impl FileRules {
 
     /// Whether `path` lies in a folder that a command of some session can write.
     pub(crate) fn is_written_by_commands(&self, path: &Path) -> bool {
-        // A Mac takes `Work` for `work`, and the rules have the name on disk.
-        let path = resolved(path);
+        // A Mac takes `Work` for `work`, and the rules have the name on disk. The path as given
+        // counts too: a command can put a link in it that leads out while this looks.
+        let on_disk = resolved(path);
         self.all_writable()
             .chain([self.workspace.as_path()])
-            .any(|writable| path.starts_with(writable))
+            .any(|writable| path.starts_with(writable) || on_disk.starts_with(writable))
     }
 
     /// The rules for the git that keeps the checkpoint store in the folder `store`, for a
@@ -1034,6 +1038,7 @@ mod tests {
         std::os::unix::fs::symlink(home.join("bin"), home.join("shop/link")).unwrap();
         std::os::unix::fs::symlink(home.join("cache"), home.join("to-cache")).unwrap();
         std::os::unix::fs::symlink(home.join("bin"), home.join("to-bin")).unwrap();
+        std::os::unix::fs::symlink(home.join("circle"), home.join("circle")).unwrap();
         let rules = FileRules {
             workspace: home.join("shop"),
             // Another session may write it all the same.
@@ -1050,11 +1055,14 @@ mod tests {
             "bin/../shop",
             // A command could put a link in the place of `x`.
             "cache/x/../../bin",
+            "circle",
         ];
         let found = in_reach.map(is_out);
         let out = ["bin", "to-bin", "missing"].map(is_out);
+        let through_their_link = rules.is_written_by_commands(&home.join("shop/link"));
         fs::remove_dir_all(&home).unwrap();
-        assert_eq!(found, [false; 6], "{in_reach:?}");
+        assert!(through_their_link);
+        assert_eq!(found, [false; 7], "{in_reach:?}");
         assert_eq!(out, [true; 3]);
         assert!(!rules.is_out_of_commands_reach(Path::new("bin")));
     }
