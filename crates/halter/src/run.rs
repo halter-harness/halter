@@ -35,6 +35,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::start_warnings::warn_before_the_start;
+use crate::stored_keys::{readable_keys_warning, stored_keys};
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
@@ -56,11 +57,13 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &utc_day(now),
         |provider| price_list::newest_in_home(provider, now),
     )?;
-    let model = Adapter::new(&profile.model).map_err(Outcome::CannotRun)?;
     clear_left_stand_ins(&args.workspace);
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
+    let stored = stored_keys(sandbox);
+    let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
     warn_of_unapplied_settings(sandbox, &policy);
+    warn_before_the_start(readable_keys_warning(sandbox).as_slice());
     let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
     warn_of_allow(when_asked, sandbox);
     let reviewer = reviewer(
@@ -68,6 +71,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &policy,
         fallback(args.when_asked, &PersonAt::Nowhere),
         &utc_day(now),
+        stored.as_ref(),
         |provider| price_list::newest_in_home(provider, now),
     )?;
     warn_about_reviewer(reviewer.as_ref(), &profile.model.id);

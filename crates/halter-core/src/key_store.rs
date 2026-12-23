@@ -1,0 +1,257 @@
+//! The API keys and credentials the user pasted, kept where no command of the model can read them.
+
+mod key_file;
+#[cfg(target_os = "macos")]
+mod keychain;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::file_lock::FileLock;
+use crate::key_address::KeyAddress;
+use crate::private_file::make_private_folder;
+
+pub use key_file::key_file;
+
+/// The version of the stored form that this build reads and writes.
+const KEYS_VERSION: u32 = 1;
+
+/// A key or credential from the store. Its `Debug` output does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredKey(String);
+
+impl StoredKey {
+    /// The key itself, to be sent to its owner and to nobody else.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for StoredKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("StoredKey(hidden)")
+    }
+}
+
+/// Whom a stored key belongs to. Only the same owner gets it back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyOwner {
+    /// The server at an address, such as a model provider's.
+    Address(KeyAddress),
+    /// Something that has no address, such as an MCP server that runs as a program, by the name
+    /// the policy file gives its credential.
+    Name(String),
+}
+
+impl fmt::Display for KeyOwner {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeyOwner::Address(address) => address.fmt(formatter),
+            KeyOwner::Name(name) => formatter.write_str(name),
+        }
+    }
+}
+
+/// Why the store could not be used. No message holds a key.
+#[derive(Debug, Error)]
+pub enum KeyStoreError {
+    /// The owner has another key already, which is still there.
+    #[error("another key is already stored for {0}")]
+    OtherKeyStored(KeyOwner),
+    /// Another Halter is changing the store at this moment.
+    #[error("another Halter is changing the stored keys, so try again in a moment")]
+    InUse,
+    /// Other users of the machine may read or change the key file, so it is not used.
+    #[error(
+        "other users of this machine can open {}, which holds API keys: run `chmod 600` on it",
+        .0.display()
+    )]
+    OpenToOthers(PathBuf),
+    /// The store holds something this build does not read. Nothing was changed.
+    #[error("the stored API keys in {0} are damaged or from a newer Halter")]
+    NotValid(String),
+    /// The store could not be read.
+    #[error("cannot read the stored API keys in {place}: {problem}")]
+    Unreadable {
+        /// Where the keys are.
+        place: String,
+        /// What the operating system said.
+        problem: String,
+    },
+    /// The store could not be written, and what it held is still there.
+    #[error("cannot store the API key in {place}: {problem}")]
+    NotWritten {
+        /// Where the keys are.
+        place: String,
+        /// What the operating system said.
+        problem: String,
+    },
+}
+
+/// Where the keys of one Halter home folder are kept.
+///
+/// All of them are one entry, so macOS asks about them once. Every call reads the store afresh
+/// and blocks until it is done. On macOS that can be a question to the user, so no call belongs
+/// on a thread that draws the screen.
+#[derive(Debug, Clone)]
+pub struct KeyStore {
+    home: PathBuf,
+    place: Place,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    /// A file in the home folder that only the user can read.
+    File,
+    /// The user's login Keychain.
+    #[cfg(target_os = "macos")]
+    Keychain,
+}
+
+/// Everything the store holds. It has no `Debug` output, which would show the keys.
+#[derive(Serialize, Deserialize)]
+// A field that this build does not know would be lost at the next write.
+#[serde(deny_unknown_fields)]
+struct Keys {
+    version: u32,
+    addresses: BTreeMap<String, String>,
+    names: BTreeMap<String, String>,
+}
+
+impl KeyStore {
+    /// The store this system offers to the Halter whose home folder is `home`: the Keychain on
+    /// macOS, and a file in `home` elsewhere. Nothing is read or made until it is used.
+    pub fn of_this_system(home: &Path) -> KeyStore {
+        KeyStore {
+            home: home.to_owned(),
+            #[cfg(target_os = "macos")]
+            place: Place::Keychain,
+            #[cfg(not(target_os = "macos"))]
+            place: Place::File,
+        }
+    }
+
+    /// The store that keeps its keys in a file in `home` on every system.
+    pub fn in_a_file(home: &Path) -> KeyStore {
+        KeyStore {
+            home: home.to_owned(),
+            place: Place::File,
+        }
+    }
+
+    /// The key stored for exactly `owner`, or none.
+    pub fn key_of(&self, owner: &KeyOwner) -> Result<Option<StoredKey>, KeyStoreError> {
+        Ok(self.read()?.of(owner).cloned().map(StoredKey))
+    }
+
+    /// Stores `key` for `owner`, which must have no other key yet. One that is the same is fine.
+    ///
+    /// A kill part way or a full disk leaves the store as it was.
+    pub fn add(&self, owner: &KeyOwner, key: &str) -> Result<(), KeyStoreError> {
+        self.change(|keys| match keys.of(owner) {
+            Some(old) if old != key => Err(KeyStoreError::OtherKeyStored(owner.clone())),
+            _ => {
+                keys.put(owner, key);
+                Ok(())
+            }
+        })
+    }
+
+    /// Stores `key` for `owner` in the place of any other. Call it once the user has said yes to
+    /// losing the old one.
+    ///
+    /// A kill part way or a full disk leaves the store as it was.
+    pub fn replace(&self, owner: &KeyOwner, key: &str) -> Result<(), KeyStoreError> {
+        self.change(|keys| {
+            keys.put(owner, key);
+            Ok(())
+        })
+    }
+
+    /// Reads the store, lets `make` change it, and writes it, while no other Halter does so.
+    fn change(
+        &self,
+        make: impl FnOnce(&mut Keys) -> Result<(), KeyStoreError>,
+    ) -> Result<(), KeyStoreError> {
+        let not_written = |error: io::Error| self.not_written(error.to_string());
+        make_private_folder(&self.home).map_err(not_written)?;
+        let _lock = FileLock::try_take(&self.home.join("keys.lock"))
+            .map_err(not_written)?
+            .ok_or(KeyStoreError::InUse)?;
+        let mut keys = self.read()?;
+        make(&mut keys)?;
+        let bytes =
+            serde_json::to_vec(&keys).map_err(|error| self.not_written(error.to_string()))?;
+        match self.place {
+            Place::File => key_file::write(&self.home, &bytes).map_err(not_written),
+            #[cfg(target_os = "macos")]
+            Place::Keychain => {
+                keychain::write(&self.home, &bytes).map_err(|problem| self.not_written(problem))
+            }
+        }
+    }
+
+    fn read(&self) -> Result<Keys, KeyStoreError> {
+        let bytes = match self.place {
+            Place::File => key_file::read(&self.home)?,
+            #[cfg(target_os = "macos")]
+            Place::Keychain => {
+                keychain::read(&self.home).map_err(|problem| KeyStoreError::Unreadable {
+                    place: self.place_name(),
+                    problem,
+                })?
+            }
+        };
+        let Some(bytes) = bytes else {
+            return Ok(Keys {
+                version: KEYS_VERSION,
+                addresses: BTreeMap::new(),
+                names: BTreeMap::new(),
+            });
+        };
+        // What serde says about a wrong value quotes it, and here a value is a key.
+        serde_json::from_slice::<Keys>(&bytes)
+            .ok()
+            .filter(|keys| keys.version == KEYS_VERSION)
+            .ok_or_else(|| KeyStoreError::NotValid(self.place_name()))
+    }
+
+    fn not_written(&self, problem: String) -> KeyStoreError {
+        KeyStoreError::NotWritten {
+            place: self.place_name(),
+            problem,
+        }
+    }
+
+    /// What a message calls the place.
+    fn place_name(&self) -> String {
+        match self.place {
+            Place::File => key_file(&self.home).display().to_string(),
+            #[cfg(target_os = "macos")]
+            Place::Keychain => "the macOS Keychain".to_owned(),
+        }
+    }
+}
+
+impl Keys {
+    fn of(&self, owner: &KeyOwner) -> Option<&String> {
+        match owner {
+            KeyOwner::Address(address) => self.addresses.get(address.as_str()),
+            KeyOwner::Name(name) => self.names.get(name),
+        }
+    }
+
+    fn put(&mut self, owner: &KeyOwner, key: &str) {
+        match owner {
+            KeyOwner::Address(address) => self
+                .addresses
+                .insert(address.as_str().to_owned(), key.to_owned()),
+            KeyOwner::Name(name) => self.names.insert(name.clone(), key.to_owned()),
+        };
+    }
+}

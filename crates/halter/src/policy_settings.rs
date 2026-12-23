@@ -13,6 +13,8 @@ use crate::model_catalog::built_in;
 use crate::own_runtime::wait_here;
 use crate::reviewer_choice::reviewer;
 use crate::run::utc_day;
+use crate::sandbox_choice::sandbox_setting;
+use crate::stored_keys::stored_keys;
 use crate::ui::with_home_as_tilde;
 
 /// The user's policy file, as a session in one workspace reads it.
@@ -52,7 +54,12 @@ impl PolicySettings {
     ) -> Result<ChangeOutcome, String> {
         if let PolicyChange::WhenAsked(who) = change {
             let today = utc_day(clock.now());
-            reviewer(*who, shown, Fallback::Person, &today, built_in)
+            sandbox_setting(None, shown)
+                .and_then(|sandbox| {
+                    let stored = stored_keys(sandbox);
+                    let stored = stored.as_ref();
+                    reviewer(*who, shown, Fallback::Person, &today, stored, built_in)
+                })
                 .map_err(|outcome| outcome.status_and_last_line().1)?;
         }
         let home = self.home.as_deref();
