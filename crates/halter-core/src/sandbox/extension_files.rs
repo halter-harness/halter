@@ -10,6 +10,7 @@ use crate::pinned_files::PinnedEntry;
 use crate::policy::ServerWorkspace;
 use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::file_rules::{FileRules, FileRulesError, WorkspaceAccess};
+use crate::sandbox::stand_in::is_left_stand_in;
 
 /// The folders of a Linux system that hold its programs, their libraries and their settings.
 /// Only an administrator changes them, so a program may load from them what no pin covers.
@@ -61,8 +62,9 @@ pub(crate) fn system_folders() -> impl Iterator<Item = &'static Path> {
 /// workspace's `.git` is closed to one that may write, not only the settings and hooks in it.
 ///
 /// Fails when a file of the install lies where a command can change it, since the program would
-/// then run what a command wrote, when it lies in a place that is hidden from commands, and when
-/// the files lie in more places than a sandbox can show.
+/// then run what a command wrote, when it lies in a place that is hidden from commands, when the
+/// files lie in more places than a sandbox can show, and when the program may write a workspace
+/// with no repository of its own.
 pub(crate) fn extension_files(
     session: &FileRules,
     install: &ExtensionInstall,
@@ -100,18 +102,34 @@ pub(crate) fn extension_files(
         Some(WorkspaceAccess::Writable) => closed_in_workspace(session),
         Some(WorkspaceAccess::ReadOnly) | None => Vec::new(),
     };
-    Ok(ExtensionFiles {
-        links,
-        rules: FileRules {
-            workspace: access.map_or(temp, |_| &session.workspace).to_owned(),
-            workspace_access: access.unwrap_or(WorkspaceAccess::Writable),
-            temp: temp.to_owned(),
-            writable: Vec::new(),
-            readable: shown,
-            protected,
-            hidden,
-        },
-    })
+    let rules = FileRules {
+        workspace: access.map_or(temp, |_| &session.workspace).to_owned(),
+        workspace_access: access.unwrap_or(WorkspaceAccess::Writable),
+        temp: temp.to_owned(),
+        writable: Vec::new(),
+        readable: shown,
+        protected,
+        hidden,
+    };
+    refuse_without_repository(&rules)?;
+    Ok(ExtensionFiles { rules, links })
+}
+
+/// Fails when a program with these `rules` may write a workspace whose `.git` Git would pass
+/// over. Git then asks whether the workspace itself is a repository, which the program could make
+/// it look like at any time while it runs.
+pub(crate) fn refuse_without_repository(rules: &FileRules) -> Result<(), FileRulesError> {
+    let git = rules.workspace.join(".git");
+    let may_write = rules.protected.contains(&git);
+    // A linked worktree has a file there, which Git never passes over.
+    let is_repository =
+        git.join("HEAD").is_file() || (git.is_file() && !is_left_stand_in(&rules.workspace, &git));
+    if may_write && !is_repository {
+        return Err(FileRulesError::NoRepository {
+            workspace: rules.workspace.clone(),
+        });
+    }
+    Ok(())
 }
 
 fn refuse_too_many(places: usize) -> Result<(), FileRulesError> {
@@ -251,11 +269,19 @@ mod tests {
                 "halter-extension-files-{}-{name}",
                 std::process::id()
             ));
-            for folder in ["work/tools", "install", "cache", ".ssh", ".halter/temp/s1"] {
+            for folder in [
+                "work/tools",
+                "work/.git",
+                "install",
+                "cache",
+                ".ssh",
+                ".halter/temp/s1",
+            ] {
                 fs::create_dir_all(path.join(folder)).expect("the temporary folder is writable");
             }
             for file in [
                 "work/tools/serve",
+                "work/.git/HEAD",
                 "install/serve",
                 "cache/serve",
                 ".ssh/id",

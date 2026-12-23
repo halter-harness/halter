@@ -5,6 +5,7 @@
 //! may run is a separate yes to its exact content.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,6 +40,9 @@ const PACKAGE_RUNNERS: [&str; 12] = [
     "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "uv", "uvx", "pipx",
     "poetry",
 ];
+
+/// The endings of the scripts Deno runs.
+const SCRIPT_ENDINGS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// Programs that run the code in a container of their own.
 const CONTAINERS: [&str; 3] = ["docker", "podman", "nerdctl"];
@@ -501,16 +505,19 @@ fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<Str
 
 /// Whether Deno, started with `arguments`, downloads what it runs, or finds it in another file.
 fn deno_downloads(arguments: &[String]) -> bool {
-    // Only the first two words can be the mode and the script. One after them is the script's.
-    let mut words = arguments
-        .iter()
-        .filter(|word| !word.starts_with('-'))
-        .take(2);
     let is_address = |word: &String| word.starts_with("https:") || word.starts_with("http:");
+    // An address after the script is the script's own. A flag's value can stand before it.
+    let is_script = |word: &&String| {
+        let ending = Path::new(word).extension().and_then(OsStr::to_str);
+        !is_address(word) && ending.is_some_and(|ending| SCRIPT_ENDINGS.contains(&ending))
+    };
     let is_package = |word: &String| word.starts_with("npm:") || word.starts_with("jsr:");
     first_word_is(arguments, &["x", "task", "create"])
         || arguments.iter().any(is_package)
-        || words.any(is_address)
+        || arguments
+            .iter()
+            .take_while(|word| !is_script(word))
+            .any(is_address)
 }
 
 /// Whether the first of `arguments` that is no flag is one of `words`.

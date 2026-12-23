@@ -205,6 +205,7 @@ fn a_program_that_downloads_what_it_runs_is_refused_with_what_to_do() {
         r#"["/opt/deno", "run", "--config", "/srv/deno.json", "jsr:@made-up/server"]"#,
         r#"["/opt/deno", "run", "https://made-up.example/server.ts"]"#,
         r#"["/opt/deno", "http://made-up.example/server.ts"]"#,
+        r#"["/opt/deno", "run", "-c", "deno.json", "https://made-up.example/server.ts"]"#,
         r#"["/opt/deno", "x", "made-up-server"]"#,
         r#"["/opt/deno", "task", "serve"]"#,
     ] {

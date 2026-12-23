@@ -115,6 +115,28 @@ pub fn clean_environment(
 }
 
 impl CleanEnvironment {
+    /// This environment without the paths that `is_fit` refuses, for every variable but those in
+    /// `kept`. A list of paths keeps the others, and a variable left with none goes.
+    #[must_use]
+    pub(crate) fn with_paths_that(
+        mut self,
+        is_fit: impl Fn(&Path) -> bool,
+        kept: &[String],
+    ) -> CleanEnvironment {
+        self.passed.retain_mut(|(name, value)| {
+            if kept.iter().any(|kept| name == kept.as_str()) {
+                return true;
+            }
+            // Most hold no path at all, such as the language.
+            if !std::env::split_paths(value).any(|path| path.is_absolute()) {
+                return true;
+            }
+            *value = paths_that(value, &is_fit);
+            !value.is_empty()
+        });
+        self
+    }
+
     /// This environment with commands sent to the proxy at `port` on the loopback address.
     /// Halter's own proxy variables are replaced, so they are neither passed nor held back.
     #[must_use]
@@ -159,6 +181,13 @@ impl CleanEnvironment {
     }
 }
 
+/// The list of paths `value`, such as a `PATH`, with only those that `is_fit` accepts.
+pub(crate) fn paths_that(value: &OsStr, is_fit: impl Fn(&Path) -> bool) -> OsString {
+    let fit = std::env::split_paths(value).filter(|path| is_fit(path));
+    // A path that was split from a list holds nothing that would keep it from being joined.
+    std::env::join_paths(fit).unwrap_or_default()
+}
+
 /// Whether `listed`, a host with or without a port, is `host`.
 fn names_host(listed: &str, host: &str) -> bool {
     split_port(listed).is_some_and(|(listed, _)| read_host(listed) == read_host(host))
@@ -196,6 +225,31 @@ mod tests {
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_path_that_is_not_fit_is_left_out_of_every_variable_but_the_kept_ones() {
+        let environment = build(
+            &[
+                ("PATH", "/work/bin:relative:/bin::/usr/bin"),
+                ("GOPATH", "/work/go"),
+                ("LANG", "C"),
+                ("NO_COLOR", ""),
+                ("EXAMPLE_KEY_FILE", "/work/key"),
+            ],
+            &["EXAMPLE_KEY_FILE".to_owned()],
+        );
+        let is_fit = |path: &Path| path.is_absolute() && !path.starts_with("/work");
+        let environment = environment.with_paths_that(is_fit, &["EXAMPLE_KEY_FILE".to_owned()]);
+        let value = |name: &str| {
+            let passed = environment.passed.iter().find(|(passed, _)| passed == name);
+            passed.map(|(_, value)| value.to_str().unwrap())
+        };
+        assert_eq!(value("PATH"), Some("/bin:/usr/bin"));
+        assert_eq!(value("GOPATH"), None);
+        assert_eq!(value("LANG"), Some("C"));
+        assert_eq!(value("NO_COLOR"), Some(""));
+        assert_eq!(value("EXAMPLE_KEY_FILE"), Some("/work/key"));
     }
 
     #[test]

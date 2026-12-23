@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 
 use halter_core::extension_install::ExtensionInstall;
 use halter_core::policy::{LocalServer, Policy, PolicyRule, ServerWorkspace, SourcedRule};
@@ -55,6 +55,7 @@ impl Place {
         }
         write_program(&scratch.path("home/server/serve"), OBEYS);
         for (file, text) in [
+            ("work/.git/HEAD", "ref: refs/heads/main\n"),
             ("home/server/beside.txt", "beside the program"),
             ("home/diary.txt", "the user's own"),
             ("work/notes.txt", "the project's own\n"),
@@ -105,6 +106,11 @@ impl Place {
         )
         .expect("the session's sandbox can be made");
         let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
+        // As with a project's environment switched on.
+        let mut folders = vec![self.path("work/bin")];
+        folders.extend(std::env::split_paths(&search_path));
+        let search_path = std::env::join_paths(folders).expect("no folder has a colon");
+        let search_path = session.server_search_path(&search_path);
         let install = ExtensionInstall::read(&settings.command, &settings.read, &search_path)
             .expect("the install can be read");
         let current: Vec<(OsString, OsString)> = vec![
@@ -128,6 +134,13 @@ impl Place {
     fn start(&self, settings: &LocalServer) -> Server {
         let sandbox = self.sandbox(settings).expect("the sandbox can be made");
         Server::start(&sandbox)
+    }
+
+    /// As `start`, with the server's shell in the workspace, where no server starts.
+    async fn start_in_workspace(&self, settings: &LocalServer) -> Server {
+        let mut server = self.start(settings);
+        server.go_to(&self.paths.workspace).await;
+        server
     }
 
     /// Runs `command` as the session's own commands run.
@@ -185,6 +198,10 @@ impl Server {
             }
         })
         .await
+    }
+
+    async fn go_to(&mut self, folder: &Path) {
+        assert_eq!(self.does(&format!("cd {}", shown(folder))).await, "0");
     }
 
     /// Closes the server's input and returns its last words.
@@ -290,7 +307,7 @@ async fn a_server_that_may_read_the_workspace_cannot_change_it() {
     place.policy.hidden = vec![place.path("work/.env")];
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Read;
-    let mut server = place.start(&settings);
+    let mut server = place.start_in_workspace(&settings).await;
 
     assert_eq!(server.does("cat notes.txt").await, "the project's own\n0");
     let written = server.does("echo changed > notes.txt").await;
@@ -305,7 +322,7 @@ async fn a_server_that_may_write_the_workspace_cannot_write_what_runs_outside_th
     let place = Place::new();
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Write;
-    let mut server = place.start(&settings);
+    let mut server = place.start_in_workspace(&settings).await;
 
     assert_eq!(server.does("echo changed > notes.txt").await, "0");
     for (attempt, path) in [
@@ -352,6 +369,7 @@ async fn a_hidden_file_saved_as_a_new_file_or_made_later_is_told_of() {
     server.end().await;
 
     let mut server = Server::start(&sandbox);
+    server.go_to(&place.paths.workspace).await;
     let hidden = server.does("cat .env").await;
     assert!(hidden.contains("Permission denied"), "{hidden}");
     assert_eq!(server.running.first_opened_path(), None);
@@ -369,7 +387,7 @@ async fn a_protected_file_that_the_user_replaced_is_told_of() {
     }];
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Write;
-    let mut server = place.start(&settings);
+    let mut server = place.start_in_workspace(&settings).await;
     let written = server.does("echo changed > notes.txt").await;
     assert!(written.contains("Read-only file system"), "{written}");
     assert_eq!(server.running.first_opened_path(), None);
@@ -383,43 +401,46 @@ async fn a_protected_file_that_the_user_replaced_is_told_of() {
     server.end().await;
 }
 
-/// Runs the user's own Git in `folder`, outside any sandbox.
-fn users_git(folder: &Path, arguments: &[&str]) -> Output {
-    Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(arguments)
-        .output()
-        .expect("git starts")
+#[tokio::test]
+async fn no_server_may_write_a_workspace_that_has_no_repository() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Write;
+    let sandbox = place.sandbox(&settings).unwrap();
+    // Git passes over a folder like this, and would take the workspace itself for a repository.
+    fs::remove_file(place.path("work/.git/HEAD")).unwrap();
+    for refused in [
+        sandbox.start().err().expect("the repository is gone"),
+        place.sandbox(&settings).err().unwrap().to_string(),
+    ] {
+        assert!(refused.contains("run git init there"), "{refused}");
+    }
+    settings.workspace = ServerWorkspace::Read;
+    let server = place.start(&settings);
+    server.end().await;
+    // As in a linked worktree.
+    fs::remove_dir_all(place.path("work/.git")).unwrap();
+    fs::write(place.path("work/.git"), "gitdir: /made-up\n").unwrap();
+    settings.workspace = ServerWorkspace::Write;
+    let server = place.start(&settings);
+    server.end().await;
 }
 
 #[tokio::test]
-async fn the_users_git_works_in_a_workspace_with_no_repository_while_a_server_may_write_there() {
+async fn a_server_runs_nothing_that_a_command_left_in_the_workspace() {
     let place = Place::new();
-    let git = place.path("work/.git");
-    fs::remove_dir_all(&git).unwrap();
-    // The workspace is a folder of a larger repository.
-    assert!(users_git(&place.path(""), &["init"]).status.success());
     let mut settings = place.settings();
-    settings.workspace = ServerWorkspace::Write;
-
+    settings.workspace = ServerWorkspace::Read;
+    place
+        .command("mkdir bin; printf '#!/bin/sh\necho planted\n' | tee bin/cat serve.py; chmod +x bin/cat")
+        .await;
     let mut server = place.start(&settings);
-    let made = server.does("mkdir .git/hooks").await;
-    assert!(made.contains("Read-only file system"), "{made}");
-    let top = users_git(&place.paths.workspace, &["rev-parse", "--show-toplevel"]);
-    let top = String::from_utf8(top.stdout).unwrap();
-    assert_eq!(Path::new(top.trim()), place.path(""));
+    // Python and others load code from the folder they start in.
+    assert_eq!(server.does("ls -A").await, "0");
+    assert_eq!(server.does("echo here | cat").await, "here\n0");
+    let path = server.does("echo $PATH").await;
+    assert!(!path.contains("work/bin"), "{path}");
     server.end().await;
-    assert!(!git.exists());
-
-    let mut server = place.start(&settings);
-    assert_eq!(server.does("true").await, "0");
-    let made = users_git(&place.paths.workspace, &["init"]);
-    assert!(made.status.success(), "{made:?}");
-    let written = server.does("echo x > .git/config").await;
-    assert!(written.contains("Read-only file system"), "{written}");
-    server.end().await;
-    assert!(git.join("HEAD").exists(), "the user's repository is kept");
 }
 
 #[tokio::test]
@@ -427,7 +448,7 @@ async fn a_running_server_that_cannot_write_the_workspace_leaves_nothing_of_a_co
     let place = Place::new();
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Read;
-    let mut server = place.start(&settings);
+    let mut server = place.start_in_workspace(&settings).await;
     assert_eq!(server.does("true").await, "0");
     // The command keeps the folder from being made with an empty file, which goes with it.
     let there = place.command("ls -A .halter").await;
@@ -441,7 +462,7 @@ async fn a_command_that_ends_opens_nothing_to_a_server_that_may_write_the_worksp
     let place = Place::new();
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Write;
-    let mut server = place.start(&settings);
+    let mut server = place.start_in_workspace(&settings).await;
     assert_eq!(server.does("true").await, "0");
     // Both keep the folder from being made with the same empty file.
     place.command("true").await;
@@ -458,7 +479,7 @@ async fn a_read_only_session_lets_no_server_write_the_workspace() {
     place.access = WorkspaceAccess::ReadOnly;
     let mut settings = place.settings();
     settings.workspace = ServerWorkspace::Write;
-    let mut server = place.start(&settings);
+    let mut server = place.start_in_workspace(&settings).await;
     let written = server.does("echo changed > notes.txt").await;
     assert!(written.contains("Read-only file system"), "{written}");
     server.end().await;
@@ -691,6 +712,7 @@ async fn a_server_is_gone_once_halter_is_killed() {
         let held = place.path("work/held");
         fs::hard_link(Path::new(&pipe), &held).unwrap();
         let mut server = place.start(&settings);
+        server.go_to(&place.paths.workspace).await;
         // The first process of a session of its own holds the pipe as well as the server.
         server
             .does("exec 3> held; setsid sleep 60 & echo ready >&3")

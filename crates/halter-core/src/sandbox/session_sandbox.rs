@@ -2,7 +2,7 @@
 //! the clean environment, made once when the session starts.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -22,7 +22,7 @@ use crate::policy::{LocalServer, Policy, PolicyRule};
 use crate::proxy::password::ProxyPassword;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
-use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
+use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
 use crate::sandbox::extension_files::extension_files;
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
@@ -353,14 +353,26 @@ impl SessionSandbox {
         Ok(StoreJobs::new(place, paths).hiding(hidden.collect()))
     }
 
+    /// The `PATH` a server gets when Halter's own is `search_path`: without the folders that
+    /// commands may write, where one could put a program that the server then starts. Read the
+    /// server's install with this one.
+    pub fn server_search_path(&self, search_path: &OsStr) -> OsString {
+        paths_that(search_path, |path| {
+            self.rules.is_out_of_commands_reach(path)
+        })
+    }
+
     /// A sandbox for the program of `server`, which stays up for many calls. The program sees the
     /// system's own folders, the files of its install, and of the workspace what its settings
     /// say. It reaches only its own hosts, through a proxy that takes nobody else's requests,
     /// and gets only its own credentials, with their values from `current`, Halter's own
-    /// environment. A host the `policy` refuses stays refused. Nothing starts here but the proxy.
+    /// environment. A host the `policy` refuses stays refused. The program starts in its own
+    /// temporary folder, and no variable names a folder that commands may write. Nothing starts
+    /// here but the proxy.
     ///
     /// Fails when a file of the install lies where a command can write or in a hidden place,
-    /// when a credential is not set, and when the proxy cannot start.
+    /// when the server may write a workspace with no repository of its own, when a credential is
+    /// not set, and when the proxy cannot start.
     pub fn for_server(
         &self,
         server: ServerProgram<'_>,
@@ -374,7 +386,11 @@ impl SessionSandbox {
         let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
         let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
         let mut environment =
-            clean_environment(current, &settings.credentials, &temp.join("cache"), &temp);
+            clean_environment(current, &settings.credentials, &temp.join("cache"), &temp)
+                .with_paths_that(
+                    |path| self.rules.is_out_of_commands_reach(path),
+                    &settings.credentials,
+                );
         for name in &settings.credentials {
             let is_set =
                 |(set, value): &(OsString, OsString)| set == name.as_str() && !value.is_empty();

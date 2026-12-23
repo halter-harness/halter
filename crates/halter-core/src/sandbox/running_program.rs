@@ -1,16 +1,20 @@
 //! Starts the program of an extension in its sandbox, where it stays up with its input and its
 //! output connected until the session ends it.
 
-use std::ffi::OsString;
-use std::fs::{self, DirBuilder, Permissions};
+use std::ffi::{CStr, CString, OsString};
+use std::fs::{self, DirBuilder};
 use std::io::{self, PipeWriter};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
+use nix::dir::{Dir, Type};
+use nix::fcntl::{AT_FDCWD, OFlag};
+use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
@@ -68,7 +72,7 @@ pub struct ProgramPipes {
 }
 
 impl ProgramSandbox {
-    /// Starts the program in a sandbox of its own, with an empty folder for its temporary files.
+    /// Starts the program in a sandbox of its own, in an empty folder for its temporary files.
     /// It may be started again once it has ended. Fails with the reason, and with nothing left
     /// running, when the sandbox cannot be made. A program that cannot be started inside it ends
     /// at once instead, and its last words say why.
@@ -173,7 +177,8 @@ fn make_empty_folder(folder: &Path) -> io::Result<()> {
 fn remove_folder(folder: &Path) -> io::Result<()> {
     let removed = match fs::remove_dir_all(folder) {
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            open_folders_to_owner(folder)?;
+            let name = CString::new(folder.as_os_str().as_bytes())?;
+            open_folders_to_owner(AT_FDCWD, &name)?;
             fs::remove_dir_all(folder)
         }
         removed => removed,
@@ -184,20 +189,25 @@ fn remove_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Gives the owner of `folder` and of every folder in it all rights to them. No link is followed.
-fn open_folders_to_owner(folder: &Path) -> io::Result<()> {
-    let mut left = vec![folder.to_owned()];
-    while let Some(folder) = left.pop() {
-        let mode = fs::symlink_metadata(&folder)?.permissions().mode();
-        fs::set_permissions(&folder, Permissions::from_mode(mode | 0o700))?;
-        for inside in fs::read_dir(&folder)? {
-            let inside = inside?;
-            if inside.file_type()?.is_dir() {
-                left.push(inside.path());
-            }
+/// Gives the owner of the folder `name` in `parent`, and of every folder in it, all rights to
+/// them. A process of a program that was just killed can still put a link in a folder's place, so
+/// each is opened from the one before, and a link is never followed.
+fn open_folders_to_owner(parent: BorrowedFd<'_>, name: &CStr) -> nix::Result<()> {
+    let all_rights = Mode::S_IRWXU;
+    fchmodat(parent, name, all_rights, FchmodatFlags::NoFollowSymlink)?;
+    let as_folder = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let mut folder = Dir::openat(parent, name, as_folder, Mode::empty())?;
+    let mut inside = Vec::new();
+    for entry in folder.iter() {
+        let entry = entry?;
+        let is_itself_or_parent = [c".", c".."].contains(&entry.file_name());
+        if entry.file_type() == Some(Type::Directory) && !is_itself_or_parent {
+            inside.push(entry.file_name().to_owned());
         }
     }
-    Ok(())
+    inside
+        .iter()
+        .try_for_each(|name| open_folders_to_owner(folder.as_fd(), name))
 }
 
 /// Reads a program's error output for as long as it runs, since a full pipe would stop it, and
@@ -239,5 +249,44 @@ impl LastWords {
 impl Drop for LastWords {
     fn drop(&mut self) {
         self.reading.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn a_folder_its_owner_cannot_write_is_emptied_and_no_link_in_it_is_followed() {
+        let scratch =
+            std::env::temp_dir().join(format!("halter-running-program-{}", std::process::id()));
+        let [temp, outside] = ["temp", "outside"].map(|name| scratch.join(name));
+        for folder in [temp.join("a/b"), outside.clone()] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(temp.join("a/b/file"), "left").unwrap();
+        symlink(&outside, temp.join("a/link")).unwrap();
+        for folder in [&outside, &temp.join("a/b"), &temp.join("a")] {
+            fs::set_permissions(folder, Permissions::from_mode(0o500)).unwrap();
+        }
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let name = |path: &Path| CString::new(path.as_os_str().as_bytes()).unwrap();
+
+        // Called by itself too, since nothing keeps an administrator from removing them.
+        open_folders_to_owner(AT_FDCWD, &name(&temp)).unwrap();
+        let opened = [mode(&temp.join("a")), mode(&temp.join("a/b"))];
+        let through_a_link = open_folders_to_owner(AT_FDCWD, &name(&temp.join("a/link")));
+        let kept = mode(&outside);
+        fs::set_permissions(temp.join("a"), Permissions::from_mode(0o500)).unwrap();
+        make_empty_folder(&temp).unwrap();
+        let left = fs::read_dir(&temp).unwrap().count();
+        fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(opened, [0o700; 2]);
+        assert!(through_a_link.is_err());
+        assert_eq!(kept, 0o500);
+        assert_eq!(left, 0);
     }
 }
