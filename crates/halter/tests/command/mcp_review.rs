@@ -61,7 +61,7 @@ fn serving() -> Scratch {
 
 /// `text` with every run of spaces and line breaks as one space, since where a sentence wraps
 /// depends on how long the test's folder is.
-fn flat(text: &str) -> String {
+pub(crate) fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -84,19 +84,19 @@ fn pseudo_terminal() -> OpenptyResult {
 }
 
 /// A review on a pseudo-terminal.
-struct Dialog {
+pub(crate) struct Dialog {
     child: Child,
     terminal: File,
     seen: String,
 }
 
 impl Dialog {
-    fn start(scratch: &Scratch) -> Dialog {
+    pub(crate) fn start(scratch: &Scratch) -> Dialog {
         Dialog::start_with(scratch, &[(TOKEN_NAME, TOKEN)])
     }
 
     /// Starts it with these variables.
-    fn start_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
+    pub(crate) fn start_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
         let pty = pseudo_terminal();
         let mut command = scratch.halter(&["mcp", "review", "tracker"]);
         let child = command
@@ -114,7 +114,7 @@ impl Dialog {
     }
 
     /// The next page, up to its question.
-    fn page(&mut self) -> String {
+    pub(crate) fn page(&mut self) -> String {
         while !self.seen.ends_with(QUESTION) {
             assert!(self.read(), "halter ended early: {}", self.seen);
         }
@@ -122,7 +122,7 @@ impl Dialog {
     }
 
     /// Types `line` and returns the page that follows.
-    fn answer(&mut self, line: &str) -> String {
+    pub(crate) fn answer(&mut self, line: &str) -> String {
         self.send(line);
         self.page()
     }
@@ -134,7 +134,7 @@ impl Dialog {
     }
 
     /// Types the last answer, and returns the exit status with all that halter still wrote.
-    fn end_with(mut self, line: &str) -> (i32, String) {
+    pub(crate) fn end_with(mut self, line: &str) -> (i32, String) {
         self.send(line);
         self.end()
     }
@@ -149,7 +149,7 @@ impl Dialog {
         assert_eq!(status, 2);
     }
 
-    fn end(mut self) -> (i32, String) {
+    pub(crate) fn end(mut self) -> (i32, String) {
         while self.read() {}
         let status = self.child.wait().unwrap();
         (status.code().unwrap(), self.seen)
@@ -485,8 +485,14 @@ fn a_server_that_can_never_be_approved_is_refused_before_anything_starts() {
     assert!(why.ends_with("it has no [mcp] table yet"), "{why}");
     let why = refused(&scratch, "[mcp.wiki]\ncommand = [\"/opt/wiki\"]\n");
     assert!(why.ends_with("it has wiki"), "{why}");
-    let why = refused(&scratch, "[mcp.tracker]\nurl = \"https://a.example/mcp\"\n");
-    assert!(why.contains("it is on another machine"), "{why}");
+    let why = refused(
+        &scratch,
+        "[mcp.tracker]\nurl = \"https://169.254.169.254/\"\n",
+    );
+    assert!(
+        why.ends_with("a link-local or cloud metadata address"),
+        "{why}"
+    );
     let why = refused(&scratch, "[mcp.tracker]\ncommand = [\"/no/such/file\"]\n");
     assert!(why.contains("cannot read /no/such/file"), "{why}");
 

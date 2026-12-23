@@ -15,6 +15,7 @@ mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
+mod hosted_servers;
 mod inherited_files;
 mod mcp;
 mod mcp_list;

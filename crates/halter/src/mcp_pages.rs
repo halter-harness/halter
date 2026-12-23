@@ -50,6 +50,18 @@ pub(crate) struct FilesPage {
     pub(crate) system_checks_certificates: bool,
 }
 
+/// The address and the settings of a server that Halter does not run, before it has been asked
+/// anything.
+#[derive(Debug)]
+pub(crate) struct AddressPage {
+    /// The server's name in the policy file.
+    pub(crate) name: String,
+    pub(crate) standing: Standing,
+    pub(crate) url: String,
+    /// The variable that holds its key.
+    pub(crate) key: Option<String>,
+}
+
 /// How a server stands to what the user said before.
 #[derive(Debug)]
 pub(crate) enum Standing {
@@ -97,22 +109,8 @@ pub(crate) struct ToolRow {
 impl FilesPage {
     /// The page, up to where the question follows.
     pub(crate) fn text(&self, width: usize) -> String {
-        let name = &self.name;
         let mut page = Lines::new(width);
-        match &self.standing {
-            Standing::New => page.paragraph(&format!(
-                "{name} is an MCP server that you have not approved yet."
-            )),
-            Standing::Approved { day, changes } if changes.is_empty() => page.paragraph(&format!(
-                "You approved the MCP server {name} on {day}. Its settings and files are the same."
-            )),
-            Standing::Approved { day, changes } => {
-                page.paragraph(&format!(
-                    "The MCP server {name} has changed since you approved it on {day}."
-                ));
-                page.list(changes);
-            }
-        }
+        page.standing(&self.name, &self.standing, "Its settings and files are");
         page.fields(&self.fields());
         page.paragraph(
             "A session gives the server these hosts, credentials and workspace. Now Halter starts \
@@ -154,6 +152,33 @@ impl FilesPage {
         fields.push(("Credentials", or_none(&self.credentials)));
         fields.push(("Workspace", workspace.to_owned()));
         fields
+    }
+}
+
+impl AddressPage {
+    /// The page, up to where the question follows.
+    pub(crate) fn text(&self, width: usize) -> String {
+        let mut page = Lines::new(width);
+        page.standing(&self.name, &self.standing, "Its settings are");
+        let key = self.key.as_deref();
+        page.fields(&[
+            ("Address", self.url.clone()),
+            ("Key", key.unwrap_or("none").to_owned()),
+        ]);
+        page.paragraph(
+            "Halter does not run this server, so it has no files to check. Whoever runs it can \
+             change what it does at any time, and gets the arguments of every call. Your yes \
+             covers its address, its key and the text of its tools. When one of them changes, \
+             the server is off until you review it again.",
+        );
+        page.paragraph(&match key {
+            Some(key) => format!(
+                "Now Halter connects to it only to ask which tools it has, and sends it the value \
+                 of {key}."
+            ),
+            None => "Now Halter connects to it only to ask which tools it has.".to_owned(),
+        });
+        page.text()
     }
 }
 
@@ -453,6 +478,25 @@ impl Lines {
         }
     }
 
+    /// Adds what the user said of the server `name` before, and what changed since. `same_are`
+    /// starts the sentence about what is the same when nothing did.
+    fn standing(&mut self, name: &str, standing: &Standing, same_are: &str) {
+        match standing {
+            Standing::New => self.paragraph(&format!(
+                "{name} is an MCP server that you have not approved yet."
+            )),
+            Standing::Approved { day, changes } if changes.is_empty() => self.paragraph(&format!(
+                "You approved the MCP server {name} on {day}. {same_are} the same."
+            )),
+            Standing::Approved { day, changes } => {
+                self.paragraph(&format!(
+                    "The MCP server {name} has changed since you approved it on {day}."
+                ));
+                self.list(changes);
+            }
+        }
+    }
+
     /// Adds `words`, wrapped, with an empty line after them.
     fn paragraph(&mut self, words: &str) {
         let wrapped = wrap(&safe(words), self.width);
@@ -659,6 +703,37 @@ mod tests {
              A session gives the server these hosts, credentials and workspace. Now Halter\n\
              starts it with none of them, only to ask which tools it has.\n\n"
         );
+    }
+
+    #[test]
+    fn the_page_of_a_server_at_an_address_says_what_nobody_can_check() {
+        let page = |key: Option<&str>| {
+            let page = AddressPage {
+                name: "tracker".to_owned(),
+                standing: Standing::New,
+                url: "https://tracker.example/mcp".to_owned(),
+                key: key.map(str::to_owned),
+            };
+            page.text(80)
+        };
+        assert_eq!(
+            page(Some("TRACKER_TOKEN")),
+            "tracker is an MCP server that you have not approved yet.\n\
+             \n\
+             Address       https://tracker.example/mcp\n\
+             Key           TRACKER_TOKEN\n\
+             \n\
+             Halter does not run this server, so it has no files to check. Whoever runs it\n\
+             can change what it does at any time, and gets the arguments of every call. Your\n\
+             yes covers its address, its key and the text of its tools. When one of them\n\
+             changes, the server is off until you review it again.\n\
+             \n\
+             Now Halter connects to it only to ask which tools it has, and sends it the value\n\
+             of TRACKER_TOKEN.\n\n"
+        );
+        let without = page(None);
+        assert!(without.contains("Key           none\n"), "{without}");
+        assert!(without.ends_with("which tools it has.\n\n"), "{without}");
     }
 
     #[test]

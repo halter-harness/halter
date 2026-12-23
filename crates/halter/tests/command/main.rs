@@ -14,6 +14,7 @@ mod crash;
 mod gate_verdicts;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mcp_at_address;
 mod mcp_review;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_servers;

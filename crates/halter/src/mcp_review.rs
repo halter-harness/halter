@@ -12,22 +12,23 @@ use std::sync::Arc;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::extension_install::{CertificateCheck, ExtensionInstall};
 use halter_core::grant::SHORTEST_MASKED;
-use halter_core::pinned_files::PinnedEntry;
+use halter_core::pinned_files::{PinnedEntry, PinnedFiles};
 use halter_core::pins::{ApprovedServer, Opening, Pin, PinChange, PinnedPart, Pins};
 use halter_core::policy::{
     LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace, is_tool_name,
     offered_tool_name,
 };
 use halter_core::tool_word::ToolWord;
-use halter_mcp::{NoOffer, Offer, ServerTool, first_look};
+use halter_mcp::{HostedServer, NoOffer, Offer, ServerTool, first_look};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::exit::Outcome;
 use crate::halter_home::{pins_path, policy_path};
+use crate::hosted_servers::hosted_server;
 use crate::mcp::Ending;
-use crate::mcp_pages::{FilesPage, Standing, ToolRow, ToolsPage, keys, paragraph};
-use crate::mcp_servers::{check_sizes, short_credentials, size};
+use crate::mcp_pages::{AddressPage, FilesPage, Standing, ToolRow, ToolsPage, keys, paragraph};
+use crate::mcp_servers::{check_sizes, reason, short_credentials, size};
 use crate::review_place::ReviewPlace;
 use crate::sandboxed_server::SandboxedServer;
 use crate::text_log::shown;
@@ -35,25 +36,19 @@ use crate::typed_answer::ask;
 
 /// Reviews the server that the policy file names `name`, on pages of `width` columns.
 ///
-/// Nothing is started before the first yes and nothing is written before the second. The server
-/// starts with no network and no workspace, and gets its credentials only after a yes to that.
+/// Nothing is started before the first yes and nothing is written before the second. A server on
+/// this machine starts with no network and no workspace, and gets its credentials only after a yes
+/// to that. One at an address gets its key with the first yes, which the page before it says.
 /// Dropping this ends the review, with the server it runs.
 pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> {
     let server = Reviewed::read(name).await?;
-    let keys = keys(
-        &[
-            ("y", "start it and list its tools"),
-            ("n", "leave it, as Enter alone does"),
-        ],
-        width,
-    );
-    if !is_yes(&ask(&(server.files_page().text(width) + &keys)).await?) {
+    if !is_yes(&ask(&server.first_page(width)).await?) {
         return Ok(nothing_approved(name));
     }
     let mut has_credentials = false;
     let mut offer = match server.start(has_credentials).await? {
         Ok(offer) => offer,
-        Err(why) if server.local.credentials.is_empty() => return Err(no_list(name, &why)),
+        Err(why) if server.kept_credentials().is_empty() => return Err(no_list(name, &why)),
         Err(why) => {
             if !is_yes(&ask(&server.credentials_page(&why, width)).await?) {
                 return Ok(nothing_approved(name));
@@ -65,13 +60,16 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
     };
     let mut page = server.tools_page(&offer);
     let mut above = page.text(width);
+    if matches!(server.place, Reachable::Hosted { .. }) {
+        above.push_str(&server.short_credentials_text(width));
+    }
     loop {
         let problem = problem_with_sizes(name, &page.tools);
         if let Some(problem) = &problem {
             above.push_str(&paragraph(problem, width));
         }
         let can_approve = !page.tools.is_empty() && problem.is_none();
-        let can_get_credentials = !has_credentials && !server.local.credentials.is_empty();
+        let can_get_credentials = !has_credentials && !server.kept_credentials().is_empty();
         if page.tools.is_empty() && !can_get_credentials {
             return Ok((above, nothing_approved(name).1));
         }
@@ -95,15 +93,25 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
     }
 }
 
-/// A server of the policy file with its files as they were read once, and the yes it has.
+/// A server of the policy file, and the yes it has.
 struct Reviewed {
     name: String,
     settings: ServerSettings,
-    local: LocalServer,
+    place: Reachable,
     /// The folders of the projects that use it.
     projects: Vec<PathBuf>,
-    install: ExtensionInstall,
     approved: Option<ApprovedServer>,
+}
+
+/// How a reviewed server can be reached.
+enum Reachable {
+    /// By starting it, with its files as they were read once.
+    Local {
+        settings: LocalServer,
+        install: Box<ExtensionInstall>,
+    },
+    /// At its address, which Halter knows nothing more of.
+    Hosted { url: String, server: HostedServer },
 }
 
 impl Reviewed {
@@ -112,34 +120,82 @@ impl Reviewed {
     async fn read(name: &str) -> Result<Reviewed, Outcome> {
         let place = ReviewPlace::new()?;
         let settings = settings(&place.policy, name)?;
-        let ServerPlace::Local(local) = &settings.place else {
-            return Err(cannot_approve(
-                name,
-                "it is on another machine, and this version of Halter does not use those yet",
-            ));
+        let approved = read_pins()?.servers.remove(name);
+        let reachable = match &settings.place {
+            ServerPlace::Local(local) => {
+                let install = place.install(&place.sandbox()?, name, local).await;
+                let install = install.map_err(|why| cannot_approve(name, &why))?;
+                // The page, the start and the new pin all go by this one, as a session does.
+                let install = match &approved {
+                    Some(approved) => install.with_approved_caches(&approved.pin.files),
+                    None => install,
+                };
+                Reachable::Local {
+                    settings: local.clone(),
+                    install: Box::new(install),
+                }
+            }
+            ServerPlace::Hosted { url, token } => {
+                let server = hosted_server(url.as_str(), token.as_deref(), &place.policy);
+                let server = server.map_err(|why| {
+                    let why = reason(name, &why);
+                    cannot_approve(name, why.trim_end_matches('.'))
+                })?;
+                Reachable::Hosted {
+                    url: url.to_string(),
+                    server,
+                }
+            }
         };
-        let install = place.install(&place.sandbox()?, name, local).await;
-        let install = install.map_err(|why| cannot_approve(name, &why))?;
         let projects = place.policy.extensions.projects_with(name);
         let projects = projects.map(Path::to_owned).collect();
-        let approved = read_pins()?.servers.remove(name);
-        // The page, the start and the new pin all go by this one, as a session does.
-        let install = match &approved {
-            Some(approved) => install.with_approved_caches(&approved.pin.files),
-            None => install,
-        };
         Ok(Reviewed {
             name: name.to_owned(),
             settings: settings.clone(),
-            local: local.clone(),
+            place: reachable,
             projects,
-            install,
             approved,
         })
     }
 
-    fn files_page(&self) -> FilesPage {
-        let entries = self.install.pinned().entries();
+    /// What the server is, with the keys to look at its tools or to leave it.
+    fn first_page(&self, width: usize) -> String {
+        let (page, yes) = match &self.place {
+            Reachable::Local { settings, install } => {
+                let page = self.files_page(settings, install).text(width);
+                (page, "start it and list its tools")
+            }
+            Reachable::Hosted { url, .. } => {
+                let page = AddressPage {
+                    name: self.name.clone(),
+                    standing: self.standing(),
+                    url: url.clone(),
+                    key: self.settings.place.credentials().first().cloned(),
+                };
+                (page.text(width), "connect to it and list its tools")
+            }
+        };
+        page + &keys(&[("y", yes), ("n", "leave it, as Enter alone does")], width)
+    }
+
+    /// The credentials that the server is started without at first.
+    fn kept_credentials(&self) -> &[String] {
+        match &self.place {
+            Reachable::Local { settings, .. } => &settings.credentials,
+            Reachable::Hosted { .. } => &[],
+        }
+    }
+
+    /// The files that a yes covers.
+    fn pinned_files(&self) -> PinnedFiles {
+        match &self.place {
+            Reachable::Local { install, .. } => install.pinned().clone(),
+            Reachable::Hosted { .. } => PinnedFiles::default(),
+        }
+    }
+
+    fn files_page(&self, local: &LocalServer, install: &ExtensionInstall) -> FilesPage {
+        let entries = install.pinned().entries();
         let files: Vec<(&String, &String)> = entries
             .iter()
             .filter_map(|(path, entry)| match entry {
@@ -148,12 +204,12 @@ impl Reviewed {
             })
             .collect();
         let sizes = files.iter().filter_map(|(path, _)| fs::metadata(path).ok());
-        let places = self.install.places().into_iter();
-        let libraries = self.install.library_folders().into_iter();
+        let places = install.places().into_iter();
+        let libraries = install.library_folders().into_iter();
         FilesPage {
             name: self.name.clone(),
             standing: self.standing(),
-            command: self.local.command.clone(),
+            command: local.command.clone(),
             places: places.map(|path| path.display().to_string()).collect(),
             libraries: libraries
                 .map(|(folder, count)| (folder.display().to_string(), count))
@@ -164,12 +220,12 @@ impl Reviewed {
                 [(_, sha256)] => Some((*sha256).clone()),
                 _ => None,
             },
-            hosts: self.local.hosts.clone(),
-            credentials: self.local.credentials.clone(),
-            workspace: self.local.workspace,
+            hosts: local.hosts.clone(),
+            credentials: local.credentials.clone(),
+            workspace: local.workspace,
             system_checks_certificates: cfg!(target_os = "macos")
-                && !self.local.hosts.is_empty()
-                && self.install.certificate_check() == CertificateCheck::System,
+                && !local.hosts.is_empty()
+                && install.certificate_check() == CertificateCheck::System,
         }
     }
 
@@ -179,7 +235,7 @@ impl Reviewed {
         };
         let now = Pin {
             settings: self.settings.pinned(),
-            files: self.install.pinned().clone(),
+            files: self.pinned_files(),
             tools: approved.pin.tools.clone(),
         };
         let changes = now.changes_since(&approved.pin);
@@ -192,9 +248,15 @@ impl Reviewed {
         }
     }
 
-    /// Starts the server in a sandbox of its own to list its tools, and ends it. The inner failure
-    /// is one of a server that ran, which its credentials may cure.
+    /// Starts the server in a sandbox of its own to list its tools, and ends it. One at an address
+    /// is only asked. The inner failure is one of a server that ran, which its credentials may cure.
     async fn start(&self, with_credentials: bool) -> Result<Result<Offer, String>, Outcome> {
+        let (local, install) = match &self.place {
+            Reachable::Local { settings, install } => (settings, install),
+            Reachable::Hosted { server, .. } => {
+                return self.looked_at(first_look(server, &SystemClock).await);
+            }
+        };
         let place = ReviewPlace::new()?;
         let sandbox = place.sandbox()?;
         let checked = sandbox.check(&SystemClock).await;
@@ -202,7 +264,7 @@ impl Reviewed {
         let mut settings = LocalServer {
             hosts: Vec::new(),
             workspace: ServerWorkspace::None,
-            ..self.local.clone()
+            ..local.clone()
         };
         if !with_credentials {
             settings.credentials.clear();
@@ -211,13 +273,18 @@ impl Reviewed {
             name: self.name.clone(),
             settings,
             approved: Pin {
-                files: self.install.pinned().clone(),
+                files: install.pinned().clone(),
                 ..Pin::default()
             },
             policy: Arc::clone(&place.policy),
             sandbox,
         };
-        match first_look(&server, &SystemClock).await {
+        self.looked_at(first_look(&server, &SystemClock).await)
+    }
+
+    /// What came of a first look. The outer failure ends the review.
+    fn looked_at(&self, looked: Result<Offer, NoOffer>) -> Result<Result<Offer, String>, Outcome> {
+        match looked {
             Ok(offer) => Ok(Ok(offer)),
             Err(NoOffer::Failed(why)) => Ok(Err(on_one_line(&why))),
             Err(NoOffer::NotStarted(why)) => Err(cannot_approve(
@@ -234,7 +301,7 @@ impl Reviewed {
     /// Why the server gave no list without its credentials, and the question whether it may have
     /// them.
     fn credentials_page(&self, why: &str, width: usize) -> String {
-        let names = self.local.credentials.join(", ");
+        let names = self.kept_credentials().join(", ");
         let mut page = paragraph(
             &format!(
                 "{} did not list its tools without its credentials. {why}",
@@ -263,7 +330,9 @@ impl Reviewed {
     /// A sentence for the credentials whose values Halter can't find in what the server says, or
     /// nothing when there are none.
     fn short_credentials_text(&self, width: usize) -> String {
-        let short: Vec<&str> = short_credentials(&self.local).map(String::as_str).collect();
+        let short: Vec<&str> = short_credentials(&self.settings.place)
+            .map(String::as_str)
+            .collect();
         if short.is_empty() {
             return String::new();
         }
@@ -349,7 +418,7 @@ impl Reviewed {
             opening,
             pin: Pin {
                 settings: self.settings.pinned(),
-                files: self.install.pinned().clone(),
+                files: self.pinned_files(),
                 tools,
             },
         };

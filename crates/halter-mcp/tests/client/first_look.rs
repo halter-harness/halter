@@ -7,6 +7,7 @@ use halter_core::pins::Opening;
 use halter_mcp::{HostedServer, NoOffer, NotStarted, first_look};
 use serde_json::{Value, json};
 
+use crate::https_front::{Answers, Front, json_response};
 use crate::life::{Start, Starter, offered};
 use crate::server::Speaks;
 
@@ -155,13 +156,54 @@ async fn a_server_that_a_hidden_file_may_have_been_open_to_is_refused() {
     assert_eq!(starter.events(), ["start", "ended itself"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_server_at_an_address_is_not_asked() {
-    let server = HostedServer::new("https://mcp.example.com/", None, &[]).unwrap();
+/// Looks at the server behind `front`, which gets a made-up key.
+async fn look_at(front: &Front) -> Result<halter_mcp::Offer, NoOffer> {
+    let server = HostedServer::new(&front.url(), Some("made-up-key-4711"), &[]);
+    let server = server.expect("the address and the key are fine");
     let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a time"));
-    let why = "a server at an address can't be looked at yet";
+    first_look(&server, &clock).await
+}
+
+#[tokio::test]
+async fn a_server_at_an_address_lists_its_tools_and_is_told_the_end() {
+    for (speaks, opening) in [
+        (Speaks::New, Opening::Discover),
+        (Speaks::Old, Opening::Initialize),
+    ] {
+        let front = Front::at(0, speaks, Answers::Json, json!(offered(&["get_issue"]))).await;
+
+        let offer = look_at(&front).await.unwrap();
+
+        assert_eq!(offer.opening, opening);
+        assert_eq!(offer.tools[0].name, "get_issue");
+        assert_eq!(front.seen.calls(), [""; 0]);
+        let heads = front.heads();
+        let without_key = heads
+            .iter()
+            .filter(|head| !head.contains("made-up-key-4711"));
+        assert_eq!(without_key.count(), 0);
+        // Only the older versions have a session to end.
+        let ended = heads.iter().any(|head| head.starts_with("delete"));
+        assert_eq!(ended, speaks == Speaks::Old);
+    }
+}
+
+#[tokio::test]
+async fn the_key_of_a_server_at_an_address_is_never_repeated() {
+    let mut tools = offered(&["get_issue"]);
+    tools[0]["description"] = json!("Uses made-up-key-4711.");
+    let front = Front::at(0, Speaks::New, Answers::Json, json!(tools)).await;
+    let start = "What it says of its tool get_issue holds a credential";
+    let why = failed(look_at(&front).await);
+    assert!(why.starts_with(start), "{why}");
+
+    let front = Front::new(Speaks::New, Answers::Json).await;
+    let error = json!({ "code": -32_000, "message": "made-up-key-4711 has run out" });
+    let refusal = json!({ "jsonrpc": "2.0", "id": 1, "error": error });
+    let refusal = json_response("200 OK", "", &refusal.to_string());
+    front.instead("tools/list", refusal);
     assert_eq!(
-        first_look(&server, &clock).await,
-        Err(NoOffer::NotStarted(why.to_owned()))
+        failed(look_at(&front).await),
+        "It did not list its tools: the server refused: [the server's key] has run out."
     );
 }

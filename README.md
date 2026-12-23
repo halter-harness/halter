@@ -128,6 +128,17 @@ A yes covers the exact files, settings and tools you were shown. Halter checks t
 
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
+A server that someone else runs has an address in place of a command:
+
+```toml
+[mcp.tracker]
+url = "https://mcp.tracker.example"
+token = "TRACKER_TOKEN"                          # the variable with its key, if it needs one
+tools = { find_ticket = "read" }
+```
+
+Halter connects to that address itself and follows no redirect. No command gets the key, and it is hidden in everything the model reads. `halter mcp review tracker` names the address and the key first, and connects only after your yes. Whoever runs such a server can change what it does at any time, and gets the arguments of every call. Halter sees only a change to its settings or to the text of its tools, and then leaves it off until you review it again. A server that needs you to sign in with a browser doesn't work yet. One on your own machine can have an address such as `http://127.0.0.1:8080/mcp`, without a key.
+
 `read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. `off` keeps a tool from the model.
 
 ## Skills
