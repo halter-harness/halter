@@ -59,8 +59,6 @@ pub(crate) struct EventUpdates {
     running: Option<RunningCall>,
     /// Whether a web tool was called, which its first call tells the user something of.
     used_the_web: bool,
-    /// The workspace as the session has it, with its links followed.
-    project: PathBuf,
     /// What the session's commands can reach, and who answers its questions.
     boundary: Option<Box<Boundary>>,
     /// The hosts of the question that waits for an answer, if it is about hosts.
@@ -91,7 +89,6 @@ impl EventUpdates {
             streamed: String::new(),
             running: None,
             used_the_web: false,
-            project: PathBuf::new(),
             boundary: None,
             hosts_asked: Vec::new(),
             called_with: HashMap::new(),
@@ -176,7 +173,6 @@ impl EventUpdates {
                 vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
             }
             Entry::SessionStarted(manifest) => {
-                self.project = PathBuf::from(manifest.workspace);
                 self.boundary = manifest.boundary.map(Box::new);
                 Vec::new()
             }
@@ -279,7 +275,6 @@ impl EventUpdates {
                 called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
                 call_id,
                 question,
-                project: self.project.clone(),
                 boundary: Some(boundary.clone()),
             }))
         })

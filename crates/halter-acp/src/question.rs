@@ -1,7 +1,5 @@
 //! A question of the session as the editor puts it to its user, and what an answer means.
 
-use std::path::PathBuf;
-
 use agent_client_protocol::v1::schema::{
     PermissionOption, PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
     SessionId, ToolCallUpdate, ToolCallUpdateFields,
@@ -26,8 +24,6 @@ pub struct AskedQuestion {
     pub question: Question,
     /// The command of the call, or for another tool than the shell its input as JSON.
     pub called_with: String,
-    /// The folder the session works in.
-    pub project: PathBuf,
     /// What the session's commands can reach.
     pub boundary: Option<Box<Boundary>>,
     /// The call's id in the editor.
@@ -112,7 +108,6 @@ mod tests {
             call_id: "call_1".to_owned(),
             question: Question::Hosts { hosts: Vec::new() },
             called_with: String::new(),
-            project: PathBuf::from("/work"),
             boundary: None,
             shown_id: "1.1.call_1".to_owned(),
         };

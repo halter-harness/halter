@@ -6,11 +6,9 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
-#[path = "added_call/note_proposals.rs"]
+mod hooks_before;
 mod note_proposals;
-#[path = "added_call/tool_questions.rs"]
 mod tool_questions;
-#[path = "added_call/web_calls.rs"]
 mod web_calls;
 
 use std::fs;
@@ -175,6 +173,7 @@ impl Scratch {
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
             extensions: None,
             added_tools,
+            hooks: Vec::new(),
             person: PersonAt::Terminal,
         }
     }
@@ -193,6 +192,7 @@ impl Scratch {
             skills: None,
             decision: None,
             added_tools,
+            hooks: Vec::new(),
         }
     }
 
@@ -200,13 +200,14 @@ impl Scratch {
         StoppedSession::open(&self.path("halter/sessions"), SESSION).unwrap()
     }
 
-    /// Leaves of the record only what comes before the end of its first `tool_call_started`
-    /// line, as when Halter was killed there.
-    fn cut_after_the_call_started(&self) {
+    /// Leaves of the record only what comes before the end of its first line of this type, as when
+    /// Halter was killed there.
+    fn cut_after(&self, line_type: &str) {
         let text = fs::read_to_string(self.record()).unwrap();
+        let wanted = format!(r#""type":"{line_type}""#);
         let at = text
             .lines()
-            .position(|line| line.contains(r#""type":"tool_call_started""#))
+            .position(|line| line.contains(&wanted))
             .unwrap();
         let left: String = text.split_inclusive('\n').take(at + 1).collect();
         fs::write(self.record(), left).unwrap();
@@ -905,7 +906,7 @@ async fn a_call_cut_off_by_a_kill_is_unknown_and_is_not_made_again() {
         vec![vec![issue("call_1")]],
     )
     .await;
-    scratch.cut_after_the_call_started();
+    scratch.cut_after("tool_call_started");
     let again = StandIn::answering([text("still open")]);
     let model = model(vec![vec![issue("call_2")]]);
 
@@ -970,7 +971,7 @@ async fn a_cut_off_call_that_could_write_gets_its_second_snapshot_on_the_resume(
         ..scratch.setup(vec![writer(&StandIn::answering([text("open")]))])
     };
     run(setup, vec![vec![issue("call_1")]]).await;
-    scratch.cut_after_the_call_started();
+    scratch.cut_after("tool_call_started");
     let clock = clock();
     let setup = ResumeSetup {
         clock: clock.clone(),

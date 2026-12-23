@@ -1,20 +1,22 @@
 //! `halter mcp`: lists the MCP servers of the policy file, and whether each can be used.
 
-use halter_core::pins::{ApprovedServer, Pins};
+use halter_core::pins::ApprovedServer;
 use halter_core::policy::{ServerPlace, ServerSettings};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use jiff::tz::TimeZone;
 
 use crate::exit::Outcome;
-use crate::halter_home::pins_path;
 use crate::hosted_servers::hosted_server;
-use crate::mcp::Ending;
-use crate::mcp_pages::{or_none, servers_text, word};
-use crate::mcp_review::{day, policy_file};
+use crate::mcp_pages::word;
 use crate::mcp_servers::{LeftOut, is_switched_off, reason, usable, with_credentials};
+use crate::page_command::Ending;
+use crate::page_lines::{groups_text, or_none};
+use crate::pins_file::read_pins;
+use crate::policy_file::policy_file;
 use crate::review_place::ReviewPlace;
 use crate::sandboxed_server::first_changed_file;
+use crate::standing::day;
 
 /// The servers as text of `width` columns, and a line that says how many can be used. The files
 /// of each approved one are read, which can take seconds for a large install.
@@ -22,8 +24,7 @@ pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
     let place = ReviewPlace::new()?;
     let sandbox = place.sandbox()?;
     let extensions = &place.policy.extensions;
-    let pins = pins_path().map_err(Outcome::CannotRun)?;
-    let pins = Pins::read(&pins).map_err(|error| Outcome::CannotRun(error.to_string()))?;
+    let pins = read_pins()?;
     if extensions.servers.is_empty() {
         let line = format!("no MCP server is set up in {}", policy_file());
         return Ok((String::new(), Outcome::Shown(line)));
@@ -59,7 +60,7 @@ pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
         servers.push((name.clone(), facts));
     }
     let title = format!("The MCP servers in {}", policy_file());
-    let text = servers_text(&title, &servers, width);
+    let text = groups_text(&title, &servers, width);
     let line = format!("{ready} of {} can be used", servers.len());
     Ok((text, Outcome::Shown(line)))
 }

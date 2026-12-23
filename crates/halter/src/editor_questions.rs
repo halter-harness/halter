@@ -13,6 +13,10 @@ use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::settings_page::capitalized;
 
+/// Where hosts can be allowed for good, for someone who has no `/settings` in front of them.
+const HOSTS_IN_EVERY_SESSION: &str = "To allow them in every session of this project, start \
+    halter in a terminal there and add them under Allowed hosts in /settings.";
+
 /// How the questions of a session in `workspace`, whose links are followed already, are put to the
 /// editor's user, in the words of the terminal UI. An answer about the web search is kept in the
 /// policy file, as there.
@@ -50,27 +54,20 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
         &asked.call_id,
         &asked.question,
         &asked.called_with,
-        &asked.project,
         asked.boundary.as_deref(),
     );
     let (allow, refuse) = question.answers();
+    let reach = match question.asking {
+        Asking::Hosts => HOSTS_IN_EVERY_SESSION.to_owned(),
+        Asking::Command | Asking::ToolCall | Asking::Search | Asking::Address => question.reach,
+    };
     let mut parts = vec![
         QuestionPart::Lines(question.command),
         QuestionPart::Sentences(question.finding),
-        QuestionPart::Sentences(question.reach),
+        QuestionPart::Sentences(reach),
     ];
-    match question.asking {
-        // These are lines for the policy file.
-        Asking::Hosts => parts.push(QuestionPart::Lines(question.script_files.join("\n"))),
-        Asking::Command | Asking::ToolCall | Asking::Search | Asking::Address => {
-            parts.extend(
-                question
-                    .script_files
-                    .into_iter()
-                    .map(QuestionPart::Sentences),
-            );
-        }
-    }
+    let code = question.script_files.into_iter();
+    parts.extend(code.map(QuestionPart::Sentences));
     QuestionWords {
         first_line: question.first_line,
         parts,

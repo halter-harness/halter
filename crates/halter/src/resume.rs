@@ -37,6 +37,7 @@ use crate::resumed_skills::skills_for_a_resume;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::run::utc_day;
 use crate::sandbox_choice::warn_of_unapplied_settings;
+use crate::session_hooks::hooks_for_a_session;
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
@@ -158,9 +159,12 @@ pub(crate) fn get_ready(
         )?;
         Ok::<_, Outcome>((setting, reviewer))
     };
-    let who = match &prepared {
-        Some((policy, _)) => Some(who_answers(policy)?),
-        None => None,
+    let (who, hooks) = match &prepared {
+        Some((policy, sandbox)) => (
+            Some(who_answers(policy)?),
+            Some(hooks_for_a_session(policy, sandbox.as_ref())?),
+        ),
+        None => (None, None),
     };
     let stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
@@ -178,14 +182,15 @@ pub(crate) fn get_ready(
         Some(who) => who,
         None => who_answers(&policy)?,
     };
+    let hooks = match hooks {
+        Some(hooks) => hooks,
+        None => hooks_for_a_session(&policy, os_sandbox.as_ref())?,
+    };
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
-    let (checkpoints, no_checkpoints) = checkpoint_setup(
-        no_checkpoints,
-        &policy,
-        Path::new(&stopped.manifest().workspace),
-        os_sandbox.as_ref(),
-    );
+    let workspace = Path::new(&stopped.manifest().workspace);
+    let (checkpoints, no_checkpoints) =
+        checkpoint_setup(no_checkpoints, &policy, workspace, os_sandbox.as_ref());
     let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
     let web = web_tools_for_a_resume(
         &policy,
@@ -198,13 +203,7 @@ pub(crate) fn get_ready(
         ),
         decision.as_ref(),
     );
-    let proposals = note_proposals(
-        &policy,
-        Path::new(&stopped.manifest().workspace),
-        os_sandbox.as_ref(),
-        session_id,
-        &person,
-    );
+    let proposals = note_proposals(&policy, workspace, os_sandbox.as_ref(), session_id, &person);
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -224,6 +223,7 @@ pub(crate) fn get_ready(
             .chain(web.tools)
             .chain(proposals)
             .collect(),
+        hooks,
     };
     Ok(ReadyToResume {
         stopped,

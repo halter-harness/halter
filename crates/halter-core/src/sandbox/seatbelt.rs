@@ -216,8 +216,11 @@ impl Seatbelt {
     }
 
     /// The arguments to `sandbox-exec` before an extension's program and its own arguments.
-    pub(crate) fn program_arguments(&self) -> Vec<OsString> {
+    pub(crate) fn program_arguments(&self, status: Option<RawFd>) -> Vec<OsString> {
         let mut arguments = self.mode_arguments(PROGRAM_MODE);
+        if let Some(status) = status {
+            arguments.push(format!("{STATUS_FD_FLAG}={status}").into());
+        }
         arguments.push("--".into());
         arguments
     }
@@ -1069,8 +1072,10 @@ mod tests {
 
     #[test]
     fn a_program_is_started_by_the_halter_binary() {
-        let arguments = extension(None).program_arguments();
+        let arguments = extension(None).program_arguments(None);
         assert!(arguments.ends_with(&[ENTRY.into(), PROGRAM_MODE.into(), "--".into()]));
+        let arguments = extension(None).program_arguments(Some(7));
+        assert!(arguments.ends_with(&["--status-fd=7".into(), "--".into()]));
         assert_eq!(arguments[0], "-p");
     }
 

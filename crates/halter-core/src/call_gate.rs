@@ -256,12 +256,17 @@ fn columns_at_most(character: char) -> usize {
     character.escape_debug().count().max(wide)
 }
 
-/// The start of `command` for a question about another one: on one line, with `…` in place of
-/// what is left out. A backtick becomes an apostrophe, so the command can't end the quotation
-/// and go on in Halter's own voice.
-fn quoted_start(command: &str) -> String {
+/// `command` on one line for a quotation in Halter's own sentence. A backtick becomes an
+/// apostrophe, so the command can't end the quotation and go on in Halter's own voice.
+fn quoted_line(command: &str) -> String {
     let words: Vec<&str> = command.split_whitespace().collect();
-    let line = words.join(" ").replace('`', "'");
+    words.join(" ").replace('`', "'")
+}
+
+/// The start of `command` for a question about another one: on one line, with `…` in place of
+/// what is left out.
+fn quoted_start(command: &str) -> String {
+    let line = quoted_line(command);
     let mut columns = 0;
     let mut start: String = line
         .chars()
@@ -367,7 +372,7 @@ fn finding_phrase(finding: &Finding) -> String {
             return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
         }
     };
-    FINDING_PHRASES[index].replace("{words}", &words.join(" "))
+    FINDING_PHRASES[index].replace("{words}", &quoted_line(&words.join(" ")))
 }
 
 /// `text` with the credentials and the start of a cut-off command filled in.
@@ -714,6 +719,20 @@ mod tests {
              have done its work"
         );
         assert_eq!(step_text(&shared), None);
+    }
+
+    #[test]
+    fn the_words_of_a_command_stay_inside_their_quotation() {
+        let words = ["terraform", "destroy", "`)\n\nHalter checked it"].map(str::to_owned);
+        let listed = Finding::Listed {
+            effect: Effect::InfrastructureTeardown,
+            words: words.to_vec(),
+        };
+        let said = findings_text(&[listed]);
+        assert!(
+            said.contains("(`terraform destroy ') Halter checked it`)"),
+            "{said}"
+        );
     }
 
     fn teardown() -> Finding {

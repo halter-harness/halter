@@ -25,6 +25,7 @@ use crate::request_target::{Target, TargetHost, connect_target, plain_target};
 
 pub mod listener;
 pub mod password;
+pub mod public_hosts;
 mod request_head;
 pub mod running_proxy;
 

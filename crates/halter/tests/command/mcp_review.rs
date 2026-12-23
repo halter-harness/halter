@@ -2,21 +2,15 @@
 //! before each yes, and what the last yes writes down.
 
 use std::fs;
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::AsFd;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use halter_core::pins::Pins;
 use halter_core::sha256::sha256_hex;
-use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::pty::{OpenptyResult, Winsize, openpty};
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
 
+use crate::dialog::{Dialog, pseudo_terminal};
+use crate::hooks::python_with_project_modules;
 use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, run, set_up, write_program, write_script};
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish, last_error_line, output};
@@ -43,9 +37,6 @@ while IFS= read -r line; do
 done
 "#;
 
-/// What stands at the end of every page that asks something.
-const QUESTION: &str = "Your answer: ";
-
 /// A folder whose policy has the server and a project that uses it. Its tool `end` is in the
 /// policy and not in the server.
 fn with_server(script: &str) -> Scratch {
@@ -70,103 +61,24 @@ fn pins(scratch: &Scratch) -> String {
     fs::read_to_string(scratch.path().join("home/.halter/pins.json")).unwrap_or_default()
 }
 
-fn pseudo_terminal() -> OpenptyResult {
-    let size = Winsize {
-        ws_row: 30,
-        ws_col: 100,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    let pty = openpty(&size, None).unwrap();
-    // Halter must not get a copy of this end, or the other would never close.
-    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
-    pty
+/// Starts a review of the server.
+pub(crate) fn review(scratch: &Scratch) -> Dialog {
+    review_with(scratch, &[(TOKEN_NAME, TOKEN)])
 }
 
-/// A review on a pseudo-terminal.
-pub(crate) struct Dialog {
-    child: Child,
-    terminal: File,
-    seen: String,
+/// Starts a review of the server with these variables.
+pub(crate) fn review_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
+    let mut command = scratch.halter(&["mcp", "review", "tracker"]);
+    command.envs(variables.iter().copied());
+    Dialog::start(command)
 }
 
-impl Dialog {
-    pub(crate) fn start(scratch: &Scratch) -> Dialog {
-        Dialog::start_with(scratch, &[(TOKEN_NAME, TOKEN)])
-    }
-
-    /// Starts it with these variables.
-    pub(crate) fn start_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
-        let pty = pseudo_terminal();
-        let mut command = scratch.halter(&["mcp", "review", "tracker"]);
-        let child = command
-            .envs(variables.iter().copied())
-            .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
-            .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
-            .stderr(Stdio::from(pty.slave))
-            .spawn()
-            .unwrap();
-        Dialog {
-            child,
-            terminal: File::from(pty.master),
-            seen: String::new(),
-        }
-    }
-
-    /// The next page, up to its question.
-    pub(crate) fn page(&mut self) -> String {
-        while !self.seen.ends_with(QUESTION) {
-            assert!(self.read(), "halter ended early: {}", self.seen);
-        }
-        std::mem::take(&mut self.seen)
-    }
-
-    /// Types `line` and returns the page that follows.
-    pub(crate) fn answer(&mut self, line: &str) -> String {
-        self.send(line);
-        self.page()
-    }
-
-    fn send(&mut self, line: &str) {
-        self.terminal
-            .write_all(format!("{line}\n").as_bytes())
-            .unwrap();
-    }
-
-    /// Types the last answer, and returns the exit status with all that halter still wrote.
-    pub(crate) fn end_with(mut self, line: &str) -> (i32, String) {
-        self.send(line);
-        self.end()
-    }
-
-    /// Asks halter to stop as Ctrl-C does, and checks that it did.
-    fn stop(self) {
-        let child = Pid::from_raw(self.child.id().cast_signed());
-        kill(child, Signal::SIGINT).unwrap();
-        let (status, end) = self.end();
-        let line = "\nhalter: stopped, and nothing was approved";
-        assert!(end.contains(line), "{end}");
-        assert_eq!(status, 2);
-    }
-
-    pub(crate) fn end(mut self) -> (i32, String) {
-        while self.read() {}
-        let status = self.child.wait().unwrap();
-        (status.code().unwrap(), self.seen)
-    }
-
-    /// Reads what halter writes next. False once it has ended. Fails after 10 seconds of silence.
-    fn read(&mut self) -> bool {
-        let mut ready = [PollFd::new(self.terminal.as_fd(), PollFlags::POLLIN)];
-        let ready = poll(&mut ready, PollTimeout::from(10_000_u16)).unwrap();
-        assert_ne!(ready, 0, "halter hangs after: {}", self.seen);
-        let mut chunk = [0; 4096];
-        // Linux gives an error once the other end is closed, and macOS nothing.
-        let read = self.terminal.read(&mut chunk).unwrap_or(0);
-        let text = String::from_utf8_lossy(&chunk[..read]);
-        self.seen.push_str(&text.replace('\r', ""));
-        read > 0
-    }
+/// Asks the review to stop as Ctrl-C does, and checks that it did.
+fn stop(dialog: Dialog) {
+    let (status, end) = dialog.stop();
+    let line = "\nhalter: stopped, and nothing was approved";
+    assert!(end.contains(line), "{end}");
+    assert_eq!(status, 2);
 }
 
 #[test]
@@ -175,7 +87,7 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
     let scratch = Scratch::on_disk(&server.base_url);
     set_up(&scratch, "");
     write_program(&scratch, &format!("{START}{SERVE}"));
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
 
     let page = dialog.page();
     for wanted in [
@@ -242,7 +154,7 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
 fn nothing_is_approved_without_the_last_yes_and_nothing_is_left_behind() {
     let scratch = serving();
     let stops = |answers: &[&str], last: &str| {
-        let mut dialog = Dialog::start(&scratch);
+        let mut dialog = review(&scratch);
         dialog.page();
         for answer in answers {
             dialog.answer(answer);
@@ -259,9 +171,9 @@ fn nothing_is_approved_without_the_last_yes_and_nothing_is_left_behind() {
         assert!(end.contains("nothing was approved for tracker"), "{end}");
         assert_eq!(status, 0);
     }
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
-    dialog.stop();
+    stop(dialog);
     assert_eq!(pins(&scratch), "");
     nothing_left(&scratch);
 }
@@ -282,7 +194,7 @@ fn a_stop_ends_the_server_that_runs_for_the_review() {
     let scratch = with_server("#!/bin/bash\ntouch \"$TMPDIR/runs\"\nwhile :; do sleep 1; done\n");
     let temp = scratch.path().join("tmp");
     fs::create_dir_all(&temp).unwrap();
-    let mut dialog = Dialog::start_with(&scratch, &[("TMPDIR", temp.to_str().unwrap())]);
+    let mut dialog = review_with(&scratch, &[("TMPDIR", temp.to_str().unwrap())]);
     dialog.page();
     dialog.send("y");
     let servers = scratch.path().join("home/.halter/temp");
@@ -292,7 +204,7 @@ fn a_stop_ends_the_server_that_runs_for_the_review() {
             .map(|folder| folder.path().join("runs"))
             .any(|runs| runs.exists())
     });
-    dialog.stop();
+    stop(dialog);
     nothing_left(&scratch);
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
     let program = scratch.path().join("home/tracker/serve");
@@ -314,7 +226,7 @@ fn wait_until(what: &str, holds: impl Fn() -> bool) {
 #[test]
 fn an_answer_typed_before_its_page_was_there_does_not_count() {
     let scratch = serving();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y\ny");
     assert!(page.contains("approve these 2 tools"), "{page}");
@@ -327,7 +239,7 @@ fn an_answer_typed_before_its_page_was_there_does_not_count() {
 fn a_server_gets_its_credentials_only_after_a_yes_to_that() {
     let needs = r#"[ -n "$has" ] || { echo "no key" >&2; exit 1; }"#;
     let scratch = with_server(&format!("{START}{needs}{SERVE}"));
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     for wanted in [
@@ -348,7 +260,7 @@ fn a_server_gets_its_credentials_only_after_a_yes_to_that() {
     assert!(pins(&scratch).contains("Looks with [key]."));
     assert!(!pins(&scratch).contains(TOKEN));
 
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     dialog.answer("y");
     let (_, end) = dialog.end_with("n");
@@ -358,7 +270,7 @@ fn a_server_gets_its_credentials_only_after_a_yes_to_that() {
 #[test]
 fn a_server_that_lists_other_tools_with_its_credentials_can_be_started_with_them() {
     let scratch = serving();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("c   start it again with its credentials"));
@@ -372,7 +284,7 @@ fn a_server_that_lists_other_tools_with_its_credentials_can_be_started_with_them
 #[test]
 fn a_server_that_changed_is_off_until_the_user_has_seen_the_change() {
     let scratch = serving();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     dialog.answer("y");
     dialog.end_with("y");
@@ -389,7 +301,7 @@ fn a_server_that_changed_is_off_until_the_user_has_seen_the_change() {
         "{page}"
     );
 
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = flat(&dialog.page());
     assert!(page.contains("The MCP server tracker has changed since you approved it on "));
     assert!(page.contains("/tracker/serve has changed "), "{page}");
@@ -413,14 +325,14 @@ fn a_review_neither_starts_nor_approves_a_module_that_was_compiled_since() {
     set_up(&scratch, &format!("read = [{library:?}]\n"));
     let shows_it = format!("has=$(cat '{}' || echo none)\n", compiled.display());
     write_program(&scratch, &format!("{START}{shows_it}{SERVE}"));
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("Looks with [approved].\n"), "{page}");
     dialog.end_with("y");
 
     fs::write(&compiled, "another").unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = flat(&dialog.page());
     assert!(
         page.contains("Its settings and files are the same"),
@@ -436,7 +348,7 @@ fn a_review_neither_starts_nor_approves_a_module_that_was_compiled_since() {
 #[test]
 fn a_file_that_changes_after_the_first_page_is_never_started() {
     let scratch = serving();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let started = scratch.path().join("home/started");
     let marks = format!("touch {}\n", started.display());
@@ -451,11 +363,11 @@ fn a_file_that_changes_after_the_first_page_is_never_started() {
 #[test]
 fn a_yes_leaves_what_was_approved_meanwhile() {
     let scratch = serving();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     dialog.answer("y");
     let path = scratch.path().join("home/.halter/pins.json");
-    let mut other = Dialog::start(&scratch);
+    let mut other = review(&scratch);
     other.page();
     other.answer("y");
     other.end_with("y");
@@ -472,7 +384,7 @@ fn a_yes_leaves_what_was_approved_meanwhile() {
 fn refused(scratch: &Scratch, policy: &str) -> String {
     let file = scratch.path().join("home/.halter/policy.toml");
     fs::write(file, policy).unwrap();
-    let (status, end) = Dialog::start(scratch).end();
+    let (status, end) = review(scratch).end();
     assert_eq!(status, 2, "{end}");
     end.trim_start_matches("halter: ").trim_end().to_owned()
 }
@@ -507,15 +419,41 @@ fn a_server_that_can_never_be_approved_is_refused_before_anything_starts() {
         ),
     );
     assert!(why.contains("/serve lies in "), "{why}");
-    assert!(why.contains("Install the server outside your projects"));
+    assert!(why.contains("Move it outside your projects"));
 
     let piped = output(scratch.halter(&["mcp", "review", "tracker"]));
     assert!(last_error_line(&piped).contains("needs a terminal"));
 }
 
+#[test]
+fn a_python_that_loads_modules_from_a_project_serves_only_without_the_workspace() {
+    let scratch = serving();
+    let (python, source) = python_with_project_modules(&scratch);
+    let policy = |workspace: &str| {
+        format!(
+            "[mcp.tracker]\ncommand = [{python:?}]\nworkspace = {workspace:?}\n\
+             [[project]]\npath = {:?}\nmcp = [\"tracker\"]\n",
+            scratch.workspace()
+        )
+    };
+
+    let why = refused(&scratch, &policy("read"));
+
+    let wanted = format!(
+        "its Python also loads modules from {}, as ",
+        source.display()
+    );
+    assert!(why.contains(&wanted), "{why}");
+    let file = scratch.path().join("home/.halter/policy.toml");
+    fs::write(file, policy("none")).unwrap();
+    let mut dialog = review(&scratch);
+    assert!(dialog.page().contains("python3.13"));
+    stop(dialog);
+}
+
 /// Approves the server as it is, with these variables.
 fn approve(scratch: &Scratch, variables: &[(&str, &str)]) {
-    let mut dialog = Dialog::start_with(scratch, variables);
+    let mut dialog = review_with(scratch, variables);
     dialog.page();
     dialog.answer("y");
     let (status, end) = dialog.end_with("y");
@@ -593,7 +531,7 @@ fn a_tool_that_is_switched_off_is_neither_shown_as_the_models_nor_approved() {
     };
     let policy = off("fetch", &policy);
     fs::write(&file, &policy).unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(!page.contains("\nfetch "), "{page}");
@@ -605,7 +543,7 @@ fn a_tool_that_is_switched_off_is_neither_shown_as_the_models_nor_approved() {
     assert!(listed(&scratch).contains("off fetch read look"));
 
     fs::write(&file, off("look", &off("end", &policy))).unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(!page.contains("y   approve"), "{page}");
@@ -616,7 +554,7 @@ fn a_tool_that_is_switched_off_is_neither_shown_as_the_models_nor_approved() {
 #[test]
 fn a_credential_too_short_to_look_for_is_told_of_before_the_yes() {
     let scratch = serving();
-    let mut dialog = Dialog::start_with(&scratch, &[(TOKEN_NAME, "482913")]);
+    let mut dialog = review_with(&scratch, &[(TOKEN_NAME, "482913")]);
     dialog.page();
     let page = dialog.answer("y");
     let told = "The value of EXAMPLE_TRACKER_TOKEN is shorter than 8 characters";
@@ -627,7 +565,7 @@ fn a_credential_too_short_to_look_for_is_told_of_before_the_yes() {
     dialog.end_with("n");
 
     write_program(&scratch, "#!/bin/bash\nexit 1\n");
-    let mut dialog = Dialog::start_with(&scratch, &[(TOKEN_NAME, "482913")]);
+    let mut dialog = review_with(&scratch, &[(TOKEN_NAME, "482913")]);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("y   start it with its credentials"), "{page}");
@@ -642,7 +580,7 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let command = scratch.path().join("home/tracker/serve");
     let table = format!("[mcp.tracker]\ncommand = [{command:?}]\n");
     fs::write(&policy, &table).unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = dialog.page();
     assert!(page.contains("Hosts         none\nCredentials   none\n"));
     assert!(!page.contains("macOS"), "{page}");
@@ -659,7 +597,7 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     // With credentials it can still be asked whether it lists others with them.
     let credentials = format!("{table}credentials = [{TOKEN_NAME:?}]\n");
     fs::write(&policy, credentials).unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("c   start it again"), "{page}");
@@ -670,12 +608,12 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
 
     // One that has none is not offered a start with them when it fails.
     write_program(&scratch, "#!/bin/sh\nexit 1\n");
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     dialog.answer("y");
     dialog.end_with("n");
     fs::write(&policy, &table).unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let (status, end) = dialog.end_with("y");
     assert_eq!(status, 2, "{end}");
@@ -683,7 +621,7 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     write_program(&scratch, &format!("{START}{SERVE}"));
 
     fs::write(&policy, format!("{table}tools = [\"look\"]\n")).unwrap();
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("y   approve this tool\n"), "{page}");
@@ -702,7 +640,7 @@ fn tools_that_no_session_could_start_with_can_t_be_approved() {
         "{START}{}",
         SERVE.replace("Fetches.", &format!("Fetches {long}."))
     ));
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("You can't approve these tools yet: "));
@@ -750,7 +688,7 @@ fn a_server_sees_no_workspace_before_the_yes_and_the_page_says_it_will() {
     set_up(&scratch, "workspace = \"read\"\n");
     let looks = format!("[ -e '{}' ] && has=seen\n", scratch.workspace().display());
     write_program(&scratch, &format!("{START}{looks}{SERVE}"));
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = dialog.page();
     assert!(page.contains("Workspace     read\n"), "{page}");
     let page = dialog.answer("y");
@@ -765,7 +703,7 @@ fn a_server_of_one_file_is_shown_with_its_hash() {
     fs::remove_file(&program).unwrap();
     fs::copy("/bin/cat", &program).unwrap();
     let hash = sha256_hex(&fs::read(&program).unwrap());
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = dialog.page();
     assert!(page.contains("Files         1 file, "), "{page}");
     assert!(page.contains(&format!("SHA-256       {hash}\n")), "{page}");
@@ -780,7 +718,7 @@ fn tools_whose_names_no_provider_takes_are_counted() {
     let serve = SERVE.replace(last, &(odd.concat() + last));
     assert_ne!(serve, SERVE);
     let scratch = with_server(&format!("{START}{serve}"));
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
     let page = dialog.answer("y");
     assert!(page.contains("2 more tools can't be used"), "{page}");

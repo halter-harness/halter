@@ -20,6 +20,7 @@ use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::listener::ProxyListener;
 use crate::proxy::password::ProxyPassword;
+use crate::proxy::public_hosts::PublicHosts;
 use crate::proxy::{MOST_CONNECTIONS, Proxy, system_lookup};
 
 /// How long a stopping proxy waits for its name lookups before it leaves them.
@@ -272,6 +273,11 @@ impl RunningProxy {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .allow(host)
+    }
+
+    /// The public hosts of the rule, to change while the proxy runs.
+    pub(crate) fn public_hosts(&self) -> PublicHosts {
+        PublicHosts::of(Arc::clone(&self.rule))
     }
 
     /// Takes back every host that `allow_host` let through. A request already under way goes on.

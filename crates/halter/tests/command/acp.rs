@@ -264,7 +264,7 @@ fn an_editor_that_says_yes_to_everything_allows_a_host_only_where_the_user_says_
             );
             let words = question["toolCall"]["content"][0]["content"]["text"].to_string();
             assert!(words.contains("not-allowed.example"), "{words}");
-            assert!(words.contains("```\\n[[project]]"), "{words}");
+            assert!(words.contains("Allowed hosts in /settings"), "{words}");
         }
         editor.wait();
         assert_eq!(decided_by(&scratch).len(), asked);

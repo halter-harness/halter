@@ -164,6 +164,7 @@ fn setup(
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
         person: PersonAt::Terminal,
     }
 }
@@ -798,6 +799,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         skills: None,
         decision: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     }
 }
 

@@ -16,8 +16,11 @@ mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
+mod hook_page;
+mod hooks;
 mod hosted_servers;
 mod inherited_files;
+mod install_facts;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;
@@ -33,6 +36,9 @@ mod notes_setup;
 mod os_sandbox;
 mod output;
 mod own_runtime;
+mod page_command;
+mod page_lines;
+mod pins_file;
 mod policy_file;
 mod policy_settings;
 mod price_list;
@@ -54,9 +60,11 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+mod session_hooks;
 mod signals;
 mod skill_commands;
 mod skill_page;
@@ -64,6 +72,7 @@ mod skills_list;
 mod skills_review;
 mod skills_setup;
 mod snapshot_entry;
+mod standing;
 mod start_warnings;
 mod text_log;
 mod typed_answer;
@@ -199,6 +208,8 @@ enum Command {
     Notes(NotesArgs),
     /// List the MCP servers in your policy file, and look at one before you approve it.
     Mcp(McpArgs),
+    /// List the hooks in your policy file, and look at each script before you approve it.
+    Hooks,
     /// List the skills a project's sessions can get, and read and approve new ones.
     Skills(SkillsArgs),
     /// Print the gate's verdict on each command read from standard input, one JSON string per
@@ -541,6 +552,7 @@ fn main() -> ExitCode {
             Some(Command::Mcp(McpArgs {
                 command: Some(McpCommand::Review { name }),
             })) => mcp::mcp_review(&name),
+            Some(Command::Hooks) => hooks::hooks(),
             Some(Command::Skills(args)) => match args.command {
                 None => skills_list::list_skills(&args.workspace),
                 Some(SkillsCommand::Review { name }) => {

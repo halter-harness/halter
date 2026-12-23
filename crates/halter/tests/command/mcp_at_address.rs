@@ -13,7 +13,7 @@ use halter_core::pins::{ApprovedServer, Opening, Pin, PinnedTool, Pins};
 use halter_core::policy::read_policy;
 use serde_json::{Value, json};
 
-use crate::mcp_review::{Dialog, flat};
+use crate::mcp_review::{flat, review, review_with};
 use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, results, run};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output, statuses};
@@ -182,7 +182,7 @@ fn a_server_at_an_address_is_shown_before_each_yes_and_then_used() {
     let url = format!("http://{}/mcp", tracker.address);
     set_up(&scratch, &url, "", "");
 
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = dialog.page();
     for wanted in [
         "tracker is an MCP server that you have not approved yet.",
@@ -220,7 +220,7 @@ fn a_server_at_an_address_is_shown_before_each_yes_and_then_used() {
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
     assert!(scratch.record().contains(r#""host":"127.0.0.1""#));
 
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = flat(&dialog.page());
     assert!(page.contains("Its settings are the same."), "{page}");
     dialog.end_with("n");
@@ -230,7 +230,7 @@ fn a_server_at_an_address_is_shown_before_each_yes_and_then_used() {
 fn a_server_that_is_not_there_can_not_be_approved() {
     let scratch = Scratch::on_disk("http://127.0.0.1:9");
     set_up(&scratch, "http://127.0.0.1:9/mcp", "", "");
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     dialog.page();
 
     let (status, end) = dialog.end_with("y");
@@ -247,7 +247,7 @@ fn a_servers_key_is_named_before_it_is_sent_and_has_to_be_there() {
     set_up(&scratch, "https://tracker.example/mcp", &with_key(), "");
     approve(&scratch);
 
-    let mut dialog = Dialog::start(&scratch);
+    let mut dialog = review(&scratch);
     let page = dialog.page();
     assert!(
         page.contains(&format!("Key           {TOKEN_NAME}\n")),
@@ -257,7 +257,7 @@ fn a_servers_key_is_named_before_it_is_sent_and_has_to_be_there() {
     assert!(flat(&page).contains(&sent), "{page}");
     dialog.end_with("n");
 
-    let (status, end) = Dialog::start_with(&scratch, &[]).end();
+    let (status, end) = review_with(&scratch, &[]).end();
     let problem = format!("{TOKEN_NAME} is not set or empty");
     let line = format!("halter: tracker can't be approved: {problem}");
     assert!(end.contains(&line), "{end}");
@@ -277,10 +277,10 @@ fn a_key_that_can_not_be_sent_or_hidden_is_told_of() {
     set_up(&scratch, "https://tracker.example/mcp", &with_key(), "");
     approve(&scratch);
 
-    let (_, end) = Dialog::start_with(&scratch, &[(TOKEN_NAME, "made-\u{fc}p-token")]).end();
+    let (_, end) = review_with(&scratch, &[(TOKEN_NAME, "made-\u{fc}p-token")]).end();
     let problem = format!("the value of {TOKEN_NAME} holds a character that can't be sent");
     assert!(end.contains(&problem), "{end}");
-    let mut dialog = Dialog::start_with(&scratch, &[(TOKEN_NAME, "made-up")]);
+    let mut dialog = review_with(&scratch, &[(TOKEN_NAME, "made-up")]);
     let page = dialog.page();
     let short = format!("The value of {TOKEN_NAME} is shorter than 8 characters, so Halter does");
     assert!(flat(&page).contains(&short), "{page}");

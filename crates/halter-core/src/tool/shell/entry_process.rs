@@ -114,18 +114,30 @@ impl EntryProcess {
     /// everything it started. A mode that ends when it is asked to gets `limit` once more to do
     /// so before it is killed.
     pub(crate) async fn end_within(&mut self, limit: Duration, clock: &impl Clock) {
-        let mut has_ended = self.ends_within(limit, clock).await;
-        if !has_ended && self.when_dropped == WhenDropped::Ask {
+        if self.ends_within(limit, clock).await {
+            if self.when_dropped == WhenDropped::Ask {
+                // The program can have killed the mode, which then ended nothing.
+                self.group.kill();
+            }
+            self.group.stop_watchdog().await;
+        } else {
+            self.end_now(limit, clock).await;
+        }
+    }
+
+    /// Ends the mode with everything it started. A mode that ends when it is asked to gets
+    /// `limit` to do so before it is killed.
+    pub(crate) async fn end_now(&mut self, limit: Duration, clock: &impl Clock) {
+        if self.when_dropped == WhenDropped::Ask {
             self.ask_to_end();
-            has_ended = self.ends_within(limit, clock).await;
+            if self.ends_within(limit, clock).await {
+                self.group.kill();
+                self.group.stop_watchdog().await;
+                return;
+            }
         }
-        if !has_ended {
-            self.kill();
-            let _ = self.child.wait().await;
-        } else if self.when_dropped == WhenDropped::Ask {
-            // The program can have killed the mode, which then ended nothing.
-            self.group.kill();
-        }
+        self.kill();
+        let _ = self.child.wait().await;
         self.group.stop_watchdog().await;
     }
 
@@ -296,8 +308,10 @@ mod tests {
     async fn was_asked(name: &str, prepare: impl FnOnce(EntryProcess) -> EntryProcess) -> bool {
         let name = format!("halter-entry-{name}-{}", std::process::id());
         let asked: PathBuf = std::env::temp_dir().join(name);
+        // It never waits: macOS's bash can miss a signal that comes just before a `wait`, and then
+        // acts on it only once that wait is over.
         let script = format!(
-            "trap 'echo asked > {}; exit' TERM; echo ready; sleep 60 & wait",
+            "trap 'echo asked > {}; exit' TERM; echo ready; while :; do :; done",
             asked.display()
         );
         let mut mode = prepare(mode(&script));

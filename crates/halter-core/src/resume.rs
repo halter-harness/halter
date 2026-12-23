@@ -19,6 +19,7 @@ use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
 use crate::extensions::{OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
+use crate::hook::Hook;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
@@ -34,8 +35,8 @@ use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     added_tools_in, boundary_with_sandbox, checks_finish, end_after, gate_environment,
-    granted_uses, hidden_keys, os_sandbox, review_setup, session_and_client, spawn, spawn_open,
-    workspace_folder,
+    granted_uses, hidden_keys, hooks_in, os_sandbox, review_setup, session_and_client, spawn,
+    spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -85,6 +86,8 @@ pub struct ResumeSetup<C> {
     /// The skills of line 0 that commands can still read, when some were taken from them.
     /// The `session_resumed` line records it.
     pub skills: Option<Vec<OfferedSkill>>,
+    /// The hooks this process runs, in order. The `outside` setting leaves them unused.
+    pub hooks: Vec<Hook>,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -367,7 +370,13 @@ fn take_over<C: Clock, M, T>(
             .as_ref()
             .map_or(SandboxSetting::Outside, |boundary| boundary.sandbox);
         let sandbox = os_sandbox(setting, given_sandbox)?;
-        let review = review_setup(setup.when_asked, setting, &setup.policy, reviewer)?;
+        let review = review_setup(
+            setup.when_asked,
+            setting,
+            &setup.policy,
+            setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts),
+            reviewer,
+        )?;
         Ok((planned, in_doubt, workspace, setting, sandbox, review))
     });
     let (planned, in_doubt, workspace, setting, sandbox, review) = match checked {
@@ -432,6 +441,7 @@ fn take_over<C: Clock, M, T>(
         finish_check: checks_finish(&manifest.profile),
         person: PersonAt::Nowhere,
         added_tools,
+        hooks: hooks_in(setting, setup.hooks),
     };
     Ok((parts, resumed, planned))
 }

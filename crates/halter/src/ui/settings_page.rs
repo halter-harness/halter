@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use halter_core::checkpoints::CheckpointsOff;
+use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::unseen_characters::with_unseen_written_out;
@@ -25,6 +26,8 @@ use crate::ui::slash_command::{SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
 
+mod allowed_hosts;
+
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
 
@@ -35,13 +38,17 @@ const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
 const STOPS_NEW_SESSIONS: &str = "This session keeps the settings it started with. New sessions \
     won't start until the error is fixed.";
 
-/// What the page says once `change` is in the policy file. A flag Halter was started with wins
-/// over the file in each session it starts.
-pub(crate) fn saved(change: &PolicyChange, in_force: &InForce) -> String {
+/// What the page says once `change` is in the policy file, which now holds `policy`, and the open
+/// session goes by `in_force`. A flag Halter was started with wins over the file in each session
+/// it starts.
+pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) -> String {
     let flag = match change {
         PolicyChange::WhenAsked(_) => in_force.when_asked_is_a_flag.then_some("--when-asked"),
         PolicyChange::Checkpoints(_) | PolicyChange::CheckpointDays(_) => {
             (in_force.checkpoints_off == Some(CheckpointsOff::Flag)).then_some("--no-checkpoints")
+        }
+        PolicyChange::Host { host, allowed } => {
+            return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
         PolicyChange::Search(_) | PolicyChange::Server { .. } | PolicyChange::Tool { .. } => None,
     };
@@ -86,6 +93,15 @@ pub(crate) struct BrokenFile {
 /// What the open session goes by, whatever the file says now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InForce {
+    /// The session's project, with the home folder written as `~`.
+    pub(crate) project: String,
+    /// The rule for every host that its commands ask for, or none when it runs without Halter's
+    /// sandbox, where they reach every host.
+    pub(crate) host_rule: Option<HostRule>,
+    /// The hosts that its policy lets its commands reach.
+    pub(crate) policy_hosts: Vec<String>,
+    /// The hosts that the user allowed for the session alone.
+    pub(crate) session_hosts: Vec<String>,
     /// What is around the session's commands.
     pub(crate) sandbox: SandboxSetting,
     /// Who answers a call that needs a decision.
@@ -96,6 +112,15 @@ pub(crate) struct InForce {
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
     pub(crate) keep_days: u32,
+}
+
+impl InForce {
+    /// How much of `host` the session's commands reach without a question.
+    fn reach_of(&self, host: &str) -> HostReach {
+        self.host_rule
+            .as_ref()
+            .map_or(HostReach::Whole, |rule| rule.reach_of(host))
+    }
 }
 
 /// How the screen looks now.
@@ -160,10 +185,14 @@ impl OpenSheet {
 }
 
 /// One screen of the page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Sheet {
     /// Every setting.
     Settings,
+    /// The hosts that commands may reach.
+    Hosts,
+    /// The text field for one more, with what is typed so far.
+    AddHost(String),
     /// The settings of checkpoints.
     Checkpoints,
     /// How long checkpoints are kept.
@@ -179,8 +208,10 @@ enum Sheet {
 }
 
 /// A question that only `y` says yes to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Question {
+    /// Whether commands in this project may always reach this host.
+    AllowHost(String),
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -188,6 +219,12 @@ enum Question {
     /// Whether calls may be refused where no sandbox is around them, which also lets commands
     /// run that Halter can't read.
     UnreadableRuns,
+}
+
+/// Rows that stand together, under headings where they have any.
+struct Table {
+    headings: Option<[&'static str; 2]>,
+    rows: Vec<Row>,
 }
 
 /// A row of a sheet's table.
@@ -199,6 +236,8 @@ struct Row {
     /// What Return does on it.
     does: String,
     then: OnReturn,
+    /// The change that `x` makes on it, which takes away what the row stands for.
+    removes: Option<PolicyChange>,
 }
 
 /// What Return on a row does.
@@ -209,19 +248,26 @@ enum OnReturn {
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
+    /// Nothing, since there is nothing more to choose.
+    Nothing,
 }
 
 impl Question {
-    fn title(self) -> &'static str {
+    fn title(&self) -> &'static str {
         match self {
+            Question::AllowHost(_) => "Allow this host in every session?",
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
             Question::UnreadableRuns => "Let commands run that Halter can't read?",
         }
     }
 
-    fn words(self, policy: &Policy) -> String {
+    fn words(&self, policy: &Policy, in_force: &InForce) -> String {
         match self {
+            Question::AllowHost(host) => format!(
+                "Commands in {} can then send data to {host} without asking.",
+                in_force.project
+            ),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),
@@ -251,8 +297,15 @@ impl Question {
         }
     }
 
-    fn yes(self) -> (&'static str, PolicyChange) {
+    fn yes(&self) -> (&'static str, PolicyChange) {
         match self {
+            Question::AllowHost(host) => (
+                "allow it for this project",
+                PolicyChange::Host {
+                    host: host.clone(),
+                    allowed: true,
+                },
+            ),
             Question::CheckpointsOff => ("turn them off", PolicyChange::Checkpoints(false)),
             Question::ReviewerAnswers => {
                 ("let it answer", PolicyChange::WhenAsked(WhenAsked::Review))
@@ -264,8 +317,9 @@ impl Question {
     }
 
     /// What Esc does.
-    fn no(self) -> &'static str {
+    fn no(&self) -> &'static str {
         match self {
+            Question::AllowHost(_) => "go back",
             Question::CheckpointsOff => "keep them on",
             Question::ReviewerAnswers | Question::UnreadableRuns => "keep it as it is",
         }
@@ -283,15 +337,23 @@ impl SettingsPage {
         }
     }
 
-    /// Takes in the policy file as it is now, and says `said` about it. The user stays on the row
-    /// they are on, wherever it is by now, unless the file can't be used any more.
-    pub(crate) fn file_is(&mut self, file: PolicyFile, said: Option<String>, look: Appearance) {
+    /// Takes in the policy file and the session as they are now, and says `said` about them. The
+    /// user stays on the row they are on, wherever it is by now, unless the file can't be used
+    /// any more.
+    pub(crate) fn file_is(
+        &mut self,
+        file: PolicyFile,
+        in_force: InForce,
+        said: Option<String>,
+        look: Appearance,
+    ) {
         let name = self
             .rows(look)
             .into_iter()
             .nth(self.sheet().chosen)
             .map(|row| row.name);
         self.file = file;
+        self.in_force = in_force;
         self.said = said;
         if self.is_broken() {
             self.open.truncate(1);
@@ -312,7 +374,7 @@ impl SettingsPage {
     fn rows(&self, look: Appearance) -> Vec<Row> {
         self.file.policy.as_ref().map_or_else(
             |_| Vec::new(),
-            |policy| rows(self.sheet().sheet, policy, &self.in_force, look),
+            |policy| rows(&self.sheet().sheet, policy, &self.in_force, look),
         )
     }
 
@@ -359,8 +421,23 @@ impl SettingsPage {
             }
             Err(_) => return Asked::Nothing,
         };
-        if let Sheet::Question(question) = self.sheet().sheet {
-            return self.answer(question, code, policy);
+        match &self.sheet().sheet {
+            Sheet::Question(question) => {
+                let change = question.yes().1;
+                return self.answer(change, code, policy);
+            }
+            Sheet::AddHost(typed) => {
+                let typed = typed.clone();
+                self.key_in_text_field(typed, code, &policy);
+                return Asked::Nothing;
+            }
+            Sheet::Settings
+            | Sheet::Hosts
+            | Sheet::Checkpoints
+            | Sheet::KeepDays
+            | Sheet::Approvals
+            | Sheet::Appearance
+            | Sheet::Look(_) => {}
         }
         let rows = self.rows(look);
         let last = rows.len().saturating_sub(1);
@@ -368,6 +445,12 @@ impl SettingsPage {
             KeyCode::Up => self.go_to(self.sheet().chosen.saturating_sub(1)),
             KeyCode::Down => self.go_to((self.sheet().chosen + 1).min(last)),
             KeyCode::Char('e' | 'E') => return Asked::OpenFile(None),
+            KeyCode::Char('x' | 'X') => {
+                let row = rows.into_iter().nth(self.sheet().chosen);
+                if let Some(change) = row.and_then(|row| row.removes) {
+                    return Asked::Change(Box::new(policy), change);
+                }
+            }
             KeyCode::Enter => {
                 let row = rows.get(self.sheet().chosen);
                 return self.enter(row.map(|row| row.then.clone()), policy, look);
@@ -375,6 +458,41 @@ impl SettingsPage {
             _ => {}
         }
         Asked::Nothing
+    }
+
+    /// Takes a key where a host is typed, of which `typed` is there so far.
+    fn key_in_text_field(&mut self, mut typed: String, code: KeyCode, policy: &Policy) {
+        match code {
+            KeyCode::Char(letter) => allowed_hosts::typed(&mut typed, letter),
+            KeyCode::Backspace => {
+                typed.pop();
+            }
+            KeyCode::Enter if !typed.is_empty() => {
+                match allowed_hosts::new_host(&typed, policy) {
+                    Ok(host) => {
+                        let question = Sheet::Question(Question::AllowHost(host));
+                        self.open.push(OpenSheet::new(question, 0));
+                    }
+                    Err(why) => self.said = Some(why),
+                }
+                return;
+            }
+            _ => return,
+        }
+        self.said = None;
+        self.sheet_mut().sheet = Sheet::AddHost(typed);
+    }
+
+    /// Takes in pasted text, which counts only where a host is typed, up to its first space or
+    /// line break. It presses no key, so it can change no setting.
+    pub(crate) fn take_paste(&mut self, text: &str) {
+        let pasted = text.split_whitespace().next().unwrap_or_default();
+        if let Sheet::AddHost(typed) = &mut self.sheet_mut().sheet {
+            for letter in pasted.chars() {
+                allowed_hosts::typed(typed, letter);
+            }
+            self.said = None;
+        }
     }
 
     fn go_to(&mut self, row: usize) {
@@ -386,7 +504,7 @@ impl SettingsPage {
         match then {
             Some(OnReturn::Open(sheet)) => {
                 // A list of choices opens on the one that holds.
-                let current = rows(sheet, &policy, &self.in_force, look)
+                let current = rows(&sheet, &policy, &self.in_force, look)
                     .iter()
                     .position(|row| matches!(row.then, OnReturn::Stay));
                 self.open
@@ -396,11 +514,11 @@ impl SettingsPage {
             }
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
             Some(OnReturn::Look(command)) => Asked::Look(command),
-            Some(OnReturn::Stay) | None => Asked::Nothing,
+            Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
     }
 
-    fn answer(&mut self, question: Question, code: KeyCode, policy: Policy) -> Asked {
+    fn answer(&mut self, change: PolicyChange, code: KeyCode, policy: Policy) -> Asked {
         if !matches!(code, KeyCode::Char('y' | 'Y')) {
             return Asked::Nothing;
         }
@@ -408,12 +526,16 @@ impl SettingsPage {
             return Asked::NotInSight;
         }
         self.open.pop();
-        Asked::Change(Box::new(policy), question.yes().1)
+        // What was typed is dealt with, so the page goes back to the list it goes on.
+        if matches!(self.sheet().sheet, Sheet::AddHost(_)) {
+            self.open.pop();
+        }
+        Asked::Change(Box::new(policy), change)
     }
 
     /// What Esc does on the sheet in sight.
     pub(crate) fn escape(&self) -> &'static str {
-        match self.sheet().sheet {
+        match &self.sheet().sheet {
             Sheet::Question(question) => question.no(),
             _ if self.open.len() == 1 => "close",
             _ => "go back",
@@ -426,15 +548,21 @@ impl SettingsPage {
             let opens = broken.is_own.then(|| KeyHint::new("e", broken.opens()));
             return opens.into_iter().collect();
         }
-        if let Sheet::Question(question) = self.sheet().sheet {
+        if let Sheet::Question(question) = &self.sheet().sheet {
             return vec![KeyHint::new("y", question.yes().0)];
+        }
+        if let Sheet::AddHost(_) = &self.sheet().sheet {
+            return vec![KeyHint::new(names.send, "go on")];
         }
         let rows = self.rows(look);
         let mut keys = vec![KeyHint::new("↑ ↓", "choose a row")];
-        if let Some(row) = rows.get(self.sheet().chosen)
-            && !matches!(row.then, OnReturn::Stay)
-        {
-            keys.push(KeyHint::new(names.send, row.does.clone()));
+        if let Some(row) = rows.get(self.sheet().chosen) {
+            if !matches!(row.then, OnReturn::Stay | OnReturn::Nothing) {
+                keys.push(KeyHint::new(names.send, row.does.clone()));
+            }
+            if row.removes.is_some() {
+                keys.push(KeyHint::new("x", "remove it"));
+            }
         }
         if !matches!(self.sheet().sheet, Sheet::Appearance | Sheet::Look(_)) {
             keys.push(KeyHint::new("e", "open policy.toml in your editor"));
@@ -470,39 +598,26 @@ impl SettingsPage {
             }
         };
         let sheet = self.sheet();
-        if let Sheet::Question(question) = sheet.sheet {
+        if let Sheet::Question(question) = &sheet.sheet {
             let mut lines = vec![title(question.title()), Line::default()];
-            lines.extend(paragraph(&question.words(policy), room, theme.text));
+            lines.extend(paragraph(
+                &question.words(policy, &self.in_force),
+                room,
+                theme.text,
+            ));
             let end = lines.len();
             return (lines, 0..end, 0);
         }
-        let rows = rows(sheet.sheet, policy, &self.in_force, look);
-        let headings = sheet.sheet.headings();
-        let names = rows.iter().map(|row| display_width(&row.name));
-        let second = names.chain([display_width(headings[0])]).max().unwrap_or(0) + COLUMN_GAP;
-        let mut lines = vec![title(sheet.sheet.title()), Line::default()];
-        lines.push(cells(
-            headings.map(str::to_owned),
-            second,
-            room,
-            theme.faint,
-            theme.faint,
-        ));
-        let first_row = lines.len();
-        for (index, row) in rows.iter().enumerate() {
-            let line = cells(
-                [row.name.clone(), row.value.clone()],
-                second,
-                room,
-                theme.text,
-                theme.quiet,
-            );
-            lines.push(if index == sheet.chosen {
-                marked(line, width, theme)
-            } else {
-                line
-            });
+        if let Sheet::AddHost(typed) = &sheet.sheet {
+            let (lines, field) = text_field(typed, self.said.as_deref(), width, room, theme);
+            let end = lines.len();
+            return (lines, field..end, 0);
         }
+        let tables = tables(&sheet.sheet, policy, &self.in_force, look);
+        let mut lines = vec![title(sheet.sheet.title()), Line::default()];
+        let first_row = lines.len() + usize::from(tables[0].headings.is_some());
+        let chosen_row = push_tables(&mut lines, &tables, sheet.chosen, width, theme);
+        let rows: Vec<Row> = tables.into_iter().flat_map(|table| table.rows).collect();
         lines.extend([Line::default(), Line::default()]);
         if let Some(said) = &self.said {
             let start = lines.len();
@@ -518,20 +633,107 @@ impl SettingsPage {
             }
             lines.extend(paragraph(words, room, theme.quiet));
         }
-        if let (Sheet::Settings, Some(target)) = (sheet.sheet, &self.file.leads_to) {
+        if let (Sheet::Settings, Some(target)) = (&sheet.sheet, &self.file.leads_to) {
             lines.push(Line::default());
             let words = format!("policy.toml is a link, so changes go to {target}.");
             lines.extend(paragraph(&words, room, theme.quiet));
         }
         let end = lines.len();
-        (lines, first_row + sheet.chosen..end, first_row)
+        (lines, chosen_row..end, first_row)
     }
 }
 
+/// Puts `tables` under `lines`, with their columns in line, and gives back which line the row
+/// `chosen` is on, counted over all of them.
+fn push_tables(
+    lines: &mut Vec<Line<'static>>,
+    tables: &[Table],
+    chosen: usize,
+    width: usize,
+    theme: &Theme,
+) -> usize {
+    let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
+    let rows = tables.iter().flat_map(|table| &table.rows);
+    let names = rows.map(|row| display_width(&row.name));
+    let headings = tables.iter().filter_map(|table| table.headings);
+    let first_cells = names.chain(headings.map(|[first, _]| display_width(first)));
+    let second = first_cells.max().unwrap_or(0) + COLUMN_GAP;
+    let mut chosen_line = lines.len();
+    let mut index = 0;
+    for (place, table) in tables.iter().enumerate() {
+        if place > 0 {
+            lines.push(Line::default());
+        }
+        if let Some(headings) = table.headings {
+            if place > 0 {
+                lines.push(Line::default());
+            }
+            let headings = headings.map(str::to_owned);
+            lines.push(cells(headings, second, room, theme.faint, theme.faint));
+        }
+        for row in &table.rows {
+            let line = cells(
+                [row.name.clone(), row.value.clone()],
+                second,
+                room,
+                theme.text,
+                theme.quiet,
+            );
+            if index == chosen {
+                chosen_line = lines.len();
+                lines.push(marked(line, width, theme));
+            } else {
+                lines.push(line);
+            }
+            index += 1;
+        }
+    }
+    chosen_line
+}
+
+/// The text field a host is typed in, with what there is to say about it, and which line the
+/// field is on.
+fn text_field(
+    typed: &str,
+    said: Option<&str>,
+    width: usize,
+    room: usize,
+    theme: &Theme,
+) -> (Vec<Line<'static>>, usize) {
+    let mut lines = vec![title("Add a host"), Line::default()];
+    lines.extend(paragraph(allowed_hosts::what_to_type(), room, theme.quiet));
+    lines.push(Line::default());
+    // The end of a long name is the part being typed.
+    let shown = with_unseen_written_out(typed);
+    let mut end = shown.as_str();
+    while display_width(end) > room.saturating_sub(1) {
+        let mut letters = end.chars();
+        letters.next();
+        end = letters.as_str();
+    }
+    let bar = format!("{}{}", " ".repeat(MARGIN), marks::BAR);
+    let gap = " ".repeat(TEXT_START - display_width(&bar));
+    let mut field = Line::from(vec![
+        Span::styled(bar + &gap, Style::new().fg(theme.green)),
+        Span::styled(end.to_owned(), Style::new().fg(theme.text)),
+        Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED)),
+    ]);
+    field.push_span(Span::raw(" ".repeat(width.saturating_sub(field.width()))));
+    let field_line = lines.len();
+    lines.push(field.style(Style::new().bg(theme.writing_fill)));
+    if let Some(said) = said {
+        lines.push(Line::default());
+        lines.extend(paragraph(said, room, theme.text));
+    }
+    (lines, field_line)
+}
+
 impl Sheet {
-    fn title(self) -> &'static str {
+    fn title(&self) -> &'static str {
         match self {
             Sheet::Settings => "Settings",
+            Sheet::Hosts => "Allowed hosts",
+            Sheet::AddHost(_) => "Add a host",
             Sheet::Checkpoints => "Checkpoints",
             Sheet::KeepDays => "How long to keep checkpoints",
             Sheet::Approvals => "Approvals",
@@ -542,29 +744,61 @@ impl Sheet {
             Sheet::Question(question) => question.title(),
         }
     }
-
-    /// The headings of its two columns.
-    fn headings(self) -> [&'static str; 2] {
-        match self {
-            Sheet::Settings => ["All projects", "Now"],
-            Sheet::Checkpoints | Sheet::Appearance | Sheet::Question(_) => ["Setting", "Now"],
-            Sheet::KeepDays => ["Time", "policy.toml"],
-            Sheet::Approvals => ["Who answers", "policy.toml"],
-            Sheet::Look(_) => ["Choice", "What it does"],
-        }
-    }
 }
 
-/// The rows of a sheet.
-fn rows(sheet: Sheet, policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<Row> {
+/// The rows of a sheet, from the first table to the last.
+fn rows(sheet: &Sheet, policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<Row> {
+    let tables = tables(sheet, policy, in_force, look);
+    tables.into_iter().flat_map(|table| table.rows).collect()
+}
+
+/// The tables of a sheet. There is at least one.
+fn tables(sheet: &Sheet, policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<Table> {
+    let table = |headings, rows| Table {
+        headings: Some(headings),
+        rows,
+    };
     match sheet {
-        Sheet::Settings => settings_rows(policy, in_force, look),
-        Sheet::Checkpoints => checkpoint_rows(policy.checkpoints, in_force),
-        Sheet::KeepDays => day_rows(policy.checkpoints.keep_days),
-        Sheet::Approvals => approval_rows(policy, in_force),
-        Sheet::Appearance => appearance_rows(look),
-        Sheet::Look(command) => look_rows(command, look),
-        Sheet::Question(_) => Vec::new(),
+        Sheet::Settings => vec![
+            table(
+                ["This project", "Now"],
+                vec![allowed_hosts::settings_row(policy, in_force)],
+            ),
+            table(
+                ["All projects", "Now"],
+                settings_rows(policy, in_force, look),
+            ),
+        ],
+        Sheet::Hosts => {
+            let add = Table {
+                headings: None,
+                rows: vec![allowed_hosts::add_row(in_force)],
+            };
+            let hosts = allowed_hosts::host_rows(policy, in_force);
+            if hosts.is_empty() {
+                vec![add]
+            } else {
+                vec![table(["Host", "Scope"], hosts), add]
+            }
+        }
+        Sheet::Checkpoints => vec![table(
+            ["Setting", "Now"],
+            checkpoint_rows(policy.checkpoints, in_force),
+        )],
+        Sheet::KeepDays => vec![table(
+            ["Time", "policy.toml"],
+            day_rows(policy.checkpoints.keep_days),
+        )],
+        Sheet::Approvals => vec![table(
+            ["Who answers", "policy.toml"],
+            approval_rows(policy, in_force),
+        )],
+        Sheet::Appearance => vec![table(["Setting", "Now"], appearance_rows(look))],
+        Sheet::Look(command) => vec![table(["Choice", "What it does"], look_rows(command, look))],
+        Sheet::AddHost(_) | Sheet::Question(_) => vec![Table {
+            headings: None,
+            rows: Vec::new(),
+        }],
     }
 }
 
@@ -581,6 +815,7 @@ fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<R
             about: checkpoints_about(in_force),
             does: "open checkpoints".to_owned(),
             then: OnReturn::Open(Sheet::Checkpoints),
+            removes: None,
         },
         Row {
             name: "Approvals".to_owned(),
@@ -592,6 +827,7 @@ fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<R
             ],
             does: "choose who answers".to_owned(),
             then: OnReturn::Open(Sheet::Approvals),
+            removes: None,
         },
         Row {
             name: "Appearance".to_owned(),
@@ -603,6 +839,7 @@ fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<R
             ],
             does: "open appearance".to_owned(),
             then: OnReturn::Open(Sheet::Appearance),
+            removes: None,
         },
     ]
 }
@@ -668,6 +905,7 @@ fn checkpoint_rows(new: CheckpointSettings, in_force: &InForce) -> Vec<Row> {
             about: checkpoints_about(in_force),
             does: does.to_owned(),
             then,
+            removes: None,
         },
         Row {
             name: "Kept for".to_owned(),
@@ -677,6 +915,7 @@ fn checkpoint_rows(new: CheckpointSettings, in_force: &InForce) -> Vec<Row> {
             ],
             does: "choose how long to keep them".to_owned(),
             then: OnReturn::Open(Sheet::KeepDays),
+            removes: None,
         },
     ]
 }
@@ -704,6 +943,7 @@ fn day_rows(current: u32) -> Vec<Row> {
                 )],
                 does: format!("keep checkpoints for {}", days(kept)),
                 then,
+                removes: None,
             }
         })
         .map(marked_as_current)
@@ -760,6 +1000,7 @@ fn approval_rows(policy: &Policy, in_force: &InForce) -> Vec<Row> {
         about: vec![about],
         does: does.to_owned(),
         then: if who == current { OnReturn::Stay } else { then },
+        removes: None,
     };
     let mut rows = vec![
         row(
@@ -802,6 +1043,7 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
         about: vec![about.to_owned()],
         does: format!("choose the {}", name.to_lowercase()),
         then: OnReturn::Open(Sheet::Look(command)),
+        removes: None,
     };
     let spacing = look
         .spacing
@@ -855,6 +1097,7 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
                 } else {
                     OnReturn::Look(run)
                 },
+                removes: None,
             })
         })
         .map(marked_as_current)
@@ -987,7 +1230,8 @@ pub(crate) mod tests {
     use crate::ui::key_names::MAC;
     use crate::ui::theme::DARK;
 
-    /// What the page knows of a policy file that holds `text`.
+    /// What the page knows of a policy file that holds `text`, where `/project` stands for the
+    /// session's project. A table counts only for a folder that is there.
     pub(crate) fn file(text: &str) -> PolicyFile {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let folder = std::env::temp_dir().join(format!(
@@ -995,14 +1239,12 @@ pub(crate) mod tests {
             std::process::id(),
             COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(folder.join("project")).unwrap();
+        let project = folder.join("project").canonicalize().unwrap();
         let path = folder.join("policy.toml");
-        fs::write(&path, text).unwrap();
-        let policy = read_policy(
-            Some(&path),
-            Path::new("/project"),
-            Some(Path::new("/home/dev")),
-        );
+        let named = text.replace("/project", project.to_str().unwrap());
+        fs::write(&path, named).unwrap();
+        let policy = read_policy(Some(&path), &project, Some(Path::new("/home/dev")));
         fs::remove_dir_all(&folder).unwrap();
         PolicyFile {
             policy: policy.map_err(|error| BrokenFile::new(&error, &path, true)),
@@ -1013,6 +1255,10 @@ pub(crate) mod tests {
     /// What a session goes by that nobody set up.
     pub(crate) fn in_force() -> InForce {
         InForce {
+            project: "~/code/dates".to_owned(),
+            host_rule: Some(HostRule::new(&[], &[]).unwrap()),
+            policy_hosts: Vec::new(),
+            session_hosts: Vec::new(),
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,
@@ -1021,7 +1267,7 @@ pub(crate) mod tests {
         }
     }
 
-    const LOOK: Appearance = Appearance {
+    pub(crate) const LOOK: Appearance = Appearance {
         theme: ThemeName::Dark,
         spacing: None,
         view: View::Folded,
@@ -1033,17 +1279,24 @@ pub(crate) mod tests {
     }
 
     /// Presses a key long after the page was drawn whole.
-    fn press(page: &mut SettingsPage, code: KeyCode) -> Asked {
+    pub(crate) fn press(page: &mut SettingsPage, code: KeyCode) -> Asked {
         page.drawn_at(at(0), true);
         assert!(page.takes_key_at(code, at(500)));
         page.take_key(code, LOOK)
     }
 
-    fn press_all(page: &mut SettingsPage, codes: &[KeyCode]) -> Asked {
+    pub(crate) fn press_all(page: &mut SettingsPage, codes: &[KeyCode]) -> Asked {
         codes.iter().map(|code| press(page, *code)).last().unwrap()
     }
 
-    fn text(page: &SettingsPage) -> String {
+    /// The page with its row for checkpoints chosen, which is the first under "All projects".
+    fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
+        let mut page = SettingsPage::new(file, in_force);
+        page.take_key(DOWN, LOOK);
+        page
+    }
+
+    pub(crate) fn text(page: &SettingsPage) -> String {
         let (lines, _, _) = page.lines(LOOK, 100, &DARK);
         let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
         lines.join("\n")
@@ -1055,7 +1308,7 @@ pub(crate) mod tests {
 
     #[test]
     fn turning_checkpoints_off_needs_a_yes_on_a_second_screen_and_turning_them_on_does_not() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         assert_eq!(press_all(&mut page, &[RETURN, RETURN]), Asked::Nothing);
         assert!(text(&page).contains("Turn checkpoints off?"));
         assert_eq!(page.escape(), "keep them on");
@@ -1065,7 +1318,7 @@ pub(crate) mod tests {
             matches!(press(&mut page, Y), Asked::Change(policy, PolicyChange::Checkpoints(false)) if policy.when_asked == shown.when_asked)
         );
 
-        let mut page = SettingsPage::new(file("[checkpoints]\nenabled = false\n"), in_force());
+        let mut page = on_checkpoints(file("[checkpoints]\nenabled = false\n"), in_force());
         assert!(matches!(
             press_all(&mut page, &[RETURN, RETURN]),
             Asked::Change(_, PolicyChange::Checkpoints(true))
@@ -1074,7 +1327,7 @@ pub(crate) mod tests {
 
     #[test]
     fn esc_on_the_second_screen_changes_nothing() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         let asked = press_all(&mut page, &[RETURN, RETURN, KeyCode::Esc]);
         assert_eq!(asked, Asked::Nothing);
         assert!(text(&page).contains("Status"));
@@ -1085,7 +1338,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_yes_counts_once_the_whole_question_was_in_sight_a_moment() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         press_all(&mut page, &[RETURN, RETURN]);
         assert!(!page.takes_key_at(Y, at(0)));
         page.drawn_at(at(0), false);
@@ -1100,7 +1353,7 @@ pub(crate) mod tests {
     #[test]
     fn a_list_opens_on_the_choice_that_holds_and_return_there_changes_nothing() {
         let text_of = "when_asked = \"refuse\"\n[checkpoints]\nkeep_days = 45\n";
-        let mut page = SettingsPage::new(file(text_of), in_force());
+        let mut page = on_checkpoints(file(text_of), in_force());
         press_all(&mut page, &[DOWN, RETURN]);
         assert!(text(&page).contains("This is the current setting."));
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
@@ -1110,7 +1363,7 @@ pub(crate) mod tests {
             Asked::Change(_, PolicyChange::WhenAsked(WhenAsked::Ask))
         ));
 
-        let mut page = SettingsPage::new(file(text_of), in_force());
+        let mut page = on_checkpoints(file(text_of), in_force());
         press_all(&mut page, &[RETURN, DOWN, RETURN]);
         assert!(text(&page).contains("45 days"));
         assert!(matches!(
@@ -1121,12 +1374,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_reviewer_model_is_offered_once_the_file_names_one_and_needs_a_yes() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         press_all(&mut page, &[DOWN, RETURN]);
         assert!(!text(&page).contains("reviewer"));
 
         let named = file("[review]\nprofile = \"/home/dev/reviewer.toml\"\n");
-        let mut page = SettingsPage::new(named, in_force());
+        let mut page = on_checkpoints(named, in_force());
         press_all(&mut page, &[DOWN, RETURN, DOWN, DOWN, DOWN, RETURN]);
         assert!(text(&page).contains("the model in /home/dev/reviewer.toml approves or refuses"));
         assert!(text(&page).contains("is sent the script files"));
@@ -1136,7 +1389,7 @@ pub(crate) mod tests {
         ));
 
         let named = file("[review]\nprofile = \"/home/dev/reviewer.toml\"\nsend_files = false\n");
-        let mut page = SettingsPage::new(named, in_force());
+        let mut page = on_checkpoints(named, in_force());
         press_all(&mut page, &[DOWN, RETURN, DOWN, DOWN, RETURN]);
         assert!(!text(&page).contains("is sent the script files"));
     }
@@ -1185,7 +1438,7 @@ pub(crate) mod tests {
                 "Allow every call. New sessions ask you.",
             ),
         ] {
-            let page = SettingsPage::new(file(text_of), here);
+            let page = on_checkpoints(file(text_of), here);
             let shown = text(&page);
             let is_there = shown
                 .lines()
@@ -1209,7 +1462,7 @@ pub(crate) mod tests {
                 checkpoints_off: Some(reason),
                 ..in_force()
             };
-            let mut page = SettingsPage::new(file(text_of), here);
+            let mut page = on_checkpoints(file(text_of), here);
             press(&mut page, RETURN);
             let shown = text(&page);
             let status = shown.lines().find(|line| line.contains("Status "));
@@ -1234,7 +1487,7 @@ pub(crate) mod tests {
             (1, SlashCommand::Spacing(Spacing::Roomy)),
             (2, SlashCommand::View(View::Folded)),
         ] {
-            let mut page = SettingsPage::new(file(""), in_force());
+            let mut page = on_checkpoints(file(""), in_force());
             let mut press = |code| page.take_key(code, compact);
             for code in [DOWN, DOWN, RETURN] {
                 press(code);
@@ -1251,6 +1504,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_change_that_a_flag_overrules_is_said_to_wait_for_a_start_without_it() {
+        let policy = file("").policy.unwrap();
         let plain = in_force();
         let flags = InForce {
             when_asked_is_a_flag: true,
@@ -1262,24 +1516,24 @@ pub(crate) mod tests {
             (PolicyChange::Checkpoints(true), "--no-checkpoints,"),
             (PolicyChange::CheckpointDays(7), "--no-checkpoints,"),
         ] {
-            assert!(saved(&change, &plain).ends_with("/new starts one that uses it."));
-            let held = saved(&change, &flags);
+            assert!(saved(&change, &policy, &plain).ends_with("/new starts one that uses it."));
+            let held = saved(&change, &policy, &flags);
             assert!(held.contains(flag), "{held}");
             assert!(!held.contains("uses it"), "{held}");
         }
-        assert!(saved(&PolicyChange::Search(true), &flags).ends_with("uses it."));
+        assert!(saved(&PolicyChange::Search(true), &policy, &flags).ends_with("uses it."));
     }
 
     #[test]
     fn e_opens_the_file_whether_or_not_the_editor_takes_a_line() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         let asked = press(&mut page, KeyCode::Char('e'));
         assert_eq!(asked, Asked::OpenFile(None));
 
         let mut broken = file("wrong\n").policy.unwrap_err();
         broken.opens_at_line = false;
         let policy = Err(broken);
-        let page = SettingsPage::new(
+        let page = on_checkpoints(
             PolicyFile {
                 policy,
                 leads_to: None,
@@ -1294,16 +1548,21 @@ pub(crate) mod tests {
 
     #[test]
     fn a_choice_of_looks_asks_for_the_command_that_sets_it() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         let asked = press_all(&mut page, &[DOWN, DOWN, RETURN, RETURN, DOWN, RETURN]);
         assert_eq!(asked, Asked::Look(SlashCommand::Theme(ThemeName::Light)));
     }
 
     #[test]
     fn a_file_with_an_error_shows_only_the_error_and_opens_at_its_line() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         press(&mut page, RETURN);
-        page.file_is(file("[network]\nalowed_hosts = []\n"), None, LOOK);
+        page.file_is(
+            file("[network]\nalowed_hosts = []\n"),
+            in_force(),
+            None,
+            LOOK,
+        );
         let shown = text(&page);
         assert!(
             shown.contains("policy.toml has an error on line 2"),
@@ -1321,13 +1580,13 @@ pub(crate) mod tests {
         assert_eq!(asked, Asked::OpenFile(Some(2)));
 
         let why = "Your editor could not start.";
-        page.file_is(page.file.clone(), Some(why.to_owned()), LOOK);
+        page.file_is(page.file.clone(), in_force(), Some(why.to_owned()), LOOK);
         assert!(text(&page).contains(why));
     }
 
     #[test]
     fn an_error_shows_the_characters_that_would_turn_its_text_around() {
-        let page = SettingsPage::new(file("\"a\u{202e}b\" = 1\n"), in_force());
+        let page = on_checkpoints(file("\"a\u{202e}b\" = 1\n"), in_force());
         let shown = text(&page);
         assert!(shown.contains("unknown field"), "{shown}");
         assert!(!shown.contains('\u{202e}'), "{shown}");
@@ -1338,7 +1597,7 @@ pub(crate) mod tests {
         let mut broken = file("wrong\n").policy.unwrap_err();
         broken.is_own = false;
         let policy = Err(broken);
-        let mut page = SettingsPage::new(
+        let mut page = on_checkpoints(
             PolicyFile {
                 policy,
                 leads_to: None,
@@ -1353,21 +1612,21 @@ pub(crate) mod tests {
     #[test]
     fn after_a_change_the_same_row_is_still_chosen() {
         let days = |kept: u32| file(&format!("[checkpoints]\nkeep_days = {kept}\n"));
-        let mut page = SettingsPage::new(days(45), in_force());
+        let mut page = on_checkpoints(days(45), in_force());
         let asked = press_all(&mut page, &[RETURN, DOWN, RETURN, DOWN, DOWN, RETURN]);
         assert!(matches!(
             asked,
             Asked::Change(_, PolicyChange::CheckpointDays(365))
         ));
-        page.file_is(days(365), None, LOOK);
+        page.file_is(days(365), in_force(), None, LOOK);
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
         assert!(text(&page).contains("This is the current setting."));
 
         // The row the user was on is gone, so the last one is chosen.
         let review = file("[review]\nprofile = \"/home/dev/reviewer.toml\"\n");
-        let mut page = SettingsPage::new(review, in_force());
+        let mut page = on_checkpoints(review, in_force());
         press_all(&mut page, &[DOWN, RETURN, DOWN, DOWN]);
-        page.file_is(file(""), None, LOOK);
+        page.file_is(file(""), in_force(), None, LOOK);
         assert!(text(&page).contains("The call never runs."));
     }
 
@@ -1381,7 +1640,7 @@ pub(crate) mod tests {
             ("sandbox = \"outside\"\n", in_force()),
             ("sandbox = \"os\"\n", outside),
         ] {
-            let mut page = SettingsPage::new(file(policy), here);
+            let mut page = on_checkpoints(file(policy), here);
             assert_eq!(
                 press_all(&mut page, &[DOWN, RETURN, DOWN, RETURN]),
                 Asked::Nothing
@@ -1397,10 +1656,15 @@ pub(crate) mod tests {
 
     #[test]
     fn what_a_change_came_to_is_said_until_the_user_moves_on() {
-        let mut page = SettingsPage::new(file(""), in_force());
+        let mut page = on_checkpoints(file(""), in_force());
         page.file_is(
             file(""),
-            Some(saved(&PolicyChange::Checkpoints(true), &in_force())),
+            in_force(),
+            Some(saved(
+                &PolicyChange::Checkpoints(true),
+                &file("").policy.unwrap(),
+                &in_force(),
+            )),
             LOOK,
         );
         let (lines, in_sight, _) = page.lines(LOOK, 40, &DARK);
