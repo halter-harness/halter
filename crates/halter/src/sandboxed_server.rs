@@ -5,10 +5,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::credentials::environment_with;
 use halter_core::clock::SystemClock;
 use halter_core::extension_install::ExtensionInstall;
-use halter_core::key_store::KeyStore;
 use halter_core::network_use::NetworkUse;
 use halter_core::pins::{Pin, PinChange};
 use halter_core::policy::{LocalServer, Policy};
@@ -19,6 +17,8 @@ use halter_mcp::{
     EndingProgram, NotStarted, ServerProgram, StartServer, StartedServer, StartingServer,
 };
 use uuid::Uuid;
+
+use crate::credentials::Credentials;
 
 /// A server the user approved, with all it takes to start it.
 #[derive(Debug)]
@@ -33,8 +33,8 @@ pub(crate) struct SandboxedServer {
     pub(crate) policy: Arc<Policy>,
     /// The session's sandbox, from which the server's is made.
     pub(crate) sandbox: SessionSandbox,
-    /// Where the credentials are that the environment lacks.
-    pub(crate) stored: Option<KeyStore>,
+    /// The session's credentials, some of which are the server's.
+    pub(crate) credentials: Credentials,
 }
 
 impl StartServer for SandboxedServer {
@@ -45,8 +45,7 @@ impl StartServer for SandboxedServer {
                 self.sandbox
                     .server_search_path(&search_path, &self.policy, &self.name);
             let install = self.approved_install(search_path).await?;
-            self.start_from(&install, self.environment().await?)
-                .map_err(NotStarted::Failed)
+            self.start_from(&install).map_err(NotStarted::Failed)
         })
     }
 }
@@ -73,22 +72,7 @@ impl SandboxedServer {
         }
     }
 
-    /// Halter's own environment with the value of each of the server's credentials.
-    async fn environment(&self) -> Result<Vec<(OsString, OsString)>, NotStarted> {
-        let (names, stored) = (self.settings.credentials.clone(), self.stored.clone());
-        // A Mac can ask the user about the store, and the session goes on meanwhile.
-        let reading =
-            tokio::task::spawn_blocking(move || environment_with(&names, stored.as_ref()));
-        reading
-            .await
-            .map_err(|error| NotStarted::Failed(error.to_string()))
-    }
-
-    fn start_from(
-        &self,
-        install: &ExtensionInstall,
-        environment: Vec<(OsString, OsString)>,
-    ) -> Result<StartedServer, String> {
+    fn start_from(&self, install: &ExtensionInstall) -> Result<StartedServer, String> {
         let program = Program {
             name: &self.name,
             settings: &self.settings,
@@ -96,6 +80,7 @@ impl SandboxedServer {
             // 122 of its bits are drawn from the system's source for secrets.
             password: ProxyPassword::new(Uuid::new_v4().into_bytes()),
         };
+        let environment = self.credentials.environment(&self.settings.credentials);
         let sandbox = self
             .sandbox
             .for_server(program, &self.policy, environment)

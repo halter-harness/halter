@@ -50,6 +50,7 @@ mod theme;
 mod tool_question;
 mod web_question;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
@@ -91,6 +92,7 @@ use tokio::task::{JoinError, JoinHandle};
 use crate::OpenArgs;
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
+use crate::credentials::Credentials;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{sessions_dir, ui_settings_path};
@@ -323,6 +325,8 @@ struct Begins {
     skills: Option<SkillsHere>,
     /// The hooks it was given.
     hooks: Vec<Hook>,
+    /// The credentials that its servers and its search get.
+    credentials: Credentials,
 }
 
 impl Shown {
@@ -512,6 +516,7 @@ fn ready_again(
         reviewer,
         no_checkpoints: _,
         extension_notices: _,
+        credentials,
     } = ready;
     let manifest = stopped.manifest();
     let mut in_force = in_force(
@@ -573,6 +578,7 @@ fn ready_again(
             public_hosts,
             skills,
             hooks,
+            credentials,
         },
         offered,
         granted,
@@ -679,6 +685,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         reviewer,
         notices,
         profile_file,
+        credentials,
     } = ready_to_start(
         &args.session,
         workspace,
@@ -739,6 +746,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             public_hosts,
             skills,
             hooks,
+            credentials,
         },
         offered,
         granted,
@@ -1284,6 +1292,7 @@ fn show_session(
         public_hosts: begins.public_hosts,
         skills: begins.skills,
         hooks: begins.hooks,
+        credentials: RefCell::new(begins.credentials),
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };

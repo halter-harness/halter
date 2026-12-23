@@ -15,7 +15,7 @@ use halter_core::sha256::sha256_hex;
 use halter_core::skills::{SKILLS_FOLDER, waiting_copy};
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
-use crate::credentials::{environment_with, stored_credentials};
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, home_folder};
 use crate::own_runtime::wait_here;
@@ -35,6 +35,8 @@ pub(crate) struct SandboxPlaces<'a> {
     pub(crate) workspace_access: WorkspaceAccess,
     /// Whether the session may get a copy of the user's skills for commands to read.
     pub(crate) may_have_skills: bool,
+    /// The credentials that the session's servers and its search get.
+    pub(crate) credentials: &'a Credentials,
 }
 
 /// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
@@ -62,7 +64,7 @@ pub(crate) fn checked_sandbox(
             let sandbox = session_sandbox(places, policy, hidden_env)?
                 .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
                 .map_err(|error| Outcome::CannotRun(error.to_string()))?;
-            let sandbox = hiding_credentials(sandbox, granted, policy);
+            let sandbox = hiding_credentials(sandbox, granted, policy, places.credentials);
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
@@ -76,9 +78,10 @@ pub(crate) fn hiding_credentials(
     sandbox: SessionSandbox,
     granted: &[String],
     policy: &Policy,
+    credentials: &Credentials,
 ) -> SessionSandbox {
     let of_extensions: Vec<String> = policy.extensions.credentials().cloned().collect();
-    let environment = environment_with(&of_extensions, stored_credentials().as_ref());
+    let environment = credentials.environment(&of_extensions);
     let names: Vec<String> = granted.iter().cloned().chain(of_extensions).collect();
     sandbox.hiding(&names, environment)
 }

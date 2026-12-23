@@ -22,7 +22,8 @@ use crate::ui::with_home_as_tilde;
 pub(crate) struct PolicySettings {
     /// The file.
     pub(crate) file: PathBuf,
-    workspace: PathBuf,
+    /// The workspace, whose links are followed.
+    pub(crate) workspace: PathBuf,
     home: Option<PathBuf>,
     /// What holds the commands of the open session, and so of the ones after it.
     sandbox: SandboxSetting,

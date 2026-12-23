@@ -8,7 +8,6 @@ use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
-use halter_core::key_store::KeyStore;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, SearchSettings};
 use halter_core::resume::{ResumeDecision, StoppedSession};
@@ -20,7 +19,7 @@ use halter_core::web_tools::{WebTool, search_was_turned_on};
 use halter_core::when_asked::WhenAsked;
 use halter_mcp::{HostedServerError, WebSearch, search_server};
 
-use crate::credentials::stored_credentials;
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::hosted_servers::{key_in, refused_hosts};
 use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
@@ -103,6 +102,7 @@ pub(crate) enum SearchProblem {
 pub(crate) fn web_tools_for_a_new_session(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
     asking: AskingAboutSearch,
 ) -> Result<WebTools, Outcome> {
     if sandbox.is_none() {
@@ -114,7 +114,7 @@ pub(crate) fn web_tools_for_a_new_session(
         // Someone who never chose it is told nothing of a search that can't be used.
         Choice::AskFirst => return Ok(asking_first(policy).unwrap_or_default()),
     };
-    match web_tools(settings, policy, stored_credentials().as_ref()) {
+    match web_tools(settings, policy, credentials) {
         Ok(tools) => Ok(tools),
         Err(SearchProblem::Key(why)) => Err(Outcome::CannotRun(format!(
             "the web search cannot get its key: {why}; set it to the key on one line, or take key \
@@ -130,6 +130,7 @@ pub(crate) fn web_tools_for_a_new_session(
 pub(crate) fn web_tools_for_a_resume(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
     stopped: &StoppedSession,
     asking: AskingAboutSearch,
     decision: Option<&ResumeDecision>,
@@ -141,7 +142,7 @@ pub(crate) fn web_tools_for_a_resume(
     }
     let not_chosen = policy.extensions.search.is_none();
     let tools = match choice(policy, asking) {
-        Choice::On(settings) => web_tools(settings, policy, stored_credentials().as_ref()),
+        Choice::On(settings) => web_tools(settings, policy, credentials),
         Choice::Off if not_chosen && search_was_turned_on(stopped.lines(), decision) => {
             asking_first(policy)
         }
@@ -168,14 +169,13 @@ pub(crate) fn with_search(
     })
 }
 
-/// What would keep new sessions from the search with it turned on, or none where nothing would. Its
-/// key can be one that is `stored`.
-pub(crate) fn search_problem(policy: &Policy, stored: Option<&KeyStore>) -> Option<SearchProblem> {
+/// What would keep new sessions from the search with it turned on, or none where nothing would.
+pub(crate) fn search_problem(policy: &Policy, credentials: &Credentials) -> Option<SearchProblem> {
     if policy.sandbox == Some(SandboxSetting::Outside) {
         return Some(SearchProblem::Other(NEW_SESSIONS_ARE_OUTSIDE.to_owned()));
     }
     let settings = policy.extensions.search.as_ref();
-    web_tools(settings.unwrap_or(&WITHOUT_AN_ACCOUNT), policy, stored).err()
+    web_tools(settings.unwrap_or(&WITHOUT_AN_ACCOUNT), policy, credentials).err()
 }
 
 fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
@@ -188,7 +188,7 @@ fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
 
 /// The two tools for a user who has not chosen yet, whose first call asks.
 fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
-    let mut web = web_tools(&WITHOUT_AN_ACCOUNT, policy, None)?;
+    let mut web = web_tools(&WITHOUT_AN_ACCOUNT, policy, &Credentials::default())?;
     for tool in &mut web.tools {
         tool.word = ToolWord::Ask;
     }
@@ -199,10 +199,10 @@ fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
 fn web_tools(
     settings: &SearchSettings,
     policy: &Policy,
-    stored: Option<&KeyStore>,
+    credentials: &Credentials,
 ) -> Result<WebTools, SearchProblem> {
     let key = settings.key.as_deref();
-    let key = key.map(|name| key_in(name, stored)).transpose();
+    let key = key.map(|name| key_in(name, credentials)).transpose();
     let key = key.map_err(|problem| SearchProblem::Key(problem.to_string()))?;
     let refused_hosts = refused_hosts(policy);
     let service = settings.provider;
@@ -267,7 +267,7 @@ mod tests {
         let problem = |change: fn(&mut Policy)| {
             let mut policy = Policy::default();
             change(&mut policy);
-            search_problem(&policy, None)
+            search_problem(&policy, &Credentials::default())
         };
         let with_a_key = |policy: &mut Policy| {
             policy.extensions.search = Some(SearchSettings {
@@ -286,8 +286,8 @@ mod tests {
         ));
         let mut stored = Policy::default();
         with_a_key(&mut stored);
-        with_stored("search-key", "made-up-search-key", |store| {
-            assert_eq!(search_problem(&stored, Some(store)), None);
+        with_stored("search-key", "made-up-search-key", |credentials, _| {
+            assert_eq!(search_problem(&stored, credentials), None);
         });
     }
 

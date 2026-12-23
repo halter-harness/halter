@@ -16,6 +16,7 @@ use halter_core::resume::StoppedSession;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionError;
 
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
@@ -79,7 +80,9 @@ pub(crate) fn check(
         session_id: format!("{session_id}-trial"),
         ..manifest.clone()
     };
-    let checked = prepare(&trial, sessions_dir, granted).and_then(|(policy, sandbox)| {
+    let credentials = Credentials::of_this_user();
+    let prepared = prepare(&trial, sessions_dir, granted, &credentials);
+    let checked = prepared.and_then(|(policy, sandbox)| {
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;
         let person = &PersonAt::Terminal;
@@ -90,7 +93,16 @@ pub(crate) fn check(
             person,
             SystemClock.now(),
         )?;
-        added(additions, &policy, sandbox, &manifest, &lines, person).map(|_| ())
+        added(
+            additions,
+            &policy,
+            sandbox,
+            &credentials,
+            &manifest,
+            &lines,
+            person,
+        )
+        .map(|_| ())
     });
     remove_session_temp(sessions_dir, &trial.session_id);
     checked
@@ -115,11 +127,20 @@ pub(crate) fn given(
     additions: &BTreeSet<Addition>,
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
     stopped: &mut StoppedSession,
     person: &PersonAt,
 ) -> Result<Added, Outcome> {
     let (manifest, lines) = (stopped.manifest(), stopped.lines());
-    let added = added(additions, policy, sandbox, manifest, lines, person)?;
+    let added = added(
+        additions,
+        policy,
+        sandbox,
+        credentials,
+        manifest,
+        lines,
+        person,
+    )?;
     if !added.tools.is_empty() {
         stopped.offer(added.more.clone(), SystemClock.now())?;
     }
@@ -136,6 +157,7 @@ fn added(
     additions: &BTreeSet<Addition>,
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    credentials: &Credentials,
     manifest: &Manifest,
     lines: &[Line],
     person: &PersonAt,
@@ -149,7 +171,7 @@ fn added(
         match addition {
             Addition::WebSearch => {
                 let asking = AskingAboutSearch::NotPossible;
-                let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
+                let web = web_tools_for_a_new_session(policy, sandbox, credentials, asking)?;
                 if web.tools.is_empty() {
                     return Err(Outcome::CannotRun(web.notices.join(" ")));
                 }
@@ -177,7 +199,8 @@ fn added(
                     .extend(Some(tool).filter(|tool| !is_told_of(tool)));
             }
             Addition::Server(name) => {
-                let servers = servers_to_add(policy, sandbox, name, manifest, &added.tools);
+                let servers =
+                    servers_to_add(policy, sandbox, credentials, name, manifest, &added.tools);
                 let servers = servers.map_err(Outcome::CannotRun)?;
                 added.more.servers.extend(servers.offered);
                 added.tools.extend(servers.tools);
@@ -231,6 +254,7 @@ mod tests {
                 &additions,
                 &policy,
                 None,
+                &Credentials::default(),
                 manifest,
                 lines,
                 &PersonAt::Terminal,

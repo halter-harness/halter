@@ -1,6 +1,7 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -37,7 +38,7 @@ use ratatui::crossterm::terminal::{
 use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
-use crate::credentials::stored_credentials;
+use crate::credentials::Credentials;
 use crate::halter_home::home_folder;
 use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
@@ -100,6 +101,9 @@ pub(crate) struct Handover {
     pub(crate) skills: Option<SkillsHere>,
     /// The hooks that the open session was given.
     pub(crate) hooks: Vec<Hook>,
+    /// The credentials as the page knows them: the open session's, until the user stores another one
+    /// on the page. The session goes on with its own.
+    pub(crate) credentials: RefCell<Credentials>,
     /// The folder the sessions are in, or why there is none.
     pub(crate) sessions: Result<PathBuf, String>,
     /// Set by the session's side to close the list of earlier sessions.
@@ -587,9 +591,13 @@ fn step_of_a_review(
         SettingsAsk::Review(it) => {
             shown_whole(screen, state, facts, handover, it)?.map(|shown| shown.map(Step::Question))
         }
-        SettingsAsk::ReadServer(name) => {
-            ReadServer::read(&name, &facts.workspace, width).map(|server| Some(Step::First(server)))
-        }
+        SettingsAsk::ReadServer(name) => ReadServer::read(
+            &name,
+            &facts.workspace,
+            &handover.credentials.borrow(),
+            width,
+        )
+        .map(|server| Some(Step::First(server))),
         SettingsAsk::StartServer(server, with_credentials) => {
             let stopped = format!("{} was stopped. Nothing was approved.", server.name);
             match started(
@@ -609,25 +617,23 @@ fn step_of_a_review(
         }
         SettingsAsk::FindServer(config) => {
             let home = home_folder();
-            let stored = stored_credentials();
-            match find(&config, &facts.workspace, home.as_deref(), stored.as_ref()) {
-                Ok(Found::Server(server)) if !server.lacks_something() => {
-                    let added = added(
-                        server,
-                        &BTreeSet::new(),
-                        state,
-                        facts,
-                        settings,
-                        clock,
-                        width,
-                    );
-                    added.map(Some)
-                }
+            let credentials = handover.credentials.borrow().clone();
+            match find(&config, &facts.workspace, home.as_deref(), &credentials) {
+                Ok(Found::Server(server)) if !server.lacks_something() => added(
+                    server,
+                    &BTreeSet::new(),
+                    state,
+                    handover,
+                    settings,
+                    clock,
+                    width,
+                )
+                .map(Some),
                 found => found.map(|found| Some(Step::Found(config, found))),
             }
         }
         SettingsAsk::AddServer(server, replace) => {
-            added(*server, &replace, state, facts, settings, clock, width).map(Some)
+            added(*server, &replace, state, handover, settings, clock, width).map(Some)
         }
         _ => Ok(None),
     })
@@ -640,13 +646,18 @@ fn added(
     server: NewServer,
     replace: &BTreeSet<String>,
     state: &mut State,
-    facts: &Facts,
+    handover: &Handover,
     settings: &PolicySettings,
     clock: &impl Clock,
     width: usize,
 ) -> Result<Step, String> {
-    let stored = stored_credentials();
-    match server.add(settings, &facts.workspace, stored.as_ref(), replace, clock)? {
+    let before = handover.credentials.borrow().clone();
+    let added = server.add(settings, before.store(), replace, clock);
+    if !server.keys.is_empty() {
+        // The page reads the store again, which holds the server's keys now.
+        handover.credentials.replace(Credentials::of_this_user());
+    }
+    match added? {
         Added::OtherKeyStored(name) => {
             let names = replace.iter().cloned().chain([name]).collect();
             Ok(Step::Replace(Box::new(server), names))
@@ -654,9 +665,14 @@ fn added(
         Added::Yes => {
             state.settings_changed = true;
             let name = &server.name;
-            ReadServer::read(name, &facts.workspace, width)
-                .map(Step::First)
-                .map_err(|why| format!("{name} is in policy.toml now. {why}"))
+            ReadServer::read(
+                name,
+                &settings.workspace,
+                &handover.credentials.borrow(),
+                width,
+            )
+            .map(Step::First)
+            .map_err(|why| format!("{name} is in policy.toml now. {why}"))
         }
     }
 }
@@ -721,8 +737,9 @@ fn started(
         drawn.map(|_| ())
     };
     show(state)?;
+    let credentials = handover.credentials.borrow().clone();
     let starts = async {
-        let mut started = pin!(server.start(with_credentials, width));
+        let mut started = pin!(server.start(&credentials, with_credentials, width));
         while !handover.stop_picking.load(Ordering::Relaxed) {
             tokio::select! {
                 started = &mut started => return Ok(Some(started)),
@@ -831,7 +848,11 @@ fn once_approved(
         }
         SettingsAsk::ApproveServer(yes) => {
             let name = yes.server.read.name.clone();
-            (name, yes.server.approve(&yes.tools, clock))
+            (
+                name,
+                yes.server
+                    .approve(&yes.tools, &handover.credentials.borrow(), clock),
+            )
         }
         _ => return (ask, None),
     };
@@ -1036,11 +1057,11 @@ fn page_file(
     handover: &Handover,
     in_force: &InForce,
 ) -> PolicyFile {
-    let stored = stored_credentials();
+    let credentials = &*handover.credentials.borrow();
     PolicyFile {
         servers: policy.as_ref().map_or_else(
             |_| Vec::new(),
-            |policy| listed_servers(policy, &in_force.servers, stored.as_ref()),
+            |policy| listed_servers(policy, &in_force.servers, credentials),
         ),
         skills: policy.as_ref().map_or_else(
             |_| Vec::new(),
@@ -1053,7 +1074,7 @@ fn page_file(
         search_problem: policy
             .as_ref()
             .ok()
-            .and_then(|policy| search_problem(policy, stored.as_ref())),
+            .and_then(|policy| search_problem(policy, credentials)),
         policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,
@@ -1062,7 +1083,7 @@ fn page_file(
             )
         }),
         leads_to: settings.leads_to(),
-        keys_go_to: stored.as_ref().map_or_else(String::new, where_keys_go),
+        keys_go_to: credentials.store().map_or_else(String::new, where_keys_go),
     }
 }
 

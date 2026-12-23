@@ -13,6 +13,7 @@ use halter_core::policy::{
 };
 use serde_json::Value;
 
+use crate::credentials::Credentials;
 use crate::mcp_servers::usable_credential;
 use crate::page_lines::{listed, safe};
 use crate::policy_settings::PolicySettings;
@@ -70,7 +71,7 @@ pub(crate) fn find(
     config: &ServerConfig,
     workspace: &Path,
     home: Option<&Path>,
-    stored: Option<&KeyStore>,
+    credentials: &Credentials,
 ) -> Result<Found, String> {
     let ServerConfig {
         name,
@@ -97,14 +98,16 @@ pub(crate) fn find(
                 ));
             }
             Some(value) => {
-                if usable_credential(variable, None).is_ok_and(|set| set != *value.0) {
+                if usable_credential(variable, &Credentials::default())
+                    .is_ok_and(|set| set != *value.0)
+                {
                     notes.push(format!(
                         "{variable} is also set where Halter runs, and that value comes first."
                     ));
                 }
                 given.insert(variable.clone(), value.clone());
             }
-            None if usable_credential(variable, stored).is_ok() => {}
+            None if usable_credential(variable, credentials).is_ok() => {}
             None => wanted.push(WantedKey {
                 name: variable.clone(),
                 is_optional: false,
@@ -325,12 +328,11 @@ impl NewServer {
     pub(crate) fn add(
         &self,
         settings: &PolicySettings,
-        workspace: &Path,
         store: Option<&KeyStore>,
         replace: &BTreeSet<String>,
         clock: &impl Clock,
     ) -> Result<Added, String> {
-        self.check(workspace)?;
+        self.check(&settings.workspace)?;
         let not_added = |why: String| format!("{} was not added: {why}.", self.name);
         let shown = settings
             .read()
@@ -415,7 +417,12 @@ pub(crate) mod tests {
 
         fn find(&self, config: &str) -> Result<Found, String> {
             let config = read_config(config).unwrap();
-            find(&config, Path::new(PROJECT), Some(&self.0), None)
+            find(
+                &config,
+                Path::new(PROJECT),
+                Some(&self.0),
+                &Credentials::default(),
+            )
         }
 
         /// The command of the server that `config` leads to.
@@ -576,7 +583,9 @@ pub(crate) mod tests {
         );
         let config = read_config(&config).unwrap();
         let project = Path::new(PROJECT);
-        let Found::Server(server) = find(&config, project, Some(&home.0), None).unwrap() else {
+        let Found::Server(server) =
+            find(&config, project, Some(&home.0), &Credentials::default()).unwrap()
+        else {
             panic!("a full path is never looked for");
         };
         assert_eq!(server.wanted, [wanted(NEVER_SET, false)]);
@@ -589,8 +598,8 @@ pub(crate) mod tests {
         assert!(left_out.contains("says of timeout"), "{left_out}");
         assert!(set_here.starts_with("PATH is also set"), "{set_here}");
 
-        with_stored("server-setup", "made-up", |store| {
-            let found = find(&config, project, Some(&home.0), Some(store));
+        with_stored("server-setup", "made-up", |credentials, _| {
+            let found = find(&config, project, Some(&home.0), credentials);
             let Ok(Found::Server(server)) = found else {
                 panic!("{found:?}");
             };
@@ -639,8 +648,7 @@ pub(crate) mod tests {
         server.reach(vec!["api.example.com".to_owned()]);
         let add = |server: &NewServer, replace: &[&str]| {
             let replace = replace.iter().map(|&name| name.to_owned()).collect();
-            let project = Path::new(PROJECT);
-            server.add(&settings, project, Some(&store), &replace, &SystemClock)
+            server.add(&settings, Some(&store), &replace, &SystemClock)
         };
         let stored = |name: &str| {
             let key = store.key_of(&KeyOwner::Name(name.to_owned())).unwrap();
@@ -678,8 +686,7 @@ pub(crate) mod tests {
             name: "other".to_owned(),
             ..new_server(&[("C_KEY", "made-up-3")])
         };
-        let project = Path::new(PROJECT);
-        let why = no_store.add(&settings, project, None, &BTreeSet::new(), &SystemClock);
+        let why = no_store.add(&settings, None, &BTreeSet::new(), &SystemClock);
         assert!(why.unwrap_err().contains("HALTER_HOME"));
     }
 }
