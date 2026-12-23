@@ -67,8 +67,22 @@ pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Ve
         ]
         .into_iter()
         .filter_map(|(name, set)| set.then_some(name))
+        // A command there can reach Halter's home and so the approvals, and a server's key.
+        .chain(extension_tables(policy))
         .collect(),
     }
+}
+
+/// The names of the policy's tables that set up something for this workspace to run or ask.
+fn extension_tables(policy: &Policy) -> impl Iterator<Item = &'static str> {
+    let extensions = &policy.extensions;
+    [
+        ("mcp", !extensions.project_servers.is_empty()),
+        ("search", extensions.search.is_some()),
+        ("hooks", !extensions.hooks.is_empty()),
+    ]
+    .into_iter()
+    .filter_map(|(name, set)| set.then_some(name))
 }
 
 /// Says on standard error which of the policy's settings the session runs without, so a policy
@@ -83,6 +97,14 @@ pub(crate) fn warn_of_unapplied_settings(setting: SandboxSetting, policy: &Polic
         eprintln!(
             "halter: the sandbox is outside, so Halter does not apply the policy's {}",
             unapplied.join(", ")
+        );
+    }
+    // TODO: each name goes once sessions use its table.
+    let unused: Vec<_> = extension_tables(policy).collect();
+    if setting == SandboxSetting::Os && !unused.is_empty() {
+        eprintln!(
+            "halter: this version of Halter reads the policy's {} and does not use them yet",
+            unused.join(", ")
         );
     }
 }
