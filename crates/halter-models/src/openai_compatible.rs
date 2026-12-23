@@ -12,7 +12,7 @@ use reqwest::Url;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 
 use crate::api_key::ApiKey;
-use crate::client::{self, STALL_LIMIT, bearer, endpoint, http_client, transport_failure};
+use crate::client::{self, STALL_LIMIT, bearer, client_for, endpoint, transport_failure};
 use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
@@ -41,9 +41,10 @@ impl OpenaiCompatibleModel {
     /// local server that takes no key.
     pub fn new(model: &str, base_url: &str, api_key: Option<&str>) -> Result<Self, SetupError> {
         let authorization = api_key.map(bearer).transpose()?;
+        let url = endpoint(base_url, "chat/completions")?;
         Ok(Self {
-            client: http_client()?,
-            url: endpoint(base_url, "chat/completions")?,
+            client: client_for(&url)?,
+            url,
             model: model.to_owned(),
             authorization,
             // A server that takes no key gets none, so an empty one hides nothing.
