@@ -2781,6 +2781,7 @@ fn called_name(name: &str, server: Option<&CalledServer>) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::attached_files::{Attached, with_attached};
+    use halter_core::extensions::HookTime;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
@@ -6945,6 +6946,49 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn a_hook_is_as_the_user_switched_it_last_here_or_else_as_the_record_says() {
+        let hook = |program: &str| SetHook {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec![program.to_owned()],
+            pin_sha256: "a".repeat(64),
+        };
+        let [guard, check, format, other] =
+            ["/opt/guard", "/opt/check", "/opt/format", "/opt/other"].map(hook);
+        let hooks = serde_json::json!([
+            { "hook": &guard, "on": false },
+            { "hook": &check, "on": false },
+        ]);
+        let mut state = opened_again(vec![
+            session_started(),
+            line(
+                1,
+                "00:00.000",
+                "session_changed",
+                serde_json::json!({ "hooks": hooks }),
+            ),
+        ]);
+
+        let told = state.switch_hook(guard.clone(), true);
+        state.switch_hook(format.clone(), false);
+
+        let switched = [&guard, &check, &format, &other].map(|hook| state.hook_switched(hook));
+        assert_eq!(switched, [Some(true), Some(false), Some(false), None]);
+        let hooks = vec![SwitchedHook {
+            hook: guard,
+            on: true,
+        }];
+        assert_eq!(
+            told,
+            Action::Change(SessionChange {
+                hooks,
+                ..SessionChange::default()
+            })
+        );
+    }
+
     #[test]
     fn the_words_on_the_tools_are_the_records_with_what_was_given_since() {
         let given = |tools: Value| serde_json::json!({ "tools": tools });
