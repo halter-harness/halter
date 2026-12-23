@@ -74,7 +74,11 @@ pub(crate) fn models_here(
         problem = Some(format!("The models used before are missing: {why}."));
         ModelList::default()
     });
-    let ports = ports_to_ask(&list.servers);
+    let usual = usual_ports(std::env::var(PORTS_VARIABLE).ok()).unwrap_or_else(|why| {
+        problem = Some(why);
+        Vec::new()
+    });
+    let ports = ports_to_ask(usual, &list.servers);
     let servers = runtime
         .block_on(local_servers(&ports, WAIT))
         .unwrap_or_else(|why| {
@@ -127,9 +131,32 @@ const MACHINE: &str = if cfg!(target_os = "macos") {
     "this machine"
 };
 
-/// The usual ports, and those on this machine that the user added a server on.
-fn ports_to_ask(added: &[AddedServer]) -> Vec<u16> {
-    let mut ports = USUAL_PORTS.to_vec();
+/// Holds the ports to look for model servers on in place of the usual ones, with a comma between
+/// two. Empty means none.
+const PORTS_VARIABLE: &str = "HALTER_MODEL_PORTS";
+
+/// The ports to look on when no server was added: those that the variable `set` names, else the
+/// usual ones. Fails with a sentence for the user when it holds something else.
+fn usual_ports(set: Option<String>) -> Result<Vec<u16>, String> {
+    let Some(set) = set else {
+        return Ok(USUAL_PORTS.to_vec());
+    };
+    let named = set
+        .split(',')
+        .map(str::trim)
+        .filter(|port| !port.is_empty());
+    let ports: Result<_, _> = named.map(str::parse).collect();
+    ports.map_err(|_| {
+        format!(
+            "Halter didn't look for model servers: {PORTS_VARIABLE} has to hold port numbers with \
+             a comma between two."
+        )
+    })
+}
+
+/// The `usual` ports, and those on this machine that the user added a server on.
+fn ports_to_ask(usual: Vec<u16>, added: &[AddedServer]) -> Vec<u16> {
+    let mut ports = usual;
     for port in added.iter().filter_map(|it| it.base_url.loopback_port()) {
         if !ports.contains(&port) {
             ports.push(port);
@@ -224,7 +251,25 @@ mod tests {
             added("http://127.0.0.1:11434/v1"),
             added("https://models.example:7777/v1"),
         ];
-        assert_eq!(ports_to_ask(&added), [11434, 1234, 8080, 8000, 12434, 9999]);
+        let usual = usual_ports(None).unwrap();
+        assert_eq!(
+            ports_to_ask(usual, &added),
+            [11434, 1234, 8080, 8000, 12434, 9999]
+        );
+        assert_eq!(ports_to_ask(Vec::new(), &added), [9999, 11434]);
+    }
+
+    #[test]
+    fn the_variable_names_other_ports_or_none() {
+        let ports = |set: &str| usual_ports(Some(set.to_owned()));
+        assert_eq!(ports(""), Ok(Vec::new()));
+        assert_eq!(ports("8000, 11500"), Ok(vec![8000, 11500]));
+        for wrong in ["localhost:8000", "70000"] {
+            assert!(
+                ports(wrong).unwrap_err().contains(PORTS_VARIABLE),
+                "{wrong}"
+            );
+        }
     }
 
     #[test]
