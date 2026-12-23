@@ -694,7 +694,7 @@ async fn the_last_words_of_a_server_say_why_it_ended() {
     let said = place.start(&place.settings()).end().await;
     assert!(said.contains("cannot find the package example"), "{said}");
     assert!(said.ends_with("ended with exit status: 3"), "{said}");
-    assert!(said.len() <= 4 * 1024, "{}", said.len());
+    assert!((3000..=4 * 1024).contains(&said.len()), "{}", said.len());
 }
 
 #[tokio::test]
