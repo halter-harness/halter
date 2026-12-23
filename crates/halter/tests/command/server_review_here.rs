@@ -12,7 +12,7 @@ use crate::mcp_servers::{
 };
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::Scratch;
-use crate::screen::{Last, OnTerminal};
+use crate::screen::{Last, OnTerminal, PAGER_READY, saving_pager};
 
 pub(crate) const FIRST_STEP: &str = "step 1 of 2";
 pub(crate) const SECOND_STEP: &str = "step 2 of 2";
@@ -164,11 +164,44 @@ fn a_server_gets_its_credentials_in_a_review_only_after_a_yes_to_that() {
 
     say_yes_again(&mut halter, SECOND_STEP);
     halter.written.wait_for_a_row("Looks with [key].");
-    say_yes_again(&mut halter, "tracker is approved.");
-    go_back(&mut halter);
     leave(halter, &scratch);
-    assert!(pins(&scratch).contains("Looks with [key]."));
-    assert!(!pins(&scratch).contains(TOKEN));
+    assert_eq!(pins(&scratch), "");
+}
+
+#[test]
+fn the_second_step_says_what_the_model_does_not_get_and_which_key_can_not_be_hidden() {
+    let more = r#"{\"name\":\"not a name\",\"inputSchema\":{\"type\":\"object\"}},"#;
+    let erase = r#"{\"name\":\"erase\""#;
+    let serve = SERVE.replace(erase, &format!("{more}{erase}"));
+    let scratch = with_server(&format!("{START}{serve}"));
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let approves = "Approving pins the files";
+    let pager = saving_pager(&scratch);
+    let env = [(TOKEN_NAME, "short"), ("PAGER", pager.as_str())];
+    let mut halter = on_the_list_with(&scratch, &flags, &env);
+    halter.press("\r");
+    halter.written.wait_for_a_row(FIRST_STEP);
+    // So many notes leave no room for the heading.
+    say_yes(&mut halter, approves);
+    for note in [
+        "policy.toml also names end, which tracker does not have.",
+        "policy.toml doesn't name 1 more tool of tracker",
+        "Halter can't offer 1 more tool of tracker",
+    ] {
+        halter.written.wait_for_a_row(note);
+    }
+    let about_the_key = "is shorter than 8 characters";
+    assert!(!halter.written.has_a_row(about_the_key));
+
+    halter.press_slowly_until_a_row("c", about_the_key);
+    halter.press("d");
+    halter.written.wait_for(PAGER_READY);
+    let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
+    assert!(shown.contains("Looks with [key]."), "{shown}");
+    halter.press("\r");
+    halter.written.wait_for_a_row(approves);
+    leave(halter, &scratch);
 }
 
 #[test]
