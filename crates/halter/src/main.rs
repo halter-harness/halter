@@ -17,6 +17,7 @@ mod grant_warning;
 mod halter_home;
 mod hook_page;
 mod hooks;
+mod hosted_servers;
 mod inherited_files;
 mod install_facts;
 mod mcp;

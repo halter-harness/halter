@@ -208,7 +208,8 @@ impl<C: Clock> ServerLife<C> {
             };
             let why = match sent {
                 Ok(CallEnd::Answered(answer)) => {
-                    // A hosted server has no program here, and what it says stays as it is.
+                    // The session hides the key of a hosted server in whatever a tool answers,
+                    // and nobody else knows the secrets that only a program was given.
                     return Ok(match &running.program {
                         Some(program) => hide_secrets(program.as_ref(), answer),
                         None => answer,

@@ -435,6 +435,10 @@ pub struct CalledServer {
     pub name: String,
     /// The server's own name for the tool.
     pub tool: String,
+    /// The host of a server at an address, or none for a program that Halter runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub host: Option<String>,
 }
 
 /// How a tool call ended.

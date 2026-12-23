@@ -52,7 +52,7 @@ fn serving() -> Scratch {
 
 /// `text` with every run of spaces and line breaks as one space, since where a sentence wraps
 /// depends on how long the test's folder is.
-fn flat(text: &str) -> String {
+pub(crate) fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -62,12 +62,12 @@ fn pins(scratch: &Scratch) -> String {
 }
 
 /// Starts a review of the server.
-fn review(scratch: &Scratch) -> Dialog {
+pub(crate) fn review(scratch: &Scratch) -> Dialog {
     review_with(scratch, &[(TOKEN_NAME, TOKEN)])
 }
 
 /// Starts a review of the server with these variables.
-fn review_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
+pub(crate) fn review_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
     let mut command = scratch.halter(&["mcp", "review", "tracker"]);
     command.envs(variables.iter().copied());
     Dialog::start(command)
@@ -397,8 +397,14 @@ fn a_server_that_can_never_be_approved_is_refused_before_anything_starts() {
     assert!(why.ends_with("it has no [mcp] table yet"), "{why}");
     let why = refused(&scratch, "[mcp.wiki]\ncommand = [\"/opt/wiki\"]\n");
     assert!(why.ends_with("it has wiki"), "{why}");
-    let why = refused(&scratch, "[mcp.tracker]\nurl = \"https://a.example/mcp\"\n");
-    assert!(why.contains("it is on another machine"), "{why}");
+    let why = refused(
+        &scratch,
+        "[mcp.tracker]\nurl = \"https://169.254.169.254/\"\n",
+    );
+    assert!(
+        why.ends_with("a link-local or cloud metadata address"),
+        "{why}"
+    );
     let why = refused(&scratch, "[mcp.tracker]\ncommand = [\"/no/such/file\"]\n");
     assert!(why.contains("cannot read /no/such/file"), "{why}");
 

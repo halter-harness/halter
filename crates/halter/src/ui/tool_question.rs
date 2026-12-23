@@ -16,7 +16,7 @@ const NAME_COLUMNS: usize = 16;
 /// The columns between a name and its value.
 const GAP: usize = 3;
 
-/// What a yes lets the server do.
+/// What a yes lets a server do that Halter runs.
 const REACH: &str = "The server does this with the credentials, hosts and files that your policy \
     gives it. A rewind can't take back what it changes outside this project.";
 
@@ -30,7 +30,7 @@ pub(crate) fn tool_question(
     input: &str,
 ) -> GateQuestion {
     let (asks, short) = match server {
-        Some(CalledServer { name, tool }) => (
+        Some(CalledServer { name, tool, .. }) => (
             format!("{name} wants to run {tool}:"),
             format!("{name} {tool}"),
         ),
@@ -45,13 +45,24 @@ pub(crate) fn tool_question(
         command: arguments,
         hanging,
         finding: findings.iter().map(why).collect::<Vec<_>>().join(" "),
-        reach: REACH.to_owned(),
+        reach: reach(server),
         script_files: how_to_stop_asking(server, findings).into_iter().collect(),
         files: Vec::new(),
         command_top: 0,
         shown_at: None,
         seen_all: false,
         scrolls: false,
+    }
+}
+
+/// What a yes lets the server do.
+fn reach(server: Option<&CalledServer>) -> String {
+    match server.and_then(|server| server.host.as_ref()) {
+        Some(host) => with_unseen_written_out(&format!(
+            "These arguments go to {host}. Halter can't see or limit what the server does with \
+             them, and a rewind can't take it back."
+        )),
+        None => REACH.to_owned(),
     }
 }
 
@@ -89,7 +100,7 @@ fn why(finding: &Finding) -> String {
 /// How to have a tool that always asks run without a question. None for a question that the
 /// user's word on the tool does not bring.
 fn how_to_stop_asking(server: Option<&CalledServer>, findings: &[Finding]) -> Option<String> {
-    let CalledServer { name, tool } = server?;
+    let CalledServer { name, tool, .. } = server?;
     findings.contains(&Finding::ToolAsks).then(|| {
         let line = format!("{tool} = \"free\"");
         let table = format!("[mcp.{name}]");
@@ -172,6 +183,7 @@ mod tests {
         CalledServer {
             name: "github".to_owned(),
             tool: "create_issue".to_owned(),
+            host: None,
         }
     }
 
@@ -224,6 +236,22 @@ mod tests {
         );
         assert_eq!(question.allow_key(), KeyHint::new("y", "run it this once"));
         assert_eq!(question.other_keys(), [KeyHint::new("n", "don't run it")]);
+    }
+
+    #[test]
+    fn a_question_says_where_the_arguments_go() {
+        let to = |host: Option<&str>| {
+            let host = host.map(str::to_owned);
+            let server = CalledServer { host, ..github() };
+            let asks = [Finding::ToolAsks];
+            tool_question("call_1", "github__look", Some(&server), &asks, "{}").reach
+        };
+        assert_eq!(to(None), REACH);
+        assert_eq!(
+            to(Some("mcp.tracker.example")),
+            "These arguments go to mcp.tracker.example. Halter can't see or limit what the server \
+             does with them, and a rewind can't take it back."
+        );
     }
 
     #[test]

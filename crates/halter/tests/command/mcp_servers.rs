@@ -140,7 +140,7 @@ pub(crate) fn offered(body: &Value) -> Vec<&str> {
 }
 
 /// What the model read of each tool call, in order.
-fn results(body: &Value) -> Vec<&str> {
+pub(crate) fn results(body: &Value) -> Vec<&str> {
     let messages = body["messages"].as_array().unwrap().iter();
     messages
         .filter(|message| message["role"] == "tool")
