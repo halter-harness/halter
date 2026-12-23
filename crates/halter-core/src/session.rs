@@ -1401,7 +1401,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let mut output = self
                     .cut_off_result(before, after.clone(), in_doubt.started)
                     .await?;
-                self.tell_of_cut_off_hooks(&name, &mut output);
+                self.tell_of_cut_off_hooks(&call_id, &name, &mut output);
                 closed_late(finished(call_id, ToolStatus::Unknown, output), after)
             }
             Checked::Edit { edit, input } => {
@@ -1458,7 +1458,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     ),
                     other => (ToolStatus::Unknown, unexpected_reply(&other)),
                 };
-                self.tell_of_cut_off_hooks(&name, &mut output);
+                self.tell_of_cut_off_hooks(&call_id, &name, &mut output);
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 closed_late(finished(call_id, status, output), after)
             }
@@ -1466,7 +1466,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 let mut text = format!("{CUT_OFF_BY_A_STOP} {MAY_HAVE_BEEN_DONE}");
-                self.tell_of_cut_off_hooks(&name, &mut text);
+                self.tell_of_cut_off_hooks(&call_id, &name, &mut text);
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }
             // A rejected call writes no intent line, so it is never in doubt.

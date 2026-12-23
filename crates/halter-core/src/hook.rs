@@ -73,6 +73,11 @@ pub type RunningHook<'a> = Pin<Box<dyn Future<Output = HookRun> + Send + 'a>>;
 pub trait RunHook: Debug + Send + Sync {
     /// Runs the hook once with `input` on its standard input.
     fn run<'a>(&'a self, input: &'a str, limit: Duration, stop: StopCall<'a>) -> RunningHook<'a>;
+
+    /// Fails with the reason when a run now could not start, such as after one of the hook's files
+    /// has changed. It reads those files, which can take seconds. The reason ends without a full
+    /// stop.
+    fn check(&self) -> Result<(), String>;
 }
 
 /// What came of one run.

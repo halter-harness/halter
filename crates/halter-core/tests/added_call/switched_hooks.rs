@@ -12,7 +12,7 @@ use crate::hooks_before::{StandInHook, hook, refusing, steps};
 use crate::{ISSUE, Scratch, StandIn, end, issue, issue_tool, model, text, within_3_seconds};
 
 /// What tells a session that the user switched each of these hooks.
-fn switch(hooks: &[(&Hook, bool)]) -> Command {
+pub(crate) fn switch(hooks: &[(&Hook, bool)]) -> Command {
     let switched = hooks.iter().map(|(hook, on)| SwitchedHook {
         hook: hook.set.clone(),
         on: *on,

@@ -284,7 +284,7 @@ async fn a_hook_is_switched_in_its_own_table_in_every_layout() {
 }
 
 #[tokio::test]
-async fn a_hook_is_switched_in_each_table_that_counts_here_and_in_no_other() {
+async fn a_hook_is_turned_off_in_each_table_that_counts_here_and_on_in_the_closest() {
     let here = |path: &str, enabled: &str| {
         format!("[[project]]\npath = \"{path}\"\n[[project.hooks]]\n{GUARD}{enabled}\n")
     };
@@ -297,11 +297,16 @@ async fn a_hook_is_switched_in_each_table_that_counts_here_and_in_no_other() {
         )
     };
     let off = file("enabled = false\n", "enabled = false\n");
-    let on = file("enabled = true\n", "enabled = true\n");
+    let on = file("enabled = false\n", "enabled = true\n");
     assert_hook_switches(&file("", ""), &off, &on).await;
-    // One of two that say the same is on, so the hook is on, and only the other one is switched.
+    // It was off in every other project, and stays so.
     let half = file("enabled = false\n", "");
     assert_hook_switches(&half, &off, &on).await;
+
+    let nested = |above: &str, shop: &str| here("~/work", above) + &here("~/work/shop", shop);
+    let off = nested("enabled = false\n", "enabled = false\n");
+    let on = nested("enabled = false\n", "enabled = true\n");
+    assert_hook_switches(&nested("", ""), &off, &on).await;
 }
 
 #[tokio::test]

@@ -43,9 +43,9 @@ mod web_search;
 
 pub(crate) use allowed_hosts::taken_back;
 use hooks::HookOff;
-pub(crate) use hooks::hook_switched_here;
 #[cfg(test)]
 pub(crate) use hooks::tests as hook_examples;
+pub(crate) use hooks::{hook_stays_off, hook_switched_here};
 pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
 pub(crate) use servers::switched_here;
 #[cfg(test)]

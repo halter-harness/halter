@@ -66,6 +66,7 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::{Entry, Line};
 use halter_core::extensions::{Extensions, OfferedSkill};
 use halter_core::grant::GrantedValues;
+use halter_core::hook::Hook;
 use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
@@ -282,6 +283,8 @@ struct Begins {
     notes: Result<ProjectNotes, String>,
     /// Its public hosts, or none when it runs without Halter's sandbox.
     public_hosts: Option<PublicHosts>,
+    /// The hooks it was given.
+    hooks: Vec<Hook>,
 }
 
 impl Shown {
@@ -500,6 +503,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     let skills = setup.skills.clone();
     let offered = skills.unwrap_or_else(|| offered(manifest.extensions.as_ref()));
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
+    let hooks = setup.hooks.clone();
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
     Ok(Opening {
@@ -515,6 +519,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
             earlier,
             notes,
             public_hosts,
+            hooks,
         },
         offered,
         granted,
@@ -635,6 +640,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
+    let hooks = setup.hooks.clone();
     let offered = offered(setup.extensions.as_ref());
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -651,6 +657,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             earlier: Vec::new(),
             notes,
             public_hosts,
+            hooks,
         },
         offered,
         granted,
@@ -1088,6 +1095,7 @@ fn show_session(
         notes: begins.notes,
         policy: PolicySettings::new(&facts.workspace),
         public_hosts: begins.public_hosts,
+        hooks: begins.hooks,
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };

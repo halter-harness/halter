@@ -174,8 +174,9 @@ fn with_tool_word(text: &str, server: &str, tool: &str, word: ToolWord) -> Optio
     Some(document.to_string())
 }
 
-/// `text` with a hook switched in each table that sets it up for this project: those for every
-/// project, and those of the project's folder and the folders above it.
+/// `text` with a hook switched off in each table that sets it up for this project, or on in the
+/// closest one: that of the deepest folder, or else the one for every project. So a hook that is
+/// turned on here is turned on in no more projects than it takes.
 fn with_hook(
     text: &str,
     project: ProjectFolder<'_>,
@@ -188,15 +189,43 @@ fn with_hook(
         let settings = table.map(|table| hook_settings(table, project.home));
         settings.is_ok_and(|settings| settings.is_ok_and(|settings| settings.pinned() == *hook))
     };
-    if let Some(hooks) = document.get_mut("hooks") {
+    let in_folders = project_tables(&mut document, |path| project.is_in(path));
+    let folders = in_folders.filter(|table| {
+        let hooks = table.get("hooks").map(hooks_in);
+        hooks.is_some_and(|hooks| hooks.into_iter().any(is_it))
+    });
+    let folder_of = |table: &mut Table| project.folder(table.get("path")?.as_str()?);
+    // Folders that all hold the project lie in each other, so the longest is the closest.
+    let closest = folders
+        .filter_map(folder_of)
+        .max_by_key(|folder| folder.components().count());
+    if let Some(hooks) = document.get_mut("hooks")
+        && (!on || closest.is_none())
+    {
         switch_hook(hooks, is_it, on)?;
     }
-    for table in project_tables(&mut document, |path| project.is_in(path)) {
+    let is_switched = |path: &str| {
+        let folder = project.folder(path);
+        folder.is_some() && (!on || folder == closest)
+    };
+    for table in project_tables(&mut document, is_switched) {
         if let Some(hooks) = table.get_mut("hooks") {
             switch_hook(hooks, is_it, on)?;
         }
     }
     Some(document.to_string())
+}
+
+/// The tables of a list of hooks, however it is laid out.
+fn hooks_in(hooks: &Item) -> Vec<InlineTable> {
+    if let Some(tables) = hooks.as_array_of_tables() {
+        return tables
+            .iter()
+            .map(|table| table.clone().into_inline_table())
+            .collect();
+    }
+    let values = hooks.as_array().into_iter().flatten();
+    values.filter_map(Value::as_inline_table).cloned().collect()
 }
 
 /// Switches the hooks of a list that `is_it` picks. One that has no `enabled` is on.

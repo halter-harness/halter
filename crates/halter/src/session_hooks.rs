@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use halter_core::extensions::{Extensions, SetHook};
-use halter_core::hook::{Hook, RunHook};
+use halter_core::hook::Hook;
 use halter_core::pins::Pin;
 use halter_core::policy::{HookSettings, Policy};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
@@ -38,24 +38,42 @@ pub(crate) fn hooks_for_a_session(
     };
     let policy = Arc::new(policy.clone());
     let mut given = Vec::new();
-    for settings in hooks {
+    for settings in each_once(hooks) {
         let approved = pins.hooks.get(&hook_key(settings));
         let hook = approved.map(|approved| hook(settings, &approved.pin, &policy, sandbox));
         if settings.enabled {
             let hook = usable(hook).map_err(|why| does_not_start(settings, &why))?;
             given.push(hook);
         } else {
-            given.extend(hook.map(|(hook, _)| hook));
+            given.extend(hook);
         }
     }
     Ok(given)
 }
 
+/// The hooks with those that say the same as one: a table for every project and one of this
+/// project can name the same script, which then runs once for each call. It is on when any is, and
+/// goes by the first of them that is on.
+fn each_once(hooks: &[HookSettings]) -> Vec<&HookSettings> {
+    let mut once: Vec<&HookSettings> = Vec::new();
+    for hook in hooks {
+        match once
+            .iter_mut()
+            .find(|other| other.pinned() == hook.pinned())
+        {
+            Some(other) if !other.enabled => *other = hook,
+            Some(_) => {}
+            None => once.push(hook),
+        }
+    }
+    once
+}
+
 /// The hook when the user approved it and it can run now, or why it can't, in words that follow a
 /// colon and end without a full stop.
-fn usable(approved: Option<(Hook, Arc<SandboxedHook>)>) -> Result<Hook, String> {
-    let (hook, runner) = approved.ok_or("you have not approved it")?;
-    runner.ready()?;
+fn usable(approved: Option<Hook>) -> Result<Hook, String> {
+    let hook = approved.ok_or("you have not approved it")?;
+    hook.runner.check()?;
     Ok(hook)
 }
 
@@ -84,27 +102,25 @@ pub(crate) fn pinned_key(pinned: &BTreeMap<String, serde_json::Value>) -> String
     sha256_hex(&settings.expect("a map with text keys converts to JSON"))
 }
 
-/// The hook that the user approved as `pin`, and what runs it.
+/// The hook that the user approved as `pin`.
 fn hook(
     settings: &HookSettings,
     pin: &Pin,
     policy: &Arc<Policy>,
     sandbox: &SessionSandbox,
-) -> (Hook, Arc<SandboxedHook>) {
-    let runner = Arc::new(SandboxedHook {
-        settings: settings.clone(),
-        approved: pin.clone(),
-        policy: Arc::clone(policy),
-        sandbox: sandbox.clone(),
-    });
-    let hook = Hook {
+) -> Hook {
+    Hook {
         set: set_hook(settings, pin),
         settings_sha256: hook_key(settings),
         is_on: settings.enabled,
         limit: settings.time_limit,
-        runner: Arc::clone(&runner) as Arc<dyn RunHook>,
-    };
-    (hook, runner)
+        runner: Arc::new(SandboxedHook {
+            settings: settings.clone(),
+            approved: pin.clone(),
+            policy: Arc::clone(policy),
+            sandbox: sandbox.clone(),
+        }),
+    }
 }
 
 fn set_hook(settings: &HookSettings, pin: &Pin) -> SetHook {
@@ -127,4 +143,33 @@ fn does_not_start(settings: &HookSettings, why: &str) -> Outcome {
 /// The path of a hook's program, by which messages name the hook.
 pub(crate) fn program(settings: &HookSettings) -> &str {
     settings.command.first().map_or("", String::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::hooks::tests::hook;
+
+    #[test]
+    fn tables_that_say_the_same_are_one_hook_which_goes_by_the_first_that_is_on() {
+        let guard = |enabled: bool, seconds: u64| HookSettings {
+            enabled,
+            time_limit: Duration::from_secs(seconds),
+            ..hook("/guard")
+        };
+        let other = hook("/other");
+        for (tables, expected) in [
+            (vec![guard(true, 1), guard(true, 2)], guard(true, 1)),
+            (vec![guard(false, 1), guard(true, 2)], guard(true, 2)),
+            (vec![guard(true, 1), guard(false, 2)], guard(true, 1)),
+        ] {
+            let tables = [tables, vec![other.clone()]].concat();
+            assert_eq!(each_once(&tables), [&expected, &other]);
+        }
+        let off = [guard(false, 1), guard(false, 2)];
+        let once = each_once(&off);
+        assert_eq!((once.len(), once[0].enabled), (1, false));
+    }
 }

@@ -62,6 +62,10 @@ impl RunHook for SandboxedHook {
             }
         })
     }
+
+    fn check(&self) -> Result<(), String> {
+        self.ready().map(|_| ())
+    }
 }
 
 impl SandboxedHook {

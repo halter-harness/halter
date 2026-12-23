@@ -96,6 +96,10 @@ impl RunHook for StandInHook {
             }
         })
     }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 const PASSES: (HookEnding, &str) = (HookEnding::Exited { code: 0 }, "");

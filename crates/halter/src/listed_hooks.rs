@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use halter_core::extensions::{HookTime, SetHook};
 use halter_core::hook::Hook;
@@ -58,8 +58,8 @@ pub(crate) struct ListedHook {
 pub(crate) struct HookInFile {
     /// What names it there.
     pub(crate) pinned: PinnedSettings,
-    /// The folders whose projects it is for, with the home folder written as `~`. None are named
-    /// when it is for every project.
+    /// The folders whose projects have it on, or where it could be turned on when it is off, with
+    /// the home folder written as `~`. None are named when that is every project.
     pub(crate) folders: Vec<String>,
     /// Whether it is on.
     pub(crate) is_on: bool,
@@ -142,8 +142,8 @@ fn in_policy_and_session(
     listed
 }
 
-/// The folders of the project tables that set `hook` up for `workspace`, or none when it is set up
-/// for every project.
+/// The folders of the project tables that have `hook` on for `workspace`, or none when it is on for
+/// every project. When it is off, the one where turning it on would count.
 fn folders_of(
     hook: &HookSettings,
     policy: &Policy,
@@ -151,19 +151,39 @@ fn folders_of(
     home: Option<&std::ffi::OsStr>,
 ) -> Vec<String> {
     let is_it = |other: &&HookSettings| other.pinned() == hook.pinned();
-    let tables = policy.extensions.projects.iter().filter(|table| {
-        let folder = fs::canonicalize(&table.folder);
-        folder.is_ok_and(|folder| workspace.starts_with(folder))
-    });
-    let tables: Vec<_> = tables
-        .flat_map(|table| table.hooks.iter().filter(is_it).map(|_| &table.folder))
-        .collect();
-    if policy.extensions.hooks.iter().filter(is_it).count() > tables.len() {
+    let mut in_folders: Vec<(PathBuf, &Path, bool)> = Vec::new();
+    for table in &policy.extensions.projects {
+        let Some(folder) = fs::canonicalize(&table.folder).ok() else {
+            continue;
+        };
+        if workspace.starts_with(&folder) {
+            let same = table.hooks.iter().filter(is_it);
+            in_folders.extend(same.map(|same| (folder.clone(), &*table.folder, same.enabled)));
+        }
+    }
+    let here = policy.extensions.hooks.iter().filter(is_it);
+    let (on, off): (Vec<_>, Vec<_>) = here.partition(|same| same.enabled);
+    let on_in_folders = in_folders.iter().filter(|(_, _, is_on)| *is_on).count();
+    let for_all = if on.is_empty() {
+        in_folders.is_empty() && !off.is_empty()
+    } else {
+        on.len() > on_in_folders
+    };
+    if for_all {
         return Vec::new();
     }
-    let mut folders: Vec<String> = tables
+    if on.is_empty() {
+        let closest = in_folders
+            .iter()
+            .map(|(folder, _, _)| folder.components().count());
+        let closest = closest.max();
+        in_folders.retain(|(folder, _, _)| Some(folder.components().count()) == closest);
+    } else {
+        in_folders.retain(|(_, _, is_on)| *is_on);
+    }
+    let mut folders: Vec<String> = in_folders
         .into_iter()
-        .map(|folder| with_home_as_tilde(folder, home.map(Path::new)))
+        .map(|(_, folder, _)| with_home_as_tilde(folder, home.map(Path::new)))
         .collect();
     folders.dedup();
     folders
@@ -313,16 +333,37 @@ mod tests {
             project(&home.join("missing"), &["/both"]),
         ];
         let workspace = home.join("shop");
-        let folders = |command: &str, home: Option<&Path>| {
+        let folders_in = |policy: &Policy, command: &str, home: Option<&Path>| {
             let home = home.map(Path::as_os_str);
-            folders_of(&hook(command), &policy, &workspace, home)
+            folders_of(&hook(command), policy, &workspace, home)
         };
+        let folders = |command: &str, home: Option<&Path>| folders_in(&policy, command, home);
 
         assert_eq!(folders("/all", Some(&home)), [""; 0]);
         assert_eq!(folders("/some", Some(&home)), ["~"]);
         assert_eq!(folders("/both", Some(&home)), ["~/shop"]);
         let whole = workspace.display().to_string();
         assert_eq!(folders("/both", None), [whole]);
+
+        // The hook of every project is off, and those of the two folders are on or off.
+        let with_each = |above: bool, shop: bool| {
+            let switched = |on: bool| HookSettings {
+                enabled: on,
+                ..hook("/guard")
+            };
+            let mut policy = with([false, above, shop].map(switched).to_vec());
+            policy.extensions.projects = vec![
+                project(&home, &["/guard"]),
+                project(&workspace, &["/guard"]),
+            ];
+            policy.extensions.projects[0].hooks[0].enabled = above;
+            policy.extensions.projects[1].hooks[0].enabled = shop;
+            folders_in(&policy, "/guard", Some(&home))
+        };
+        assert_eq!(with_each(true, true), ["~", "~/shop"]);
+        assert_eq!(with_each(true, false), ["~"]);
+        assert_eq!(with_each(false, true), ["~/shop"]);
+        assert_eq!(with_each(false, false), ["~/shop"]);
         fs::remove_dir_all(&home).unwrap();
     }
 }

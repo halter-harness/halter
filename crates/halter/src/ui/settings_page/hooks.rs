@@ -338,6 +338,17 @@ pub(super) fn saved_hook(hook: &PinnedSettings, on: bool, in_force: &InForce) ->
     saved_switch(&name(&words), on, has_it, only_new)
 }
 
+/// What the page says of a hook with this `command` that could not be turned on, since it could not
+/// start for the reason `why`.
+pub(crate) fn hook_stays_off(command: &[String], why: &str) -> String {
+    format!(
+        "{} stays off: {}. To look at it again, set `enabled = true` in its table in policy.toml \
+         and run `halter hooks`.",
+        name(command),
+        with_unseen_written_out(why)
+    )
+}
+
 /// What the page says once a hook with this `command` is switched in the open session alone.
 pub(crate) fn hook_switched_here(command: &[String], on: bool) -> String {
     super::switched_here(&name(command), on)

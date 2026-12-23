@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
 use crate::hooks;
-use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up};
+use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up, write_script};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, last_error_line, output, statuses};
@@ -2319,6 +2319,33 @@ fn a_hook_that_was_off_at_the_start_is_turned_on_though_the_policy_file_can_not_
     };
     let at_the_start = manifest.extensions.as_ref();
     assert!(at_the_start.is_none_or(|extensions| extensions.hooks.is_empty()));
+}
+
+#[test]
+fn a_hook_whose_script_changed_since_the_yes_is_not_turned_on() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = hooks::with_guard(&server.base_url);
+    hooks::approve(&scratch);
+    let table = hooks::table(&hooks::script(&scratch), &["shell"]);
+    hooks::write_policy(&scratch, &format!("{table}enabled = false\n"));
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let before = fs::read_to_string(&policy).unwrap();
+    write_script(&hooks::script(&scratch), "#!/bin/bash\nexit 0\n");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    open_the_hooks(&mut halter, "on");
+    halter.press("\r");
+    halter.written.wait_for_a_row("guard.sh stays off: ");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(&policy).unwrap(), before);
+    assert_eq!(hook_switches(&scratch.lines()), [false; 0]);
 }
 
 /// Opens the permissions of the tracker's `look` on the settings page.
