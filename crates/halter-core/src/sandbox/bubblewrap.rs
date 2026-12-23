@@ -202,13 +202,16 @@ impl Bubblewrap {
     /// proxy.
     #[must_use]
     pub(crate) fn for_extension(&self, files: &ExtensionFiles) -> Bubblewrap {
-        Bubblewrap {
-            view: View::SystemFolders {
-                links: files.links.clone(),
-            },
-            stand_in_lock: self.stand_in_lock.clone(),
-            ..self.under(&files.rules)
+        let mut bubblewrap = self.under(&files.rules);
+        bubblewrap.view = View::SystemFolders {
+            links: files.links.clone(),
+        };
+        // While the lock is held, the empty files that commands leave stay. A program runs for
+        // long, so it holds the lock only when it has paths of its own to block.
+        if !files.rules.protected.is_empty() {
+            bubblewrap.stand_in_lock.clone_from(&self.stand_in_lock);
         }
+        bubblewrap
     }
 
     /// The bubblewrap program.

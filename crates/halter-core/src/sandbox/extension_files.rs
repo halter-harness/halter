@@ -206,13 +206,10 @@ fn links_outside(install: &ExtensionInstall, seen: &[&Path]) -> BTreeMap<PathBuf
 /// What a program that may write the workspace can't write there.
 fn closed_in_workspace(session: &FileRules) -> Vec<PathBuf> {
     let git = session.workspace.join(".git");
-    let others = session
-        .protected
-        .iter()
-        .filter(|path| !path.starts_with(&git))
-        .cloned()
-        .collect::<Vec<_>>();
-    [git].into_iter().chain(others).collect()
+    let mut closed = session.protected.clone();
+    closed.retain(|path| !path.starts_with(&git));
+    closed.push(git);
+    closed
 }
 
 fn is_inside(path: &Path, folders: &[impl AsRef<Path>]) -> bool {
@@ -353,7 +350,7 @@ mod tests {
         assert_eq!(files.rules.workspace_access, WorkspaceAccess::Writable);
         assert_eq!(
             files.rules.protected,
-            ["work/.git", "work/.halter", "work/lock.json"].map(|path| scratch.path(path))
+            ["work/.halter", "work/lock.json", "work/.git"].map(|path| scratch.path(path))
         );
         let read_only = FileRules {
             workspace_access: WorkspaceAccess::ReadOnly,

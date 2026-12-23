@@ -12,18 +12,24 @@ use std::process::{Command, Stdio};
 use halter_core::extension_install::ExtensionInstall;
 use halter_core::policy::{LocalServer, Policy, PolicyRule, ServerWorkspace, SourcedRule};
 use halter_core::proxy::password::ProxyPassword;
-use halter_core::sandbox::bubblewrap::BRIDGE_PORT;
+use halter_core::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::running_program::{
     END_TIME_LIMIT, ProgramPipes, ProgramSandbox, RunningProgram,
 };
-use halter_core::sandbox::session_sandbox::{ServerProgram, ServerSandboxError, SessionSandbox};
+use halter_core::sandbox::session_sandbox::{
+    SandboxProgram, ServerProgram, ServerSandboxError, SessionSandbox,
+};
+use halter_core::sandbox::stand_in::StandInLock;
+use halter_core::tool::shell::Shell;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
 use crate::host_question::program;
 use crate::linux_proxy::{SERVED, local_server};
-use crate::support::{SECRET, Scratch, clock, exit_code, run, within_3_seconds, write_program};
+use crate::support::{
+    SECRET, Scratch, clock, environment, exit_code, run, within_3_seconds, write_program,
+};
 
 /// The program: it runs each line it reads, in one shell, and says when it is done with it.
 const OBEYS: &str = "#!/bin/bash\n\
@@ -128,7 +134,13 @@ impl Place {
     async fn command(&self, command: &str) -> String {
         let rules = FileRules::for_session(&self.paths, &PolicyPaths::default(), self.access)
             .expect("the scratch folders are in the right places");
-        let run = run(&mut self.scratch.sandboxed_with(&rules), command).await;
+        let SandboxProgram::Bubblewrap { program, entry, .. } = program() else {
+            unreachable!("these tests run on Linux");
+        };
+        let lock = StandInLock::new(&self.paths.halter_home, &self.paths.workspace);
+        let bubblewrap = Bubblewrap::new(program, entry, &rules).sharing_the_workspace(lock);
+        let mut shell = Shell::in_bubblewrap(bubblewrap, environment(), self.scratch.outputs());
+        let run = run(&mut shell, command).await;
         exit_code(&run);
         run.output
     }
@@ -315,6 +327,20 @@ async fn a_server_that_may_write_the_workspace_cannot_write_what_runs_outside_th
     assert_eq!(notes, "changed\n");
     // The empty file that kept the folder from being made is gone with the server.
     assert!(!place.path("work/.halter").exists());
+}
+
+#[tokio::test]
+async fn a_running_server_that_cannot_write_the_workspace_leaves_nothing_of_a_command_there() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Read;
+    let mut server = place.start(&settings);
+    assert_eq!(server.does("true").await, "0");
+    // The command keeps the folder from being made with an empty file, which goes with it.
+    let there = place.command("ls -A .halter").await;
+    assert!(there.contains("exit code 0"), "{there}");
+    assert!(!place.path("work/.halter").exists());
+    server.end().await;
 }
 
 #[tokio::test]
