@@ -20,7 +20,7 @@ use crate::unseen_characters::first_unseen;
 
 mod skill_folders;
 
-pub use skill_folders::{FoundSkill, FoundSkills, find_skills};
+pub use skill_folders::{FoundSkill, FoundSkills, find_skills, place_of};
 
 /// The most skills the model is told of.
 pub const MOST_SKILLS_LISTED: usize = 20;

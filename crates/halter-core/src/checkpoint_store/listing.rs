@@ -7,6 +7,7 @@ use std::thread;
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::index_file::IndexFile;
+use crate::checkpoint_store::store_git::why_it_failed;
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::workspace_path::WorkspacePath;
 
@@ -104,7 +105,7 @@ fn refresh_file_times(
         .map_err(|error| failed(&error.to_string()))?;
     match ended.status.code() {
         Some(0 | 1) => {}
-        _ => return Err(failed(String::from_utf8_lossy(&ended.stderr).trim())),
+        _ => return Err(failed(&why_it_failed(&ended))),
     }
     let refreshed =
         IndexFile::read(git.store_git().store()).map_err(|error| failed(&error.to_string()))?;
@@ -148,8 +149,7 @@ fn listed(command: io::Result<Command>, what: &[&str]) -> Result<Printed, StoreE
         .and_then(|mut command| command.args(["ls-files", "-z"]).args(what).output())
         .map_err(|error| failed(error.to_string()))?;
     if !ended.status.success() {
-        let said = String::from_utf8_lossy(&ended.stderr).trim().to_owned();
-        return Err(failed(said));
+        return Err(failed(why_it_failed(&ended)));
     }
     let names = ended.stdout.split(|&byte| byte == 0);
     let warnings = ended.stderr.split(|&byte| byte == b'\n');

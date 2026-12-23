@@ -1063,6 +1063,7 @@ async fn stopped(
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
         checkpoints: scratch.store(&CheckpointSettings::default()).await,
+        skills: None,
         decision,
         added_tools: Vec::new(),
         hooks: Vec::new(),

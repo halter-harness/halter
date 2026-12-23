@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::letter_case::ignores_letter_case;
-use crate::checkpoint_store::store_git::StoreGit;
+use crate::checkpoint_store::store_git::{StoreGit, why_it_failed};
 use crate::checkpoint_store::user_repository::{exclude_file, repository_top};
 
 /// The git of a store, ready to run on one workspace.
@@ -134,8 +134,6 @@ fn is_ignored_from(git: &StoreGit, top: &Path, workspace: &Path) -> Result<bool,
     match ended.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        _ => Err(failed(
-            String::from_utf8_lossy(&ended.stderr).trim().to_owned(),
-        )),
+        _ => Err(failed(why_it_failed(&ended))),
     }
 }

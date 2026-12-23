@@ -190,6 +190,7 @@ impl Scratch {
             gate_environment: GateEnvironment::default(),
             os_sandbox: Some(self.sandbox()),
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+            skills: None,
             decision: None,
             added_tools,
             hooks: Vec::new(),

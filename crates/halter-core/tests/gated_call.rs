@@ -625,6 +625,7 @@ fn resume_setup(
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        skills: None,
         decision,
         added_tools: Vec::new(),
         hooks: Vec::new(),
