@@ -317,6 +317,7 @@ impl EventUpdates {
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
             Entry::CheckpointFailed { failure, .. } => vec![Told::Notice(format!(
@@ -672,6 +673,7 @@ mod tests {
             recorded(Entry::PromptStarted {
                 prompt: 2,
                 text: "Go on.".to_owned(),
+                attached: Vec::new(),
             }),
             turn(1),
             replied(ReplyStop::Refused, vec![text("Let me not.")]),
@@ -949,6 +951,7 @@ mod tests {
         let carried_on = recorded(Entry::UserMessage {
             prompt: 1,
             text: "Go on.".to_owned(),
+            attached: Vec::new(),
         });
         let asked = matches!(updates.of(carried_on)[..], [Told::Question(_)]);
         (said, asked)

@@ -103,7 +103,7 @@ fn a_second_prompt_carries_the_session_on_with_the_first_prompts_history() {
         .unwrap();
     assert!(matches!(
         &lines[resumed + 1].entry,
-        Entry::PromptStarted { prompt: 2, text } if text == SECOND
+        Entry::PromptStarted { prompt: 2, text, .. } if text == SECOND
     ));
     assert!(matches!(
         &lines.last().unwrap().entry,

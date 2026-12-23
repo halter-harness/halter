@@ -6,14 +6,20 @@
 use crate::active_path::active_path;
 use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line};
+use crate::message_file::sent_as_pictures;
 use crate::model::{ModelFailure, Usage};
 use crate::notes;
+use crate::picture_clearing::{cleared_through, pictures_on, results_cleared_through};
 use crate::profile::ContextSettings;
 use crate::skills;
 use crate::tool::ToolSpec;
 
 /// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
 const BYTES_PER_TOKEN: u64 = 4;
+
+/// The tokens Halter counts for one picture when it estimates. Providers count more for a large one and
+/// fewer for a small one.
+const TOKENS_PER_PICTURE: u64 = 1600;
 
 /// Old results to clear, as a `context_cleared` line records them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,8 +41,8 @@ pub struct Batch {
 /// `keep_results`, so once it is written the next turn finds nothing to clear.
 ///
 /// The estimate is the size the provider reported for the last call that reported one, its
-/// reply's output included, plus a token for every 4 bytes of text the record gained since,
-/// less any output cleared since. With no reported size at all, every byte from line 0 on is
+/// reply's output included, plus a token for every 4 bytes of text and 1,600 for every picture the
+/// record gained since, less what was cleared since. With no reported size at all, every byte from line 0 on is
 /// counted, the system prompt, the tool specs, the list of skills and the user's notes included.
 pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64) -> Option<Batch> {
     let path = active_path(lines);
@@ -45,8 +51,14 @@ pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64
         return Some(batch);
     }
     let estimate = estimated_tokens(&path);
-    let worth_it =
-        estimate > window || batch.bytes / BYTES_PER_TOKEN >= settings.clear_at_least_tokens;
+    let now = Cleared::on(&path);
+    let after = Cleared {
+        results: Some(batch.through_seq),
+        ..now
+    };
+    let pictures = after.pictures(&path) - now.pictures(&path);
+    let freed = batch.bytes.saturating_add(picture_bytes(pictures));
+    let worth_it = estimate > window || freed / BYTES_PER_TOKEN >= settings.clear_at_least_tokens;
     (estimate >= settings.clear_at_tokens && worth_it).then_some(batch)
 }
 
@@ -136,6 +148,7 @@ fn retry_promised(path: &[&Line]) -> bool {
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
@@ -163,8 +176,40 @@ fn estimated_tokens(path: &[&Line]) -> u64 {
             entry => added = added.saturating_add(text_bytes(entry)),
         }
     }
+    let (before, now) = (Cleared::on(&path[..start]), Cleared::on(path));
+    let pictures = now.pictures(path) - before.pictures(path);
+    cleared = cleared.saturating_add(picture_bytes(pictures));
     base.saturating_add(added / BYTES_PER_TOKEN)
         .saturating_sub(cleared / BYTES_PER_TOKEN)
+}
+
+/// How far the clears reach that a part of the record holds.
+#[derive(Debug, Clone, Copy)]
+struct Cleared {
+    /// The newest result line that is cleared.
+    results: Option<u64>,
+    /// The newest line whose pictures are cleared.
+    pictures: Option<u64>,
+}
+
+impl Cleared {
+    fn on(part: &[&Line]) -> Cleared {
+        Cleared {
+            results: results_cleared_through(part),
+            pictures: cleared_through(part),
+        }
+    }
+
+    /// How many pictures of `path` are out of the conversation, whichever clear took them.
+    fn pictures(self, path: &[&Line]) -> u64 {
+        let is_out = |line: &&&Line| {
+            Some(line.seq) <= self.pictures
+                || matches!(line.entry, Entry::ToolCallFinished { .. })
+                    && Some(line.seq) <= self.results
+        };
+        let out = path.iter().filter(is_out);
+        widen(out.map(|line| pictures_on(line).len()).sum())
+    }
 }
 
 /// The tokens a call's request held and its reply added, when the provider reported them.
@@ -196,6 +241,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
@@ -216,7 +262,13 @@ fn request_tokens(usage: &Usage) -> u64 {
         .saturating_add(usage.cache_write_tokens)
 }
 
-/// The bytes of text a line adds to the next request.
+/// The bytes of text that would count for as much as this many `pictures`.
+fn picture_bytes(pictures: u64) -> u64 {
+    pictures.saturating_mul(TOKENS_PER_PICTURE * BYTES_PER_TOKEN)
+}
+
+/// The bytes of text a line adds to the next request, with a picture counted as text of its size in
+/// tokens.
 fn text_bytes(entry: &Entry) -> u64 {
     match entry {
         Entry::SessionStarted(manifest) => {
@@ -228,14 +280,18 @@ fn text_bytes(entry: &Entry) -> u64 {
                 .saturating_add(skills.as_deref().map_or(0, byte_count))
                 .saturating_add(notes.as_deref().map_or(0, byte_count))
         }
-        Entry::PromptStarted { text, .. }
-        | Entry::UserMessage { text, .. }
-        | Entry::GuardMessage { text, .. } => byte_count(text),
+        Entry::PromptStarted { text, attached, .. } | Entry::UserMessage { text, attached, .. } => {
+            byte_count(text)
+                .saturating_add(picture_bytes(widen(sent_as_pictures(attached).count())))
+        }
+        Entry::GuardMessage { text, .. } => byte_count(text),
         Entry::Rewound { message, .. } => message.as_deref().map_or(0, byte_count),
         Entry::AssistantMessage { blocks, .. } => {
             serde_json::to_string(blocks).map_or(0, |json| widen(json.len()))
         }
-        Entry::ToolCallFinished { output, .. } => byte_count(output),
+        Entry::ToolCallFinished {
+            output, pictures, ..
+        } => byte_count(output).saturating_add(picture_bytes(widen(pictures.len()))),
         Entry::TurnStarted { .. }
         | Entry::ModelCallFailed { .. }
         | Entry::ModelCallStopped { .. }
@@ -244,6 +300,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }

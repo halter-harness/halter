@@ -105,6 +105,7 @@ async fn converse<M: ModelClient>(model: &M) -> Result<(), ModelFailure> {
         }],
         messages: vec![Message::User {
             text: QUESTION.to_owned(),
+            pictures: Vec::new(),
         }],
         max_output_tokens: 4000,
         effort: Some(Effort::Low),

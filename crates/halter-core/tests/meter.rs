@@ -38,6 +38,7 @@ impl Record {
         record.push(Entry::PromptStarted {
             prompt: 1,
             text: "made-up task".to_owned(),
+            attached: Vec::new(),
         });
         record
     }
@@ -154,6 +155,7 @@ fn rows_match_a_table_worked_out_by_hand() {
     record.push(Entry::PromptStarted {
         prompt: 2,
         text: "made-up follow-up".to_owned(),
+        attached: Vec::new(),
     });
     record.turn(1);
     record.wait(2 * SECOND);
@@ -285,18 +287,26 @@ fn a_cold_call_after_a_clear_is_named_for_it_and_the_call_after_is_not() {
 }
 
 #[test]
-fn a_cold_call_after_a_picture_went_missing_is_no_fault_of_the_cache() {
-    let mut record = Record::new(None);
-    record.turn(1);
-    record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
-    record.push(Entry::PicturesMissing {
-        files: vec!["outputs/4-1.png".to_owned()],
-    });
-    record.turn(2);
-    record.reply(2, Some(usage(6_000, 1_000, 0, 50)), None);
+fn a_cold_call_after_a_picture_was_left_out_is_no_fault_of_the_cache() {
+    for entry in [
+        Entry::PicturesMissing {
+            files: vec!["outputs/4-1.png".to_owned()],
+        },
+        Entry::PicturesCleared {
+            through_seq: 1,
+            pictures: 11,
+        },
+    ] {
+        let mut record = Record::new(None);
+        record.turn(1);
+        record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+        record.push(entry);
+        record.turn(2);
+        record.reply(2, Some(usage(6_000, 1_000, 0, 50)), None);
 
-    let rows = record.rows();
-    assert_eq!(rows[1].cold.map(|cold| cold.after_clear), Some(true));
+        let rows = record.rows();
+        assert_eq!(rows[1].cold.map(|cold| cold.after_clear), Some(true));
+    }
 }
 
 #[test]

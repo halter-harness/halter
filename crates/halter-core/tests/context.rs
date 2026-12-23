@@ -4,10 +4,12 @@ use halter_core::changed_profile::{ChangedProfile, key_variables, profile_now};
 use halter_core::context::{ContextError, build_request, request_sha256};
 use halter_core::event::{Entry, Line, SessionChange, SwitchedSkill, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
+use halter_core::message_file::{MessageFile, MessageFileKind};
 use halter_core::model::{
     Block, CLEARED_LINE, Effort, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
 use halter_core::more_tools::manifest_now;
+use halter_core::picture::SavedPicture;
 use halter_core::profile::ModelSettings;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::RewindKind;
@@ -93,12 +95,14 @@ fn prompt(number: u32, text: &str) -> Entry {
     Entry::PromptStarted {
         prompt: number,
         text: text.to_owned(),
+        attached: Vec::new(),
     }
 }
 
 fn user(text: &str) -> Message {
     Message::User {
         text: text.to_owned(),
+        pictures: Vec::new(),
     }
 }
 
@@ -470,6 +474,7 @@ fn message(text: &str) -> Entry {
     Entry::UserMessage {
         prompt: 1,
         text: text.to_owned(),
+        attached: Vec::new(),
     }
 }
 
@@ -681,10 +686,10 @@ fn the_skills_and_the_notes_go_between_the_instructions_and_the_first_prompt_and
 
     let with = build_request(&lines).expect("the record builds");
 
-    let Message::User { text } = &with.messages[0] else {
+    let Message::User { text, .. } = &with.messages[0] else {
         panic!("the first message is the prompt");
     };
-    let Message::User { text: bare } = &without.messages[0] else {
+    let Message::User { text: bare, .. } = &without.messages[0] else {
         panic!("the first message is the prompt");
     };
     let close = "</project_instructions>\n\n";
@@ -825,7 +830,7 @@ fn switched(skills: &[(&OfferedSkill, bool)]) -> Entry {
 fn last_prompt_sent(lines: &[Line]) -> String {
     let request = build_request(lines).expect("the record builds");
     match request.messages.last() {
-        Some(Message::User { text }) => text.clone(),
+        Some(Message::User { text, .. }) => text.clone(),
         other => panic!("{other:?}"),
     }
 }
@@ -916,7 +921,7 @@ fn cut_instructions_say_so_in_their_block() {
 
     let request = build_request(&first_prompt_of(&lines)).unwrap();
 
-    let Message::User { text } = &request.messages[0] else {
+    let Message::User { text, .. } = &request.messages[0] else {
         panic!("the first message is the user's");
     };
     assert!(
@@ -1313,8 +1318,8 @@ fn a_reply_between_a_picture_and_the_line_that_it_is_missing_is_marked() {
             .collect()
     };
     assert_eq!(marks(10), [false, false]);
-    // The first reply asked for the picture, and the third was given without it.
-    assert_eq!(marks(14), [false, true, false]);
+    // The first reply asked for the picture.
+    assert_eq!(marks(11), [false, true]);
 }
 
 #[test]
@@ -1507,6 +1512,46 @@ fn a_model_that_reads_no_pictures_gets_a_line_for_each_and_one_that_does_gets_th
     assert_eq!(files_of(&shown(&lines)[1]), ["outputs/8-1.png"]);
 }
 
+#[test]
+fn a_line_with_its_name_stands_for_each_picture_of_a_message_that_the_model_can_not_read() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    let picture = lines
+        .iter()
+        .find_map(|line| match &line.entry {
+            Entry::ToolCallFinished { pictures, .. } => pictures.first().cloned(),
+            _ => None,
+        })
+        .unwrap();
+    let mut message = prompt(2, "Look at @bar.png.");
+    let Entry::PromptStarted { attached, .. } = &mut message else {
+        panic!("{message:?}");
+    };
+    attached.push(MessageFile {
+        path: "bar.png".to_owned(),
+        bytes: 900,
+        sha256: picture.source_sha256.clone(),
+        original: None,
+        kind: MessageFileKind::Picture {
+            picture: Some(SavedPicture {
+                file: "outputs/attached-1.png".to_owned(),
+                ..picture
+            }),
+        },
+    });
+    push(&mut lines, message);
+    let last = |lines: &[Line]| match build_request(lines).unwrap().messages.pop() {
+        Some(Message::User { text, pictures }) => (text, pictures.len()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(last(&lines), ("Look at @bar.png.".to_owned(), 1));
+
+    change_model(&mut lines, "example-model-2", Some(false));
+
+    let line = "\"bar.png\": [You can't read pictures, so this one is left out. Its copy is in \
+                $HALTER_OUTPUTS/attached-1.png]";
+    assert_eq!(last(&lines), (format!("Look at @bar.png.\n{line}"), 0));
+}
+
 /// Adds one more prompt with its answer, and returns whether each reply of the next request is
 /// marked as given before something changed.
 fn marks_after_one_more_reply(lines: &mut Vec<Line>) -> Vec<bool> {
@@ -1537,6 +1582,17 @@ fn marks(lines: &[Line]) -> Vec<bool> {
 #[test]
 fn a_reply_is_marked_when_its_model_saw_the_pictures_otherwise_than_now() {
     let mut lines = lines_of(PICTURE_RECORD);
+    let mut with_a_picture_in_the_prompt = lines.clone();
+    change_model(
+        &mut with_a_picture_in_the_prompt,
+        "example-model-1",
+        Some(false),
+    );
+    assert_eq!(marks(&with_a_picture_in_the_prompt), [true, true, true]);
+    let Entry::PromptStarted { attached, .. } = &mut lines[1].entry else {
+        panic!("{:?}", lines[1]);
+    };
+    attached.clear();
     change_model(&mut lines, "example-model-1", Some(false));
     // The first reply came before any picture, and the last one saw what is sent now.
     let left_out = [false, true, true, false];
@@ -1550,4 +1606,116 @@ fn a_reply_is_marked_when_its_model_saw_the_pictures_otherwise_than_now() {
     // marked for the picture that went missing after it.
     change_model(&mut lines, "example-model-1", Some(true));
     assert_eq!(marks(&lines), [false, true, false, true]);
+}
+
+#[test]
+fn a_cleared_picture_leaves_a_line_with_its_saved_copy_and_marks_the_replies_before_that() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    lines.truncate(12);
+    let clear = |lines: &mut Vec<Line>, through_seq: u64| {
+        let seq = lines.len() as u64;
+        lines.push(Line {
+            seq,
+            parent: Some(seq - 1),
+            ts: lines[0].ts,
+            entry: Entry::PicturesCleared {
+                through_seq,
+                pictures: 1,
+            },
+        });
+    };
+    let read = |lines: &[Line]| {
+        let request = build_request(lines).unwrap();
+        let Message::User { text, pictures } = &request.messages[0] else {
+            panic!("the prompt comes first");
+        };
+        let changed: Vec<bool> = request
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::Assistant {
+                    earlier_changed, ..
+                } => Some(*earlier_changed),
+                Message::User { .. } | Message::ToolResults { .. } => None,
+            })
+            .collect();
+        (text.clone(), pictures.len(), changed)
+    };
+
+    let (before, shown, _) = read(&lines[..3]);
+    assert_eq!(shown, 1);
+    let line = "\n\"shots/wanted.png\": [Old picture cleared to save context. View $HALTER_OUTPUTS/attached-\
+                eeeeeeeeeeeeeeee.png if you need it.]";
+    // The last line clears the prompt's picture, after both replies.
+    let text = format!("{before}{line}");
+    assert_eq!(read(&lines), (text.clone(), 0, vec![true, true]));
+
+    // A later clear changes nothing about what an earlier one took.
+    let reply = lines_of(PICTURE_RECORD).remove(13);
+    assert!(matches!(reply.entry, Entry::AssistantMessage { .. }));
+    lines.push(Line {
+        seq: 12,
+        parent: Some(11),
+        ..reply
+    });
+    clear(&mut lines, 1);
+    assert_eq!(read(&lines), (text.clone(), 0, vec![true, true, false]));
+    clear(&mut lines, 9);
+    assert_eq!(read(&lines), (text, 0, vec![true, true, true]));
+    let request = build_request(&lines).unwrap();
+    let Message::ToolResults { results } = &request.messages[4] else {
+        panic!("the second result");
+    };
+    assert_eq!(results[0].pictures, []);
+    assert!(results[0].output.ends_with(
+        "\n[Old picture cleared to save context. View $HALTER_OUTPUTS/8-1.png if you need it.]"
+    ));
+}
+
+#[test]
+fn a_cleared_result_of_a_picture_names_its_saved_copy() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    lines.truncate(10);
+    let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    let mut view = manifest.tools[0].clone();
+    view.name = "view".to_owned();
+    manifest.tools.push(view);
+    lines.push(Line {
+        seq: 10,
+        parent: Some(9),
+        ts: lines[0].ts,
+        entry: Entry::ContextCleared {
+            through_seq: 9,
+            results: 2,
+            bytes: 100,
+        },
+    });
+    let shown = |lines: &[Line]| -> Vec<String> {
+        let messages = build_request(lines).unwrap().messages.into_iter();
+        messages
+            .filter_map(|message| match message {
+                Message::ToolResults { results } => Some(results[0].shown().to_owned()),
+                Message::User { .. } | Message::Assistant { .. } => None,
+            })
+            .collect()
+    };
+    let named = |file: &str| {
+        format!(
+            "[Old tool output cleared to save context. What was saved of it is in \
+             $HALTER_OUTPUTS/{file}]"
+        )
+    };
+    assert_eq!(shown(&lines), [named("4-1.jpg"), named("8-1.png")]);
+    lines.push(Line {
+        seq: 11,
+        parent: Some(10),
+        ts: lines[0].ts,
+        entry: Entry::PicturesMissing {
+            files: vec!["outputs/4-1.jpg".to_owned()],
+        },
+    });
+    let gone = "[Old tool output cleared to save context.]".to_owned();
+    assert_eq!(shown(&lines), [gone, named("8-1.png")]);
 }

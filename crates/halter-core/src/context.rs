@@ -5,14 +5,18 @@
 //! keeps a provider's reasoning blocks valid and its prompt cache warm.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+use serde_json::Value;
 
 use crate::active_path::active_path;
 use crate::changed_profile::{RepliesNow, profile_now};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
+use crate::message_file::{MessageFile, sent_as_pictures};
 use crate::model::{
-    Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE, Message, ModelRequest,
-    ProviderContent, StopReason, ToolResult, UNREADABLE_PICTURE_LINE,
+    Block, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
+    Message, ModelRequest, ProviderContent, StopReason, ToolResult, UNREADABLE_PICTURE_LINE,
 };
 use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
@@ -92,9 +96,11 @@ pub enum ContextError {
 ///   beyond the shell and the edit tool names the saved output. A clear changes the
 ///   request once, at its first cleared result, and each later request only adds to the end
 ///   again.
-/// - A result's pictures go with it, without their bytes. One that a `pictures_missing` line on
-///   the path names is left out, and the result's text ends with a line in its place. The replies
-///   between the result and that line are marked, since what came before them has changed.
+/// - The pictures of a result, and those the user added to a message, go with it, without their
+///   bytes. One that a `pictures_missing` line on the path names is left out, and so is one whose
+///   line is at or before the `through_seq` of a `pictures_cleared` line. The text ends with a line in
+///   its place. The replies between it and what left it out are marked, since what came before them
+///   has changed.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let path = active_path(lines);
     let Some((first, rest)) = path.split_first() else {
@@ -113,6 +119,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         cleared_through: cleared_through(rest),
         before_words: told_before_words(lines, &path),
         missing_pictures: missing_pictures(rest),
+        cleared_pictures: cleared_pictures(rest),
         offered: &tools,
         replies: RepliesNow::of(lines),
         ..Messages::default()
@@ -170,17 +177,40 @@ fn cleared_through(path: &[&Line]) -> Option<u64> {
         .max()
 }
 
-/// The saved pictures that a `pictures_missing` line on the path names, each with that line's
+/// The saved pictures that `pictures_missing` lines on the path name, each with the numbers of those
+/// lines, oldest first.
+fn missing_pictures<'a>(path: &[&'a Line]) -> HashMap<&'a str, Vec<u64>> {
+    let mut missing: HashMap<&str, Vec<u64>> = HashMap::new();
+    for line in path {
+        if let Entry::PicturesMissing { files } = &line.entry {
+            for file in files {
+                missing.entry(file).or_default().push(line.seq);
+            }
+        }
+    }
+    missing
+}
+
+/// The pictures that came with a message, each with its file's name as the model knows it.
+fn named(attached: &[MessageFile]) -> impl Iterator<Item = (Option<&str>, &SavedPicture)> {
+    sent_as_pictures(attached).map(|(file, picture)| (Some(file.path.as_str()), picture))
+}
+
+/// The pictures of a result, which has one and says its name.
+fn unnamed(pictures: &[SavedPicture]) -> impl Iterator<Item = (Option<&str>, &SavedPicture)> {
+    pictures.iter().map(|picture| (None, picture))
+}
+
+/// The `pictures_cleared` lines on the path, oldest first: the newest line that each clears, and its own
 /// number.
-fn missing_pictures<'a>(path: &[&'a Line]) -> HashMap<&'a str, u64> {
+fn cleared_pictures(path: &[&Line]) -> Vec<(u64, u64)> {
     path.iter()
         .filter_map(|line| {
-            let Entry::PicturesMissing { files } = &line.entry else {
+            let Entry::PicturesCleared { through_seq, .. } = line.entry else {
                 return None;
             };
-            Some(files.iter().map(|file| (file.as_str(), line.seq)))
+            Some((through_seq, line.seq))
         })
-        .flatten()
         .collect()
 }
 
@@ -192,17 +222,20 @@ struct Messages<'a> {
     /// Whether a turn has started whose reply and results are not all in yet. A message the
     /// user adds then waits for them.
     in_turn: bool,
-    /// Messages from the user that wait for the current turn's reply and results.
-    waiting: Vec<String>,
+    /// Messages from the user that wait for the current turn's reply and results, with their
+    /// pictures.
+    waiting: Vec<(String, Vec<Picture>)>,
     /// The blocks that go at the top of the first user message, until they are there.
     opening: String,
     /// What goes above the user's words in a prompt or a message, by its line.
     before_words: BTreeMap<u64, String>,
     /// The newest result line whose output is cleared.
     cleared_through: Option<u64>,
-    /// The saved pictures that are gone or changed, each with the line that says so.
-    missing_pictures: HashMap<&'a str, u64>,
-    /// Whether a result so far has a picture that isn't missing, shown or left out.
+    /// The saved pictures that were found gone or changed, each with the lines that say so.
+    missing_pictures: HashMap<&'a str, Vec<u64>>,
+    /// The lines that clear pictures: the newest line that each clears, and its own number.
+    cleared_pictures: Vec<(u64, u64)>,
+    /// Whether a result or a message so far has a picture that isn't missing, shown or left out.
     has_pictures: bool,
     /// The newest line that changed a message which is built already. The replies before that line
     /// were given when the message was as it had been.
@@ -267,28 +300,28 @@ impl Messages<'_> {
 
     fn add(&mut self, line: &Line) -> Result<(), ContextError> {
         match &line.entry {
-            Entry::PromptStarted { text, .. } => {
+            Entry::PromptStarted { text, attached, .. } => {
                 self.close_reply()?;
                 self.end_turn();
-                let text = self.with_what_goes_above(line.seq, text);
-                self.push_user(&text);
+                let (text, pictures) = self.message(line.seq, text, attached);
+                self.push_user(&text, pictures);
             }
             // A rewind runs between two prompts, so a turn still open when it came has ended.
             Entry::Rewound { message, .. } => {
                 self.close_reply()?;
                 self.end_turn();
                 if let Some(text) = message {
-                    self.push_user(text);
+                    self.push_user(text, Vec::new());
                 }
             }
             // A guard's message reaches the model the way a user's message does.
-            Entry::UserMessage { text, .. } | Entry::GuardMessage { text, .. } => {
+            Entry::GuardMessage { text, .. } => {
                 let text = self.with_what_goes_above(line.seq, text);
-                if self.in_turn {
-                    self.waiting.push(text);
-                } else {
-                    self.push_user(&text);
-                }
+                self.add_to_turn(text, Vec::new());
+            }
+            Entry::UserMessage { text, attached, .. } => {
+                let (text, pictures) = self.message(line.seq, text, attached);
+                self.add_to_turn(text, pictures);
             }
             Entry::TurnStarted { .. } => {
                 // A turn that got no reply, as when the harness stopped during its call, has
@@ -318,7 +351,11 @@ impl Messages<'_> {
                 pictures,
                 ..
             } => {
-                let (output, pictures) = self.with_lines_for_missing(output, pictures);
+                let saved = output_file
+                    .as_deref()
+                    .or_else(|| self.saved_copy(pictures, line.seq));
+                let (output, pictures) =
+                    self.with_lines_for_left_out(line.seq, output, unnamed(pictures));
                 let cleared = self
                     .cleared_through
                     .is_some_and(|through| line.seq <= through);
@@ -332,7 +369,7 @@ impl Messages<'_> {
                         cleared_line: None,
                         pictures,
                     },
-                    output_file.as_deref(),
+                    saved,
                 )?;
             }
             Entry::SessionStarted(_)
@@ -344,6 +381,7 @@ impl Messages<'_> {
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
@@ -354,43 +392,82 @@ impl Messages<'_> {
         Ok(())
     }
 
+    /// The words and the pictures of the user's message in the line `seq`, below what the model is
+    /// told with them.
+    fn message(
+        &mut self,
+        seq: u64,
+        text: &str,
+        attached: &[MessageFile],
+    ) -> (String, Vec<Picture>) {
+        let (text, pictures) = self.with_lines_for_left_out(seq, text, named(attached));
+        (self.with_what_goes_above(seq, &text), pictures)
+    }
+
     /// The user's words of the line `seq`, below what the model is told with them.
     fn with_what_goes_above(&mut self, seq: u64, words: &str) -> String {
         self.before_words.remove(&seq).unwrap_or_default() + words
     }
 
-    /// The output of a result with a line for each of its pictures that is missing or that the
-    /// model can't read, and the pictures that are left.
-    fn with_lines_for_missing(
+    /// The line that says that the picture in `file`, which line `seq` brought, is missing. One that
+    /// came again after such a line was saved again.
+    fn missing_since(&self, file: &str, seq: u64) -> Option<u64> {
+        let said = self.missing_pictures.get(file)?;
+        said.iter().copied().find(|by| *by > seq)
+    }
+
+    /// The first of the `pictures` that line `seq` brought whose saved copy is there, as a path inside
+    /// the session folder.
+    fn saved_copy<'p>(&self, pictures: &'p [SavedPicture], seq: u64) -> Option<&'p str> {
+        let mut files = pictures.iter().map(|picture| picture.file.as_str());
+        files.find(|file| self.missing_since(file, seq).is_none())
+    }
+
+    /// The output of a result, or the text of a message, that line `seq` holds, with a line for each
+    /// of its pictures that is missing, cleared or not read by the model, and the pictures that are left.
+    /// Where several can have come, the line has the picture's name.
+    fn with_lines_for_left_out<'p>(
         &mut self,
+        seq: u64,
         output: &str,
-        pictures: &[SavedPicture],
+        pictures: impl Iterator<Item = (Option<&'p str>, &'p SavedPicture)>,
     ) -> (String, Vec<Picture>) {
+        let mut cleared = self.cleared_pictures.iter();
+        let cleared_by = cleared.find_map(|(through, by)| (seq <= *through).then_some(*by));
         let mut output = output.to_owned();
         let mut there = Vec::new();
-        for saved in pictures {
-            if let Some(&by) = self.missing_pictures.get(saved.file.as_str()) {
+        for (name, saved) in pictures {
+            let copy = saved.file.rsplit('/').next().unwrap_or(&saved.file);
+            let left_out = match (self.missing_since(&saved.file, seq), cleared_by) {
+                (Some(by), _) => Some((by, MISSING_PICTURE_LINE.to_owned())),
+                (None, Some(by)) => Some((by, CLEARED_PICTURE_LINE.replace("{file}", copy))),
+                (None, None) => None,
+            };
+            let line = if let Some((by, line)) = left_out {
                 self.changed_by = self.changed_by.max(Some(by));
-                output.push('\n');
-                output.push_str(MISSING_PICTURE_LINE);
-                continue;
-            }
-            self.has_pictures = true;
-            if self.replies.leaves_pictures_out {
-                output.push('\n');
-                let name = saved.file.rsplit('/').next().unwrap_or(&saved.file);
-                output.push_str(&UNREADABLE_PICTURE_LINE.replace("{file}", name));
+                line
             } else {
-                there.push(Picture {
-                    saved: saved.clone(),
-                    bytes: PictureBytes::default(),
-                });
+                self.has_pictures = true;
+                if !self.replies.leaves_pictures_out {
+                    there.push(Picture {
+                        saved: saved.clone(),
+                        bytes: PictureBytes::default(),
+                    });
+                    continue;
+                }
+                UNREADABLE_PICTURE_LINE.replace("{file}", copy)
+            };
+            output.push('\n');
+            if let Some(name) = name {
+                // Writing to a String cannot fail.
+                let _ = write!(output, "{}: ", Value::from(name));
             }
+            output.push_str(&line);
         }
         (output, there)
     }
 
-    /// Gives an open call the `result` that line `seq` holds, whose whole output is in
+    /// Gives an open call the `result` that line `seq` holds, whose output or picture was saved in
     /// `output_file`.
     fn answer(
         &mut self,
@@ -417,18 +494,31 @@ impl Messages<'_> {
         Ok(())
     }
 
+    /// Adds a message that came while a prompt ran, after the turn it came in.
+    fn add_to_turn(&mut self, text: String, pictures: Vec<Picture>) {
+        if self.in_turn {
+            self.waiting.push((text, pictures));
+        } else {
+            self.push_user(&text, pictures);
+        }
+    }
+
     /// Adds a message from the user. The first one gets the opening blocks at its top.
-    fn push_user(&mut self, text: &str) {
+    fn push_user(&mut self, text: &str, pictures: Vec<Picture>) {
         let mut message = std::mem::take(&mut self.opening);
         message.push_str(text);
-        self.done.push(Message::User { text: message });
+        self.done.push(Message::User {
+            text: message,
+            pictures,
+        });
     }
 
     /// Ends the current turn: the messages that waited for its reply and results follow them.
     fn end_turn(&mut self) {
         self.in_turn = false;
+        let waited = self.waiting.drain(..);
         self.done
-            .extend(self.waiting.drain(..).map(|text| Message::User { text }));
+            .extend(waited.map(|(text, pictures)| Message::User { text, pictures }));
     }
 
     /// Puts the results of the last reply's calls into one message, once every call has one.

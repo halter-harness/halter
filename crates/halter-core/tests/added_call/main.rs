@@ -8,6 +8,7 @@
 
 mod hooks_after;
 mod hooks_before;
+mod message_files;
 mod more_tools;
 mod note_proposals;
 mod switched_hooks;

@@ -4782,6 +4782,7 @@ mod tests {
             started.entry = Entry::PromptStarted {
                 prompt: number,
                 text: format!("prompt number {number}"),
+                attached: Vec::new(),
             };
             let mut ended = one[8].clone();
             ended.seq = started.seq + 1;

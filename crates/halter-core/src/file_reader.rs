@@ -11,7 +11,7 @@ pub mod request;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{io, net};
+use std::{fs, io, net};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -210,9 +210,11 @@ impl FileReader {
     /// process. Fails when any of that works, and no file may be read then.
     ///
     /// Call it once for a session, and only for a reader in a sandbox: nothing else stops these.
-    /// `folder` is one that Halter itself may write. Nothing in it is changed.
+    /// `folder` is one that is there and that Halter itself may write, since a missing one stops
+    /// every reader. Nothing in it is changed.
     pub async fn check(&self, folder: &Path, clock: &impl Clock) -> Result<(), ReaderCheckError> {
         let not_ready = |error: io::Error| ReaderCheckError::NotReady(error.to_string());
+        fs::read_dir(folder).map_err(not_ready)?;
         let listener = net::TcpListener::bind(("127.0.0.1", 0)).map_err(not_ready)?;
         let port = listener.local_addr().map_err(not_ready)?.port();
         let attempts = Attempts {
