@@ -159,7 +159,7 @@ pub(crate) enum Standing {
 
 impl Standing {
     /// The skill, when a session gets it.
-    fn skill(&self) -> Option<&Skill> {
+    pub(crate) fn skill(&self) -> Option<&Skill> {
         if let Standing::On(skill) = self {
             Some(skill)
         } else {

@@ -18,6 +18,8 @@ use crate::skills_setup::{Standing, changed, past_the_limit, standings};
 pub(crate) struct ListedSkill {
     /// Its name and its folder, which is gone when only the open session has it.
     pub(crate) found: FoundSkill,
+    /// What it says it is for, or none where the user has not approved it as it is now.
+    pub(crate) description: Option<String>,
     /// Whether the policy file leaves it on.
     pub(crate) is_on: bool,
     /// Whether the table of a folder above the project has it off there.
@@ -48,11 +50,14 @@ pub(crate) fn listed_skills(
     let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
     let found = find_skills(workspace, home.as_deref());
     let mut listed = in_folders(found, policy, workspace, &pins);
-    let places = in_session.iter();
-    let places = places.filter_map(|here| place_of(&here.skill, workspace, home.as_deref()));
+    let places = in_session.iter().filter_map(|here| {
+        let place = place_of(&here.skill, workspace, home.as_deref())?;
+        Some((place, &here.skill.description))
+    });
     let gone: Vec<_> = places
-        .filter(|place| listed.iter().all(|listed| listed.found != *place))
-        .map(|found| ListedSkill {
+        .filter(|(place, _)| listed.iter().all(|listed| listed.found != *place))
+        .map(|(found, description)| ListedSkill {
+            description: Some(description.clone()),
             is_on: !policy.extensions.skills_off.contains(&found.name),
             is_off_above: policy.extensions.skills_off_above.contains(&found.name),
             found,
@@ -71,26 +76,35 @@ fn in_folders(
 ) -> Vec<ListedSkill> {
     let off = &policy.extensions.skills_off;
     let refusal = hidden_by_the_policy(policy, workspace);
-    let problems: Vec<Option<SkillProblem>> = match pins {
-        _ if policy.sandbox == Some(SandboxSetting::Outside) => {
-            let why = SkillProblem::CanNotBeUsed(NEW_SESSIONS_ARE_OUTSIDE.to_owned());
-            vec![Some(why); found.skills.len()]
-        }
-        Err(why) => vec![Some(SkillProblem::CanNotBeUsed(why.clone())); found.skills.len()],
+    let for_each = |why: &str| {
+        let problem = SkillProblem::CanNotBeUsed(why.to_owned());
+        vec![(None, Some(problem)); found.skills.len()]
+    };
+    let known: Vec<(Option<String>, Option<SkillProblem>)> = match pins {
+        _ if policy.sandbox == Some(SandboxSetting::Outside) => for_each(NEW_SESSIONS_ARE_OUTSIDE),
+        Err(why) => for_each(why),
         Ok(pins) => {
             let standings = standings(&found, pins, off, refusal);
-            standings.iter().map(problem).collect()
+            let known = standings.iter();
+            known.map(|one| (description(one), problem(one))).collect()
         }
     };
-    let skills = found.skills.into_iter().zip(problems);
+    let skills = found.skills.into_iter().zip(known);
     skills
-        .map(|(found, problem)| ListedSkill {
+        .map(|(found, (description, problem))| ListedSkill {
+            description,
             is_on: !off.contains(&found.name),
             is_off_above: policy.extensions.skills_off_above.contains(&found.name),
             found,
             problem,
         })
         .collect()
+}
+
+/// What a skill with this standing says it is for, where the user has approved it.
+fn description(standing: &Standing) -> Option<String> {
+    let skill = standing.unless_off().skill();
+    skill.map(|skill| skill.description.clone())
 }
 
 /// Why a skill with this standing can't be used, whether or not it is turned off.
@@ -196,13 +210,15 @@ mod tests {
         let above = off.each_ref().map(|skill| skill.is_off_above);
         assert_eq!(above, [false, false, true]);
         for listed in [on, off] {
-            let [changed, new, ready] = listed.map(|skill| skill.problem);
+            let said_to_be_for = listed.each_ref().map(|skill| skill.description.as_deref());
+            let [changed, new, ready] = listed.each_ref().map(|skill| skill.problem.clone());
             assert!(
                 matches!(&changed, Some(SkillProblem::Changed(what)) if what.contains("more.md")),
                 "{changed:?}"
             );
             assert_eq!(new, Some(SkillProblem::NotApproved));
             assert_eq!(ready, None);
+            assert_eq!(said_to_be_for, [None, None, Some("Any.")]);
         }
     }
 
@@ -255,5 +271,6 @@ mod tests {
         assert!(!own[3].is_on);
         let gone = SkillProblem::CanNotBeUsed("its folder is gone".to_owned());
         assert_eq!(own[3].problem, Some(gone));
+        assert_eq!(own[3].description.as_deref(), Some("Any."));
     }
 }

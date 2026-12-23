@@ -3178,8 +3178,14 @@ mod tests {
 
         let mut state = finished();
         let skills = vec![
-            skill("changelog", Home, true),
             ListedSkill {
+                description: Some(
+                    "Writes a changelog entry from the commits since the last release.".to_owned(),
+                ),
+                ..skill("changelog", Home, true)
+            },
+            ListedSkill {
+                description: None,
                 problem: Some(SkillProblem::NotApproved),
                 ..skill("migrate-db", Workspace, true)
             },

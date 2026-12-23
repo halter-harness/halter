@@ -10,10 +10,10 @@
       release      Off            .agents/skills in this project
 
 
+      Writes a changelog entry from the commits since the last release.
+
       Turning changelog off takes effect now. Commands can't read its files any more, /changelog
       is gone, and your next prompt tells the model in one line.
-
-
 
 
 

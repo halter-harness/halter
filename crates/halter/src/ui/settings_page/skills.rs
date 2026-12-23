@@ -14,6 +14,9 @@ use crate::ui::step_lines::cut;
 /// The most columns a skill's name takes.
 const LONGEST_NAME: usize = 30;
 
+/// The most columns shown of what a skill says it is for, which can be a thousand characters.
+const LONGEST_DESCRIPTION: usize = 160;
+
 /// The row that opens the list.
 pub(super) fn settings_row(skills: &[ListedSkill], in_force: &InForce) -> Row {
     let on = skills.iter().filter(|skill| here(skill, in_force)).count();
@@ -85,7 +88,10 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
             on: turns_on,
         })
     };
-    let mut about = Vec::from_iter(why_not(skill, &name, here));
+    let description = skill.description.as_deref();
+    let description = description.map(|text| cut(&in_one_row(text), LONGEST_DESCRIPTION));
+    let mut about: Vec<String> = description.into_iter().collect();
+    about.extend(why_not(skill, &name, here));
     if is_held_off {
         about.push(format!(
             "A [[project]] table for a folder above this one has {name} off. To turn it on here, \
@@ -253,6 +259,7 @@ pub(crate) mod tests {
                 folder: Path::new(around).join(".agents/skills").join(name),
                 from,
             },
+            description: Some(format!("Does {name}.")),
             is_on,
             is_off_above: false,
             problem: None,
@@ -282,6 +289,7 @@ pub(crate) mod tests {
 
     fn with(problem: SkillProblem, is_on: bool) -> ListedSkill {
         ListedSkill {
+            description: None,
             problem: Some(problem),
             ..pdf(is_on)
         }
@@ -449,6 +457,22 @@ pub(crate) mod tests {
         ] {
             assert_row(row);
         }
+    }
+
+    #[test]
+    fn a_skill_says_first_what_it_is_for_in_a_few_rows() {
+        let long = ListedSkill {
+            description: Some(format!("Fills in\u{202e} forms{}", " and more".repeat(90))),
+            ..pdf(true)
+        };
+        let shown = in_one_line(&text(&page(vec![long], in_force())));
+        let start = shown.find("Fills in\\u{202e} forms and more").unwrap();
+        let (words, effect) = shown[start..].split_once('…').unwrap();
+        assert!(words.chars().count() < LONGEST_DESCRIPTION, "{shown}");
+        assert!(
+            effect.contains("Turning pdf on takes effect now."),
+            "{shown}"
+        );
     }
 
     #[test]
