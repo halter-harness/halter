@@ -1065,6 +1065,7 @@ async fn stopped(
         os_sandbox: None,
         checkpoints: scratch.store(&CheckpointSettings::default()).await,
         skills: None,
+        person: PersonAt::Terminal,
         decision,
         added_tools: Vec::new(),
         hooks: Vec::new(),

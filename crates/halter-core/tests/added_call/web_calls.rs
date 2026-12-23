@@ -1,12 +1,12 @@
 //! Halter's own web tools in a session, with a stand-in for the search service.
 
 use halter_core::approval::{Decision, Finding, Question};
-use halter_core::resume::ResumeDecision;
+use halter_core::resume::{ResumeDecision, reopen};
 use halter_core::reviewer::Fallback;
 use halter_core::session::SessionError;
 use halter_core::web_tools::WebTool;
 
-use super::tool_questions::{findings, question, reviewer, steps};
+use super::tool_questions::{carry_on_with, findings, question, reviewer, steps};
 use super::*;
 
 /// The web tool `web`, whose calls `runner` carries out.
@@ -345,6 +345,44 @@ async fn only_the_users_own_yes_on_a_resume_sends_what_was_asked_about() {
         steps(scratch.stopped().lines()),
         ["asked", "Allowed by AllowSetting", "RefusedByBoundary"]
     );
+}
+
+#[tokio::test]
+async fn an_editor_that_may_say_yes_by_itself_cannot_answer_a_question_that_was_left_for_a_person()
+{
+    let nobody = StandIn::answering([]);
+    let editor = || "Example Editor".to_owned();
+    for (tools, asked) in [
+        (
+            web_tools as fn(&Arc<StandIn>) -> Vec<AddedTool>,
+            fetch("call_1", "https://linked.example/"),
+        ),
+        (not_chosen, search("call_1")),
+    ] {
+        let scratch = Scratch::new();
+        let waiting = record_waiting_on(&scratch, tools(&nobody), asked).await;
+        for (person, expected) in [
+            (
+                PersonAt::PerhapsEditor(editor()),
+                &["asked", "Refused by RefuseSetting", "RefusedByBoundary"][..],
+            ),
+            (
+                PersonAt::Editor(editor()),
+                &["asked", "Allowed by Editor", "started", "Completed"],
+            ),
+        ] {
+            std::fs::write(scratch.record(), &waiting).unwrap();
+            let runner = StandIn::answering([text("The page")]);
+            let setup = ResumeSetup {
+                when_asked: WhenAsked::Ask,
+                person,
+                ..scratch.resume_setup(tools(&runner))
+            };
+            let handle = reopen(scratch.stopped(), setup, model(Vec::new()), None).unwrap();
+            carry_on_with(handle, Decision::Allowed).await;
+            assert_eq!(steps(scratch.stopped().lines()), expected);
+        }
+    }
 }
 
 #[tokio::test]

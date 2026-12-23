@@ -7,7 +7,7 @@ use halter_core::approval::{Decision, Finding, Question};
 use halter_core::grant_use::GrantUse;
 use halter_core::resume::{ResumeDecision, reopen};
 use halter_core::reviewer::{Fallback, Reviewer};
-use halter_core::session::SessionError;
+use halter_core::session::{OpenSessionHandle, SessionError};
 
 use super::*;
 
@@ -299,26 +299,8 @@ async fn a_question_left_open_is_answered_by_the_person_in_the_session_opened_ag
             ..scratch.resume_setup(vec![marked(ToolWord::Ask, &runner)])
         };
         let reviewer = fallback.map(reviewer);
-        let mut handle = reopen(scratch.stopped(), setup, model(Vec::new()), reviewer).unwrap();
-        let decide = Command::Decide {
-            call_id: "call_1".to_owned(),
-            decision,
-        };
-        for command in [Command::CarryOn, decide] {
-            handle.commands.send(command).await.unwrap();
-        }
-        within_3_seconds(async {
-            while let Some(event) = handle.events.recv().await {
-                if let Event::Recorded(line) = event
-                    && matches!(line.entry, Entry::ToolCallFinished { .. })
-                {
-                    break;
-                }
-            }
-            handle.commands.send(Command::Close).await.unwrap();
-            handle.finish().await.unwrap();
-        })
-        .await;
+        let handle = reopen(scratch.stopped(), setup, model(Vec::new()), reviewer).unwrap();
+        carry_on_with(handle, decision).await;
 
         assert_eq!(
             steps(scratch.stopped().lines()),
@@ -327,6 +309,30 @@ async fn a_question_left_open_is_answered_by_the_person_in_the_session_opened_ag
         );
         assert_eq!(runner.calls().len(), usize::from(expected == allowed));
     }
+}
+
+/// Carries on the prompt that was cut off, answers the question about `call_1`, and closes the
+/// session once the call has its result.
+pub(super) async fn carry_on_with(mut handle: OpenSessionHandle, decision: Decision) {
+    let decide = Command::Decide {
+        call_id: "call_1".to_owned(),
+        decision,
+    };
+    for command in [Command::CarryOn, decide] {
+        handle.commands.send(command).await.unwrap();
+    }
+    within_3_seconds(async {
+        while let Some(event) = handle.events.recv().await {
+            if let Event::Recorded(line) = event
+                && matches!(line.entry, Entry::ToolCallFinished { .. })
+            {
+                break;
+            }
+        }
+        handle.commands.send(Command::Close).await.unwrap();
+        handle.finish().await.unwrap();
+    })
+    .await;
 }
 
 /// Runs a session that stops with a question about `call_1`, for an answer that comes later.
