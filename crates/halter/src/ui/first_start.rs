@@ -15,7 +15,7 @@ use ratatui::crossterm::event::{
 use tokio::runtime::Handle;
 
 use crate::key_test::KeyTest;
-use crate::model_choices::{ModelChoices, Picked, PickedFor};
+use crate::model_choices::{ModelChoices, Picked};
 use crate::ui::driver::{FRAME, wait_for_the_terminal};
 use crate::ui::item_lines::plain;
 use crate::ui::model_page::{Asked, ModelPage};
@@ -29,6 +29,8 @@ pub(crate) struct Machine<'a, Find: Fn() -> (ModelChoices, Option<String>)> {
     pub(crate) find: Find,
     /// Where a pasted key is saved, or none when Halter can't store one.
     pub(crate) store: Option<KeyStore>,
+    /// Whether the session has a cost cap, which only a model with known prices can keep.
+    pub(crate) has_cost_cap: bool,
     /// What the screen's thread waits on for a provider's answer.
     pub(crate) runtime: &'a Handle,
 }
@@ -145,16 +147,13 @@ impl FirstStart {
             // There is no profile file yet that the user could open.
             Asked::Nothing | Asked::Edit => {}
             Asked::Close => return Some(Ends::WithNothing),
-            Asked::Use(picked) if picked.counts == PickedFor::NewSessionsToo => {
-                return Some(Ends::With(picked));
-            }
-            Asked::Use(picked) => {
-                self.look_again(machine);
+            Asked::Use(picked) if machine.has_cost_cap && picked.prices.is_none() => {
                 self.note = Some(format!(
-                    "Start with another model: Halter asks about {} each time.",
+                    "The cost cap needs prices, and none are known for {}.",
                     plain(&picked.profile.model.id)
                 ));
             }
+            Asked::Use(picked) => return Some(Ends::With(picked)),
             Asked::LookAgain => {
                 self.look_again(machine);
                 self.page = self.page.clone().with_looked();
@@ -216,6 +215,8 @@ mod tests {
     use tokio::runtime::{Builder, Runtime};
 
     use super::*;
+    use crate::local_models::WhyNot;
+    use crate::model_choices::PickedFor;
     use crate::model_choices::tests::{
         made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
@@ -304,6 +305,7 @@ mod tests {
         let machine = Machine {
             find: || panic!("nothing asks to look again"),
             store: None,
+            has_cost_cap: false,
             runtime: runtime.handle(),
         };
         let open = [KeyCode::Enter, KeyCode::Enter];
@@ -339,29 +341,58 @@ mod tests {
         let machine = Machine {
             find: || (with_servers(), None),
             store: None,
+            has_cost_cap: false,
             runtime: runtime.handle(),
         };
         let mut start = started(with_servers());
-        // The server's first model that is not on this machine itself, and a yes to it.
         let to_the_server = [KeyCode::Down, KeyCode::Down, KeyCode::Enter];
         press(&mut start, &machine, &to_the_server);
-        let screen = text(&drawn(&mut start, 100, 30, at(0)));
-        assert!(screen.contains("Models in Ollama"), "{screen}");
-        for code in "cloud".chars().map(KeyCode::Char) {
-            press(&mut start, &machine, &[code]);
+        let cloud: Vec<_> = "cloud".chars().map(KeyCode::Char).collect();
+        press(&mut start, &machine, &cloud);
+        assert_eq!(press(&mut start, &machine, &[KeyCode::Enter]), None);
+        let screen = text(&drawn(&mut start, 100, 30, at(10)));
+        assert!(screen.contains("no, not to start with"), "{screen}");
+        assert!(screen.contains("/model changes to this one"), "{screen}");
+        assert!(!screen.contains("start with this model"), "{screen}");
+    }
+
+    #[test]
+    fn a_model_without_prices_can_not_keep_a_cost_cap() {
+        let runtime = runtime();
+        let machine = Machine {
+            find: || panic!("nothing asks to look again"),
+            store: None,
+            has_cost_cap: true,
+            runtime: runtime.handle(),
+        };
+        // The newest model of DeepSeek has no prices in its list, and the first one has.
+        let to_deepseek = [KeyCode::Down, KeyCode::Enter];
+        let mut start = started(found());
+        press(&mut start, &machine, &to_deepseek);
+        let new: Vec<_> = "new".chars().map(KeyCode::Char).collect();
+        press(&mut start, &machine, &new);
+        assert_eq!(press(&mut start, &machine, &[KeyCode::Enter]), None);
+        let note = "The cost cap needs prices, and none are known for deepseek-new.";
+        assert_eq!(start.note.as_deref(), Some(note));
+
+        let mut start = started(found());
+        press(&mut start, &machine, &to_deepseek);
+        let ends = press(&mut start, &machine, &[KeyCode::Enter]);
+        assert!(matches!(ends, Some(Ends::With(_))), "{ends:?}");
+    }
+
+    #[test]
+    fn a_server_without_a_usable_model_is_not_called_ready() {
+        let mut choices = made_up_choices_with_servers();
+        choices.used.clear();
+        choices.providers.drain(..2);
+        for model in &mut choices.providers[0].models {
+            model.on_this_machine.as_mut().unwrap().cannot = Some(WhyNot::NotLoaded);
         }
-        press(&mut start, &machine, &[KeyCode::Enter]);
-        drawn(&mut start, 100, 30, at(10));
-        let soon = start.take_key_at(KeyEvent::from(KeyCode::Char('y')), at(10), &machine);
-        assert_eq!((soon, start.note.as_deref()), (None, None));
-        let yes = start.take_key_at(KeyEvent::from(KeyCode::Char('y')), at(20), &machine);
-        assert_eq!(yes, None);
-        let screen = text(&drawn(&mut start, 100, 30, at(20)));
-        assert!(
-            screen.contains("Halter asks about example-cloud:397b each time."),
-            "{screen}"
-        );
-        assert!(screen.contains("Choose a model to start with"), "{screen}");
+        choices.providers.truncate(1);
+        let screen = text(&drawn(&mut started(choices), 100, 30, at(0)));
+        assert!(!screen.contains("ready to use"), "{screen}");
+        assert!(screen.contains("a server's list says why"), "{screen}");
     }
 
     #[test]
@@ -374,6 +405,7 @@ mod tests {
                 (found(), Some("The stored keys can't be used.".to_owned()))
             },
             store: None,
+            has_cost_cap: false,
             runtime: runtime.handle(),
         };
         let mut start = started(ModelChoices::default());
@@ -402,6 +434,7 @@ mod tests {
         let machine = Machine {
             find: || (found(), None),
             store: Some(KeyStore::in_a_file(&home)),
+            has_cost_cap: false,
             runtime: runtime.handle(),
         };
         let mut start = started(found());
@@ -425,6 +458,7 @@ mod tests {
         let machine = Machine {
             find: || (found(), None),
             store: None,
+            has_cost_cap: false,
             runtime: runtime.handle(),
         };
         let mut start = started(found());

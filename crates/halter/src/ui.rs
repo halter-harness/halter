@@ -475,11 +475,13 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
     let workspace = absolute_workspace(&args.workspace);
     let setting = sandbox_setting(args.session.sandbox, &check_policy(&workspace)?)?;
     let folder = with_home_as_tilde(&workspace, home_folder().as_deref());
+    let has_cost_cap = args.session.caps.max_cost_usd.is_some();
     let handle = runtime.handle().clone();
     let (picked, taken) = before_the_session(runtime, move |screen, look, stop| {
         let machine = Machine {
             find: || models_here(&handle, &[], setting, Some(&place), SystemClock.now()),
             store: stored_keys(setting),
+            has_cost_cap,
             runtime: &handle,
         };
         let found = (machine.find)();

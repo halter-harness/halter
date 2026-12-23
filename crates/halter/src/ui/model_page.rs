@@ -16,6 +16,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::key_test::KeyToAdd;
+use crate::local_models::{Asks, WhyNot};
 use crate::model_choices::{
     KeyPlace, LastUsed, ModelChoice, ModelChoices, OfNewSessions, Picked, PickedFor,
     ProviderChoice, is_one_model,
@@ -117,7 +118,16 @@ impl ModelPage {
     }
 
     /// The page before the first session, whose model becomes that of new sessions.
-    pub(crate) fn before_the_first_session(choices: ModelChoices) -> ModelPage {
+    /// A model that the user is asked about each time can't be that one.
+    pub(crate) fn before_the_first_session(mut choices: ModelChoices) -> ModelPage {
+        let listed = choices.providers.iter_mut().flat_map(|it| &mut it.models);
+        for choice in choices.used.iter_mut().chain(listed) {
+            if let Some(here) = &mut choice.on_this_machine
+                && here.asks == Asks::EachTime
+            {
+                here.cannot = here.cannot.or(Some(WhyNot::AskedEachTime));
+            }
+        }
         ModelPage::of(None, choices)
     }
 
@@ -571,15 +581,21 @@ impl ModelPage {
     /// What there is to start with, and what to do when there is nothing.
     fn what_was_found(&self) -> String {
         let looked = "Halter looked for API keys and local model servers.";
-        let found = !(self.choices.used.is_empty() && self.choices.providers.is_empty());
-        match (found, self.can_add_a_key()) {
-            (true, _) => format!("{looked} These are ready to use."),
-            (false, true) => format!(
-                "{looked} There is none yet. Add an API key, or start a model server and look \
+        if !self.choices.all().is_empty() {
+            return format!("{looked} These are ready to use.");
+        }
+        let found = if self.choices.providers.is_empty() {
+            "It found none."
+        } else {
+            "It found no model that can be used yet, and a server's list says why."
+        };
+        match self.can_add_a_key() {
+            true => format!(
+                "{looked} {found} Add an API key, or start a model server and look \
                  again."
             ),
-            (false, false) => format!(
-                "{looked} There is none yet. Set an environment variable such as OPENAI_API_KEY \
+            false => format!(
+                "{looked} {found} Set an environment variable such as OPENAI_API_KEY \
                  and start Halter again, or start a model server and look again."
             ),
         }

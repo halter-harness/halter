@@ -4,8 +4,8 @@
 
       Choose a model to start with
 
-      Halter looked for API keys and local model servers. There is none yet. Add an API key, or
-      start a model server and look again.
+      Halter looked for API keys and local model servers. It found none. Add an API key, or start
+      a model server and look again.
 
 
       Or add another
