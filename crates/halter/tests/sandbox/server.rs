@@ -338,6 +338,40 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
 }
 
 #[tokio::test]
+async fn a_python_sees_its_library_without_the_packages_its_environment_passes_over() {
+    let place = Place::new();
+    let library = place.path("home/python/lib/python3.13");
+    for file in ["os.py", "site-packages/shared.py"] {
+        let file = library.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "a module\n").unwrap();
+    }
+    for folder in ["home/python/bin", "home/tool/bin"] {
+        fs::create_dir_all(place.path(folder)).unwrap();
+    }
+    write_program(&place.path("home/python/bin/python3.13"), OBEYS);
+    let settings = "include-system-site-packages = false\n";
+    fs::write(place.path("home/tool/pyvenv.cfg"), settings).unwrap();
+    let python = place.path("home/tool/bin/python");
+    symlink("../../python/bin/python3.13", &python).unwrap();
+    let mut settings = place.settings();
+    settings.command = vec![python.display().to_string()];
+    let mut server = place.start(&settings);
+
+    let module = server
+        .does(&format!("cat {}", shown(&library.join("os.py"))))
+        .await;
+    assert_eq!(module, "a module\n0");
+    let shared = library.join("site-packages/shared.py");
+    let shared = server.does(&format!("cat {}", shown(&shared))).await;
+    assert!(
+        shared.contains("shared.py") && !shared.ends_with("\n0"),
+        "{shared}"
+    );
+    server.end().await;
+}
+
+#[tokio::test]
 async fn a_server_that_may_read_the_workspace_cannot_change_it() {
     let mut place = Place::new();
     fs::write(place.path("work/.env"), SECRET).unwrap();
