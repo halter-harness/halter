@@ -62,6 +62,9 @@ pub enum CallOutcome {
     /// A call to the reviewer model about a gate question, which may be another model with its
     /// own prices and window.
     Review,
+    /// A call for the model's notes, made before older turns left its view. It counts in the turn
+    /// before it.
+    Notes,
 }
 
 /// A call whose cache read was under half the previous request.
@@ -70,8 +73,9 @@ pub struct ColdCache {
     /// The time from the start of the previous request to the start of this one. A provider
     /// drops a cache entry some time after its last use, so a long pause can explain a cold call.
     pub pause: Duration,
-    /// Whether old tool output was cleared since the previous request. A clear changes the
-    /// request from its first cleared result on, so the cache cannot match past it.
+    /// Whether old tool output was cleared or older turns were compacted since the previous request.
+    /// Either changes the request from its first changed line on, so the cache cannot match past
+    /// it.
     pub after_clear: bool,
 }
 
@@ -89,9 +93,10 @@ struct Previous {
 /// cache check.
 ///
 /// They start with line 0, which holds the first profile's prices and window. Every reply, failed
-/// call and stopped call gets a row, with or without token counts, and so does each review, on a
-/// row of its own. A review is left out of the cache check and has no window share, since the
-/// reviewer's request is not the session's.
+/// call and stopped call gets a row, with or without token counts, and so does each review and each
+/// call for notes, on a row of its own. Both are left out of the cache check: no line says when a
+/// call for notes began, and a review's request is not the session's, so it has no window share
+/// either.
 pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     let mut profile = lines.first().and_then(|line| match &line.entry {
         Entry::SessionStarted(manifest) => Some(&manifest.profile),
@@ -115,7 +120,8 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         }
         if let Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
-        | Entry::PicturesMissing { .. } = &line.entry
+        | Entry::PicturesMissing { .. }
+        | Entry::Compacted { .. } = &line.entry
         {
             cleared_since_previous = true;
         }
@@ -145,6 +151,25 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         {
             let at = (prompt, latest_turn);
             rows.push(review_row(line.seq, at, usage, *cost_usd, session_cost_usd));
+        }
+        if let Entry::NotesWritten {
+            usage, cost_usd, ..
+        } = &line.entry
+        {
+            let request_tokens = usage.as_ref().map(tokens_in_request);
+            rows.push(MeterRow {
+                seq: line.seq,
+                prompt,
+                turn: latest_turn,
+                outcome: CallOutcome::Notes,
+                usage: *usage,
+                request_tokens,
+                cache_read_share: usage.as_ref().and_then(cache_read_share),
+                cost_usd: *cost_usd,
+                session_cost_usd,
+                window_share: window_share(request_tokens, profile),
+                cold: None,
+            });
         }
         let Some((turn, outcome, usage, cost_usd)) = call_ended(&line.entry) else {
             continue;
@@ -254,6 +279,10 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }

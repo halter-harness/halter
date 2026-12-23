@@ -127,8 +127,9 @@ class _TraceBuilder:
     left: list[dict[str, Any]]
     totals: dict[str, Any] | None
     steps: list[Step] = field(default_factory=list[Step])
-    # Halter's own notes waiting for the next step: clears, resumes, failed checkpoints and lines
-    # a later Halter adds. Failed and stopped model calls wait for the next reply instead.
+    # Halter's own lines waiting for the next step: clears, the model's notes, runs of the check,
+    # resumes, failed checkpoints and lines a later Halter adds. Failed and stopped model calls
+    # wait for the next reply instead.
     waiting: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     waiting_for_reply: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     request_sha256: str | None = None
@@ -155,6 +156,8 @@ class _TraceBuilder:
             self._add_user(line)
         elif kind == "rewound":
             self._add_rewind(line)
+        elif kind == "compacted":
+            self._add_compaction(line)
         elif kind == "turn_started":
             self.request_sha256 = line["request_sha256"]
         elif kind == "assistant_message":
@@ -173,8 +176,8 @@ class _TraceBuilder:
         elif kind == "prompt_ended":
             self._add_ending(line)
         else:
-            # context_cleared, session_resumed, checkpoint_failed and any line a later Halter adds
-            # go on the next step as they are.
+            # context_cleared, notes_written, the check's runs, session_resumed, checkpoint_failed
+            # and any line a later Halter adds go on the next step as they are.
             self.waiting.append(_without_position(line))
 
     def finish(self) -> Trajectory:
@@ -257,6 +260,24 @@ class _TraceBuilder:
                 source="user",
                 message=line["message"],
                 extra=self._take_waiting({"rewind": rewind}),
+            )
+        )
+
+    def _add_compaction(self, line: dict[str, Any]) -> None:
+        # From here on the model reads these texts in place of the older turns, as a user's
+        # message, so the step after this one makes sense only with them in the trace.
+        compaction = {
+            key: value
+            for key, value in _without_position(line).items()
+            if key not in ("type", "ts", "digest", "user_words")
+        }
+        self.steps.append(
+            Step(
+                step_id=len(self.steps) + 1,
+                timestamp=line["ts"],
+                source="user",
+                message=f"{line['digest']}\n{line['user_words']}",
+                extra=self._take_waiting({"compaction": compaction}),
             )
         )
 

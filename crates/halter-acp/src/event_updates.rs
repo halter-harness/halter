@@ -319,6 +319,10 @@ impl EventUpdates {
             | Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckStarted { .. }
+            | Entry::CheckFinished { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
             Entry::CheckpointFailed { failure, .. } => vec![Told::Notice(format!(
                 "Halter could not take a checkpoint, so what changes now can't be undone: \
@@ -506,6 +510,16 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
         EndReason::ContextFull => (
             StopReason::MaxTokens,
             Some("The conversation is longer than the model's window. Start a new session."),
+        ),
+        EndReason::CheckFailed => (
+            StopReason::EndTurn,
+            Some("Stopped: the check still fails after the model's last try."),
+        ),
+        EndReason::CheckNotRun => (
+            StopReason::EndTurn,
+            Some(
+                "Stopped: the check did not run to its end, so nothing shows that the work is done.",
+            ),
         ),
         // The protocol's own `refusal` would also say that the prompt is left out of the
         // conversation from here on, and Halter keeps it.
@@ -708,6 +722,19 @@ mod tests {
                 1
             )
         );
+    }
+
+    #[test]
+    fn a_prompt_that_the_check_ended_ends_the_turn_and_says_that_it_did_not_pass() {
+        let failed = "Stopped: the check still fails after the model's last try.";
+        let not_run =
+            "Stopped: the check did not run to its end, so nothing shows that the work is done.";
+        for (end, words) in [
+            (EndReason::CheckFailed, failed),
+            (EndReason::CheckNotRun, not_run),
+        ] {
+            assert_eq!(prompt_end(&end), Ok((StopReason::EndTurn, Some(words))));
+        }
     }
 
     #[test]

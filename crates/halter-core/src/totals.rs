@@ -28,7 +28,8 @@ pub fn session_totals(lines: &[Line]) -> Totals {
 }
 
 /// What the latest prompt and the whole session have used, from every reply, every failed or
-/// stopped attempt and every review in `lines`. A review adds tokens and cost but no turn.
+/// stopped attempt, every review and every call for notes in `lines`. A review and a call for notes
+/// add tokens and cost but no turn.
 ///
 /// `lines` are the whole record: a branch that a rewind left was paid for too. Each call counts at
 /// the cost its line names, which is the price of the model that answered it.
@@ -129,6 +130,9 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         }
         | Entry::ModelCallStopped {
             usage, cost_usd, ..
+        }
+        | Entry::NotesWritten {
+            usage, cost_usd, ..
         } => (false, usage.as_ref(), cost_usd),
         // A review is a model call too, so it counts against the prompt's cost and the cap.
         Entry::ApprovalReviewed {
@@ -149,6 +153,9 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalDecided { .. }
@@ -214,6 +221,24 @@ mod tests {
             })
             .sum();
         assert_eq!(session.usage.input_tokens, input_of_every_reply);
+    }
+
+    #[test]
+    fn a_call_for_notes_counts_its_tokens_and_cost_but_no_turn() {
+        let lines: Vec<Line> = include_str!("../tests/fixtures/long_run_record.jsonl")
+            .lines()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect();
+        let end = lines
+            .iter()
+            .position(|line| matches!(line.entry, Entry::PromptEnded { .. }))
+            .unwrap();
+        let (prompt, session) = prompt_and_session_totals(&lines[..end]);
+        let written = written_totals(&lines[..=end]);
+        assert_eq!((prompt.turns, prompt.usage), (5, written.usage));
+        let difference = prompt.cost_usd.unwrap() - written.cost_usd.unwrap();
+        assert!(difference.abs() < 1e-12, "{prompt:?}");
+        assert_eq!(session.usage, prompt.usage);
     }
 
     #[test]

@@ -418,6 +418,8 @@ fn why_it_ended(end: &EndReason) -> &'static str {
         EndReason::Refused => "The model declined.",
         EndReason::OutputLimit => "The reply was cut off at the output token limit.",
         EndReason::ContextFull => "The context window is full.",
+        EndReason::CheckFailed => "The check still fails.",
+        EndReason::CheckNotRun => "The check did not run to its end.",
         EndReason::ModelError { .. } => "The model call failed.",
     }
 }
@@ -559,6 +561,23 @@ pub(crate) fn display_width(text: &str) -> usize {
 mod tests {
     use super::*;
     use crate::ui::theme::DARK;
+
+    #[test]
+    fn a_prompt_that_the_check_ended_says_what_became_of_it() {
+        let totals = Totals {
+            turns: 3,
+            usage: halter_core::model::Usage::default(),
+            cost_usd: None,
+        };
+        assert_eq!(
+            end_words(&EndReason::CheckFailed, &totals, 102),
+            "The check still fails. It took 1m 42s."
+        );
+        assert_eq!(
+            end_words(&EndReason::CheckNotRun, &totals, 102),
+            "The check did not run to its end. It took 1m 42s."
+        );
+    }
 
     #[test]
     fn text_wraps_at_spaces_and_keeps_its_own_breaks() {

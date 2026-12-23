@@ -244,13 +244,14 @@ fn table_lines(
 
 /// Each row's turn, counted from 1 across the whole session. A call retried after a failed
 /// or stopped one shares its turn's number, and a call after a reply always starts a turn. A
-/// review shares the number of the turn whose call it answered about.
+/// review shares the number of the turn whose call it answered about, and a call for notes the
+/// number of the turn before it.
 fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
     let mut numbers = Vec::with_capacity(rows.len());
     let mut last: Option<&MeterRow> = None;
     let mut number = 0;
     for row in rows {
-        if row.outcome == CallOutcome::Review {
+        if matches!(row.outcome, CallOutcome::Review | CallOutcome::Notes) {
             numbers.push(number);
             continue;
         }
@@ -276,6 +277,7 @@ fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String,
         (CallOutcome::Failed, _) => ("failed".to_owned(), Style::new().fg(theme.red)),
         (CallOutcome::Stopped, _) => ("stopped".to_owned(), quiet),
         (CallOutcome::Review, _) => ("review".to_owned(), quiet),
+        (CallOutcome::Notes, _) => ("notes".to_owned(), quiet),
         (CallOutcome::Reply, None) => empty(),
         (CallOutcome::Reply, Some(share)) => match row.cold {
             Some(_) => (
@@ -538,6 +540,22 @@ mod tests {
                 "      1                 2K       failed             150    $0.0004      0.2%",
                 "      2                 2K      stopped             150    $0.0004      0.2%",
             ]
+        );
+    }
+
+    #[test]
+    fn a_call_for_notes_is_named_and_shares_the_number_of_the_turn_before_it() {
+        let notes = MeterRow {
+            outcome: CallOutcome::Notes,
+            ..row(1, 1, 2_000, 1_900)
+        };
+        let rows = [row(1, 1, 2_000, 1_000), notes, row(1, 2, 2_000, 1_000)];
+        let lines = text(&status_page_lines(&SESSION, &rows, 100, &DARK).0);
+
+        assert_eq!(turn_numbers(&rows), [1, 1, 2]);
+        assert_eq!(
+            lines[6],
+            "      1                 2K        notes             150    $0.0004      0.2%"
         );
     }
 

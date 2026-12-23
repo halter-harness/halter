@@ -487,6 +487,10 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::PromptEnded { .. } => false,
     };
     if needs_the_checkpoint_format {

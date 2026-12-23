@@ -17,7 +17,12 @@ _MAY_HAVE_RUN = ("completed", "unknown")
 # What the result of a command that was cut off says when no file changed.
 _NOTHING_CHANGED = "No file that Halter tracks changed between its start and now."
 # The lines that carry what a model call used.
-_USAGE_LINES = ("assistant_message", "model_call_failed", "model_call_stopped")
+_USAGE_LINES = (
+    "assistant_message",
+    "model_call_failed",
+    "model_call_stopped",
+    "notes_written",
+)
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 
 
