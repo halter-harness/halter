@@ -6,6 +6,8 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "added_call/tool_questions.rs"]
+mod tool_questions;
 #[path = "added_call/web_calls.rs"]
 mod web_calls;
 
@@ -777,28 +779,21 @@ async fn a_cancel_asks_the_call_to_stop_and_runs_no_call_after_it() {
 }
 
 #[tokio::test]
-async fn a_tool_that_needs_a_yes_or_is_off_is_refused_and_never_called() {
-    let not_marked = "the user has not marked this tool";
-    for (word, reason) in [
-        (ToolWord::Ask, not_marked),
-        (ToolWord::Free, not_marked),
-        (ToolWord::Off, "is not set up now"),
-    ] {
-        let scratch = Scratch::new();
-        let runner = StandIn::answering([]);
-        let tool = AddedTool {
-            word,
-            ..issue_tool(&runner)
-        };
+async fn a_tool_that_is_off_is_refused_and_never_called() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([]);
+    let tool = AddedTool {
+        word: ToolWord::Off,
+        ..issue_tool(&runner)
+    };
 
-        let (lines, _) = run(scratch.setup(vec![tool]), vec![vec![issue("call_1")]]).await;
+    let (lines, _) = run(scratch.setup(vec![tool]), vec![vec![issue("call_1")]]).await;
 
-        let (status, text) = &results(&lines)[0];
-        assert_eq!(*status, ToolStatus::RefusedByBoundary);
-        assert!(text.contains(reason), "{text}");
-        assert_eq!(started(&lines), 0);
-        assert_eq!(runner.calls(), []);
-    }
+    let (status, text) = &results(&lines)[0];
+    assert_eq!(*status, ToolStatus::RefusedByBoundary);
+    assert!(text.contains("is not set up now"), "{text}");
+    assert_eq!(started(&lines), 0);
+    assert_eq!(runner.calls(), []);
 }
 
 #[tokio::test]

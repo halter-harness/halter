@@ -47,6 +47,7 @@ mod status_page;
 pub(crate) mod step_lines;
 mod terminal;
 mod theme;
+mod tool_question;
 
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
@@ -1096,7 +1097,7 @@ async fn run_both(
             event = handle.events.recv() => match event {
                 Some(event) => {
                     // The screen may have failed already, and then nobody draws the event.
-                    let _ = news.send(News::Session(event));
+                    let _ = news.send(News::Session(Box::new(event)));
                 }
                 None => break,
             },

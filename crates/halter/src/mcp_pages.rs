@@ -187,8 +187,9 @@ impl ToolsPage {
         }
         if self.tools.iter().any(|tool| tool.word != ToolWord::Read) {
             page.paragraph(
-                "This version of Halter can't ask you about a server's tool yet. It refuses the \
-                 calls to tools with the word ask or free, and tells the model why.",
+                "A tool with the word ask stops before each call until you answer. One with the \
+                 word free does that once the session has read text from outside. A headless run \
+                 stops at such a call, unless --when-asked says otherwise.",
             );
         }
         self.add_missing(&mut page);
@@ -240,15 +241,11 @@ impl ToolsPage {
             ),
             (
                 "ask",
-                "Asks you before each call. This version of Halter can't ask about a server's tool \
-                 yet, so it refuses the call."
-                    .to_owned(),
+                "Asks you before each call, and shows you every argument.".to_owned(),
             ),
             (
                 "free",
-                "Runs until the session has read text from outside, then asks. Refused in this \
-                 version too."
-                    .to_owned(),
+                "Runs until the session has read text from outside, then asks.".to_owned(),
             ),
         ]);
     }
@@ -747,10 +744,10 @@ mod tests {
         assert!(!none_reads.text(80).contains("the word read"));
         let more = tools_page(vec![row("fork", ToolWord::Ask, "Forks.\n\nThen more.")]);
         assert!(more.text(80).contains("   Forks. …\n"), "{}", more.text(80));
-        let refused = "It refuses the calls to tools with the word ask or free";
-        assert!(none_reads.text(200).contains(refused));
+        let asks = "A tool with the word ask stops before each call until you answer.";
+        assert!(none_reads.text(200).contains(asks));
         let only_reads = tools_page(vec![row("get_issue", ToolWord::Read, "")]);
-        assert!(!only_reads.text(200).contains(refused));
+        assert!(!only_reads.text(200).contains(asks));
     }
 
     #[test]

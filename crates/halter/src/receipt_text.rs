@@ -3,8 +3,8 @@
 use std::fmt::Write;
 
 use halter_core::receipt::{
-    LeftAloneReason, NotTracked, OutsideAction, Receipt, RepositoryChange, RepositoryPlace,
-    RestoreAction, RestoredPath,
+    CallOutcome, LeftAloneReason, NotTracked, OutsideAction, Receipt, RepositoryChange,
+    RepositoryPlace, RestoreAction, RestoredPath,
 };
 use halter_core::rewind::untouched_text;
 
@@ -97,7 +97,8 @@ fn text(receipt: &Receipt, words: &Words) -> String {
     );
     let moved = receipt.repository.as_ref().map(repository_row);
     section(&mut out, "repository", moved.as_slice());
-    section(&mut out, "outside", &outside_rows(receipt));
+    let outside = [outside_rows(receipt), outside_call_rows(receipt)].concat();
+    section(&mut out, "outside", &outside);
     if receipt.calls_without_checkpoint > 0 {
         let calls = counted(receipt.calls_without_checkpoint.into(), "call");
         let row = format!("{calls} ran without one, so anything changed then stays");
@@ -226,6 +227,31 @@ fn outside_rows(receipt: &Receipt) -> Vec<String> {
     rows
 }
 
+/// The calls to MCP servers that no rewind takes back, those that ended the same way together, in
+/// the order in which each ending first comes.
+fn outside_call_rows(receipt: &Receipt) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+    for call in &receipt.outside_calls {
+        let ending = match call.outcome {
+            CallOutcome::NoAnswer => " that got no answer, so it may or may not have been done",
+            CallOutcome::Failed => " that failed",
+            CallOutcome::Done => "",
+        };
+        let tool = shown(&format!("{} {}", call.server.name, call.server.tool));
+        match groups.iter_mut().find(|(known, _)| *known == ending) {
+            Some((_, calls)) => calls.push(tool),
+            None => groups.push((ending, vec![tool])),
+        }
+    }
+    groups
+        .into_iter()
+        .flat_map(|(ending, calls)| {
+            let count = counted(calls.len() as u64, "call");
+            std::iter::once(format!("{count} to an MCP server{ending}")).chain(calls)
+        })
+        .collect()
+}
+
 /// What is known of a command, in words that go on after a count.
 fn outside_facts(action: &OutsideAction) -> String {
     let mut facts = Vec::new();
@@ -330,6 +356,9 @@ fn reason_words(reason: &LeftAloneReason) -> String {
 mod tests {
     use halter_core::receipt::{FilesUntouched, LeftAlonePath};
 
+    use halter_core::event::CalledServer;
+    use halter_core::receipt::OutsideCall;
+
     use super::*;
 
     fn quiet() -> Receipt {
@@ -343,6 +372,18 @@ mod tests {
         RepositoryPlace {
             branch: branch.map(str::to_owned),
             commit: commit.map(str::to_owned),
+        }
+    }
+
+    fn call(tool: &str, outcome: CallOutcome) -> OutsideCall {
+        OutsideCall {
+            call_seq: 2,
+            server: CalledServer {
+                name: "github".to_owned(),
+                tool: tool.to_owned(),
+            },
+            allowed_when_asked: true,
+            outcome,
         }
     }
 
@@ -408,6 +449,12 @@ mod tests {
                 },
                 pip(),
             ],
+            outside_calls: vec![
+                call("create_issue", CallOutcome::Done),
+                call("add_comment", CallOutcome::NoAnswer),
+                call("create_issue", CallOutcome::Done),
+                call("close_issue", CallOutcome::Failed),
+            ],
             calls_without_checkpoint: 1,
             ..quiet()
         };
@@ -436,6 +483,13 @@ outside      2 commands reached the network: pypi.org
              pip install python-dateutil
              1 command sent up to 2 requests to hosts not named here; held DEPLOY_TOKEN; allowed when asked; cut off, so what it reached is not known
              ./deploy.sh <<END ...
+             2 calls to an MCP server
+             github create_issue
+             github create_issue
+             1 call to an MCP server that got no answer, so it may or may not have been done
+             github add_comment
+             1 call to an MCP server that failed
+             github close_issue
 checkpoints  1 call ran without one, so anything changed then stays
 "
         );
