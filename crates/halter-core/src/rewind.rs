@@ -55,7 +55,7 @@ pub enum RewindRefused {
     #[error("an older Halter started this session, and such a session can't be rewound")]
     OlderRecord,
     /// The files can't be put back. A rewind of the conversation alone still can be done.
-    #[error("the files can't be put back: {}", untouched_text(.0))]
+    #[error("the files can't be restored: {}", untouched_text(.0))]
     Files(FilesUntouched),
 }
 

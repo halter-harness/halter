@@ -7,8 +7,7 @@ use std::ops::Range;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::meter_line::grouped;
-use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, wrap};
+use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, token_count, wrap};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::screen::{percent, window_percent};
 use crate::ui::short_id::short_id;
@@ -17,15 +16,15 @@ use crate::ui::theme::{Theme, marks};
 /// The table's columns after the turn's number: each heading and the columns it takes, its
 /// gap included. The numbers sit at the right of their columns.
 const COLUMNS: [(&str, usize); 5] = [
-    ("request", 12),
-    ("from cache", 13),
-    ("output", 11),
-    ("cost", 12),
-    ("context", 12),
+    ("Input tokens", 15),
+    ("Cache hits", 13),
+    ("Output tokens", 16),
+    ("Cost", 11),
+    ("Context", 10),
 ];
 
 /// The columns the turn's number takes.
-const TURN_WIDTH: usize = 4;
+const TURN_WIDTH: usize = 5;
 
 /// What the session is, for the page's first line and its last.
 pub(crate) struct Session<'a> {
@@ -67,25 +66,33 @@ pub(crate) fn status_page_lines(
         .take_while(|used| *used <= room)
         .count();
     let faint = Style::new().fg(theme.faint);
+    let words = width.saturating_sub(TEXT_START + MARGIN).max(1);
     let mut lines = vec![
         indented(vec![Span::styled(
-            format!(
-                "Session {shown_id} · {} · {}",
-                counted(session.prompts, "prompt"),
-                counted(turns, "turn")
-            ),
+            format!("Session {shown_id}"),
             Style::new().add_modifier(Modifier::BOLD),
         )]),
         Line::default(),
     ];
+    let so_far = format!(
+        "{} and {} so far. A turn is one reply from the model with its tool calls.",
+        counted(session.prompts, "prompt"),
+        counted(turns, "turn")
+    );
+    for text in wrap(&so_far, words) {
+        lines.push(indented(vec![Span::styled(
+            text,
+            Style::new().fg(theme.quiet),
+        )]));
+    }
+    lines.push(Line::default());
     lines.extend(table_lines(rows, &numbers, shown, theme));
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
-    let words = width.saturating_sub(TEXT_START + MARGIN).max(1);
     if !session.prices_known {
         lines.push(Line::default());
-        let text = "No cost is shown, since the profile has no prices. Add a \
+        let text = "No cost is shown, because the profile has no prices. Add a \
                     [price_usd_per_million_tokens] table to it for the next session.";
         for piece in wrap(text, words) {
             lines.push(indented(vec![Span::styled(piece, faint)]));
@@ -101,7 +108,10 @@ pub(crate) fn status_page_lines(
     }
     lines.push(Line::default());
     lines.push(Line::default());
-    for text in wrap("The same table for any finished session:", words) {
+    for text in wrap(
+        "To see this table again once the session is closed, run:",
+        words,
+    ) {
         lines.push(indented(vec![Span::styled(text, faint)]));
     }
     let command_start = lines.len();
@@ -126,15 +136,17 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     let mut how = Vec::new();
     if session.clicks {
-        how.push(Span::styled("click ", faint));
+        how.push(Span::styled("Click ", faint));
         how.push(Span::styled(COPY_ICON, Style::new().fg(theme.quiet)));
-        how.push(Span::styled(" or ", faint));
+        how.push(Span::styled(" or press ", faint));
+    } else {
+        how.push(Span::styled("Press ", faint));
     }
     how.push(Span::styled(
         session.copy_key.to_owned(),
         Style::new().fg(theme.quiet),
     ));
-    how.push(Span::styled(" to copy it", faint));
+    how.push(Span::styled(" to copy it.", faint));
     lines.push(indented(how));
     (lines, command_start..command_end)
 }
@@ -153,8 +165,7 @@ fn table_lines(
         .iter()
         .map(|(heading, _)| ((*heading).to_owned(), faint))
         .collect();
-    lines.push(table_row(&("turn".to_owned(), faint), &headings, shown));
-    lines.push(Line::default());
+    lines.push(table_row(&("Turn".to_owned(), faint), &headings, shown));
     for (index, (row, number)) in rows.iter().zip(numbers).enumerate() {
         // The reviewer's cache is its own, so its reads say nothing about the session's.
         let cache_read_before = rows[..index].iter().any(|earlier| {
@@ -171,7 +182,7 @@ fn table_lines(
     if !rows.is_empty() {
         lines.push(Line::default());
         lines.push(table_row(
-            &("all".to_owned(), Style::new().fg(theme.quiet)),
+            &("Total".to_owned(), Style::new().fg(theme.quiet)),
             &totals(rows, theme),
             shown,
         ));
@@ -225,10 +236,10 @@ fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String,
     };
     vec![
         row.request_tokens
-            .map_or_else(empty, |tokens| (grouped(tokens), quiet)),
+            .map_or_else(empty, |tokens| (token_count(tokens), quiet)),
         from_cache,
         row.usage
-            .map_or_else(empty, |usage| (grouped(usage.output_tokens), quiet)),
+            .map_or_else(empty, |usage| (token_count(usage.output_tokens), quiet)),
         row.cost_usd
             .map_or_else(empty, |cost| (dollars(cost), quiet)),
         row.window_share
@@ -253,9 +264,9 @@ fn totals(rows: &[MeterRow], theme: &Theme) -> Vec<(String, Style)> {
         .and_then(|row| row.session_cost_usd)
         .map_or_else(String::new, dollars);
     vec![
-        (grouped(request), style),
+        (token_count(request), style),
         (String::new(), style),
-        (grouped(output), style),
+        (token_count(output), style),
         (cost, style),
         (String::new(), style),
     ]
@@ -268,25 +279,25 @@ fn cache_note(rows: &[MeterRow], width: usize, theme: &Theme) -> Vec<Line<'stati
         .iter()
         .any(|row| row.cache_read_share.is_some_and(|share| share > 0.0));
     let (colour, text) = if rows.is_empty() {
-        (theme.faint, "No model call yet.".to_owned())
+        (
+            theme.faint,
+            "Halter has not called the model yet.".to_owned(),
+        )
     } else if cold > 0 {
         (
             theme.red,
             format!(
-                "{} went cold, reading far less from the cache than the call before.",
+                "{} had a cold cache, with far fewer cache hits than the call before.",
                 counted(cold, "call")
             ),
         )
     } else if read {
         (
             theme.green,
-            "The cache is warm. No call went cold in this session.".to_owned(),
+            "The prompt cache is working, so repeated input tokens cost less.".to_owned(),
         )
     } else {
-        (
-            theme.faint,
-            "No call has read from the cache yet.".to_owned(),
-        )
+        (theme.faint, "There are no cache hits yet.".to_owned())
     };
     let words = width.saturating_sub(TEXT_START + 2 + MARGIN).max(1);
     wrap(&text, words)
@@ -303,10 +314,10 @@ fn cache_note(rows: &[MeterRow], width: usize, theme: &Theme) -> Vec<Line<'stati
         .collect()
 }
 
-/// A table row: the turn's cell, then the first `shown` of `cells`, each at the right of its
-/// column.
+/// A table row: the turn's cell at the left, then the first `shown` of `cells`, each at the right
+/// of its column.
 fn table_row(turn: &(String, Style), cells: &[(String, Style)], shown: usize) -> Line<'static> {
-    let mut spans = vec![Span::styled(right_aligned(&turn.0, TURN_WIDTH), turn.1)];
+    let mut spans = vec![Span::styled(format!("{:<TURN_WIDTH$}", turn.0), turn.1)];
     for ((text, style), (_, columns)) in cells.iter().zip(COLUMNS).take(shown) {
         spans.push(Span::styled(right_aligned(text, columns), *style));
     }
@@ -424,17 +435,17 @@ mod tests {
         assert_eq!(
             text(&lines)[..11],
             [
-                "      Session 6b7c8d90 · 2 prompts · 3 turns",
+                "      Session 6b7c8d90",
                 "",
-                "      turn     request   from cache     output        cost     context",
+                "      2 prompts and 3 turns so far. A turn is one reply from the model with its tool calls.",
                 "",
-                "         1       2,140     none yet        150     $0.0004        0.2%",
-                "         2                   failed",
-                "         2       2,611          82%        150     $0.0004        0.3%",
-                "         3      12,000     13% cold        150     $0.0004          1%",
+                "      Turn    Input tokens   Cache hits   Output tokens       Cost   Context",
+                "      1               2.1K     none yet             150    $0.0004      0.2%",
+                "      2                          failed",
+                "      2               2.6K          82%             150    $0.0004      0.3%",
+                "      3                12K     13% cold             150    $0.0004        1%",
                 "",
-                "       all      16,751                     450     $0.0004",
-                "",
+                "      Total          16.8K                          450    $0.0004",
             ]
         );
         assert_eq!(style_of(&lines, "13% cold").fg, Some(DARK.red));
@@ -463,10 +474,10 @@ mod tests {
         );
 
         assert_eq!(
-            lines[4..6],
+            lines[5..7],
             [
-                "         1       2,000       failed        150     $0.0004        0.2%",
-                "         2       2,000      stopped        150     $0.0004        0.2%",
+                "      1                 2K       failed             150    $0.0004      0.2%",
+                "      2                 2K      stopped             150    $0.0004      0.2%",
             ]
         );
     }
@@ -481,7 +492,7 @@ mod tests {
         )
         .0;
 
-        assert!(text(&lines)[5].contains(" 0% "), "{:?}", text(&lines));
+        assert!(text(&lines)[6].contains(" 0% "), "{:?}", text(&lines));
     }
 
     #[test]
@@ -497,9 +508,11 @@ mod tests {
     fn a_narrow_window_leaves_out_whole_columns_from_the_right() {
         let lines = status_page_lines(&SESSION, &session_rows(), 60, &DARK).0;
 
-        assert_eq!(
-            text(&lines)[2],
-            "      turn     request   from cache     output"
+        assert!(
+            text(&lines)
+                .contains(&"      Turn    Input tokens   Cache hits   Output tokens".to_owned()),
+            "{:?}",
+            text(&lines)
         );
         assert!(text(&lines).iter().all(|line| line.chars().count() <= 60));
     }
@@ -507,41 +520,43 @@ mod tests {
     #[test]
     fn the_note_says_how_many_calls_went_cold() {
         let lines = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK).0);
-        assert!(
-            lines.contains(
-                &"      ● 1 call went cold, reading far less from the cache than the call before."
-                    .to_owned()
-            )
+        let note = lines.iter().position(|line| line.contains('●')).unwrap();
+        assert_eq!(
+            lines[note],
+            "      ● 1 call had a cold cache, with far fewer cache hits than the call before."
         );
 
         let warm = status_page_lines(&SESSION, &session_rows()[..3], 100, &DARK).0;
-        assert!(
-            text(&warm).contains(
-                &"      ● The cache is warm. No call went cold in this session.".to_owned()
-            )
-        );
+        assert!(text(&warm).contains(
+            &"      ● The prompt cache is working, so repeated input tokens cost less.".to_owned()
+        ));
         assert_eq!(style_of(&warm, "●").fg, Some(DARK.green));
 
         let never = text(&status_page_lines(&SESSION, &session_rows()[..1], 100, &DARK).0);
-        assert!(never.contains(&"      ● No call has read from the cache yet.".to_owned()));
+        assert!(never.contains(&"      ● There are no cache hits yet.".to_owned()));
 
-        let none = text(&status_page_lines(&SESSION, &[], 100, &DARK).0);
-        assert!(none.contains(&"      ● No model call yet.".to_owned()));
+        let unused = text(&status_page_lines(&SESSION, &[], 100, &DARK).0);
+        assert!(unused.contains(&"      ● Halter has not called the model yet.".to_owned()));
         assert!(
-            !none.iter().any(|line| line.trim_start().starts_with("all")),
-            "{none:?}"
+            !unused
+                .iter()
+                .any(|line| line.trim_start().starts_with("Total")),
+            "{unused:?}"
         );
     }
 
     #[test]
     fn a_column_shows_only_when_all_of_it_fits() {
-        let headings =
-            |width| text(&status_page_lines(&SESSION, &session_rows(), width, &DARK).0)[2].clone();
+        let headings = |width| {
+            let lines = text(&status_page_lines(&SESSION, &session_rows(), width, &DARK).0);
+            let headings = |line: &String| line.trim_start().starts_with("Turn ");
+            lines.into_iter().find(headings).unwrap()
+        };
 
-        assert!(headings(73).ends_with("context"), "{}", headings(73));
-        assert!(headings(72).ends_with("cost"), "{}", headings(72));
-        assert!(headings(49).ends_with("output"), "{}", headings(49));
-        assert!(headings(48).ends_with("from cache"), "{}", headings(48));
+        assert!(headings(79).ends_with("Context"), "{}", headings(79));
+        assert!(headings(78).ends_with("Cost"), "{}", headings(78));
+        assert!(headings(58).ends_with("Output tokens"), "{}", headings(58));
+        assert!(headings(57).ends_with("Cache hits"), "{}", headings(57));
     }
 
     #[test]
@@ -557,7 +572,7 @@ mod tests {
         );
 
         assert!(
-            lines[4].contains("none yet") && lines[5].contains("none yet"),
+            lines[5].contains("none yet") && lines[6].contains("none yet"),
             "{lines:?}"
         );
     }
@@ -569,18 +584,19 @@ mod tests {
 
         let from_note = lines.iter().position(|line| line.contains('●')).unwrap();
         assert_eq!(
-            lines[from_note..from_note + 3],
+            lines[from_note..from_note + 4],
             [
-                "      ● 1 call went cold, reading far",
-                "        less from the cache than the",
+                "      ● 1 call had a cold cache, with",
+                "        far fewer cache hits than the",
                 "        call before.",
+                "",
             ]
         );
         assert_eq!(
             lines[lines.len() - 5..],
             [
-                "      The same table for any finished",
-                "      session:",
+                "      To see this table again once",
+                "      the session is closed, run:",
                 "      halter meter",
                 "      0193f2a1-6c1e-7b3a-9d2f-4e5a6b7",
                 "      c8d90  ⧉",
@@ -616,10 +632,10 @@ mod tests {
         assert_eq!(
             lines[lines.len() - 4..],
             [
-                "      The same table for any finished session:",
+                "      To see this table again once the session is closed, run:",
                 "      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉",
                 "",
-                "      click ⧉ or ⌃Y to copy it",
+                "      Click ⧉ or press ⌃Y to copy it.",
             ]
         );
         assert_eq!(command, lines.len() - 3..lines.len() - 2);
@@ -633,7 +649,7 @@ mod tests {
         };
         let lines = text(&status_page_lines(&keys_only, &session_rows(), 100, &DARK).0);
 
-        assert_eq!(lines[lines.len() - 1], "      ⌃Y to copy it");
+        assert_eq!(lines[lines.len() - 1], "      Press ⌃Y to copy it.");
     }
 
     #[test]
@@ -658,7 +674,7 @@ mod tests {
             lines
                 .iter()
                 .any(|line| line
-                    .contains("No cost is shown, since the profile has no prices. Add a")),
+                    .contains("No cost is shown, because the profile has no prices. Add a")),
             "{lines:?}"
         );
     }

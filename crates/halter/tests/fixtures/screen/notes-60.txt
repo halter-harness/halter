@@ -1,6 +1,8 @@
 
-   ◆ halter   ~/code/dates · main          deepseek-flash
+   ◆ halter   ~/code/dates  on branch main
 
+
+      Halter sends these to every new session.
 
       The API client is generated. Edit openapi.yaml
       instead.
@@ -11,11 +13,9 @@
         You wrote this on 11 Dec 2025.
         Halter leaves this one out, because src/legacy no
         longer exists.
+      e change this note in your editor   x delete it
 
-      e   change this note in your editor
-      x   delete it
-
-   esc closes   context ━━━━━━━━ 2%   cache 96%   $0.0041
+   esc close           context ━━━━━━━━ 2%   cost $0.0041
 --- fills
 
 
@@ -26,12 +26,12 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 
