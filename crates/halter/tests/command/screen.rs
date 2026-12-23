@@ -11,15 +11,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
-use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up};
+use crate::hooks;
+use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up, write_script};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
-use crate::scratch::{Scratch, finish, last_error_line, output};
+use crate::scratch::{Scratch, finish, last_error_line, output, statuses};
 use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::event::{EndReason, Entry, Line, SessionChange};
+use halter_core::event::{EndReason, Entry, Line, SessionChange, ToolStatus};
 use halter_core::notes::{Note, Writer};
 use halter_core::tool_word::ToolWord;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -1722,7 +1723,7 @@ fn proposed_notes_switched_off_on_the_settings_page_are_refused_in_the_open_sess
     let switch = |halter: &mut OnTerminal, said: &str| {
         halter.press("/settings\r");
         halter.written.wait_for_a_row("Approvals");
-        halter.press(&"\u{1b}[B".repeat(3));
+        halter.press(&"\u{1b}[B".repeat(4));
         halter
             .written
             .wait_for_a_row("Lets the model propose notes");
@@ -1779,7 +1780,7 @@ fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_
     let open_the_search = |halter: &mut OnTerminal| {
         halter.press("/settings\r");
         halter.written.wait_for_a_row("Approvals");
-        halter.press("\u{1b}[B\u{1b}[B");
+        halter.press(&"\u{1b}[B".repeat(3));
         halter.written.wait_for_a_row("Gives the model web_search");
     };
     let close = |halter: &mut OnTerminal| {
@@ -2044,7 +2045,7 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for 30 days");
-    halter.press(&"\u{1b}[B".repeat(4));
+    halter.press(&"\u{1b}[B".repeat(5));
     halter.press("\r\r");
     halter
         .written
@@ -2082,7 +2083,7 @@ fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed()
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for");
-    halter.press("\u{1b}[B\r\r");
+    halter.press("\u{1b}[B\u{1b}[B\r\r");
     halter.written.wait_for_a_row("Type one host name");
     halter.press("api.example\r");
     halter.written.wait_for_a_row("Allow this host");
@@ -2136,7 +2137,7 @@ fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
     let erased = "\u{7f}".repeat(60);
     halter.press(&format!("{erased}/settings\r"));
     halter.written.wait_for_a_row("Allowed hosts");
-    halter.press("\u{1b}[B\r");
+    halter.press("\u{1b}[B\u{1b}[B\r");
     halter.written.wait_for_a_row("You allowed files.example");
     halter.press("x");
     halter.written.wait_for_a_row("without asking any more.");
@@ -2232,6 +2233,150 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
         .collect();
     let to = |on| BTreeMap::from([("tracker".to_owned(), on)]);
     assert_eq!(switched, [to(false), to(true)]);
+}
+
+/// Opens the list of hooks on the settings page, where the first one can be turned `on_or_off`.
+fn open_the_hooks(halter: &mut OnTerminal, on_or_off: &str) {
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press("\u{1b}[B");
+    halter.written.wait_for_a_row("open the hooks");
+    halter.press("\r");
+    let switch = format!("turn guard.sh {on_or_off}");
+    halter.written.wait_for_a_row(&switch);
+}
+
+/// Closes the settings page from the list of hooks, sends `prompt` and waits for the end of the
+/// answer, after which the session has had `prompts` of them.
+fn send_from_the_hooks(halter: &mut OnTerminal, scratch: &Scratch, prompt: &str, prompts: usize) {
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    halter.press(&format!("{prompt}\r"));
+    halter.written.wait_until("the end of the answer", || {
+        scratch.record().matches("prompt_ended").count() == prompts
+    });
+}
+
+/// Which way each switch of a hook in the record turned it.
+fn hook_switches(lines: &[Line]) -> Vec<bool> {
+    let changes = lines.iter().filter_map(|line| match &line.entry {
+        Entry::SessionChanged(change) => Some(&change.hooks),
+        _ => None,
+    });
+    changes.flatten().map(|switched| switched.on).collect()
+}
+
+#[test]
+fn a_guard_turned_off_on_the_page_lets_calls_run_until_it_is_on_again() {
+    let deploys = |id| hooks::calls_shell(id, "echo deploy");
+    let server = ModelServer::start(vec![
+        deploys("c1"),
+        text("It ran."),
+        deploys("c2"),
+        text("It was refused."),
+    ]);
+    let scratch = hooks::with_guard(&server.base_url);
+    hooks::approve(&scratch);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let before = fs::read_to_string(&policy).unwrap();
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    open_the_hooks(&mut halter, "off");
+    let before_the_pager = halter.written.seen.len();
+    halter.press("d");
+    halter.written.wait_for_after(PAGER_READY, before_the_pager);
+    let after_the_pager = halter.written.seen.len();
+    halter.press("\r");
+    halter.written.wait_for_after(CLEAR_SCREEN, after_the_pager);
+    halter.written.wait_for_a_row("turn guard.sh off");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Turn off guard.sh?");
+    // A yes counts only once the question has been in sight for a moment.
+    halter.press_until("y", || fs::read_to_string(&policy).unwrap() != before);
+    halter.written.wait_for_a_row("guard.sh is off in this");
+    let with_it_off = fs::read_to_string(&policy).unwrap();
+    send_from_the_hooks(&mut halter, &scratch, "deploy it", 1);
+    open_the_hooks(&mut halter, "on");
+    halter.press("\r");
+    halter.written.wait_for_a_row("guard.sh is on in this");
+    send_from_the_hooks(&mut halter, &scratch, "once more", 2);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(with_it_off, format!("{before}enabled = false\n"));
+    let lines = scratch.lines();
+    let expected = [ToolStatus::Completed, ToolStatus::RefusedByBoundary];
+    assert_eq!(statuses(&lines), expected);
+    assert_eq!(hook_switches(&lines), [false, true]);
+    let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
+    let path = hooks::script(&scratch).display().to_string();
+    assert!(shown.contains(&path), "{shown}");
+    let its_text = fs::read_to_string(hooks::script(&scratch)).unwrap();
+    for line in its_text.lines() {
+        assert!(shown.contains(line), "{line:?} in {shown}");
+    }
+}
+
+#[test]
+fn a_hook_that_was_off_at_the_start_is_turned_on_though_the_policy_file_can_not_be_changed() {
+    let server = ModelServer::start(vec![
+        hooks::calls_shell("c1", "echo deploy"),
+        text("It was refused."),
+    ]);
+    let scratch = hooks::with_guard(&server.base_url);
+    hooks::approve(&scratch);
+    // Halter changes no file whose lines end in two ways, since it could not keep them.
+    let table = hooks::table(&hooks::script(&scratch), &["shell"]);
+    let switched_off = format!("{table}enabled = false\n# as on Windows\r\n");
+    hooks::write_policy(&scratch, &switched_off);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    open_the_hooks(&mut halter, "on");
+    halter.press("\r");
+    halter.written.wait_for_a_row("On in this session only");
+    send_from_the_hooks(&mut halter, &scratch, "deploy it", 1);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let lines = scratch.lines();
+    assert_eq!(statuses(&lines), [ToolStatus::RefusedByBoundary]);
+    assert_eq!(hook_switches(&lines), [true]);
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("line 0 is {:?}", lines[0]);
+    };
+    let at_the_start = manifest.extensions.as_ref();
+    assert!(at_the_start.is_none_or(|extensions| extensions.hooks.is_empty()));
+}
+
+#[test]
+fn a_hook_whose_script_changed_since_the_yes_is_not_turned_on() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = hooks::with_guard(&server.base_url);
+    hooks::approve(&scratch);
+    let table = hooks::table(&hooks::script(&scratch), &["shell"]);
+    hooks::write_policy(&scratch, &format!("{table}enabled = false\n"));
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let before = fs::read_to_string(&policy).unwrap();
+    write_script(&hooks::script(&scratch), "#!/bin/bash\nexit 0\n");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    open_the_hooks(&mut halter, "on");
+    halter.press("\r");
+    halter.written.wait_for_a_row("guard.sh stays off: ");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(&policy).unwrap(), before);
+    assert_eq!(hook_switches(&scratch.lines()), [false; 0]);
 }
 
 /// Opens the permissions of the tracker's `look` on the settings page.
@@ -2550,7 +2695,7 @@ fn a_session_that_began_without_proposed_notes_stays_without_them_when_it_is_ope
     halter.written.wait_for("The dates are fixed.");
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press(&"\u{1b}[B".repeat(3));
+    halter.press(&"\u{1b}[B".repeat(4));
     halter
         .written
         .wait_for_a_row("This session goes on without it.");

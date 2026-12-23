@@ -192,6 +192,8 @@ With exit status 0, up to 2 KiB of what the script writes to its output is added
 
 `halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
 
+In the terminal UI, `/settings` lists the hooks too, and return switches one off or on. That sets `enabled` in its table, and it counts from the next call in the open session as well, at no cost. Halter asks before it turns off a hook that can block calls. `d` shows the script. A hook that several tables name runs once for a call, and it is on when any of them has it on: return turns it off in all that count for the project, or on in the closest one. A hook whose script changed since your yes stays off until `halter hooks` has shown it to you. A resumed session goes by the policy file again, whatever you switched while it was open.
+
 A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace, and only a hook after a call can change files there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
 
 ## Skills
@@ -282,7 +284,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, the web search or the proposed notes counts at once too. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a hook, the web search or the proposed notes counts at once too. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

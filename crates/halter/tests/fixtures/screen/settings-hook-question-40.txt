@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Turn off no-publish.sh?
+
+      This before_call hook can block
+      shell commands. With it off,
+      what it would have blocked can
+      run in this session, starting
+      y turn it off
+
+   esc keep it on        cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

@@ -96,12 +96,16 @@ impl RunHook for StandInHook {
             }
         })
     }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 const PASSES: (HookEnding, &str) = (HookEnding::Exited { code: 0 }, "");
 const REFUSES: (HookEnding, &str) = (HookEnding::Exited { code: 2 }, "no publishing on a Friday");
 
-fn passing() -> Arc<StandInHook> {
+pub(crate) fn passing() -> Arc<StandInHook> {
     Arc::new(StandInHook::new([PASSES]))
 }
 
@@ -118,6 +122,8 @@ pub(crate) fn hook(program: &str, tools: &[&str], runner: &Arc<StandInHook>) -> 
             command: vec![program.to_owned(), "--strict".to_owned()],
             pin_sha256: "77aa".to_owned(),
         },
+        settings_sha256: "88bb".to_owned(),
+        is_on: true,
         limit: Duration::from_secs(10),
         runner: Arc::clone(runner) as Arc<dyn RunHook>,
     }

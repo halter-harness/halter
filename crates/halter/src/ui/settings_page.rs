@@ -20,6 +20,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::listed_hooks::{ListedHook, SessionHook};
 use crate::listed_servers::ListedServer;
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
 use crate::ui::gate_question::{SETTLE, settled};
@@ -34,12 +35,17 @@ use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
 
 mod allowed_hosts;
+mod hooks;
 mod note_proposals;
 mod servers;
 mod tool_permission;
 mod web_search;
 
 pub(crate) use allowed_hosts::taken_back;
+use hooks::HookOff;
+#[cfg(test)]
+pub(crate) use hooks::tests as hook_examples;
+pub(crate) use hooks::{hook_stays_off, hook_switched_here};
 pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
 pub(crate) use servers::switched_here;
 #[cfg(test)]
@@ -71,6 +77,7 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
         PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
+        PolicyChange::Hook { hook, on } => return hooks::saved_hook(hook, *on, in_force),
         PolicyChange::Tool { server, tool, word } => {
             return tool_permission::saved_tool(server, tool, *word, in_force);
         }
@@ -101,6 +108,8 @@ pub(crate) struct PolicyFile {
     pub(crate) leads_to: Option<String>,
     /// The MCP servers in it, with what the user has approved of each.
     pub(crate) servers: Vec<ListedServer>,
+    /// The hooks in it that count in the project, and those that only the open session has.
+    pub(crate) hooks: Vec<ListedHook>,
     /// What would keep new sessions from the web search with it turned on.
     pub(crate) search_problem: Option<SearchProblem>,
 }
@@ -138,6 +147,8 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
+    /// The hooks that it was set up with, those that are switched off included.
+    pub(crate) hooks: Vec<SessionHook>,
     /// The user's word on each of its MCP servers' tools and web tools, by the name the model
     /// calls it by.
     pub(crate) tools: BTreeMap<String, ToolWord>,
@@ -214,6 +225,11 @@ pub(crate) enum Asked {
     /// To switch this MCP server on or off in the open session alone, since the policy file has
     /// it that way already.
     SwitchServer(String, bool),
+    /// To switch the hook with settings of this SHA-256 on or off in the open session alone, since
+    /// the policy file has it that way already or no longer has it.
+    SwitchHook(String, bool),
+    /// To show the script of a hook with this command.
+    ShowScript(Vec<String>),
     /// To give the tool that the model calls by this name another word in the open session alone,
     /// since the policy file has it that way already.
     SetToolHere(String, ToolWord),
@@ -274,6 +290,8 @@ enum Sheet {
     Server(String),
     /// The permission of a server's tool, by the names of both.
     Tool(String, String),
+    /// The hooks that count in the project.
+    Hooks,
     /// The hosts that commands may reach.
     Hosts,
     /// The text field for one more, with what is typed so far.
@@ -303,6 +321,8 @@ enum Question {
     SearchOn,
     /// Whether the web search is turned on in the open session alone.
     SearchOnHere,
+    /// Whether a hook that can block calls may be turned off.
+    HookOff(HookOff),
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -357,6 +377,8 @@ enum OnReturn {
     Change(PolicyChange),
     /// To switch an MCP server on or off in the open session alone.
     SwitchServer(String, bool),
+    /// To switch a hook on or off in the open session alone, by the SHA-256 of its settings.
+    SwitchHook(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
     SetToolHere(String, ToolWord),
     /// To turn the web search on or off in the open session alone.
@@ -374,6 +396,7 @@ impl Question {
     fn title(&self) -> String {
         let title = match self {
             Question::Unasked(set) => return set.title(),
+            Question::HookOff(hook) => return hook.title(),
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
             Question::CheckpointsOff => "Turn checkpoints off?",
@@ -390,6 +413,7 @@ impl Question {
                 in_force.project
             ),
             Question::Unasked(set) => set.words(policy, in_force),
+            Question::HookOff(hook) => hook.words(),
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
@@ -425,6 +449,7 @@ impl Question {
     fn yes(&self) -> (String, OnReturn) {
         let (words, change) = match self {
             Question::Unasked(set) => return (set.yes(), set.to_do()),
+            Question::HookOff(hook) => return ("turn it off".to_owned(), hook.to_do()),
             Question::AllowHost(host) => (
                 "allow it for this project",
                 PolicyChange::Host {
@@ -451,6 +476,7 @@ impl Question {
     fn no(&self) -> &'static str {
         match self {
             Question::AllowHost(_) => "go back",
+            Question::HookOff(_) => "keep it on",
             Question::CheckpointsOff => "keep them on",
             Question::Unasked(_)
             | Question::SearchOn
@@ -496,6 +522,7 @@ impl SettingsPage {
         let servers = &self.file.servers;
         let is_gone = |open: &OpenSheet| match &open.sheet {
             Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
+            Sheet::Hooks => self.file.hooks.is_empty(),
             Sheet::Tool(name, tool) => {
                 let tools = servers.iter().filter(|server| server.name == *name);
                 tools
@@ -508,7 +535,10 @@ impl SettingsPage {
             self.open.truncate(place);
         }
         let rows = self.rows(look);
-        let same_row = rows.iter().position(|row| Some(&row.name) == name.as_ref());
+        let is_it = |row: &Row| Some(&row.name) == name.as_ref();
+        // Two hooks can have one name, so the row in the same place comes first.
+        let same_place = rows.get(self.sheet().chosen).is_some_and(is_it);
+        let same_row = (!same_place).then(|| rows.iter().position(is_it)).flatten();
         let last = rows.len().saturating_sub(1);
         let sheet = self.sheet_mut();
         sheet.chosen = same_row.unwrap_or(sheet.chosen.min(last));
@@ -592,6 +622,7 @@ impl SettingsPage {
             | Sheet::Servers
             | Sheet::Server(_)
             | Sheet::Tool(..)
+            | Sheet::Hooks
             | Sheet::Hosts
             | Sheet::Checkpoints
             | Sheet::KeepDays
@@ -605,6 +636,12 @@ impl SettingsPage {
             KeyCode::Up => self.go_to(self.sheet().chosen.saturating_sub(1)),
             KeyCode::Down => self.go_to((self.sheet().chosen + 1).min(last)),
             KeyCode::Char('e' | 'E') => return Asked::OpenFile(None),
+            KeyCode::Char('d' | 'D') if self.sheet().sheet == Sheet::Hooks => {
+                let hook = self.file.hooks.get(self.sheet().chosen);
+                return hook.map_or(Asked::Nothing, |hook| {
+                    Asked::ShowScript(hook.command.clone())
+                });
+            }
             KeyCode::Char('x' | 'X') => {
                 let row = rows.into_iter().nth(self.sheet().chosen);
                 return match row.and_then(|row| row.removes) {
@@ -679,6 +716,7 @@ impl SettingsPage {
             }
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
             Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
+            Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
             Some(OnReturn::SwitchProposals(on)) => Asked::SwitchProposals(on),
@@ -732,6 +770,9 @@ impl SettingsPage {
             if row.removes.is_some() {
                 keys.push(KeyHint::new("x", "remove it"));
             }
+        }
+        if self.sheet().sheet == Sheet::Hooks {
+            keys.push(KeyHint::new("d", "show the script"));
         }
         if !matches!(self.sheet().sheet, Sheet::Appearance | Sheet::Look(_)) {
             keys.push(KeyHint::new("e", "open policy.toml in your editor"));
@@ -967,6 +1008,7 @@ impl Sheet {
             Sheet::Question(question) => return question.title(),
             Sheet::Settings => "Settings",
             Sheet::Servers => "MCP servers",
+            Sheet::Hooks => "Hooks",
             Sheet::Hosts => "Allowed hosts",
             Sheet::AddHost(_) => "Add a host",
             Sheet::Checkpoints => "Checkpoints",
@@ -1016,6 +1058,7 @@ fn tables(
                 ["This project", "Now"],
                 vec![
                     servers::settings_row(servers, in_force),
+                    hooks::settings_row(&file.hooks, in_force),
                     allowed_hosts::settings_row(policy, in_force),
                 ],
             ),
@@ -1038,6 +1081,7 @@ fn tables(
                 tool_permission::choices(server, tool, servers, in_force)
             })]
         }
+        Sheet::Hooks => vec![hooks::hooks_table(&file.hooks, in_force)],
         Sheet::Hosts => {
             let add = Table {
                 headings: Vec::new(),
@@ -1546,6 +1590,7 @@ pub(crate) mod tests {
             policy: policy.map_err(|error| BrokenFile::new(&error, &path, true)),
             leads_to: None,
             servers: Vec::new(),
+            hooks: Vec::new(),
             search_problem: None,
         }
     }
@@ -1560,6 +1605,7 @@ pub(crate) mod tests {
             servers: Vec::new(),
             first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
+            hooks: Vec::new(),
             tools: BTreeMap::new(),
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
@@ -1594,7 +1640,7 @@ pub(crate) mod tests {
     /// The page with its row for checkpoints chosen, which is the third under "All projects".
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[DOWN; 4]);
+        press_all(&mut page, &[DOWN; 5]);
         page
     }
 
@@ -1846,15 +1892,7 @@ pub(crate) mod tests {
         let mut broken = file("wrong\n").policy.unwrap_err();
         broken.opens_at_line = false;
         let policy = Err(broken);
-        let page = on_checkpoints(
-            PolicyFile {
-                policy,
-                leads_to: None,
-                servers: Vec::new(),
-                search_problem: None,
-            },
-            in_force(),
-        );
+        let page = on_checkpoints(PolicyFile { policy, ..file("") }, in_force());
         assert_eq!(
             page.keys(&MAC, LOOK),
             [KeyHint::new("e", "open policy.toml in your editor")]
@@ -1912,15 +1950,7 @@ pub(crate) mod tests {
         let mut broken = file("wrong\n").policy.unwrap_err();
         broken.is_own = false;
         let policy = Err(broken);
-        let mut page = on_checkpoints(
-            PolicyFile {
-                policy,
-                leads_to: None,
-                servers: Vec::new(),
-                search_problem: None,
-            },
-            in_force(),
-        );
+        let mut page = on_checkpoints(PolicyFile { policy, ..file("") }, in_force());
         assert!(text(&page).contains("The project's .halter/policy.toml has an error on line 1"));
         assert_eq!(page.keys(&MAC, LOOK), []);
         assert_eq!(press(&mut page, KeyCode::Char('e')), Asked::Nothing);

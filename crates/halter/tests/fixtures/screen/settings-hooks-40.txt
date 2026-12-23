@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  no-publish.sh   before_call   …
+      …
+
+      ↑ ↓ choose a row
+      return turn no-publish.sh off
+      d show the script
+      e open policy.toml in your editor
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

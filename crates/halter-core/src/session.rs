@@ -39,7 +39,7 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, ToolStatus};
-use crate::extensions::Extensions;
+use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
@@ -935,6 +935,21 @@ pub fn recorded_tool_words(lines: &[Line]) -> BTreeMap<String, ToolWord> {
     words
 }
 
+/// Whether the person switched `hook` on or off in the session of `lines` since it was last
+/// opened, or none when they did neither. A rewind changes nothing about it.
+pub fn recorded_hook_switch(lines: &[Line], hook: &SetHook) -> Option<bool> {
+    let since_opened = lines
+        .iter()
+        .rev()
+        .take_while(|line| !matches!(line.entry, Entry::SessionResumed { .. }));
+    let mut switched = since_opened.filter_map(|line| match &line.entry {
+        Entry::SessionChanged(change) => Some(change.hooks.iter().rev()),
+        _ => None,
+    });
+    let last = switched.find_map(|mut hooks| hooks.find(|switched| switched.hook == *hook))?;
+    Some(last.on)
+}
+
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
 /// asked about, without the ones taken back since. A host allowed on a branch the user rewound
@@ -1389,7 +1404,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let mut output = self
                     .cut_off_result(before, after.clone(), in_doubt.started)
                     .await?;
-                self.tell_of_cut_off_hooks(&name, &mut output);
+                self.tell_of_cut_off_hooks(&call_id, &name, &mut output);
                 closed_late(finished(call_id, ToolStatus::Unknown, output), after)
             }
             Checked::Edit { edit, input } => {
@@ -1446,7 +1461,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     ),
                     other => (ToolStatus::Unknown, unexpected_reply(&other)),
                 };
-                self.tell_of_cut_off_hooks(&name, &mut output);
+                self.tell_of_cut_off_hooks(&call_id, &name, &mut output);
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 closed_late(finished(call_id, status, output), after)
             }
@@ -1454,7 +1469,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 let mut text = format!("{CUT_OFF_BY_A_STOP} {MAY_HAVE_BEEN_DONE}");
-                self.tell_of_cut_off_hooks(&name, &mut text);
+                self.tell_of_cut_off_hooks(&call_id, &name, &mut text);
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }
             // A rejected call writes no intent line, so it is never in doubt.

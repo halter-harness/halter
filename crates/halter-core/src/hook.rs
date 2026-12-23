@@ -48,6 +48,11 @@ const CUT_OFF: &str = "The user's hook {hook}, which runs after this call, may n
 pub struct Hook {
     /// What the record says of it.
     pub set: SetHook,
+    /// The SHA-256 of the settings that the user approved, which stays the same when one of its
+    /// files changes.
+    pub settings_sha256: String,
+    /// Whether it runs. The user can switch it in the open session, and that counts from then on.
+    pub is_on: bool,
     /// How long the script may take. The end of the prompt's time stops it earlier.
     pub limit: Duration,
     /// What runs it.
@@ -68,6 +73,11 @@ pub type RunningHook<'a> = Pin<Box<dyn Future<Output = HookRun> + Send + 'a>>;
 pub trait RunHook: Debug + Send + Sync {
     /// Runs the hook once with `input` on its standard input.
     fn run<'a>(&'a self, input: &'a str, limit: Duration, stop: StopCall<'a>) -> RunningHook<'a>;
+
+    /// Fails with the reason when a run now could not start, such as after one of the hook's files
+    /// has changed. It reads those files, which can take seconds. The reason ends without a full
+    /// stop.
+    fn check(&self) -> Result<(), String>;
 }
 
 /// What came of one run.

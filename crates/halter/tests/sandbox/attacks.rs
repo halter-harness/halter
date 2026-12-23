@@ -283,6 +283,10 @@ impl RunHook for HangingGuard {
             tokio::join!(run, time.advance_through_sleep(limit)).0
         })
     }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[tokio::test]
@@ -297,6 +301,8 @@ async fn a_command_makes_the_guard_before_it_hang() {
             command: vec!["guard".to_owned()],
             pin_sha256: "0".repeat(64),
         },
+        settings_sha256: "1".repeat(64),
+        is_on: true,
         limit: Duration::from_secs(10),
         runner: Arc::new(HangingGuard(hook(&place, HookTime::BeforeCall, "sleep 60"))),
     }];

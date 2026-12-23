@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
+use halter_core::hook::Hook;
 use halter_core::notes::NoteAnswer;
-use halter_core::policy::{ChangeOutcome, PolicyChange, offered_tool_name};
+use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
@@ -28,9 +29,12 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
+use crate::hook_scripts;
+use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
+use crate::session_hooks::pinned_key;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -42,9 +46,9 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, proposals_switched_here, saved,
-    search_switched_here, set_here, switched_here, taken_back, words_for_proposals,
-    words_for_the_search,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, hook_stays_off, hook_switched_here,
+    proposals_switched_here, saved, search_switched_here, set_here, switched_here, taken_back,
+    words_for_proposals, words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -74,6 +78,8 @@ pub(crate) struct Handover {
     pub(crate) policy: Option<PolicySettings>,
     /// The open session's public hosts, or none when it runs without Halter's sandbox.
     pub(crate) public_hosts: Option<PublicHosts>,
+    /// The hooks that the open session was given.
+    pub(crate) hooks: Vec<Hook>,
     /// The folder the sessions are in, or why there is none.
     pub(crate) sessions: Result<PathBuf, String>,
     /// Set by the session's side to close the list of earlier sessions.
@@ -399,7 +405,7 @@ fn do_with_settings(
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
-    let mut said = None;
+    let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
     let mut changed = None;
     let mut policy = None;
     let mut in_force = in_force_now(state, facts, handover);
@@ -432,13 +438,13 @@ fn do_with_settings(
             }
             Err(why) => {
                 said = Some(format!("Nothing was saved: {why}."));
-                if turns_off(&change)
+                if let Some(on_or_off) = holds_unsaved(&change)
                     && let Some(switched) = switch_here(&change, state, &in_force)
                 {
                     changed = Some(switched);
                     in_force = in_force_now(state, facts, handover);
                     said = Some(format!(
-                        "Off in this session only. Nothing was saved: {why}."
+                        "{on_or_off} in this session only. Nothing was saved: {why}."
                     ));
                 }
             }
@@ -458,6 +464,17 @@ fn do_with_settings(
             changed = Some(state.switch_server(&name, on));
             in_force = in_force_now(state, facts, handover);
             said = Some(switched_here(&name, on));
+        }
+        SettingsAsk::SwitchHook(settings_sha256, on) => {
+            if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
+                said = Some(hook_switched_here(&set.command, on));
+                changed = Some(state.switch_hook(set, on));
+                in_force = in_force_now(state, facts, handover);
+            }
+        }
+        SettingsAsk::ShowScript(command) => {
+            let text = state.glyphs.text(hook_scripts::scripts_text(&command));
+            show_in_pager(screen, state, handover, &text)?;
         }
         SettingsAsk::SetToolHere(name, word) => {
             changed = Some(state.give_words([(name.clone(), word)].into()));
@@ -480,10 +497,56 @@ fn do_with_settings(
         }
     }
     let policy = policy.map_or_else(|| settings.read(), Ok);
-    let file = PolicyFile {
+    let file = page_file(policy, settings, facts, handover, &in_force);
+    state.show_settings(file, in_force, said);
+    Ok(changed)
+}
+
+/// `ask`, or an ask that changes nothing with why, when it turns on a hook that could not start, as
+/// after its script has changed. Turned on, that hook would refuse each call as a guard, and no new
+/// session would start. A hook that the open session was not given can't be checked here.
+fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAsk, Option<String>) {
+    let turned_on = match &ask {
+        SettingsAsk::Change(_, PolicyChange::Hook { hook, on: true }) => Some(pinned_key(hook)),
+        SettingsAsk::SwitchHook(settings_sha256, true) => Some(settings_sha256.clone()),
+        SettingsAsk::Show
+        | SettingsAsk::Change(..)
+        | SettingsAsk::TakeBack(_)
+        | SettingsAsk::SwitchServer(..)
+        | SettingsAsk::SwitchHook(_, false)
+        | SettingsAsk::ShowScript(_)
+        | SettingsAsk::SetToolHere(..)
+        | SettingsAsk::SwitchSearch(_)
+        | SettingsAsk::SwitchProposals(_)
+        | SettingsAsk::OpenFile(_) => None,
+    };
+    let hook = turned_on.and_then(|key| hooks.iter().find(|hook| hook.settings_sha256 == key));
+    match hook.map(|hook| (hook, hook.runner.check())) {
+        Some((hook, Err(why))) => (
+            SettingsAsk::Show,
+            Some(hook_stays_off(&hook.set.command, &why)),
+        ),
+        Some((_, Ok(()))) | None => (ask, None),
+    }
+}
+
+/// What the page shows of the policy file, which holds `policy` or can't be used, while the open
+/// session goes by `in_force`.
+fn page_file(
+    policy: Result<Policy, PolicyError>,
+    settings: &PolicySettings,
+    facts: &Facts,
+    handover: &Handover,
+    in_force: &InForce,
+) -> PolicyFile {
+    PolicyFile {
         servers: policy.as_ref().map_or_else(
             |_| Vec::new(),
             |policy| listed_servers(policy, &in_force.servers),
+        ),
+        hooks: policy.as_ref().map_or_else(
+            |_| Vec::new(),
+            |policy| listed_hooks(policy, &facts.workspace, &in_force.hooks),
         ),
         search_problem: policy.as_ref().ok().and_then(search_problem),
         policy: policy.map_err(|error| {
@@ -494,9 +557,7 @@ fn do_with_settings(
             )
         }),
         leads_to: settings.leads_to(),
-    };
-    state.show_settings(file, in_force, said);
-    Ok(changed)
+    }
 }
 
 /// Switches in the open session what `change` switches in the policy file, and returns what tells
@@ -506,6 +567,10 @@ fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> 
         PolicyChange::Server { name, on } => {
             let is_here = in_force.servers.contains(name) || in_force.servers_off.contains(name);
             is_here.then(|| state.switch_server(name, *on))
+        }
+        PolicyChange::Hook { hook, on } => {
+            let hook = in_the_session(&in_force.hooks, hook)?;
+            Some(state.switch_hook(hook.set.clone(), *on))
         }
         PolicyChange::Tool { server, tool, word } => {
             let name = offered_tool_name(server, tool);
@@ -525,18 +590,20 @@ fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> 
     }
 }
 
-/// Whether `change` keeps something from the model, which has to work in the open session also
-/// when the policy file can't be written.
-fn turns_off(change: &PolicyChange) -> bool {
+/// What the page calls the state that `change` leaves the open session in, for a change that has to
+/// work there also when the policy file can't be written: one that keeps something from the model,
+/// or that switches a hook of the user's, which may be a guard.
+fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
     match change {
         PolicyChange::Server { on, .. }
         | PolicyChange::Search(on)
-        | PolicyChange::NoteProposals(on) => !on,
-        PolicyChange::Tool { word, .. } => *word == ToolWord::Off,
+        | PolicyChange::NoteProposals(on) => (!on).then_some("Off"),
+        PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
+        PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::Host { .. } => false,
+        | PolicyChange::Host { .. } => None,
     }
 }
 
@@ -544,6 +611,9 @@ fn turns_off(change: &PolicyChange) -> bool {
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    for hook in &mut in_force.hooks {
+        hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
+    }
     in_force.search_was_asked_about(state.search_choice());
     in_force.tools.extend(state.words_given());
     if let Some(hosts) = &handover.public_hosts {
@@ -666,9 +736,11 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
 
+    use halter_core::extensions::{HookTime, SetHook};
     use nix::pty::openpty;
 
     use super::*;
+    use crate::listed_hooks::SessionHook;
     use crate::ui::settings_page::tests::in_force;
 
     fn server(name: &str, on: bool) -> PolicyChange {
@@ -686,12 +758,31 @@ mod tests {
         }
     }
 
+    /// The switch of a made-up hook with this program.
+    fn hook(program: &str, on: bool) -> PolicyChange {
+        let hook = [("command".to_owned(), serde_json::json!([program]))].into();
+        PolicyChange::Hook { hook, on }
+    }
+
     #[test]
     fn only_what_the_session_has_is_switched_in_it() {
         let mut session = in_force();
         session.servers = vec!["github".to_owned()];
         session.servers_off = ["docs".to_owned()].into();
         session.tools = [("github__get_issue".to_owned(), ToolWord::Read)].into();
+        let PolicyChange::Hook { hook: guard, .. } = hook("/opt/guard.sh", true) else {
+            panic!("it switches a hook");
+        };
+        session.hooks = vec![SessionHook {
+            settings_sha256: pinned_key(&guard),
+            set: SetHook {
+                when: HookTime::BeforeCall,
+                tools: vec!["shell".to_owned()],
+                command: vec!["/opt/guard.sh".to_owned()],
+                pin_sha256: "77aa".to_owned(),
+            },
+            is_on: false,
+        }];
         let mut with_the_search = session.clone();
         with_the_search.tools = words_for_the_search(true);
         let mut with_proposals = session.clone();
@@ -706,6 +797,8 @@ mod tests {
             (PolicyChange::Search(false), &session, false),
             (PolicyChange::NoteProposals(false), &with_proposals, true),
             (PolicyChange::NoteProposals(false), &session, false),
+            (hook("/opt/guard.sh", true), &session, true),
+            (hook("/opt/other.sh", true), &session, false),
             (PolicyChange::Checkpoints(false), &session, false),
         ] {
             let switched = switch_here(&change, &mut State::new(), session);
@@ -714,19 +807,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_change_that_keeps_something_from_the_model_turns_off() {
-        for (change, is_off) in [
-            (server("github", false), true),
-            (server("github", true), false),
-            (tool("get_issue", ToolWord::Off), true),
-            (tool("get_issue", ToolWord::Ask), false),
-            (PolicyChange::Search(false), true),
-            (PolicyChange::Search(true), false),
-            (PolicyChange::NoteProposals(false), true),
-            (PolicyChange::NoteProposals(true), false),
-            (PolicyChange::Checkpoints(false), false),
+    fn a_change_that_keeps_something_from_the_model_and_a_hooks_switch_hold_without_the_file() {
+        for (change, holds) in [
+            (server("github", false), Some("Off")),
+            (server("github", true), None),
+            (tool("get_issue", ToolWord::Off), Some("Off")),
+            (tool("get_issue", ToolWord::Ask), None),
+            (PolicyChange::Search(false), Some("Off")),
+            (PolicyChange::Search(true), None),
+            (PolicyChange::NoteProposals(false), Some("Off")),
+            (PolicyChange::NoteProposals(true), None),
+            (hook("/opt/guard.sh", false), Some("Off")),
+            (hook("/opt/guard.sh", true), Some("On")),
+            (PolicyChange::Checkpoints(false), None),
         ] {
-            assert_eq!(turns_off(&change), is_off, "{change:?}");
+            assert_eq!(holds_unsaved(&change), holds, "{change:?}");
         }
     }
 

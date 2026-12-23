@@ -3,6 +3,7 @@
 
 
    ❯  MCP servers     None
+      Hooks           None
       Allowed hosts   None
 
 
@@ -10,7 +11,6 @@
       Web search      Off
       Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
-      Approvals       Ask me. New sessions refuse the call.
       …
 
       Programs and services that give the model more tools, over the Model
