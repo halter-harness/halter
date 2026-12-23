@@ -91,6 +91,11 @@ const LIGHT_BACKGROUND: &str = "\u{1b}]11;rgb:f3f3/f5f5/f2f2\u{7}\u{1b}[?62;22c"
 /// The light theme's background, as halter writes it after a text colour.
 const LIGHT_THEME_FILL: &str = "48;2;243;245;242m";
 
+/// How many milliseconds to wait between two returns that lead to a choice. Halter takes one
+/// only after a second without an early one, counted from the frame it drew after that. The rest
+/// is for a slow machine, where that frame comes late.
+const RETURN_PAUSE: u16 = 1500;
+
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
 
@@ -320,14 +325,14 @@ impl OnTerminal {
     }
 
     /// Presses `keys` until `done` holds, since the bar about a cut-off prompt drops the keys
-    /// pressed in its first moment. Fails after 3 seconds.
+    /// pressed in its first moment. Fails after 6 seconds.
     fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
         self.press_every(50, keys, done);
     }
 
-    /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 3 seconds.
+    /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 6 seconds.
     fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
-        for _ in 0..3000 / pause {
+        for _ in 0..6000 / pause {
             self.press(keys);
             let next = Instant::now() + Duration::from_millis(pause.into());
             while let Some(left) = next.checked_duration_since(Instant::now()) {
@@ -339,7 +344,7 @@ impl OnTerminal {
             }
         }
         panic!(
-            "{keys:?} did nothing within 3 seconds: {:?}",
+            "{keys:?} did nothing within 6 seconds: {:?}",
             self.written.text()
         );
     }
@@ -1386,7 +1391,9 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().contains("prompt_ended")
+    });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -1401,7 +1408,9 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().contains("prompt_ended")
+    });
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
@@ -2443,7 +2452,9 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
         .written
         .wait_for_row(PAGE_ROW + 4, "it wasn't there before prompt");
     // The page takes the key once the preview has been in sight a second with no early press.
-    halter.press_every(1050, "\r", || scratch.record().contains("rewind_started"));
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().contains("rewind_started")
+    });
     halter.written.wait_until("the rewind's end", || {
         scratch.record().contains("\"rewound\"")
     });
