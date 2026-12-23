@@ -13,6 +13,7 @@ use crate::approval::{DecidedBy, Decision, Question, need_a_certain_person};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
+use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
@@ -128,9 +129,36 @@ impl StoppedSession {
         let prompt_end = (!says_so).then(|| ADDED_TOOLS_TEXT.to_owned());
         self.manifest.add(&more);
         let change = SessionChange {
-            more_tools: Some(MoreTools { prompt_end, ..more }),
+            more_tools: Some(Box::new(MoreTools { prompt_end, ..more })),
             ..SessionChange::default()
         };
+        self.write_change(change, now)
+    }
+
+    /// Makes the session go by the profile of `change` from its next request on, in place of the
+    /// one before. It is one line of the record, on disk when this returns.
+    ///
+    /// The model and the sandbox that open the session again are built from the manifest and the
+    /// lines as they are after this. A prompt that was cut off keeps its model, so with one this
+    /// fails and writes nothing.
+    pub fn change_profile(
+        &mut self,
+        change: ChangedProfile,
+        now: Timestamp,
+    ) -> Result<(), SessionError> {
+        if cut_off_step(self.lines())?.is_some() {
+            let prompt = last_prompt_number(self.lines());
+            return Err(SessionError::PromptUnfinished { prompt });
+        }
+        self.manifest.take_profile(&change);
+        let change = SessionChange {
+            profile: Some(Box::new(change)),
+            ..SessionChange::default()
+        };
+        self.write_change(change, now)
+    }
+
+    fn write_change(&mut self, change: SessionChange, now: Timestamp) -> Result<(), SessionError> {
         let entry = Entry::SessionChanged(Box::new(change));
         let line = self.reopened.record.append(now, entry)?;
         self.reopened.lines.push(line);
@@ -415,7 +443,7 @@ fn take_over<C: Clock, M, T>(
             return Err(refused);
         }
     };
-    let hidden_env = hidden_keys(&manifest.profile, review.as_ref());
+    let hidden_env = hidden_keys(key_variables(&reopened.lines), review.as_ref());
     let boundary = changed_boundary(
         &manifest,
         &setup,

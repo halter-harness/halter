@@ -148,8 +148,18 @@ fn session_changed(change: &SessionChange) -> String {
     });
     let more = change.more_tools.iter().flat_map(|more| &more.specs);
     let more = more.map(|tool| format!("tool {} added\n", tool.name));
+    let model = change.profile.as_ref().map(|profile| {
+        let model = &profile.settings.model;
+        let provider = wire_name(&model.provider);
+        format!("model changed to {} ({provider})\n", shown(&model.id))
+    });
     let all = now.into_iter().chain(back).chain(servers);
-    let all = all.chain(tools).chain(hooks).chain(skills).chain(more);
+    let all = all
+        .chain(tools)
+        .chain(hooks)
+        .chain(skills)
+        .chain(more)
+        .chain(model);
     all.collect()
 }
 
@@ -485,9 +495,11 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
+    use halter_core::changed_profile::ChangedProfile;
     use halter_core::event::{SwitchedHook, SwitchedSkill};
     use halter_core::extensions::{HookTime, OfferedSkill, SetHook, SkillPlace};
     use halter_core::model::ModelFailure;
+    use halter_core::profile::Profile;
     use halter_core::receipt::FilesUntouched;
     use halter_core::tool_word::ToolWord;
     use jiff::Timestamp;
@@ -741,6 +753,23 @@ mod tests {
         assert_eq!(
             session_changed(&change),
             "tool docs__search set to read\ntool github__create_issue set to off\n"
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_model_names_it_and_its_provider() {
+        let settings = Profile::from_toml(
+            "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"example-model-2\"\n\
+             effort = \"low\"\n",
+        )
+        .unwrap();
+        let change = SessionChange {
+            profile: Some(Box::new(ChangedProfile::new(settings, None))),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "model changed to example-model-2 (anthropic)\n"
         );
     }
 

@@ -32,6 +32,7 @@ use crate::call_gate::{
     CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
     refused_command, refused_tool_call, scripts_changed,
 };
+use crate::changed_profile::profile_now;
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::store_summary::StoreSummary;
@@ -232,7 +233,7 @@ pub enum Event {
 }
 
 /// What a client may ask of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Add a message from the user.
     ///
@@ -277,7 +278,9 @@ pub enum Command {
     ReadChanges,
     /// Write to the record what the person changed. Hosts have been let through or stopped by
     /// `PublicHosts` already. A `session_changed` line answers it at once, also while a prompt runs
-    /// or a question is open.
+    /// or a question is open. It holds no `profile`, since
+    /// another model needs the session opened again: `StoppedSession::change_profile` writes that
+    /// change, and a `Change` with one is a bug that panics.
     Change(SessionChange),
     /// Take the session back to an earlier line. Its `rewind_started` and `rewound` lines answer
     /// it, or a `RewindRefused`. With a prompt that was cut off waiting, that prompt first ends
@@ -543,7 +546,10 @@ fn create<C: Clock, M>(
     let workspace_text = workspace_text.to_owned();
     let prices = setup.profile.price_usd_per_million_tokens;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
-    let hidden_env = hidden_keys(&setup.profile, review.as_ref());
+    let hidden_env = hidden_keys(
+        setup.profile.model.api_key_env.iter().cloned().collect(),
+        review.as_ref(),
+    );
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let facts = PromptFacts {
@@ -625,16 +631,10 @@ pub(crate) fn checks_finish(profile: &Profile) -> bool {
     profile.guards.is_some_and(|guards| guards.finish_check)
 }
 
-/// The key variables no command may see: the session model's and the reviewer's.
-pub(crate) fn hidden_keys<M>(profile: &Profile, review: Option<&Review<M>>) -> Vec<String> {
+/// The key variables no command may see: the session's own and the reviewer's.
+pub(crate) fn hidden_keys<M>(session_keys: Vec<String>, review: Option<&Review<M>>) -> Vec<String> {
     let reviewer_key = review.and_then(|review| review.reviewer.profile.model.api_key_env.clone());
-    profile
-        .model
-        .api_key_env
-        .iter()
-        .cloned()
-        .chain(reviewer_key)
-        .collect()
+    session_keys.into_iter().chain(reviewer_key).collect()
 }
 
 /// The session's reviewer with what it is told a command can reach. A session set to `review`
@@ -1667,13 +1667,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         .await
     }
 
-    /// The profile's clearing settings and window, from line 0, when it clears old output.
+    /// The clearing settings and window of the profile in force, when it clears old output.
     fn clearing(&self) -> Option<(ContextSettings, u64)> {
-        let Some(Entry::SessionStarted(manifest)) = self.log.lines.first().map(|line| &line.entry)
-        else {
-            return None;
-        };
-        let profile = &manifest.profile;
+        let profile = profile_now(&self.log.lines)?;
         Some((profile.context?, profile.model.window_tokens?))
     }
 
@@ -3503,7 +3499,7 @@ impl Inbox {
                 Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WhileIdle::Changes),
                 Some(Command::Change(change)) => {
-                    return Some(WhileIdle::Changed(Entry::SessionChanged(Box::new(change))));
+                    return Some(WhileIdle::Changed(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
@@ -3526,7 +3522,7 @@ impl Inbox {
                 Some(Command::ReadDifferences(to)) => return Some(WithCutOff::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WithCutOff::Changes),
                 Some(Command::Change(change)) => {
-                    return Some(WithCutOff::Changed(Entry::SessionChanged(Box::new(change))));
+                    return Some(WithCutOff::Changed(changed(change)));
                 }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
@@ -3552,11 +3548,18 @@ impl Inbox {
                 Some(Arrival::Cancel)
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
-            Command::Change(change) => {
-                Some(Arrival::Changed(Entry::SessionChanged(Box::new(change))))
-            }
+            Command::Change(change) => Some(Arrival::Changed(changed(change))),
         }
     }
+}
+
+/// The line that writes `change`, which the person made in the open session.
+fn changed(change: SessionChange) -> Entry {
+    assert!(
+        change.profile.is_none(),
+        "a change of model needs the session opened again"
+    );
+    Entry::SessionChanged(Box::new(change))
 }
 
 /// How a prompt ends when a model call fails and is not tried again.

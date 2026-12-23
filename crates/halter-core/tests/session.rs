@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use halter_core::changed_profile::ChangedProfile;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::clock::ManualClock;
+use halter_core::clock::{Clock, ManualClock};
 use halter_core::context::{build_request, request_sha256};
 use halter_core::credential_files::CredentialFiles;
 use halter_core::event::{EndReason, Entry, Guard, Line, ToolStatus};
@@ -24,6 +25,7 @@ use halter_core::model::{
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::{ContextSettings, Profile};
+use halter_core::resume::{ResumeSetup, StoppedSession, resume};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, SessionError, SessionHandle, SessionSetup, start};
@@ -2072,6 +2074,124 @@ async fn a_profile_without_a_context_table_clears_nothing() {
     let (ended, _scratch) = run(script, limits()).await;
 
     assert_eq!(clears(&ended), Vec::<(u64, String)>::new());
+}
+
+/// Runs a session of one prompt whose profile clears nothing, changes it to one that clears with
+/// `settings`, and gives it a second prompt.
+async fn run_changed_to_clear(
+    settings: ContextSettings,
+    script: Vec<Result<ModelReply, ModelFailure>>,
+) -> Ended {
+    let change = |profile: &mut Profile| {
+        assert_eq!(profile.context, None);
+        profile.model.window_tokens = Some(20_000);
+        profile.context = Some(settings);
+    };
+    run_changed(limits(), change, ScriptedModel::new(script)).await
+}
+
+/// Runs a session of one prompt, changes its profile with `change`, and gives it a second prompt
+/// that `model` answers. Returns that one.
+async fn run_changed<M>(limits: Limits, change: impl FnOnce(&mut Profile), model: M) -> Ended
+where
+    M: ModelClient + Send + Sync + 'static,
+{
+    let (_, scratch) = run(vec![done("done")], limits).await;
+    let mut stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("it has stopped");
+    let mut changed = stopped.manifest().profile.clone();
+    change(&mut changed);
+    let changed = ChangedProfile::new(changed, None);
+    stopped
+        .change_profile(changed.clone(), clock().now())
+        .expect("the change is written");
+    assert_eq!(stopped.manifest().profile, changed.settings);
+    assert_eq!(stopped.manifest().profile_sha256, changed.sha256);
+    let handle = resume(
+        stopped,
+        resume_setup(limits),
+        Some("go on".to_owned()),
+        model,
+        None,
+    )
+    .expect("the session goes on");
+    let running = Running {
+        handle,
+        events: Vec::new(),
+    };
+    running.end().await
+}
+
+fn resume_setup(limits: Limits) -> ResumeSetup<ManualClock> {
+    ResumeSetup {
+        limits,
+        halter: BuildInfo {
+            version: "0.0.1".to_owned(),
+            commit: "2222222222222222222222222222222222222222".to_owned(),
+            dirty: false,
+        },
+        clock: clock(),
+        policy: Policy::default(),
+        when_asked: WhenAsked::Wait,
+        environment_names: Vec::new(),
+        gate_environment: halter_core::gate_environment::GateEnvironment::default(),
+        os_sandbox: None,
+        checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        skills: None,
+        person: PersonAt::Terminal,
+        decision: None,
+        added_tools: Vec::new(),
+        hooks: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn the_model_is_not_changed_under_a_prompt_that_was_cut_off() {
+    let (_, scratch) = run(vec![done("done")], limits()).await;
+    let record = scratch.record();
+    let without_its_end: Vec<&str> = record.lines().collect();
+    let kept = without_its_end[..without_its_end.len() - 1].join("\n") + "\n";
+    let path = scratch.sessions().join(SESSION).join("record.jsonl");
+    fs::write(path, &kept).unwrap();
+    let mut stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let before = stopped.manifest().clone();
+
+    let change = ChangedProfile::new(before.profile.clone(), None);
+    let refused = stopped.change_profile(change, clock().now());
+
+    assert!(matches!(
+        refused,
+        Err(SessionError::PromptUnfinished { prompt: 1 })
+    ));
+    assert_eq!(stopped.manifest(), &before);
+    assert_eq!(scratch.record(), kept);
+}
+
+#[tokio::test]
+async fn old_results_are_cleared_as_the_profile_in_force_says() {
+    let settings = ContextSettings {
+        clear_at_tokens: 3_000,
+        keep_results: 1,
+        clear_at_least_tokens: 0,
+    };
+    let two_calls = || {
+        vec![
+            reply(StopReason::ToolUse, vec![shell("call_1", "echo one")]),
+            reply(StopReason::ToolUse, vec![shell("call_2", "echo two")]),
+        ]
+    };
+    let mut script = two_calls();
+    script.push(done("done"));
+    let ended = run_changed_to_clear(settings, script).await;
+    let calls: Vec<String> = clears(&ended).into_iter().map(|(_, call)| call).collect();
+    assert_eq!(calls, ["call_1"]);
+
+    // The same after a request that the provider refused as too long.
+    let mut script = two_calls();
+    script.extend([Err(ModelFailure::ContextTooLong), done("done")]);
+    let ended = run_changed_to_clear(ONLY_WHEN_REFUSED, script).await;
+    assert_eq!(ended.end, EndReason::Completed);
+    let calls: Vec<String> = clears(&ended).into_iter().map(|(_, call)| call).collect();
+    assert_eq!(calls, ["call_1"]);
 }
 
 /// Clears only when the provider refuses a request, and keeps the newest result.

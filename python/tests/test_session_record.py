@@ -55,6 +55,17 @@ def test_a_branch_that_a_rewind_left_was_paid_for_and_its_commands_ran() -> None
     assert record.commands == ("sed -i 's/365/366/' src/dates.py README.md", "python -m pytest")
 
 
+def test_a_session_whose_model_was_changed_is_no_run_of_one_profile(tmp_path: Path) -> None:
+    lines = record_lines("2" * 40)
+    changed = {"type": "session_changed", "seq": len(lines), "parent": len(lines) - 1}
+    other = write_record(tmp_path, [*lines, {**changed, "public_hosts": []}], session="s1")
+    assert isinstance(read_record(other), SessionRecord)
+    model = write_record(tmp_path, [*lines, {**changed, "profile": {}}], session="s2")
+    refused = read_record(model)
+    assert isinstance(refused, str)
+    assert "its model was changed part way" in refused
+
+
 def test_a_record_of_a_later_format_is_refused(tmp_path: Path) -> None:
     lines = record_lines("2" * 40)
     lines[0]["schema_version"] = 4
