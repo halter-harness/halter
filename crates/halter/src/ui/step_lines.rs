@@ -743,6 +743,17 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_loses_only_the_space_between_a_number_and_its_seconds() {
+        let not_started = "the command could not start: 3 folders are missing";
+        assert_eq!(reason(not_started), not_started);
+        assert_eq!(
+            reason("stopped after 12 s and so on"),
+            "stopped after 12s and so on"
+        );
+        assert_eq!(reason("what s is"), "what s is");
+    }
+
+    #[test]
     fn a_command_that_exits_with_0_keeps_its_first_lines_and_one_that_does_not_drops_them() {
         let output = format!("exit code 0\n{}", lines(20).join("\n"));
         let at: Timestamp = "2027-01-10T09:00:00Z".parse().unwrap();
