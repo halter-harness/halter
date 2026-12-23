@@ -106,6 +106,16 @@ pub enum Finding {
     ToolAsks,
     /// The user's word on the tool is `free`, and the session has read text from outside.
     ToolAsksAfterOutsideText,
+    /// The call asks for a granted credential whose use setting is `free`, and the session has
+    /// read text from outside.
+    GrantAfterOutsideText {
+        /// The credential's variable name. Never its value.
+        name: String,
+    },
+    /// The call is to a web tool, and the user has not said yet whether the web search is on.
+    SearchNotChosen,
+    /// The call would open a web address that neither the user nor a search gave.
+    AddressNotGiven,
     /// The call is word for word one that was sent and got no answer, so what it asks for may
     /// have been done.
     RepeatsUnanswered {

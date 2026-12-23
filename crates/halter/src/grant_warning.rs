@@ -17,7 +17,11 @@ pub(crate) fn grant_warning(grants: &Grants) -> Vec<String> {
         .iter()
         .map(|grant| match grant.used {
             GrantUse::Ask => format!("{} (each call that lists it asks first)", grant.name),
-            GrantUse::Free => format!("{} (used with no question, as the policy says)", grant.name),
+            GrantUse::Free => format!(
+                "{} (used with no question until the session reads text from the web or an MCP \
+                 server)",
+                grant.name
+            ),
         })
         .collect();
     let mut lines = vec![
@@ -122,7 +126,8 @@ mod tests {
             lines,
             [
                 "This session is granted CI_TOKEN (each call that lists it asks first), \
-                 READ_TOKEN (used with no question, as the policy says). A command gets a \
+                 READ_TOKEN (used with no question until the session reads text from the web or \
+                 an MCP server). A command gets a \
                  credential only when its call lists it.",
                 "Grant a token made for the agent, with the narrowest scope it needs, that you \
                  can revoke.",

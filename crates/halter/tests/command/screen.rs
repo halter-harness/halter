@@ -16,6 +16,7 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, output};
 use crate::skills::{LIST, PDF, put_pdf};
+use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry, SessionChange};
@@ -53,6 +54,10 @@ const TELL_KEYS_APART: &str = "\u{1b}[>1u";
 
 /// Undoes the latest request to tell keys apart.
 const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
+
+/// Ctrl+C and Ctrl+D: Halter quits only with an empty message box, where the answer to a question
+/// stands when it was typed once too often.
+const EMPTY_THE_BOX_AND_QUIT: &str = "\u{3}\u{4}";
 
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
@@ -1628,6 +1633,79 @@ fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
 }
 
 #[test]
+fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
+    let query = json!({"query": "rust 1.100 release notes"});
+    let server = ModelServer::start(vec![
+        tool_call("c1", "web_search", &query),
+        text("I can't look it up."),
+        text("I don't know."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("When was it released?\r");
+    halter
+        .written
+        .wait_for_a_row("Halter wants to search the web for:");
+    // An answer counts only once the question has been in sight for half a second, and a second
+    // key would be written as text.
+    halter.press_every(700, "n", || scratch.record().contains("approval_decided"));
+    halter
+        .written
+        .wait_for_a_row("Your answer is saved to policy.toml");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys(EMPTY_THE_BOX_AND_QUIT));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
+    assert!(policy.contains("[search]\nenabled = false"), "{policy}");
+    let with_both = ["shell", "edit", "web_search", "web_fetch"];
+    assert_eq!(offered(&server.requests()[0].body), with_both);
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("And the one before?\r");
+    halter.written.wait_for_a_row("I don't know.");
+    halter.written.wait_for(PROMPT_END_MARK);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
+}
+
+#[test]
+fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
+    let query = json!({"query": "rust 1.100 release notes"});
+    let server = ModelServer::start(vec![
+        tool_call("c1", "web_search", &query),
+        text("I can't look it up."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("When was it released?\r");
+    halter
+        .written
+        .wait_for_a_row("Halter wants to search the web for:");
+    halter.child.kill().unwrap();
+    halter.child.wait().unwrap();
+
+    // Halter gets as far as looking for the service, and the refused host keeps the test off it.
+    set_policy(&scratch, "[rules]\nrefused_hosts = [\"*.parallel.ai\"]");
+    let resumed = output(scratch.resume(&["--allow", "c1"]));
+
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert_eq!(resumed.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("The web search is off in this session: "),
+        "{said}"
+    );
+    assert!(said.contains("parallel.ai"), "{said}");
+}
+
+#[test]
 fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     let server = ModelServer::start(vec![text("Filled in."), text("Done.")]);
     let scratch = Scratch::new(&server.base_url);
@@ -1699,6 +1777,48 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     halter.end_with(Last::Keys("\u{4}"));
     let sent = user_texts(&server.requests()[1].body);
     assert_eq!(sent.last(), Some(&with_skill("/pdf again", "pdf", PDF)));
+}
+
+#[test]
+fn a_servers_tool_marked_ask_runs_once_the_user_says_yes_and_not_after_a_no() {
+    let call = |id, about| tool_call(id, "tracker__look", &json!({ "a": about }));
+    let calls = vec![call("c1", "dates"), call("c2", "prices"), text("I looked.")];
+    let server = ModelServer::start(calls);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_up(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let marked = fs::read_to_string(&policy).unwrap();
+    let marked = marked.replace("look = \"read\"", "look = \"ask\"");
+    fs::write(&policy, marked).unwrap();
+    approve(&scratch, &["look", "fetch", "end"]);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[(TOKEN_NAME, TOKEN)],
+    );
+    halter.written.wait_for("Type what you want done");
+    halter.press("look at both\r");
+
+    for (answers, (about, key)) in [("dates", "y"), ("prices", "n")].into_iter().enumerate() {
+        halter.written.wait_for_a_row("tracker wants to run look:");
+        // The first question can still be there when the second is waited for.
+        halter.written.wait_for_a_row(about);
+        halter.press_every(700, key, || {
+            scratch.record().matches("approval_decided").count() == answers + 1
+        });
+    }
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys(EMPTY_THE_BOX_AND_QUIT));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let result = |request: usize| {
+        let messages = requests[request].body["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(result(1).contains("the key is "), "{}", result(1));
+    assert!(result(2).contains("refused"), "{}", result(2));
 }
 
 #[test]
