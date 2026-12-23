@@ -15,10 +15,11 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{
     CalledServer, EndReason, Entry, Guard, Line, SessionChange, ToolStatus, Totals,
 };
+use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
-use halter_core::notes::{Note, NoteAnswer, NoteText};
+use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
@@ -46,7 +47,7 @@ use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
-use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
+use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
@@ -499,6 +500,8 @@ pub(crate) struct State {
     calls: Vec<Call>,
     // The edit that is running, which its diff is worked out from once it ends.
     running_edit: Option<RunningEdit>,
+    // How many notes the model proposed that the end of a prompt has yet to tell of.
+    notes_proposed: usize,
     /// The gate's question shown in place of the writing area, until it is answered.
     pub(crate) question: Option<GateQuestion>,
     /// The prompt that was cut off, shown in place of the writing area until the user says what
@@ -535,12 +538,18 @@ struct Call {
     path: Option<String>,
 }
 
+/// What the end of a prompt says about the one note that the model proposed in it.
+const ONE_NOTE_PROPOSED: &str = "The model proposed a note about this project. Type /notes to \
+    read it. No session is sent it before you keep it.";
+
 /// What an edit's diff is worked out from.
 struct RunningEdit {
     old_text: String,
     new_text: String,
     before_sha256: Option<String>,
     after_sha256: Option<String>,
+    /// Its diff as the file stood when the edit started.
+    early_diff: Option<EditDiff>,
 }
 
 /// A rewind that was just done. Its page closes by itself and the writing area may hold the prompt
@@ -615,6 +624,7 @@ impl State {
             workspace: PathBuf::new(),
             calls: Vec::new(),
             running_edit: None,
+            notes_proposed: 0,
         }
     }
 
@@ -894,6 +904,7 @@ impl State {
         self.activity = Activity::Idle;
         self.cut_off = None;
         self.prompt_started = None;
+        self.notes_proposed = 0;
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
         // Other text is about to stand where the user selected some.
@@ -1016,12 +1027,19 @@ impl State {
                 let place = rewind_receipt::place(record, *target);
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
-            // The page the change was made on says what it did. The call's result says that a hook
-            // refused the call or failed after it.
+            Entry::HookFinished { .. } => self.hook_ended(&line.entry),
+            // The page the change was made on says what it did.
             Entry::SessionChanged(_)
             | Entry::ApprovalReviewed { .. }
-            | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. } => {}
+        }
+    }
+
+    /// Says that a hook after a call failed, since the step of an edit does not show the text of its
+    /// result.
+    fn hook_ended(&mut self, entry: &Entry) {
+        if let Some(words) = failure_after_a_call(entry) {
+            self.notice(crate::text_log::shown(&words));
         }
     }
 
@@ -1082,6 +1100,14 @@ impl State {
             seconds: seconds_between(self.prompt_started.take().unwrap_or(ts), ts),
         };
         self.end_prompt(end);
+        match std::mem::take(&mut self.notes_proposed) {
+            0 => {}
+            1 => self.notice(ONE_NOTE_PROPOSED.to_owned()),
+            count => self.notice(format!(
+                "The model proposed {count} notes about this project. Type /notes to read them. \
+                 No session is sent one before you keep it."
+            )),
+        }
     }
 
     /// Puts a whole reply in the place of the one that was streamed.
@@ -1108,11 +1134,21 @@ impl State {
         let text = |field: &str| input[field].as_str().unwrap_or_default().to_owned();
         let item = match name {
             "edit" => {
+                let (old_text, new_text) = (text("old_text"), text("new_text"));
+                let early_diff = after_sha256.and_then(|after| {
+                    let hashes = EditHashes {
+                        before: before_sha256,
+                        after,
+                    };
+                    let path = self.workspace.join(text("path"));
+                    early_diff(&path, &old_text, &new_text, &hashes)
+                });
                 self.running_edit = Some(RunningEdit {
-                    old_text: text("old_text"),
-                    new_text: text("new_text"),
+                    old_text,
+                    new_text,
                     before_sha256: before_sha256.map(str::to_owned),
                     after_sha256: after_sha256.map(str::to_owned),
+                    early_diff,
                 });
                 Item::Edit {
                     call_id: call_id.to_owned(),
@@ -1129,10 +1165,10 @@ impl State {
                 },
                 call_id: call_id.to_owned(),
                 seq,
-                command: if name == "shell" {
-                    text("command")
-                } else {
-                    format!("{name} {input}")
+                command: match name {
+                    "shell" => text("command"),
+                    PROPOSE_NOTE => format!("{name} {}", text("text")),
+                    _ => format!("{name} {input}"),
                 },
                 started: at,
                 live: String::new(),
@@ -1144,10 +1180,14 @@ impl State {
 
     /// Takes in that a tool call ended.
     fn end_call(&mut self, call_id: &str, ended: StepEnd) {
+        let is_done = ended.status == ToolStatus::Completed;
         self.end_step(call_id, ended);
         // Calls run in their order, and a provider can give two of them one id.
         if let Some(ended) = self.calls.iter().position(|call| call.id == call_id) {
-            self.calls.remove(ended);
+            let call = self.calls.remove(ended);
+            if call.name == PROPOSE_NOTE && is_done {
+                self.notes_proposed += 1;
+            }
         }
     }
 
@@ -1194,6 +1234,7 @@ impl State {
                 &change.old_text,
                 &change.new_text,
                 &hashes,
+                change.early_diff,
             ));
         }
         *end = Some(ended);
@@ -3697,6 +3738,48 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_prompt_says_how_many_notes_the_model_proposed_in_it() {
+        use crate::ui::sample::{call_finished, own_call_started, reply_with_calls};
+        let one = "The model proposed a note about this project. Type /notes to read it. No \
+                   session is sent it before you keep it.";
+        let two = "The model proposed 2 notes about this project. Type /notes to read them. No \
+                   session is sent one before you keep it.";
+        for (ends, said) in [
+            (["refused", "failed"], None),
+            (["completed", "failed"], Some(one)),
+            (["completed", "completed"], Some(two)),
+        ] {
+            let mut state = working();
+            let input = serde_json::json!({"text": "Dates are in UTC."});
+            let calls = ["call_1", "call_2"].map(|id| (id, "propose_note", input.clone()));
+            state.take_event(reply_with_calls(3, "00:01.000", "", &calls));
+            for (seq, (id, _, _), status) in [(4, &calls[0], ends[0]), (6, &calls[1], ends[1])] {
+                state.take_event(own_call_started(
+                    seq,
+                    "00:01.000",
+                    id,
+                    ("propose_note", &input),
+                ));
+                let end = call_finished(seq + 1, "00:02.000", id, status, "", None, Some(1));
+                state.take_event(end);
+            }
+            let Some(Item::Command { command, .. }) = state.items.last() else {
+                panic!("{:?}", state.items.last());
+            };
+            assert_eq!(command, "propose_note Dates are in UTC.");
+
+            for (seq, said) in [(8, said), (9, None)] {
+                state.take_event(crate::ui::sample::prompt_ended(seq, "00:03.000"));
+                let notice = match state.items.last() {
+                    Some(Item::Notice { text }) => Some(text.as_str()),
+                    _ => None,
+                };
+                assert_eq!(notice, said, "{ends:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_first_search_of_a_session_comes_with_word_of_where_it_goes() {
         use crate::ui::sample::{call_finished, search_started};
         let mut state = working();
@@ -4030,6 +4113,121 @@ mod tests {
                 state.items.last()
             );
         }
+    }
+
+    /// The line of a hook that ended, before or after a call.
+    fn hook_finished(when: &str, ending: &serde_json::Value) -> Event {
+        line(
+            5,
+            "00:02.000",
+            "hook_finished",
+            serde_json::json!({
+                "call_id": "call-1",
+                "when": when,
+                "command": ["/home/kim/hooks/format.sh", "--strict"],
+                "ending": ending,
+                "duration_ms": 12
+            }),
+        )
+    }
+
+    #[test]
+    fn a_hook_that_failed_after_an_edit_shows_as_a_notice_under_it() {
+        let exited = |code: i32| serde_json::json!({"kind": "exited", "code": code});
+        let not_started = serde_json::json!({
+            "kind": "not_started", "reason": "bad\u{1b}[2J file"
+        });
+        let cases = [
+            ("after_call", exited(0), None),
+            ("after_call", serde_json::json!({"kind": "cancelled"}), None),
+            ("before_call", exited(3), None),
+            ("after_call", exited(3), Some("ended with exit status 3")),
+            (
+                "after_call",
+                serde_json::json!({"kind": "signalled", "signal": 11}),
+                Some("was ended by signal 11"),
+            ),
+            (
+                "after_call",
+                serde_json::json!({"kind": "timed_out"}),
+                Some("ran out of time"),
+            ),
+            (
+                "after_call",
+                not_started,
+                Some("could not run: bad\\u{1b}[2J file"),
+            ),
+        ];
+        for (when, ending, problem) in cases {
+            let mut state = working();
+            let edit = serde_json::json!({"path": "a.txt", "old_text": "a", "new_text": "b"});
+            let hashes = (Some("0"), "1");
+            state.take_event(crate::ui::sample::edit_started(
+                4,
+                "00:01.010",
+                "call-1",
+                &edit,
+                hashes,
+            ));
+
+            state.take_event(hook_finished(when, &ending));
+
+            let shown = match state.items.last() {
+                Some(Item::Notice { text }) => Some(text.clone()),
+                _ => None,
+            };
+            let wanted = problem.map(|problem| {
+                format!(
+                    "The hook /home/kim/hooks/format.sh failed after this call: it {problem}. \
+                     What it does to files may be missing or half done. The model was told, and \
+                     the work goes on."
+                )
+            });
+            assert_eq!(shown, wanted);
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_its_numbered_diff_when_a_hook_changes_the_file_after_it() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-hooked-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.txt");
+        let (before, after) = ("one\ntwo\n", "one\nTWO\n");
+        let hash = |text: &str| halter_core::sha256::sha256_hex(text.as_bytes());
+        let edit = serde_json::json!({"path": "a.txt", "old_text": "two", "new_text": "TWO"});
+        // The screen may hear of the edit's start before or after the file changed.
+        for at_the_start in [before, after] {
+            let mut state = working();
+            state.workspace.clone_from(&folder);
+            std::fs::write(&file, at_the_start).unwrap();
+            state.take_event(crate::ui::sample::edit_started(
+                4,
+                "00:01.010",
+                "call-1",
+                &edit,
+                (Some(&hash(before)), &hash(after)),
+            ));
+            std::fs::write(&file, "ONE\nTWO\n").unwrap();
+            state.take_event(crate::ui::sample::call_finished(
+                6,
+                "00:01.020",
+                "call-1",
+                "completed",
+                "edited a.txt",
+                None,
+                Some(1),
+            ));
+            let Some(Item::Edit {
+                diff: Some(diff), ..
+            }) = state.items.last()
+            else {
+                panic!("{:?}", state.items);
+            };
+            let numbers: Vec<_> = diff.rows.iter().map(|row| row.number).collect();
+            assert_eq!(numbers, [Some(1), Some(2), Some(2)], "{at_the_start}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -5235,6 +5433,9 @@ mod tests {
         state.scrolled_to = Some(2);
         state.focus = Focus::Out;
         state.screen_action = None;
+        // A prompt that was cut off never told of it, and an earlier one that is shown again
+        // must not.
+        state.notes_proposed = 1;
 
         state.take_event(Event::Recorded(rewound_line()));
 

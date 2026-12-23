@@ -668,6 +668,27 @@ mod tests {
     use nix::pty::openpty;
 
     use super::*;
+    use crate::ui::settings_page::tests::in_force;
+
+    #[test]
+    fn a_server_that_the_session_does_not_have_is_not_switched_off_in_it() {
+        let mut session = in_force();
+        session.servers = vec!["github".to_owned()];
+        let change = |name: &str, on| PolicyChange::Server {
+            name: name.to_owned(),
+            on,
+        };
+        for (change, is_switched) in [
+            (change("github", false), true),
+            (change("github", true), false),
+            (change("wiki", false), false),
+        ] {
+            let mut state = State::new();
+            let switched = off_here_all_the_same(&change, &mut state, &session);
+            assert_eq!(switched.is_some(), is_switched, "{change:?}");
+            assert_eq!(state.servers_off().contains("github"), is_switched);
+        }
+    }
 
     #[test]
     fn a_terminal_whose_window_has_gone_is_reported() {

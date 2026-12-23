@@ -24,6 +24,7 @@ use crate::gate_environment::gate_environment;
 use crate::grant_warning::{warn_of_grants, warn_of_unhidden};
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
+use crate::note_proposals::note_proposals;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, hidden_values, make_session_temp,
     remove_session_temp, workspace_access,
@@ -200,6 +201,13 @@ pub(crate) fn get_ready(
         ),
         decision.as_ref(),
     );
+    let proposals = note_proposals(
+        &policy,
+        Path::new(&stopped.manifest().workspace),
+        os_sandbox.as_ref(),
+        session_id,
+        answering,
+    );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -212,7 +220,12 @@ pub(crate) fn get_ready(
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         decision,
-        added_tools: [servers.tools, web.tools].concat(),
+        added_tools: servers
+            .tools
+            .into_iter()
+            .chain(web.tools)
+            .chain(proposals)
+            .collect(),
         hooks,
     };
     Ok(ReadyToResume {

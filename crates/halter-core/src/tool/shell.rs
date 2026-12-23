@@ -1285,7 +1285,7 @@ fn whole_chars_start(bytes: &[u8]) -> usize {
 
 /// The text the model reads for output bytes. Bytes that are not UTF-8 show as U+FFFD, and so
 /// does a NUL byte, since some providers refuse a request that holds one.
-fn output_text(bytes: &[u8]) -> String {
+pub(crate) fn output_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace('\0', "\u{FFFD}")
 }
 

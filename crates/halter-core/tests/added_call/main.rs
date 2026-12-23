@@ -6,7 +6,9 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+mod hooks_after;
 mod hooks_before;
+mod note_proposals;
 mod tool_questions;
 mod web_calls;
 
@@ -19,7 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use halter_core::added_tool::{
-    AddedTool, AnsweredFile, CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer,
+    AddedTool, AnsweredFile, CallEnding, EndingTool, OwnTool, RunTool, RunningCall, StopCall,
+    ToolAnswer,
 };
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
@@ -246,6 +249,8 @@ struct StandIn {
     calls: Mutex<Vec<(String, Value, Duration)>>,
     /// Whether a call answers only once it is asked to stop.
     waits_for_the_stop: bool,
+    /// The clock, and how far each call moves it.
+    takes: Option<(ManualClock, Duration)>,
     /// Told when a call has begun.
     begun: Notify,
     /// How many calls it had got at each time it was told to rest.
@@ -289,6 +294,9 @@ impl RunTool for StandIn {
             let call = (name.to_owned(), input.clone(), limit);
             self.calls.lock().unwrap().push(call);
             self.begun.notify_one();
+            if let Some((clock, takes)) = &self.takes {
+                clock.advance(*takes);
+            }
             if self.waits_for_the_stop {
                 stop.await;
             }
@@ -353,7 +361,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
             name: "github".to_owned(),
             tool: "get_issue".to_owned(),
         }),
-        web: None,
+        own: None,
         word: ToolWord::Read,
         writes_workspace: false,
         limit: Duration::from_secs(60),
@@ -511,7 +519,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
     assert_eq!(names, ["shell", "edit", ISSUE]);
     assert_eq!(manifest.extensions, Some(extensions));
     assert_eq!(model.requests()[0].tools, manifest.tools);
-    let more = "The user added more tools to this session.";
+    let more = "This session has more tools than those.";
     assert!(manifest.prompt.text.contains(more));
     assert_eq!(
         runner.calls(),
