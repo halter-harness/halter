@@ -3,7 +3,7 @@
 
 use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
 use halter_core::event::{Entry, Guard, Line, ToolStatus};
-use halter_core::extensions::{Extensions, SentNote};
+use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
 use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::ContextSettings;
 use halter_core::receipt::RewindKind;
@@ -342,9 +342,24 @@ fn with_no_size_reported_every_byte_from_line_0_is_counted() {
         date: "2027-01-10".to_owned(),
         text: "a".repeat(300),
     };
-    // The notes go with the first message, at more than 6,000 tokens here.
+    // The notes go with the first message, at more than 6,000 tokens here, and so do the skills.
     manifest.extensions = Some(Extensions {
         notes: vec![note; 80],
+        ..Extensions::default()
+    });
+    assert!(record.before_turn().is_some());
+
+    let Entry::SessionStarted(manifest) = &mut record.lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    let skill = OfferedSkill {
+        name: "pdf".to_owned(),
+        description: "a".repeat(1_000),
+        from: SkillPlace::Home,
+        pin_sha256: "0".repeat(64),
+    };
+    manifest.extensions = Some(Extensions {
+        skills: vec![skill; 24],
         ..Extensions::default()
     });
     assert!(record.before_turn().is_some());

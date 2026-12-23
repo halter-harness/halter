@@ -60,6 +60,7 @@ mod tests {
             halter_home: PathBuf::from("/no-such-root/home/.halter"),
             sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
+            skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         };
         let program = SandboxProgram::Seatbelt {

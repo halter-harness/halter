@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use halter_core::extensions::Extensions;
+use halter_core::extensions::SentNote;
 use halter_core::grant::GrantedValues;
 use halter_core::notes::{MOST_NOTE_BYTES_SENT, MOST_NOTES_SENT, NotesToSend};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
@@ -10,23 +10,23 @@ use halter_core::sandbox::session_sandbox::SessionSandbox;
 use crate::project_notes::ProjectNotes;
 use crate::text_log::shown;
 
-/// What line 0 of a new session in `workspace` says it is sent, and a sentence for each thing
+/// The notes a new session in `workspace` is sent, and a sentence for each thing
 /// the user should know about it. A session with no sandbox of Halter's is sent no note, as it
 /// is offered no extension of any kind.
 pub(crate) fn notes_setup(
     workspace: &Path,
     sandbox: Option<&SessionSandbox>,
-) -> (Option<Extensions>, Vec<String>) {
+) -> (Vec<SentNote>, Vec<String>) {
     let granted = granted_values(sandbox);
     // With no home folder for Halter there are no notes, and the session does not need any.
     let Ok(project) = ProjectNotes::new(workspace, granted.clone()) else {
-        return (None, Vec::new());
+        return (Vec::new(), Vec::new());
     };
     let notes = match project.read() {
         Ok(notes) => notes,
         Err(error) => {
             return (
-                None,
+                Vec::new(),
                 vec![format!("The session starts without your notes: {error}.")],
             );
         }
@@ -38,15 +38,11 @@ pub(crate) fn notes_setup(
         } else {
             Some(off.to_owned())
         };
-        return (None, warnings.into_iter().collect());
+        return (Vec::new(), warnings.into_iter().collect());
     }
     let chosen = notes.to_send(workspace, &granted);
     let warnings = left_out_warnings(&chosen);
-    let extensions = (!chosen.notes.is_empty()).then(|| Extensions {
-        notes: chosen.notes,
-        ..Extensions::default()
-    });
-    (extensions, warnings)
+    (chosen.notes, warnings)
 }
 
 /// The values of the credentials a session in `sandbox` was granted. One with no sandbox of
@@ -76,12 +72,12 @@ fn left_out_warnings(chosen: &NotesToSend) -> Vec<String> {
     warnings
 }
 
-/// Prints `warnings` on standard error before the session starts.
+/// Prints `warnings`, about notes or skills, on standard error before the session starts.
 #[expect(
     clippy::print_stderr,
     reason = "the warning goes to the terminal before the session starts"
 )]
-pub(crate) fn warn_about_notes(warnings: &[String]) {
+pub(crate) fn warn_before_the_start(warnings: &[String]) {
     for warning in warnings {
         eprintln!("halter: {}", shown(warning));
     }

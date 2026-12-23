@@ -14,6 +14,7 @@ use crate::model::{
 use crate::notes;
 use crate::project_instructions::ProjectInstructions;
 use crate::sha256::sha256_hex;
+use crate::skills;
 use crate::tool::{BUILT_IN_TOOLS, ToolSpec};
 
 /// Why a record cannot be turned into a request.
@@ -100,17 +101,20 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     Ok(request(manifest, messages.finish()?))
 }
 
-/// What goes at the top of the first user message: the project instructions, then the notes.
+/// What goes at the top of the first user message: the project instructions, the list of skills
+/// and the notes, in the order of how seldom each changes.
 fn opening(manifest: &Manifest) -> String {
     let instructions = manifest
         .project_instructions
         .as_ref()
         .and_then(ProjectInstructions::block);
-    let notes = manifest
-        .extensions
-        .as_ref()
-        .and_then(|extensions| notes::block(&extensions.notes));
-    [instructions, notes].into_iter().flatten().collect()
+    let extensions = manifest.extensions.as_ref();
+    let skills = extensions.and_then(|extensions| skills::block(&extensions.skills));
+    let notes = extensions.and_then(|extensions| notes::block(&extensions.notes));
+    [instructions, skills, notes]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The SHA-256 of a request's JSON form, in lowercase hex, as `turn_started` stores it.

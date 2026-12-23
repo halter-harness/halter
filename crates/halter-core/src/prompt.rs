@@ -95,6 +95,7 @@ mod tests {
         REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
+    use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN};
@@ -106,11 +107,13 @@ mod tests {
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
     };
+    use crate::skills::{SKILLS_CLOSE, SKILLS_OPEN};
     use crate::tool::output_file::NotSaved;
     use crate::tool::shell::{
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
+    use crate::web_tools::{REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SESSION_LIMIT, WebTool};
 
     /// The changelog of the prompt, the tool specs and the left-out lines, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
@@ -177,6 +180,11 @@ mod tests {
                     .expect("the specs convert to JSON"),
             ),
         ];
+        texts.push((
+            "Specs of the web tools",
+            serde_json::to_vec(&WebTool::ALL.map(WebTool::spec))
+                .expect("the specs convert to JSON"),
+        ));
         texts.extend(refusal_texts());
         texts.extend([
             (
@@ -213,18 +221,30 @@ mod tests {
     }
 
     /// The texts around what is sent with the user's words.
-    fn texts_around_words() -> [(&'static str, Vec<u8>); 4] {
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 7] {
         let file = Attached {
             name: "notes.md".to_owned(),
             uri: "file:///work/notes.md".to_owned(),
             text: Some("Run the tests.".to_owned()),
         };
         [
+            (
+                "Opening lines of the skills",
+                SKILLS_OPEN.as_bytes().to_vec(),
+            ),
+            (
+                "Closing line of the skills",
+                SKILLS_CLOSE.as_bytes().to_vec(),
+            ),
             ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
             ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),
             (
                 "What an editor attaches, around a made-up file",
                 with_attached("Follow [1].", &[file]).into_bytes(),
+            ),
+            (
+                "A skill the user calls, around made-up instructions",
+                with_skill("/pdf fill it in", "pdf", "Run fill.py.").into_bytes(),
             ),
             (
                 "Reviewer line before attached names",
@@ -252,6 +272,15 @@ mod tests {
             (
                 "Refusal of a tool call that holds a credential",
                 REFUSED_HOLDS_A_CREDENTIAL,
+            ),
+            ("Refusal of an address that nobody gave", REFUSED_ADDRESS),
+            (
+                "Refusal of a web call past the prompt's limit",
+                REFUSED_PROMPT_LIMIT,
+            ),
+            (
+                "Refusal of a web call past the session's limit",
+                REFUSED_SESSION_LIMIT,
             ),
             ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),

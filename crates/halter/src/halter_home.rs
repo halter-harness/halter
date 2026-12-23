@@ -41,6 +41,11 @@ pub(crate) fn policy_path() -> Option<PathBuf> {
     halter_home().ok().map(|home| home.join(USER_POLICY_FILE))
 }
 
+/// What the user approved of servers, hooks and skills: `pins.json` in Halter's home folder.
+pub(crate) fn pins_path() -> Result<PathBuf, String> {
+    Ok(halter_home()?.join("pins.json"))
+}
+
 /// The user's home folder, from `HOME`, or none when it is unset or empty.
 pub(crate) fn home_folder() -> Option<PathBuf> {
     std::env::var_os("HOME")

@@ -12,6 +12,7 @@ use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox::stand_in::remove_left_stand_ins;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
+use halter_core::skills::{SKILLS_FOLDER, waiting_copy};
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
 use crate::exit::Outcome;
@@ -31,6 +32,8 @@ pub(crate) struct SandboxPlaces<'a> {
     /// Whether commands and edits may change the workspace, which only the `os` setting can
     /// keep them from.
     pub(crate) workspace_access: WorkspaceAccess,
+    /// Whether the session may get a copy of the user's skills for commands to read.
+    pub(crate) may_have_skills: bool,
 }
 
 /// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
@@ -115,9 +118,11 @@ pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
         .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
 }
 
-/// Removes the session's temporary folder, once the session no longer runs commands. A failure
-/// leaves a folder in Halter's home, which the next run of the same session uses again.
+/// Removes the session's temporary folder, once the session no longer runs commands, and the copy
+/// of the skills when the session never started and so never took it. A failure leaves a folder
+/// that only the user can read, which the next run of the same session uses again.
 pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
+    let _ = fs::remove_dir_all(waiting_copy(sessions_dir, session_id));
     if let Ok(halter_home) = halter_home() {
         remove_temp_unless_in_use(
             &temp_folder(&halter_home, session_id),
@@ -179,6 +184,9 @@ fn session_sandbox(
         home,
         halter_home,
         outputs: session_folder.join(OUTPUTS_FOLDER),
+        skills: places
+            .may_have_skills
+            .then(|| session_folder.join(SKILLS_FOLDER)),
         sessions: places.sessions_dir.to_owned(),
         profile: places.profile.to_owned(),
     };

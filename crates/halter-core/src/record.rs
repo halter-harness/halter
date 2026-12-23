@@ -3,7 +3,7 @@
 //! A session lives in its own folder, `<sessions folder>/<session id>/`, which holds `record.jsonl`
 //! and an empty `lock` file. Lines are written once and never changed.
 
-use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 // Halter runs on Linux and macOS, so the folders and files can be made private to their owner.
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -16,6 +16,7 @@ use crate::event::{
 };
 use crate::manifest::Manifest;
 use crate::receipt::RewindKind;
+use crate::skills::{SKILLS_FOLDER, waiting_copy};
 use crate::unknown_key::first_unknown_key;
 
 const RECORD_FILE: &str = "record.jsonl";
@@ -169,6 +170,9 @@ impl Record {
     /// folder and file it created are on disk. A manifest that cannot be written is refused
     /// before anything is created. A kill part way leaves a folder with no complete line 0,
     /// which `open` reports as damaged.
+    ///
+    /// When the manifest names skills, their copy is moved into the folder before line 0 is
+    /// written, from where `copy_skills` left it at `waiting_copy`. With no copy there it fails.
     pub fn create(
         sessions_dir: &Path,
         ts: Timestamp,
@@ -184,6 +188,7 @@ impl Record {
         if manifest.schema_version != SCHEMA_VERSION {
             return Err(refuse("line 0 must name this build's record format"));
         }
+        let waiting_skills = waiting_copy(sessions_dir, &manifest.session_id);
         let line = Line {
             seq: 0,
             parent: None,
@@ -191,6 +196,8 @@ impl Record {
             entry: Entry::SessionStarted(Box::new(manifest)),
         };
         let bytes = encode_line(&line).map_err(refuse)?;
+        let has_skills = matches!(&line.entry, Entry::SessionStarted(manifest)
+            if manifest.extensions.as_ref().is_some_and(|extensions| !extensions.skills.is_empty()));
 
         create_sessions_dir(sessions_dir)?;
         let new_folder = DirBuilder::new().mode(PRIVATE_FOLDER).create(&folder);
@@ -201,6 +208,11 @@ impl Record {
             _ => io_error("create", &folder)(error),
         })?;
         let lock = take_lock(&folder)?;
+        if has_skills {
+            // Before line 0, so no record names skills that the session does not have.
+            let copy = folder.join(SKILLS_FOLDER);
+            fs::rename(waiting_skills, &copy).map_err(io_error("move the skills to", &copy))?;
+        }
         let file = OpenOptions::new()
             .append(true)
             .create_new(true)

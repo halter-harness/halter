@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::unseen_characters::first_unseen;
+
 /// The most characters a note may have.
 pub const MAX_NOTE_CHARACTERS: usize = 300;
 
@@ -78,60 +80,6 @@ impl From<NoteText> for String {
     fn from(text: NoteText) -> String {
         text.0
     }
-}
-
-/// The first character of `text` that a screen shows nothing for where it stands.
-fn first_unseen(text: &str) -> Option<char> {
-    let before = std::iter::once(None).chain(text.chars().map(Some));
-    text.chars()
-        .zip(before)
-        .find(|(character, before)| match character {
-            // It asks for the coloured form of the sign before it, and shows nothing after
-            // anything else.
-            '\u{fe0f}' => !before.is_some_and(has_coloured_form),
-            other => is_unseen(*other),
-        })
-        .map(|(character, _)| character)
-}
-
-/// Whether `character` lies where the signs with a coloured form do.
-fn has_coloured_form(character: char) -> bool {
-    matches!(
-        character,
-        '©' | '®' | '\u{2010}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
-            | '\u{1f000}'..='\u{1faff}'
-    ) && !is_unseen(character)
-}
-
-/// Whether a screen shows nothing for `character`, wherever it stands: a control character, one
-/// that sets the reading direction, one with no width that could carry a hidden text, or a space
-/// that looks like the ordinary one.
-fn is_unseen(character: char) -> bool {
-    character.is_control()
-        || (character.is_whitespace() && !matches!(character, ' ' | '\u{3000}'))
-        || matches!(
-            character,
-            '\u{ad}'
-                | '\u{34f}'
-                | '\u{61c}'
-                | '\u{115f}'
-                | '\u{1160}'
-                | '\u{17b4}'
-                | '\u{17b5}'
-                | '\u{180b}'..='\u{180f}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{fe00}'..='\u{fe0f}'
-                | '\u{feff}'
-                | '\u{ffa0}'
-                | '\u{fff0}'..='\u{fffb}'
-                | '\u{1bca0}'..='\u{1bca3}'
-                | '\u{1d173}'..='\u{1d17a}'
-                | '\u{e0000}'..='\u{e0fff}'
-        )
 }
 
 #[cfg(test)]

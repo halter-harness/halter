@@ -12,6 +12,199 @@ listed here yet.
 Bytes and hashes are exact. Tokens depend on the model, so they are filled in for each model a
 live check measured.
 
+## 2026-12-23, the web tools, system prompt version 1
+
+Four texts are new, for a session with web search on: the specs of web_search and web_fetch, the
+refusal of an address that neither the user nor a search gave, and the refusals of a call past the
+limit of a prompt or of a session. An address the model puts together could carry what it knows to
+whoever runs the site, so only addresses given whole are opened. A session without web search never
+sends them. The other texts are unchanged.
+
+| Text | Bytes | Tokens | SHA-256 |
+|---|---|---|---|
+| System prompt | 623 | not measured yet | f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c |
+| Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
+| Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
+| Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
+| Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
+| Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
+| Opening line of the project instructions | 40 | not measured yet | 2dab2c5230ac848103cd3ae5e5570b3592917200a9f56eff4c6bd7f928661226 |
+| Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
+| Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
+| Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
+| Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
+| Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
+| Line naming the grants | 127 | not measured yet | 1b0375a64761866d10080eaa4b70f02563b3a090d47c814112bba3c2956d42eb |
+| Sandbox paragraph in a read-only session | 613 | not measured yet | 4ec58c826c930090834e24adfde39ece531f4a54d4313df909300a50d21ee754 |
+| Tool specs in the sandbox | 1230 | not measured yet | 2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3 |
+| Specs of the web tools | 644 | not measured yet | a75ce7a890bb642eecf3d0b566db65b218ee86464dcb0673a427b40e3fcea3cf |
+| Refusal by a rule | 175 | not measured yet | 9cceb5acbf4d95bd5d14eb8a18de96a7caacff777161360224f21b5c5a199014 |
+| Refusal with nobody to ask | 167 | not measured yet | 85822107f8fd156eb6cc3bc15eb6e6edaad9462788cd30e04be7b60cabcec86d |
+| Refusal by the user | 143 | not measured yet | 0ee90da26ee832596cfb674bd90344a27bfbdce74d227fb2a25984440d4bdec9 |
+| Refusal by the reviewer | 172 | not measured yet | 9acb53d2ef322e55cfcd7fc1ef16188c39380739431ad3509d7b7c9c1f19f3e2 |
+| Refusal of a credential not granted | 186 | not measured yet | 11ef394e0f37572a4f94f07b68601ae2ecb6b8ffa84314edd9a7a831d8579676 |
+| Refusal after a stop | 94 | not measured yet | e358a180e88af9a626298d1bb43219a6834a8e253c59a14dbe8bbbd3d55b95b4 |
+| Refusal after a script file changed | 251 | not measured yet | 060a59f841cf49188b3f03480a0ddfe751073496905f31d4e8b2e5d80e5ef56f |
+| Refusal when a script file is not as shown | 253 | not measured yet | 5e0e351011574696fa73b079ecc05a27cc657085a2cafe06c63a564a52ed4c38 |
+| Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
+| Refusal of a loss the question did not show | 315 | not measured yet | 3b6bae70bb566b98c477ac46e3be2d6d20ca1be0ad37a94ab9e54792da554ca4 |
+| Gate finding phrases, one per line | 1076 | not measured yet | 8dbd43f5a8f414557d217f42030d4cc52486c2ba3362293a4de43dcba0e0e3cf |
+| Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
+| Reviewer step lines, one per finding kind | 1385 | not measured yet | 8510d33a7d322c86ddafab539333e3bd0f6faee1da989ab0b5d36e539bd78485 |
+| Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
+| Message after a rewind of files and conversation | 835 | not measured yet | 9958ba93aeaaa8549ee108bf420e8d2e9fab270426173316e95be47bd018f70a |
+| Message after a rewind of the conversation | 815 | not measured yet | 340e0366f0ba62c31b90f83e7ea6a4a33b5d1dc2e42f3c7cbd6abc01f0f5fb11 |
+| Message after a rewind of files | 323 | not measured yet | 4e12346a1da1fb0015115e68dab8341215947b7d9c785755b8458949ed50ea32 |
+| Message after a rewind that could not be finished | 555 | not measured yet | b5f0fdebe7622fa153b32a83294b6413bab9e51517bbaae1865a443695c1f796 |
+| Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
+| Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |
+| Line for a cleared answer that was saved | 92 | not measured yet | a888de6d0fe4d51bd51aec7fac4850940aeb3f139bcbbaa90654f14d99285d63 |
+| Line for a cleared answer that was not saved | 42 | not measured yet | b6af66da3e0bbd4abf28422b55a2ffc2e821ccd3f28dd142802dfb7ff4bb4560 |
+| Refusal of a tool that needs a yes | 185 | not measured yet | 824e35d2ca639e96830426a4c590b53cacef538f91a478bb6ae62b04c4c77ec8 |
+| Refusal of a tool that is no longer set up | 151 | not measured yet | 4386642907c17a283c734dc5e0d1910735cc83f64706fa7f46508bd341276f13 |
+| Refusal of a tool call that holds a credential | 163 | not measured yet | c9b331ceccbefb2becd12a4ea13ce9f00ac1b027a11306ce2d86e5e6c9188672 |
+| Refusal of an address that nobody gave | 240 | not measured yet | 5c4dac2b777b21adb45b88f286a312b502e42d992b4371c23ec2c1b3f29c1c7e |
+| Refusal of a web call past the prompt's limit | 152 | not measured yet | d44c3c015bbde165cf7845a0597ce302ea6d24e60609686ae394a44a73282722 |
+| Refusal of a web call past the session's limit | 153 | not measured yet | 9e0b0f1d03e9a2b157e1993cd56aa92bcfc3a93638d8bbfaf6e788c1c39d35eb |
+| Line for a call that got no answer | 101 | not measured yet | fb7009a1fdb64b8c8d815b3d5569ebd0a5392a460f006d457b449c988c58ce29 |
+| Line for a call cut off by a stop | 35 | not measured yet | a6651bd762a3d6f9af7e1e122537bc6b16a0850a190c4808b1cab0677eac5303 |
+| Line for an answer with no text | 31 | not measured yet | 0fb1404edf89f6f87fc19e2de1064a0647a9a5962f0de1dc004c075298c920b7 |
+| Paragraph about added tools | 103 | not measured yet | 16671a1bb82071e2c742006d1fb8445ad71e02a42391eb8a2f77c19009f3f77c |
+| Opening lines of the skills | 204 | not measured yet | 13888ce820553ee0eca1efb51d85e3387ef53c08b9a782e6355eafff8e1b42b0 |
+| Closing line of the skills | 11 | not measured yet | 292f4563689daa633f232b5efb9966d68307b592607e08e9846411ba3ebf46d5 |
+| Opening lines of the notes | 166 | not measured yet | a729858fbbfaf8d0f1aa4aec9bbd5118449f2d3076595977dc167177d9c8f6ce |
+| Closing line of the notes | 18 | not measured yet | e700334b76bba9100e2851e9c5469493d93cd981ce181eb4324b43c2cdc69a1c |
+| What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
+| A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
+| Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
+
+## 2026-12-23, a skill the user calls, system prompt version 1
+
+When the user types a skill's name after a slash, its whole SKILL.md comes with their words, in a
+tag of its own with a line that says whose it is and where its folder is. A model that is only told
+of a skill skips it in a fair share of tasks. A prompt that calls no skill is sent as before. The
+other texts are unchanged.
+
+| Text | Bytes | Tokens | SHA-256 |
+|---|---|---|---|
+| System prompt | 623 | not measured yet | f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c |
+| Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
+| Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
+| Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
+| Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
+| Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
+| Opening line of the project instructions | 40 | not measured yet | 2dab2c5230ac848103cd3ae5e5570b3592917200a9f56eff4c6bd7f928661226 |
+| Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
+| Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
+| Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
+| Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
+| Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
+| Line naming the grants | 127 | not measured yet | 1b0375a64761866d10080eaa4b70f02563b3a090d47c814112bba3c2956d42eb |
+| Sandbox paragraph in a read-only session | 613 | not measured yet | 4ec58c826c930090834e24adfde39ece531f4a54d4313df909300a50d21ee754 |
+| Tool specs in the sandbox | 1230 | not measured yet | 2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3 |
+| Refusal by a rule | 175 | not measured yet | 9cceb5acbf4d95bd5d14eb8a18de96a7caacff777161360224f21b5c5a199014 |
+| Refusal with nobody to ask | 167 | not measured yet | 85822107f8fd156eb6cc3bc15eb6e6edaad9462788cd30e04be7b60cabcec86d |
+| Refusal by the user | 143 | not measured yet | 0ee90da26ee832596cfb674bd90344a27bfbdce74d227fb2a25984440d4bdec9 |
+| Refusal by the reviewer | 172 | not measured yet | 9acb53d2ef322e55cfcd7fc1ef16188c39380739431ad3509d7b7c9c1f19f3e2 |
+| Refusal of a credential not granted | 186 | not measured yet | 11ef394e0f37572a4f94f07b68601ae2ecb6b8ffa84314edd9a7a831d8579676 |
+| Refusal after a stop | 94 | not measured yet | e358a180e88af9a626298d1bb43219a6834a8e253c59a14dbe8bbbd3d55b95b4 |
+| Refusal after a script file changed | 251 | not measured yet | 060a59f841cf49188b3f03480a0ddfe751073496905f31d4e8b2e5d80e5ef56f |
+| Refusal when a script file is not as shown | 253 | not measured yet | 5e0e351011574696fa73b079ecc05a27cc657085a2cafe06c63a564a52ed4c38 |
+| Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
+| Refusal of a loss the question did not show | 315 | not measured yet | 3b6bae70bb566b98c477ac46e3be2d6d20ca1be0ad37a94ab9e54792da554ca4 |
+| Gate finding phrases, one per line | 1076 | not measured yet | 8dbd43f5a8f414557d217f42030d4cc52486c2ba3362293a4de43dcba0e0e3cf |
+| Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
+| Reviewer step lines, one per finding kind | 1385 | not measured yet | 8510d33a7d322c86ddafab539333e3bd0f6faee1da989ab0b5d36e539bd78485 |
+| Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
+| Message after a rewind of files and conversation | 835 | not measured yet | 9958ba93aeaaa8549ee108bf420e8d2e9fab270426173316e95be47bd018f70a |
+| Message after a rewind of the conversation | 815 | not measured yet | 340e0366f0ba62c31b90f83e7ea6a4a33b5d1dc2e42f3c7cbd6abc01f0f5fb11 |
+| Message after a rewind of files | 323 | not measured yet | 4e12346a1da1fb0015115e68dab8341215947b7d9c785755b8458949ed50ea32 |
+| Message after a rewind that could not be finished | 555 | not measured yet | b5f0fdebe7622fa153b32a83294b6413bab9e51517bbaae1865a443695c1f796 |
+| Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
+| Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |
+| Line for a cleared answer that was saved | 92 | not measured yet | a888de6d0fe4d51bd51aec7fac4850940aeb3f139bcbbaa90654f14d99285d63 |
+| Line for a cleared answer that was not saved | 42 | not measured yet | b6af66da3e0bbd4abf28422b55a2ffc2e821ccd3f28dd142802dfb7ff4bb4560 |
+| Refusal of a tool that needs a yes | 185 | not measured yet | 824e35d2ca639e96830426a4c590b53cacef538f91a478bb6ae62b04c4c77ec8 |
+| Refusal of a tool that is no longer set up | 151 | not measured yet | 4386642907c17a283c734dc5e0d1910735cc83f64706fa7f46508bd341276f13 |
+| Refusal of a tool call that holds a credential | 163 | not measured yet | c9b331ceccbefb2becd12a4ea13ce9f00ac1b027a11306ce2d86e5e6c9188672 |
+| Line for a call that got no answer | 101 | not measured yet | fb7009a1fdb64b8c8d815b3d5569ebd0a5392a460f006d457b449c988c58ce29 |
+| Line for a call cut off by a stop | 35 | not measured yet | a6651bd762a3d6f9af7e1e122537bc6b16a0850a190c4808b1cab0677eac5303 |
+| Line for an answer with no text | 31 | not measured yet | 0fb1404edf89f6f87fc19e2de1064a0647a9a5962f0de1dc004c075298c920b7 |
+| Paragraph about added tools | 103 | not measured yet | 16671a1bb82071e2c742006d1fb8445ad71e02a42391eb8a2f77c19009f3f77c |
+| Opening lines of the skills | 204 | not measured yet | 13888ce820553ee0eca1efb51d85e3387ef53c08b9a782e6355eafff8e1b42b0 |
+| Closing line of the skills | 11 | not measured yet | 292f4563689daa633f232b5efb9966d68307b592607e08e9846411ba3ebf46d5 |
+| Opening lines of the notes | 166 | not measured yet | a729858fbbfaf8d0f1aa4aec9bbd5118449f2d3076595977dc167177d9c8f6ce |
+| Closing line of the notes | 18 | not measured yet | e700334b76bba9100e2851e9c5469493d93cd981ce181eb4324b43c2cdc69a1c |
+| What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
+| A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
+| Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
+
+## 2026-12-23, the list of skills, system prompt version 1
+
+The skills the user approved are listed between the project's instructions and the notes, each on
+a line of its own with its name, its description and the path of its SKILL.md. The line above them
+says to read that file when a task matches, since a model otherwise starts on its own. A session
+with no approved skill has none of these lines. The other texts are unchanged.
+
+| Text | Bytes | Tokens | SHA-256 |
+|---|---|---|---|
+| System prompt | 623 | not measured yet | f4eff810824edba12c7ba2f71271d4a729e39f9e495afc1d863bfde400b7255c |
+| Tool specs | 1054 | not measured yet | a132cf28c8015a87db46571ca2356d04f73c453fb16ebb940dd2c2a36d9a855c |
+| Line for output saved whole | 70 | not measured yet | 50e4583f0235c77c2b50769cb217eb273d3f0c189b824dd7d3d84580fb6ffc9b |
+| Line for output saved in part | 84 | not measured yet | c597a7037d2cc680faaf6e09ecd9fcb47ff76d42c2e429ae22e47ed19c43516f |
+| Line for output not saved | 65 | not measured yet | 8a1facadfd0cbbe2afc783b3d8407c3c467dfca610931d35481cbd9ce374c691 |
+| Reason for a full outputs folder | 47 | not measured yet | 306fb6f536d914132b6f28408a59504bf73e96d883ca20b658faa8b9a2cbdf68 |
+| Reason for a nearly full disk | 23 | not measured yet | aee3c65d2b3c8b5f4da31bfaa562c27fc652d672f3d38d5e613724e650b08f10 |
+| Reason for a slow disk | 42 | not measured yet | 837bd141e4cadf362f15b189c15cae5cd98f93f78a5f1358fc511c8e8c598038 |
+| Opening line of the project instructions | 40 | not measured yet | 2dab2c5230ac848103cd3ae5e5570b3592917200a9f56eff4c6bd7f928661226 |
+| Closing line of the project instructions | 26 | not measured yet | 75ecd5250765ccafe6d89d53b2911da95a20fd651349840b0e490d174d91a274 |
+| Note for cut project instructions | 55 | not measured yet | 986303039f2c126a2dda136a8f101b30f88ba0f09db7855e5baeaafbc6db905f |
+| Line for cleared output | 80 | not measured yet | 5ce9921760ede3c940ae4e963cdc27b59b7b496cbef5c4bf2f2ea1dd4c0cc3b1 |
+| Sandbox paragraph | 513 | not measured yet | 60cc8ee686478f38d850ee66d1cc84006b1753c1692b89f35093c04a60162044 |
+| Sandbox line on macOS | 57 | not measured yet | 6b84c7c7bff94ad3e1ab5330bbff5e4c369231d50286a5b7656fcc69848bbb35 |
+| Line naming the grants | 127 | not measured yet | 1b0375a64761866d10080eaa4b70f02563b3a090d47c814112bba3c2956d42eb |
+| Sandbox paragraph in a read-only session | 613 | not measured yet | 4ec58c826c930090834e24adfde39ece531f4a54d4313df909300a50d21ee754 |
+| Tool specs in the sandbox | 1230 | not measured yet | 2285305ef0566861037e0d21c9c6d1adf53512b750f4c93e5fc3866a623b05c3 |
+| Refusal by a rule | 175 | not measured yet | 9cceb5acbf4d95bd5d14eb8a18de96a7caacff777161360224f21b5c5a199014 |
+| Refusal with nobody to ask | 167 | not measured yet | 85822107f8fd156eb6cc3bc15eb6e6edaad9462788cd30e04be7b60cabcec86d |
+| Refusal by the user | 143 | not measured yet | 0ee90da26ee832596cfb674bd90344a27bfbdce74d227fb2a25984440d4bdec9 |
+| Refusal by the reviewer | 172 | not measured yet | 9acb53d2ef322e55cfcd7fc1ef16188c39380739431ad3509d7b7c9c1f19f3e2 |
+| Refusal of a credential not granted | 186 | not measured yet | 11ef394e0f37572a4f94f07b68601ae2ecb6b8ffa84314edd9a7a831d8579676 |
+| Refusal after a stop | 94 | not measured yet | e358a180e88af9a626298d1bb43219a6834a8e253c59a14dbe8bbbd3d55b95b4 |
+| Refusal after a script file changed | 251 | not measured yet | 060a59f841cf49188b3f03480a0ddfe751073496905f31d4e8b2e5d80e5ef56f |
+| Refusal when a script file is not as shown | 253 | not measured yet | 5e0e351011574696fa73b079ecc05a27cc657085a2cafe06c63a564a52ed4c38 |
+| Refusal when script files can't be read | 102 | not measured yet | 30c70ea69a4c777dd1f2493f249eee7079c3099246dc5ad3a48b54e3d9cdcea8 |
+| Refusal of a loss the question did not show | 315 | not measured yet | 3b6bae70bb566b98c477ac46e3be2d6d20ca1be0ad37a94ab9e54792da554ca4 |
+| Gate finding phrases, one per line | 1076 | not measured yet | 8dbd43f5a8f414557d217f42030d4cc52486c2ba3362293a4de43dcba0e0e3cf |
+| Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
+| Reviewer step lines, one per finding kind | 1385 | not measured yet | 8510d33a7d322c86ddafab539333e3bd0f6faee1da989ab0b5d36e539bd78485 |
+| Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
+| Message after a rewind of files and conversation | 835 | not measured yet | 9958ba93aeaaa8549ee108bf420e8d2e9fab270426173316e95be47bd018f70a |
+| Message after a rewind of the conversation | 815 | not measured yet | 340e0366f0ba62c31b90f83e7ea6a4a33b5d1dc2e42f3c7cbd6abc01f0f5fb11 |
+| Message after a rewind of files | 323 | not measured yet | 4e12346a1da1fb0015115e68dab8341215947b7d9c785755b8458949ed50ea32 |
+| Message after a rewind that could not be finished | 555 | not measured yet | b5f0fdebe7622fa153b32a83294b6413bab9e51517bbaae1865a443695c1f796 |
+| Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
+| Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |
+| Line for a cleared answer that was saved | 92 | not measured yet | a888de6d0fe4d51bd51aec7fac4850940aeb3f139bcbbaa90654f14d99285d63 |
+| Line for a cleared answer that was not saved | 42 | not measured yet | b6af66da3e0bbd4abf28422b55a2ffc2e821ccd3f28dd142802dfb7ff4bb4560 |
+| Refusal of a tool that needs a yes | 185 | not measured yet | 824e35d2ca639e96830426a4c590b53cacef538f91a478bb6ae62b04c4c77ec8 |
+| Refusal of a tool that is no longer set up | 151 | not measured yet | 4386642907c17a283c734dc5e0d1910735cc83f64706fa7f46508bd341276f13 |
+| Refusal of a tool call that holds a credential | 163 | not measured yet | c9b331ceccbefb2becd12a4ea13ce9f00ac1b027a11306ce2d86e5e6c9188672 |
+| Line for a call that got no answer | 101 | not measured yet | fb7009a1fdb64b8c8d815b3d5569ebd0a5392a460f006d457b449c988c58ce29 |
+| Line for a call cut off by a stop | 35 | not measured yet | a6651bd762a3d6f9af7e1e122537bc6b16a0850a190c4808b1cab0677eac5303 |
+| Line for an answer with no text | 31 | not measured yet | 0fb1404edf89f6f87fc19e2de1064a0647a9a5962f0de1dc004c075298c920b7 |
+| Paragraph about added tools | 103 | not measured yet | 16671a1bb82071e2c742006d1fb8445ad71e02a42391eb8a2f77c19009f3f77c |
+| Opening lines of the skills | 204 | not measured yet | 13888ce820553ee0eca1efb51d85e3387ef53c08b9a782e6355eafff8e1b42b0 |
+| Closing line of the skills | 11 | not measured yet | 292f4563689daa633f232b5efb9966d68307b592607e08e9846411ba3ebf46d5 |
+| Opening lines of the notes | 166 | not measured yet | a729858fbbfaf8d0f1aa4aec9bbd5118449f2d3076595977dc167177d9c8f6ce |
+| Closing line of the notes | 18 | not measured yet | e700334b76bba9100e2851e9c5469493d93cd981ce181eb4324b43c2cdc69a1c |
+| What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
+| Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
+
 ## 2026-12-23, a tool call that holds a credential, system prompt version 1
 
 One text is new: the refusal of a call to a tool the user added whose arguments hold the value of a

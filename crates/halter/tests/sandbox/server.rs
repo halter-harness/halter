@@ -78,6 +78,7 @@ impl Place {
             halter_home: scratch.path("home/.halter"),
             sessions: scratch.path("home/.halter/sessions"),
             outputs: scratch.path("home/.halter/sessions/s1/outputs"),
+            skills: None,
             profile: scratch.path("home/.halter/profile.toml"),
         };
         Place {
