@@ -4,16 +4,19 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::process::Stdio;
 
 use halter_core::event::Entry;
 use halter_core::extensions::{OfferedSkill, SkillPlace};
 use halter_core::pins::{ApprovedPin, Pins};
 use halter_core::skills::{Skill, find_skills};
+use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+use nix::pty::openpty;
 use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::user_texts;
-use crate::scratch::{Scratch, last_error_line, output};
+use crate::scratch::{Scratch, finish, last_error_line, output};
 
 pub(crate) const PDF: &str = "---\nname: pdf\ndescription: Fills in PDF forms.\nallowed-tools: Bash\n---\n\
     Run scripts/fill.py.\n";
@@ -444,13 +447,20 @@ fn a_review_without_a_terminal_approves_nothing() {
         workspace.to_str().unwrap(),
     ];
 
-    let ended = output(scratch.halter(&args));
+    // A person who can't see the skill can't approve it, though they can type.
+    let pty = openpty(None, None).unwrap();
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+    for input in [Stdio::null(), Stdio::from(pty.slave)] {
+        let mut review = scratch.halter(&args);
+        review.stdin(input).stdout(Stdio::piped());
+        let ended = finish(review.stderr(Stdio::piped()).spawn().unwrap());
 
-    assert_eq!(ended.status.code(), Some(2));
-    assert_eq!(
-        last_error_line(&ended),
-        "halter: halter skills review needs a terminal, because a person has to read a skill \
-         before Halter uses it. Nothing was approved."
-    );
-    assert!(!pins_file(&scratch).exists());
+        assert_eq!(ended.status.code(), Some(2));
+        assert_eq!(
+            last_error_line(&ended),
+            "halter: halter skills review needs a terminal, because a person has to read a \
+             skill before Halter uses it. Nothing was approved."
+        );
+        assert!(!pins_file(&scratch).exists());
+    }
 }

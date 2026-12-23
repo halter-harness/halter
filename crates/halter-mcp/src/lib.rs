@@ -6,6 +6,7 @@
 mod answer;
 mod client;
 mod fault;
+mod first_look;
 mod hosted_server;
 mod message_lines;
 mod posted_messages;
@@ -17,6 +18,7 @@ mod web_search;
 pub use answer::{Answer, AnswerPart};
 pub use client::{CallEnd, Client, ServerTool};
 pub use fault::{Fault, ServerError};
+pub use first_look::{NoOffer, Offer, first_look};
 pub use hosted_server::{HostedServer, HostedServerError};
 pub use server_life::ServerLife;
 pub use server_start::{

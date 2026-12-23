@@ -1,5 +1,7 @@
 //! Tests of the client against a small server of each version of the protocol.
 
+#[path = "client/first_look.rs"]
+mod first_look;
 #[path = "client/hosted.rs"]
 mod hosted;
 #[path = "client/https_front.rs"]
