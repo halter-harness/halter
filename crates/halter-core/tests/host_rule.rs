@@ -636,7 +636,12 @@ fn a_typed_host_comes_back_in_its_one_form_or_with_what_is_wrong() {
 fn what_a_rule_lets_through_of_a_host_counts_every_entry_that_covers_it() {
     let mut rule = rule(
         &["*.cdn.example", "tls.example:443", "PyPI.org"],
-        &["bad.cdn.example", "*.dark.cdn.example", "pypi.org:80"],
+        &[
+            "bad.cdn.example",
+            "*.dark.cdn.example",
+            "*.part.cdn.example:80",
+            "pypi.org:80",
+        ],
     )
     .with_public_hosts(&["api.example:8443".to_owned()])
     .unwrap();
@@ -649,6 +654,8 @@ fn what_a_rule_lets_through_of_a_host_counts_every_entry_that_covers_it() {
         ("a.cdn.example:8443", HostReach::Nothing),
         ("bad.cdn.example", HostReach::Nothing),
         ("*.dark.cdn.example", HostReach::Nothing),
+        ("*.part.cdn.example:80", HostReach::Nothing),
+        ("*.part.cdn.example:443", HostReach::Whole),
         ("tls.example", HostReach::SomePorts),
         ("tls.example:443", HostReach::Whole),
         ("*.tls.example", HostReach::Nothing),
