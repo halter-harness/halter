@@ -189,21 +189,21 @@ fn halter_notes_lists_the_notes_of_the_project_it_is_pointed_at() {
     let text = String::from_utf8(listed.stdout.clone()).unwrap();
     let texts: Vec<&str> = text
         .lines()
-        .filter(|line| !line.starts_with("  "))
+        .filter(|line| !line.is_empty() && !line.starts_with("  "))
         .collect();
     assert_eq!(
         texts,
         [
-            "waiting",
+            "Halter won't send these until you keep them:",
             "- Nobody said yes.",
-            "kept",
+            "Halter sends these to every new session:",
             "- The API client is generated.",
             "- Use tabs."
         ]
     );
     assert_eq!(
         last_error_line(&listed),
-        "halter: 1 waiting, 2 kept; type /notes on halter's screen to answer or change them"
+        "halter: 1 to answer, 2 kept; to answer or change them, start halter and type /notes"
     );
     assert_eq!(elsewhere.status.code(), Some(0), "{elsewhere:?}");
     assert!(elsewhere.stdout.is_empty(), "{elsewhere:?}");

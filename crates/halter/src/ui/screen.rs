@@ -283,7 +283,10 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         Some(Page::Notes(page)) => {
             let (lines, chosen) = page.lines(now, &facts.time_zone, width, &look.theme);
             in_sight = Some((chosen, notes_page::HEADING));
-            (lines, page.foot().map(foot_line).to_vec())
+            (
+                lines,
+                page.foot().iter().map(|row| foot_line(row)).collect(),
+            )
         }
         Some(Page::Status) => {
             let session = status_page::Session {

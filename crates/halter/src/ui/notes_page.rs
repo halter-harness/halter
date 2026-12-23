@@ -1,4 +1,4 @@
-//! The page of the user's notes about the project, where a note is kept, dropped, edited or
+//! The page of the user's notes about the project, where a note is kept, discarded, edited or
 //! deleted.
 
 use std::ops::Range;
@@ -17,8 +17,9 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, wrap};
 use crate::ui::note_words::{day_words, gone_words, proposal_words, writer_words};
 use crate::ui::theme::{Theme, marks};
 
-/// The lines above the first note: the page's name, an empty line and what the note is under.
-pub(crate) const HEADING: usize = 3;
+/// The lines above the first note: the page's name, an empty line, what Halter does with the
+/// notes under it and another empty line.
+pub(crate) const HEADING: usize = 4;
 
 /// The columns between two columns of the page.
 const GAP: usize = 3;
@@ -27,7 +28,10 @@ const GAP: usize = 3;
 const DETAILS_INDENT: usize = 2;
 
 /// The columns that say who wrote a kept note.
-const WRITER_WIDTH: usize = 3;
+const WRITER_WIDTH: usize = 6;
+
+/// What stands over the kept notes.
+const SENT: &str = "Halter sends these to every new session";
 
 /// The notes and the one the user is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,14 +153,20 @@ impl NotesPage {
         }
     }
 
-    /// The keys that act on a note, and what becomes of the kept ones.
-    pub(crate) fn foot(&self) -> [&'static str; 2] {
-        let keys = if self.notes.is_empty() {
-            "/remember and one line of text keeps a note"
-        } else {
-            "y keep   n drop   e edit   x delete a kept note"
-        };
-        [keys, "Each new session here is sent the kept notes."]
+    /// The keys that act on the chosen note, each on a row with what it does, or how to write a
+    /// first note.
+    pub(crate) fn foot(&self) -> &'static [&'static str] {
+        match self.notes.get(self.chosen).map(|listed| &listed.standing) {
+            None => &["Type /remember and one line of text to add one."],
+            Some(Standing::Waiting) => &[
+                "y   keep this note",
+                "n   discard it",
+                "e   change it in your editor, and keep it",
+            ],
+            Some(Standing::Kept | Standing::OutOfDate(_)) => {
+                &["e   change this note in your editor", "x   delete it"]
+            }
+        }
     }
 
     /// The page's lines at `now` for a window `width` columns wide, and which of them are the
@@ -182,15 +192,15 @@ impl NotesPage {
         for (index, listed) in self.notes.iter().enumerate() {
             let (heading, rows) = match &listed.standing {
                 Standing::Waiting => (
-                    "waiting",
+                    "Halter won't send these until you keep them",
                     waiting_rows(&listed.note, now, time_zone, width, theme),
                 ),
                 Standing::Kept => (
-                    "kept",
+                    SENT,
                     kept_rows(&listed.note, &day(listed), day_width, None, width, theme),
                 ),
                 Standing::OutOfDate(path) => (
-                    "kept",
+                    SENT,
                     kept_rows(
                         &listed.note,
                         &day(listed),
@@ -202,12 +212,16 @@ impl NotesPage {
                 ),
             };
             if under != heading {
+                // Two empty lines part the two kinds of notes.
+                lines.resize(
+                    lines.len() + if under.is_empty() { 1 } else { 2 },
+                    Line::default(),
+                );
                 under = heading;
+                lines.extend(sentence(heading, width, theme));
                 lines.push(Line::default());
-                lines.push(Line::from(vec![
-                    Span::raw(" ".repeat(TEXT_START)),
-                    Span::styled(heading, Style::new().fg(theme.quiet)),
-                ]));
+            } else if listed.standing == Standing::Waiting {
+                lines.push(Line::default());
             }
             let chosen = index == self.chosen;
             let start = lines.len();
@@ -218,17 +232,16 @@ impl NotesPage {
         }
         if self.notes.is_empty() {
             lines.push(Line::default());
-            lines.push(Line::from(vec![
-                Span::raw(" ".repeat(TEXT_START)),
-                Span::styled("There are none yet.", Style::new().fg(theme.quiet)),
-            ]));
+            let none =
+                "There are no notes yet. Halter sends the ones you keep to every new session.";
+            lines.extend(sentence(none, width, theme));
         }
         (lines, chosen_lines)
     }
 
     /// The page's name, and how many notes wait at the right.
     fn heading(&self, width: usize, theme: &Theme) -> Line<'static> {
-        let title = "Notes about this project";
+        let title = "Notes on this project";
         let waiting = self
             .notes
             .iter()
@@ -236,7 +249,7 @@ impl NotesPage {
             .count();
         let count = match waiting {
             0 => String::new(),
-            count => format!("{count} waiting"),
+            count => format!("{count} to answer"),
         };
         let used = TEXT_START + title.len() + count.len() + MARGIN;
         Line::from(vec![
@@ -246,6 +259,19 @@ impl NotesPage {
             Span::styled(count, Style::new().fg(theme.amber)),
         ])
     }
+}
+
+/// `words` in as many rows as they take.
+fn sentence(words: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    wrap(words, text_room(width))
+        .into_iter()
+        .map(|row| {
+            Line::from(vec![
+                Span::raw(" ".repeat(TEXT_START)),
+                Span::styled(row, Style::new().fg(theme.quiet)),
+            ])
+        })
+        .collect()
 }
 
 /// Whether the key closes the page.
@@ -414,6 +440,25 @@ mod tests {
     }
 
     #[test]
+    fn the_foot_names_only_the_keys_that_fit_the_chosen_note() {
+        let keys = |page: &NotesPage| -> String {
+            let rows = page.foot().iter();
+            rows.filter_map(|row| row.chars().next()).collect()
+        };
+        let mut page = page();
+        assert_eq!(keys(&page), "yne");
+        for _ in 0..2 {
+            page.take_key(DOWN);
+        }
+        assert_eq!(keys(&page), "ex");
+        page.take_key(DOWN);
+        assert_eq!(keys(&page), "ex");
+        let none = NotesPage::new(Vec::new());
+        assert_eq!(none.foot().len(), 1);
+        assert!(none.foot()[0].contains("/remember"));
+    }
+
+    #[test]
     fn a_page_with_no_note_takes_no_answer() {
         let mut page = NotesPage::new(Vec::new());
         page.drawn_at(at(0), true);
@@ -477,7 +522,7 @@ mod tests {
 
     #[test]
     fn all_of_a_long_note_is_on_the_page_in_any_window() {
-        let long = "word ".repeat(59) + "end";
+        let long = "word ".repeat(59) + "last";
         let mut notes = made_up_notes();
         for listed in &mut notes {
             listed.note.text = halter_core::notes::NoteText::new(&long).unwrap();
@@ -488,7 +533,7 @@ mod tests {
             let words = |lines: &[Line]| {
                 let rows: Vec<String> = lines.iter().map(ToString::to_string).collect();
                 let text = rows.join(" ");
-                (text.matches("word").count(), text.matches("end").count())
+                (text.matches("word").count(), text.matches("last").count())
             };
             assert_eq!(words(&lines), (4 * 59, 4), "{width}");
             assert_eq!(words(&lines[chosen]), (59, 1), "{width}");
@@ -501,7 +546,7 @@ mod tests {
         let mut notes = made_up_notes();
         notes.remove(0);
         for (notes, count) in [
-            (notes, "1 waiting"),
+            (notes, "1 to answer"),
             (made_up_notes().split_off(2), "project"),
         ] {
             let (lines, _) = NotesPage::new(notes).lines(at(0), &TimeZone::UTC, 60, &DARK);
