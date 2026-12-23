@@ -348,19 +348,27 @@ fn a_script_that_may_not_be_started_is_told_of_with_the_cure() {
     assert!(why.contains(&cure), "{why}");
 }
 
-#[test]
-fn a_guard_whose_python_loads_modules_from_a_project_is_refused() {
-    let scratch = with_guard("http://127.0.0.1:9");
+/// A Python in the home folder that also loads modules from a folder of the workspace. Returns
+/// the program and that folder.
+pub(crate) fn python_with_project_modules(scratch: &Scratch) -> (PathBuf, PathBuf) {
     let python = scratch.path().join("home/python");
     let packages = python.join("lib/python3.13/site-packages");
     for folder in [&python.join("bin"), &packages] {
         fs::create_dir_all(folder).unwrap();
     }
     fs::write(python.join("lib/python3.13/os.py"), "").unwrap();
-    write_script(&python.join("bin/python3.13"), "#!/bin/bash\n");
+    let program = python.join("bin/python3.13");
+    write_script(&program, "#!/bin/bash\n");
     let source = scratch.workspace().join("src");
     fs::write(packages.join("shop.pth"), source.display().to_string()).unwrap();
-    let start = format!("#!{}\n", python.join("bin/python3.13").display());
+    (program, source)
+}
+
+#[test]
+fn a_guard_whose_python_loads_modules_from_a_project_is_refused() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let (python, source) = python_with_project_modules(&scratch);
+    let start = format!("#!{}\n", python.display());
     write_script(&script(&scratch), &start);
     approve(&scratch);
 
@@ -550,4 +558,19 @@ fn each_script_that_a_command_names_is_shown_once() {
     assert_eq!(page.matches("read -r call").count(), 1, "{page}");
     assert_eq!(page.matches("echo 'the rules'").count(), 1, "{page}");
     dialog.end_with("n");
+}
+
+#[test]
+fn a_hook_after_a_call_starts_no_session_and_can_not_be_approved() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let after = table(&script(&scratch), &["shell"]).replace("before_call", "after_call");
+    write_policy(&scratch, &after);
+    let wanted = "this version of Halter does not run hooks after a call yet";
+
+    let why = why_no_session_starts(&scratch);
+
+    assert!(why.contains(wanted), "{why}");
+    let (listed, last) = list(&scratch);
+    assert!(says(&listed, wanted), "{listed}");
+    assert!(last.starts_with("halter: 0 of 1 can run"), "{last}");
 }

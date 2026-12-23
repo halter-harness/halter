@@ -10,6 +10,7 @@ use halter_core::pins::Pins;
 use halter_core::sha256::sha256_hex;
 
 use crate::dialog::{Dialog, pseudo_terminal};
+use crate::hooks::python_with_project_modules;
 use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, run, set_up, write_program, write_script};
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish, last_error_line, output};
@@ -416,6 +417,32 @@ fn a_server_that_can_never_be_approved_is_refused_before_anything_starts() {
 
     let piped = output(scratch.halter(&["mcp", "review", "tracker"]));
     assert!(last_error_line(&piped).contains("needs a terminal"));
+}
+
+#[test]
+fn a_python_that_loads_modules_from_a_project_serves_only_without_the_workspace() {
+    let scratch = serving();
+    let (python, source) = python_with_project_modules(&scratch);
+    let policy = |workspace: &str| {
+        format!(
+            "[mcp.tracker]\ncommand = [{python:?}]\nworkspace = {workspace:?}\n\
+             [[project]]\npath = {:?}\nmcp = [\"tracker\"]\n",
+            scratch.workspace()
+        )
+    };
+
+    let why = refused(&scratch, &policy("read"));
+
+    let wanted = format!(
+        "its Python also loads modules from {}, as ",
+        source.display()
+    );
+    assert!(why.contains(&wanted), "{why}");
+    let file = scratch.path().join("home/.halter/policy.toml");
+    fs::write(file, policy("none")).unwrap();
+    let mut dialog = review(&scratch);
+    assert!(dialog.page().contains("python3.13"));
+    stop(dialog);
 }
 
 /// Approves the server as it is, with these variables.
