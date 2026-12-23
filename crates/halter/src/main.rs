@@ -28,6 +28,7 @@ mod meter;
 mod meter_line;
 mod model_catalog;
 mod new_session;
+mod note_proposals;
 mod notes;
 mod notes_setup;
 mod os_sandbox;

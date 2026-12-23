@@ -16,7 +16,7 @@ use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
 use halter_core::model::{Block, ModelFailure};
-use halter_core::notes::{Note, NoteAnswer, NoteText};
+use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
@@ -480,6 +480,8 @@ pub(crate) struct State {
     calls: Vec<Call>,
     // The edit that is running, which its diff is worked out from once it ends.
     running_edit: Option<RunningEdit>,
+    // How many notes the model proposed that the end of a prompt has yet to tell of.
+    notes_proposed: usize,
     /// The gate's question shown in place of the writing area, until it is answered.
     pub(crate) question: Option<GateQuestion>,
     /// The prompt that was cut off, shown in place of the writing area until the user says what
@@ -517,6 +519,10 @@ struct Call {
     // The file an edit names, kept for an edit that fails before it starts.
     path: Option<String>,
 }
+
+/// What the end of a prompt says about the one note that the model proposed in it.
+const ONE_NOTE_PROPOSED: &str = "The model proposed a note about this project. Type /notes to \
+    read it. No session is sent it before you keep it.";
 
 /// What an edit's diff is worked out from.
 struct RunningEdit {
@@ -599,6 +605,7 @@ impl State {
             workspace: PathBuf::new(),
             calls: Vec::new(),
             running_edit: None,
+            notes_proposed: 0,
         }
     }
 
@@ -874,6 +881,7 @@ impl State {
         self.activity = Activity::Idle;
         self.cut_off = None;
         self.prompt_started = None;
+        self.notes_proposed = 0;
         self.hosts_allowed.clear();
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
@@ -1080,6 +1088,14 @@ impl State {
             seconds: seconds_between(self.prompt_started.take().unwrap_or(ts), ts),
         };
         self.end_prompt(end);
+        match std::mem::take(&mut self.notes_proposed) {
+            0 => {}
+            1 => self.notice(ONE_NOTE_PROPOSED.to_owned()),
+            count => self.notice(format!(
+                "The model proposed {count} notes about this project. Type /notes to read them. \
+                 No session is sent one before you keep it."
+            )),
+        }
     }
 
     /// Puts a whole reply in the place of the one that was streamed.
@@ -1137,10 +1153,10 @@ impl State {
                 },
                 call_id: call_id.to_owned(),
                 seq,
-                command: if name == "shell" {
-                    text("command")
-                } else {
-                    format!("{name} {input}")
+                command: match name {
+                    "shell" => text("command"),
+                    PROPOSE_NOTE => format!("{name} {}", text("text")),
+                    _ => format!("{name} {input}"),
                 },
                 started: at,
                 live: String::new(),
@@ -1152,10 +1168,14 @@ impl State {
 
     /// Takes in that a tool call ended.
     fn end_call(&mut self, call_id: &str, ended: StepEnd) {
+        let is_done = ended.status == ToolStatus::Completed;
         self.end_step(call_id, ended);
         // Calls run in their order, and a provider can give two of them one id.
         if let Some(ended) = self.calls.iter().position(|call| call.id == call_id) {
-            self.calls.remove(ended);
+            let call = self.calls.remove(ended);
+            if call.name == PROPOSE_NOTE && is_done {
+                self.notes_proposed += 1;
+            }
         }
     }
 
@@ -3664,6 +3684,48 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_prompt_says_how_many_notes_the_model_proposed_in_it() {
+        use crate::ui::sample::{call_finished, own_call_started, reply_with_calls};
+        let one = "The model proposed a note about this project. Type /notes to read it. No \
+                   session is sent it before you keep it.";
+        let two = "The model proposed 2 notes about this project. Type /notes to read them. No \
+                   session is sent one before you keep it.";
+        for (ends, said) in [
+            (["refused", "failed"], None),
+            (["completed", "failed"], Some(one)),
+            (["completed", "completed"], Some(two)),
+        ] {
+            let mut state = working();
+            let input = serde_json::json!({"text": "Dates are in UTC."});
+            let calls = ["call_1", "call_2"].map(|id| (id, "propose_note", input.clone()));
+            state.take_event(reply_with_calls(3, "00:01.000", "", &calls));
+            for (seq, (id, _, _), status) in [(4, &calls[0], ends[0]), (6, &calls[1], ends[1])] {
+                state.take_event(own_call_started(
+                    seq,
+                    "00:01.000",
+                    id,
+                    ("propose_note", &input),
+                ));
+                let end = call_finished(seq + 1, "00:02.000", id, status, "", None, Some(1));
+                state.take_event(end);
+            }
+            let Some(Item::Command { command, .. }) = state.items.last() else {
+                panic!("{:?}", state.items.last());
+            };
+            assert_eq!(command, "propose_note Dates are in UTC.");
+
+            for (seq, said) in [(8, said), (9, None)] {
+                state.take_event(crate::ui::sample::prompt_ended(seq, "00:03.000"));
+                let notice = match state.items.last() {
+                    Some(Item::Notice { text }) => Some(text.as_str()),
+                    _ => None,
+                };
+                assert_eq!(notice, said, "{ends:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_first_search_of_a_session_comes_with_word_of_where_it_goes() {
         use crate::ui::sample::{call_finished, search_started};
         let mut state = working();
@@ -5318,6 +5380,9 @@ mod tests {
         state.scrolled_to = Some(2);
         state.focus = Focus::Out;
         state.screen_action = None;
+        // A prompt that was cut off never told of it, and an earlier one that is shown again
+        // must not.
+        state.notes_proposed = 1;
 
         state.take_event(Event::Recorded(rewound_line()));
 

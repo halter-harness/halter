@@ -11,9 +11,11 @@ use crate::workspace_path::WorkspacePath;
 
 mod note_text;
 mod notes_file;
+pub(crate) mod proposal;
 
 pub use note_text::{BadNoteText, MAX_NOTE_CHARACTERS, NoteText};
 pub use notes_file::{NewNote, NoteAnswer, NotesError, NotesFile, Writer};
+pub use proposal::{MOST_PATHS, PROPOSE_NOTE, Proposal};
 
 /// The most notes a session is sent.
 pub const MOST_NOTES_SENT: usize = 40;

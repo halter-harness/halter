@@ -325,6 +325,23 @@ fn a_damaged_line_is_reported_with_its_place_and_nothing_is_written_after_it() {
 }
 
 #[test]
+fn a_write_that_is_not_to_wait_says_so_while_another_process_writes() {
+    let home = Home::new();
+    let file = home.file();
+    file.write(from_user("The first."), at()).unwrap();
+    let other = std::fs::File::open(home.path()).unwrap();
+    other.lock().unwrap();
+
+    let busy = file.write_unless_busy(from_user("The second."), at());
+
+    assert!(matches!(busy, Err(NotesError::Busy { .. })), "{busy:?}");
+    other.unlock().unwrap();
+    let number = file.write_unless_busy(from_user("The second."), at());
+    assert_eq!(number.unwrap(), 2);
+    assert_eq!(file.read().unwrap().kept.len(), 2);
+}
+
+#[test]
 fn many_writers_at_once_lose_no_note_and_give_each_its_own_number() {
     let home = Home::new();
     let file = home.file();

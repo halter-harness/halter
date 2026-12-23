@@ -412,7 +412,7 @@ impl Servers {
                     name: name.to_owned(),
                     tool,
                 }),
-                web: None,
+                own: None,
                 word: *word,
                 writes_workspace,
                 limit: settings.time_limit,
