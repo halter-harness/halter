@@ -55,6 +55,7 @@ fn edited(
             with_key(text, "checkpoints", "keep_days", i64::from(*days))
         }
         PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
+        PolicyChange::NoteProposals(on) => with_key(text, "notes", "propose", *on),
         PolicyChange::Server { name, on: false } => with_name(text, project, "mcp_off", name),
         PolicyChange::Server { name, on: true } => {
             match without_name(text, project, "mcp_off", name) {

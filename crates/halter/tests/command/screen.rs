@@ -1675,6 +1675,61 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
 }
 
 #[test]
+fn proposed_notes_switched_off_on_the_settings_page_are_refused_in_the_open_session() {
+    let note = "The tests need a database.";
+    let server = ModelServer::start(vec![
+        tool_call("c1", "propose_note", &json!({ "text": note })),
+        text("I can't propose it."),
+        tool_call("c2", "propose_note", &json!({ "text": note })),
+        text("I proposed it."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    let switch = |halter: &mut OnTerminal, said: &str| {
+        halter.press("/settings\r");
+        halter.written.wait_for_a_row("Approvals");
+        halter.press(&"\u{1b}[B".repeat(3));
+        halter
+            .written
+            .wait_for_a_row("Lets the model propose notes");
+        halter.press("\r");
+        halter.written.wait_for_a_row(said);
+        halter.press("\u{1b}");
+        halter.written.wait_for_a_row("Type what you want done");
+    };
+    let ended = || scratch.record().matches("prompt_ended").count();
+
+    switch(&mut halter, "The model can't propose notes in this session");
+    let with_it_off = fs::read_to_string(&policy).unwrap();
+    halter.press("Remember what the tests need.\r");
+    halter
+        .written
+        .wait_until("the first answer", || ended() == 1);
+    switch(&mut halter, "The model can propose notes in this session");
+    halter.press("Remember it now.\r");
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        with_it_off.contains("[notes]\npropose = false"),
+        "{with_it_off}"
+    );
+    let requests = server.requests();
+    let refused = &results(&requests[1].body)[0];
+    let why = "the user switched the tool propose_note off";
+    assert!(refused.contains(why), "{refused}");
+    let proposed = results(&requests[3].body);
+    let last = proposed.last().unwrap();
+    assert!(last.contains("The note waits for the user"), "{last}");
+}
+
+#[test]
 fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_question() {
     let server = ModelServer::start(vec![
         tool_call(
@@ -1935,7 +1990,8 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for 30 days");
-    halter.press("\u{1b}[B\u{1b}[B\u{1b}[B\r\r");
+    halter.press(&"\u{1b}[B".repeat(4));
+    halter.press("\r\r");
     halter
         .written
         .wait_for_row(PAGE_ROW - 2, "Turn checkpoints off?");

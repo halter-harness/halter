@@ -8,6 +8,7 @@ use std::path::Path;
 use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
+use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
@@ -33,11 +34,13 @@ use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
 
 mod allowed_hosts;
+mod note_proposals;
 mod servers;
 mod tool_permission;
 mod web_search;
 
 pub(crate) use allowed_hosts::taken_back;
+pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
 pub(crate) use servers::switched_here;
 #[cfg(test)]
 pub(crate) use servers::tests as server_examples;
@@ -72,6 +75,7 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return tool_permission::saved_tool(server, tool, *word, in_force);
         }
         PolicyChange::Search(on) => return web_search::saved_search(*on, in_force),
+        PolicyChange::NoteProposals(on) => return note_proposals::saved_proposals(*on, in_force),
     };
     match flag {
         None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
@@ -162,6 +166,12 @@ impl InForce {
         self.servers.iter().any(|server| server == name) && !self.servers_off.contains(name)
     }
 
+    /// Whether the session was set up to let the model propose notes, also while the user has that
+    /// off.
+    pub(crate) fn can_propose_notes(&self) -> bool {
+        self.tools.contains_key(PROPOSE_NOTE)
+    }
+
     /// Whether the session was set up with the web search, also while the user has it off.
     pub(crate) fn has_the_search(&self) -> bool {
         self.tools.contains_key(WebTool::Search.name())
@@ -210,6 +220,8 @@ pub(crate) enum Asked {
     /// To turn the web search on or off in the open session alone, since the policy file has it
     /// that way already.
     SwitchSearch(bool),
+    /// To let the model propose notes or not in the open session alone.
+    SwitchProposals(bool),
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -349,6 +361,8 @@ enum OnReturn {
     SetToolHere(String, ToolWord),
     /// To turn the web search on or off in the open session alone.
     SwitchSearch(bool),
+    /// To let the model propose notes or not in the open session alone.
+    SwitchProposals(bool),
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
@@ -667,6 +681,7 @@ impl SettingsPage {
             Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
+            Some(OnReturn::SwitchProposals(on)) => Asked::SwitchProposals(on),
             Some(OnReturn::Look(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
@@ -1066,6 +1081,7 @@ fn settings_rows(
         });
     vec![
         web_search::settings_row(policy, file.search_problem.as_ref(), in_force),
+        note_proposals::settings_row(policy, in_force),
         Row {
             name: "Checkpoints".to_owned(),
             value: checkpoints_now(policy.checkpoints, in_force),
@@ -1574,10 +1590,10 @@ pub(crate) mod tests {
         codes.iter().map(|code| press(page, *code)).last().unwrap()
     }
 
-    /// The page with its row for checkpoints chosen, which is the second under "All projects".
+    /// The page with its row for checkpoints chosen, which is the third under "All projects".
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[DOWN, DOWN, DOWN]);
+        press_all(&mut page, &[DOWN; 4]);
         page
     }
 

@@ -42,8 +42,9 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, search_switched_here, set_here,
-    switched_here, taken_back, words_for_the_search,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, proposals_switched_here, saved,
+    search_switched_here, set_here, switched_here, taken_back, words_for_proposals,
+    words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -468,6 +469,11 @@ fn do_with_settings(
             in_force = in_force_now(state, facts, handover);
             said = Some(search_switched_here(on));
         }
+        SettingsAsk::SwitchProposals(on) => {
+            changed = Some(state.give_words(words_for_proposals(on)));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(proposals_switched_here(on));
+        }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
             state.settings_changed = true;
@@ -528,6 +534,9 @@ fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> 
         PolicyChange::Search(on) => in_force
             .has_the_search()
             .then(|| state.give_words(words_for_the_search(*on))),
+        PolicyChange::NoteProposals(on) => in_force
+            .can_propose_notes()
+            .then(|| state.give_words(words_for_proposals(*on))),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
@@ -539,7 +548,9 @@ fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> 
 /// when the policy file can't be written.
 fn turns_off(change: &PolicyChange) -> bool {
     match change {
-        PolicyChange::Server { on, .. } | PolicyChange::Search(on) => !on,
+        PolicyChange::Server { on, .. }
+        | PolicyChange::Search(on)
+        | PolicyChange::NoteProposals(on) => !on,
         PolicyChange::Tool { word, .. } => *word == ToolWord::Off,
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
@@ -702,6 +713,8 @@ mod tests {
         session.tools = [("github__get_issue".to_owned(), ToolWord::Read)].into();
         let mut with_the_search = session.clone();
         with_the_search.tools = words_for_the_search(true);
+        let mut with_proposals = session.clone();
+        with_proposals.tools = words_for_proposals(true);
         for (change, session, is_switched) in [
             (server("github", false), &session, true),
             (server("docs", true), &session, true),
@@ -710,6 +723,8 @@ mod tests {
             (tool("create_issue", ToolWord::Off), &session, false),
             (PolicyChange::Search(false), &with_the_search, true),
             (PolicyChange::Search(false), &session, false),
+            (PolicyChange::NoteProposals(false), &with_proposals, true),
+            (PolicyChange::NoteProposals(false), &session, false),
             (PolicyChange::Checkpoints(false), &session, false),
         ] {
             let switched = switch_here(&change, &mut State::new(), session);
@@ -726,6 +741,8 @@ mod tests {
             (tool("get_issue", ToolWord::Ask), false),
             (PolicyChange::Search(false), true),
             (PolicyChange::Search(true), false),
+            (PolicyChange::NoteProposals(false), true),
+            (PolicyChange::NoteProposals(true), false),
             (PolicyChange::Checkpoints(false), false),
         ] {
             assert_eq!(turns_off(&change), is_off, "{change:?}");

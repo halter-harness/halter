@@ -316,6 +316,8 @@ pub(crate) enum SettingsAsk {
     SetToolHere(String, ToolWord),
     /// Turn the web search on or off in the open session, and leave the file as it is.
     SwitchSearch(bool),
+    /// Lets the model propose notes or not in the open session alone, as the policy file has it.
+    SwitchProposals(bool),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -1497,6 +1499,7 @@ impl State {
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
             settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
+            settings_page::Asked::SwitchProposals(on) => SettingsAsk::SwitchProposals(on),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));

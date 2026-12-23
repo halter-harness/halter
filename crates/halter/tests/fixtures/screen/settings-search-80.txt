@@ -3,9 +3,9 @@
 
 
 
-
       All projects    Now
    ❯  Web search      Off
+      Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       Appearance      Auto theme, spacing by window height
@@ -29,8 +29,8 @@
 
 
 
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
 
 
 
