@@ -1577,7 +1577,8 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     halter.written.wait_for_a_row("This is a new session.");
     halter.press("/pdf again\r");
     halter.written.wait_for_a_row("/pdf is not a command.");
-    halter.end_with(Last::Keys("\u{4}\u{4}"));
+    halter.press("\u{1b}");
+    halter.end_with(Last::Keys("\u{4}"));
     let sent = user_texts(&server.requests()[1].body);
     assert_eq!(sent.last(), Some(&with_skill("/pdf again", "pdf", PDF)));
 }
