@@ -16,13 +16,13 @@
       notes.md
 
 
-      1 command or edit ran without a checkpoint. A file that only it changed is missing here.
+      Checkpoints don't cover these, so what changed in them doesn't show here
+
+      build               ignored by Git
+      data/measures.csv   over the size limit, and changed since
 
 
-      docs/plums.png
-
-      at the start of this session: nothing
-      now: 2.0 KB that isn't text
+      1 command or edit ran without a checkpoint. What it changed may be missing here, also in
 
       ↑ ↓   scroll
       esc   go back

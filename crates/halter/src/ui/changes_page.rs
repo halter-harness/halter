@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use halter_core::receipt::{FilesUntouched, LeftAlonePath, LeftAloneReason};
+use halter_core::receipt::{FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked};
 use halter_core::rewind::differences::FileDifference;
 use halter_core::rewind::session_changes::SessionChanges;
 use ratatui::style::{Modifier, Style};
@@ -14,6 +14,7 @@ use crate::ui::file_differences::{ChangeRows, Sides, change_rows, one_row, said}
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
+use crate::ui::rewind_receipt::not_covered_rows;
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, marks};
 
@@ -22,6 +23,9 @@ const GAP: usize = 3;
 
 /// The columns the longest status takes.
 const STATUS_WIDTH: usize = "modified".len();
+
+/// The columns a path needs beside the other columns to be worth reading.
+const PATH_WIDTH: usize = 8;
 
 const SIDES: Sides = Sides {
     before: "at the start of this session",
@@ -134,7 +138,9 @@ fn not_known(reason: &FilesUntouched, project: Project) -> Vec<String> {
     }];
     if project.in_git {
         paragraphs.push(
-            "git diff shows every change since your last commit, whoever made it.".to_owned(),
+            "git status names every file that changed since your last commit, whoever changed it, \
+             and git diff HEAD shows the lines in all but the new ones."
+                .to_owned(),
         );
     }
     paragraphs
@@ -166,10 +172,12 @@ fn change_lines(changes: &SessionChanges, width: usize, theme: &Theme) -> Vec<Li
 
     let mut groups = Vec::new();
     if files.is_empty() {
-        let nothing = if changes.no_difference.is_empty() {
-            "Halter has changed no file so far."
-        } else {
+        let nothing = if !changes.no_difference.is_empty() {
             "Halter has changed no file that nothing else changed too."
+        } else if changes.not_tracked != NotTracked::default() {
+            "Halter has changed no file that its checkpoints cover."
+        } else {
+            "Halter has changed no file so far."
         };
         groups.push(said(nothing, width, quiet));
     } else {
@@ -179,13 +187,13 @@ fn change_lines(changes: &SessionChanges, width: usize, theme: &Theme) -> Vec<Li
     let missing = match changes.calls_without_checkpoint {
         0 => None,
         1 => Some(
-            "1 command or edit ran without a checkpoint. A file that only it changed is missing \
-             here."
+            "1 command or edit ran without a checkpoint. What it changed may be missing here, \
+             also in the files above."
                 .to_owned(),
         ),
         more => Some(format!(
-            "{} commands or edits ran without a checkpoint. A file that only they changed is \
-             missing here.",
+            "{} commands or edits ran without a checkpoint. What they changed may be missing \
+             here, also in the files above.",
             grouped(more.into())
         )),
     };
@@ -220,13 +228,20 @@ fn table(
         .chain(["Lines".len()])
         .max()
         .unwrap_or(0);
-    let taken = TEXT_START + GAP + STATUS_WIDTH + GAP + count_width + MARGIN;
+    let beside = TEXT_START + GAP + count_width + MARGIN;
+    // Where the window has no room for every column, the counts say more than the status.
+    let has_status = width >= beside + STATUS_WIDTH + GAP + PATH_WIDTH;
+    let taken = if has_status {
+        beside + STATUS_WIDTH + GAP
+    } else {
+        beside
+    };
     let paths: Vec<String> = files
         .iter()
         .map(|file| {
             cut(
                 &plain(&one_row(&file.path)),
-                width.saturating_sub(taken).max(8),
+                width.saturating_sub(taken).max("File".len()),
             )
         })
         .collect();
@@ -243,9 +258,10 @@ fn table(
             Span::raw(" ".repeat(TEXT_START)),
             path,
             Span::raw(" ".repeat(after_path)),
-            status,
-            Span::raw(" ".repeat(after_status)),
         ];
+        if has_status {
+            spans.extend([status, Span::raw(" ".repeat(after_status))]);
+        }
         spans.extend(count);
         Line::from(spans)
     };
@@ -298,10 +314,10 @@ fn no_difference_groups(
     width: usize,
     theme: &Theme,
 ) -> Vec<Vec<Line<'static>>> {
-    let (outside, not_covered): (Vec<_>, Vec<_>) = changes
-        .no_difference
-        .iter()
-        .partition(|path| changed_by_others(&path.reason));
+    let left_for = |why: NoDifference| -> Vec<&LeftAlonePath> {
+        let paths = changes.no_difference.iter();
+        paths.filter(|path| why_none(&path.reason) == why).collect()
+    };
     let text = Style::new().fg(theme.text);
     let group = |heading: &str, paths: &[&LeftAlonePath]| {
         (!paths.is_empty()).then(|| {
@@ -316,9 +332,16 @@ fn no_difference_groups(
     let mut groups: Vec<_> = [
         group(
             "Also changed outside Halter, so there is no separate diff",
-            &outside,
+            &left_for(NoDifference::ChangedByOthers),
         ),
-        group("Not in every checkpoint, so there is no diff", &not_covered),
+        group(
+            "Changed while Halter was cut off, maybe not by Halter alone",
+            &left_for(NoDifference::CutOff),
+        ),
+        group(
+            "Not in every checkpoint, so there is no diff",
+            &left_for(NoDifference::NotCovered),
+        ),
     ]
     .into_iter()
     .flatten()
@@ -327,20 +350,43 @@ fn no_difference_groups(
         let more = format!("and {} more", grouped(more));
         last.extend(said(&more, width, Style::new().fg(theme.quiet)));
     }
+    let beside = 2 * MARGIN;
+    let rows = not_covered_rows(&changes.not_tracked, width.saturating_sub(beside), theme);
+    if !rows.is_empty() {
+        let heading = "Checkpoints don't cover these, so what changed in them doesn't show here";
+        let mut lines = said(heading, width, text.add_modifier(Modifier::BOLD));
+        lines.push(Line::default());
+        lines.extend(rows.into_iter().map(|mut row| {
+            // Each row already stands in from the page's margin.
+            row.insert(0, Span::raw(" ".repeat(MARGIN)));
+            Line::from(row)
+        }));
+        groups.push(lines);
+    }
     groups
 }
 
-/// Whether someone else changed the path too, and not that a checkpoint doesn't hold it.
-fn changed_by_others(reason: &LeftAloneReason) -> bool {
+/// Why the page has no diff of a path that the session changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoDifference {
+    /// Someone else changed it too.
+    ChangedByOthers,
+    /// It changed while a command was cut off, before the session was opened again.
+    CutOff,
+    /// One of the two checkpoints doesn't hold it.
+    NotCovered,
+}
+
+fn why_none(reason: &LeftAloneReason) -> NoDifference {
     match reason {
-        LeftAloneReason::CoverageChanged => false,
+        LeftAloneReason::CoverageChanged => NoDifference::NotCovered,
+        LeftAloneReason::CutOff => NoDifference::CutOff,
         LeftAloneReason::ChangedOutsideHalter
-        | LeftAloneReason::CutOff
         | LeftAloneReason::OtherSession { .. }
         | LeftAloneReason::Blocked { .. }
         | LeftAloneReason::RefusedByBoundary
         | LeftAloneReason::ChangedDuringRewind
-        | LeftAloneReason::WriteFailed { .. } => true,
+        | LeftAloneReason::WriteFailed { .. } => NoDifference::ChangedByOthers,
     }
 }
 
@@ -396,6 +442,11 @@ pub(crate) mod tests {
             },
             no_difference: vec![left("notes.md", LeftAloneReason::ChangedOutsideHalter)],
             more_no_difference: 0,
+            not_tracked: NotTracked {
+                ignored_folders: vec!["build".to_owned()],
+                changed_large_files: vec!["data/measures.csv".to_owned()],
+                ..NotTracked::default()
+            },
             calls_without_checkpoint: 1,
         }
     }
@@ -481,6 +532,7 @@ pub(crate) mod tests {
         let changes = SessionChanges {
             no_difference: vec![
                 left("big.csv", LeftAloneReason::CoverageChanged),
+                left("half.txt", LeftAloneReason::CutOff),
                 left("notes.md", LeftAloneReason::ChangedOutsideHalter),
                 left(
                     "todo\n.md",
@@ -504,6 +556,11 @@ pub(crate) mod tests {
                 "todo\\n.md",
                 "",
                 "",
+                "Changed while Halter was cut off, maybe not by Halter alone",
+                "",
+                "half.txt",
+                "",
+                "",
                 "Not in every checkpoint, so there is no diff",
                 "",
                 "big.csv",
@@ -525,13 +582,13 @@ pub(crate) mod tests {
         };
         assert_eq!(
             missing(1),
-            "1 command or edit ran without a checkpoint. A file that only it changed is \
-             missing here."
+            "1 command or edit ran without a checkpoint. What it changed may be missing here, \
+             also in the files above."
         );
         assert_eq!(
             missing(2),
-            "2 commands or edits ran without a checkpoint. A file that only they changed is \
-             missing here."
+            "2 commands or edits ran without a checkpoint. What they changed may be missing \
+             here, also in the files above."
         );
         let mut many = only(vec![file("a", None, Some(text("x\n")))]);
         many.files.more = 3;
@@ -548,13 +605,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_status_makes_room_for_long_counts_in_a_narrow_window() {
+        let lines = |line: &str, count| Some(text(&line.repeat(count)));
+        let counts = |count| {
+            let changed = file("src/dates.py", lines("old\n", count), lines("new\n", count));
+            rows(only(vec![changed]), 40)[1..3].to_vec()
+        };
+        assert_eq!(
+            counts(999),
+            [
+                "File       Status     Lines",
+                "src/dat…   modified   +999 −999"
+            ]
+        );
+        assert_eq!(
+            counts(1234),
+            ["File           Lines", "src/dates.py   +1,234 −1,234"]
+        );
+    }
+
+    #[test]
+    fn places_that_checkpoints_leave_out_are_named() {
+        let changes = SessionChanges {
+            not_tracked: some_changes().not_tracked,
+            ..SessionChanges::default()
+        };
+        assert_eq!(
+            rows(changes, 100),
+            [
+                "Halter has changed no file that its checkpoints cover.",
+                "",
+                "",
+                "Checkpoints don't cover these, so what changed in them doesn't show here",
+                "",
+                "build               ignored by Git",
+                "data/measures.csv   over the size limit, and changed since",
+            ]
+        );
+    }
+
+    #[test]
     fn why_nothing_is_known_is_said_and_git_diff_named_in_a_repository() {
         let say = |reason, in_git| {
             let project = Project { in_git, ..PROJECT };
             shown(Err(reason), project, 200).join("\n")
         };
         let failure = CheckpointFailure::DiskFull;
-        let git = "\ngit diff shows every change since your last commit, whoever made it.";
+        let git = "\ngit status names every file that changed since your last commit, whoever \
+                   changed it, and git diff HEAD shows the lines in all but the new ones.";
         assert_eq!(
             say(FilesUntouched::CheckpointsOff, true),
             format!("This session has no checkpoints, so Halter can't show what it changed.{git}")

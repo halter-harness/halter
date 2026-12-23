@@ -8,20 +8,24 @@ use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use halter_core::clock::ManualClock;
-use halter_core::event::Entry;
+use halter_core::event::{Entry, Line};
 use halter_core::model::{Block, StopReason};
 use halter_core::policy::{CheckpointSettings, Policy};
-use halter_core::receipt::{FilesUntouched, LeftAlonePath, LeftAloneReason, RewindKind};
+use halter_core::receipt::{
+    FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RewindKind,
+};
+use halter_core::resume::{StoppedSession, reopen};
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::{FileContents, FileDifference, HeldFile};
 use halter_core::rewind::session_changes::SessionChanges;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, open};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
+use halter_core::when_asked::WhenAsked;
 use serde_json::json;
 
 use crate::failed_snapshot::{TOKEN, failing_store, hidden_failure};
-use crate::host_question::{Scratch, clock, done, prompt_end, reply, send};
+use crate::host_question::{SESSION, Scratch, clock, done, prompt_end, reply, resume_setup, send};
 use crate::store::halter;
 use crate::support::within_3_seconds;
 
@@ -92,9 +96,22 @@ async fn a_session_tells_what_it_changed_since_it_began_whatever_was_rewound() {
     for name in ["list.txt", "notes.md", "old.txt", "later.txt"] {
         write(name, "pears\n");
     }
+    // One byte over what a checkpoint holds of a file.
+    fs::write(
+        scratch.0.join("work/big.bin"),
+        vec![0; 10 * 1024 * 1024 + 1],
+    )
+    .expect("the workspace is writable");
+    for folder in ["objects", "refs"] {
+        let folder = scratch.0.join("work/inner/.git").join(folder);
+        fs::create_dir_all(folder).expect("the workspace is writable");
+    }
+    write("inner/.git/HEAD", "ref: refs/heads/main\n");
     let store = real_store(&scratch, &clock()).await;
-    let first =
-        format!("echo {TOKEN} >> list.txt; echo x > new.txt; rm old.txt; echo a >> notes.md");
+    let first = format!(
+        "echo {TOKEN} >> list.txt; echo x > new.txt; rm old.txt; echo a >> notes.md; \
+         echo b >> big.bin"
+    );
     let second = "echo more >> list.txt; echo more >> later.txt";
 
     let told = within_3_seconds(async {
@@ -161,6 +178,66 @@ async fn a_session_tells_what_it_changed_since_it_began_whatever_was_rewound() {
         "{told:?}"
     );
     assert_eq!(told.calls_without_checkpoint, 0);
+    let not_tracked = NotTracked {
+        changed_large_files: vec!["big.bin".to_owned()],
+        nested_repositories: vec!["inner".to_owned()],
+        ..NotTracked::default()
+    };
+    assert_eq!(told.not_tracked, not_tracked);
+}
+
+#[tokio::test]
+async fn a_file_that_changed_while_a_command_was_cut_off_is_only_named() {
+    let scratch = Scratch::new();
+    let work = scratch.0.join("work");
+    for name in ["cut.txt", "whole.txt"] {
+        fs::write(work.join(name), "pears\n").expect("the workspace is writable");
+    }
+    let store = real_store(&scratch, &clock()).await;
+    within_3_seconds(async {
+        let commands = ["echo plums >> whole.txt", "echo plums >> cut.txt"];
+        let mut session = opened(&scratch, store, &commands);
+        prompt(&mut session).await;
+        prompt(&mut session).await;
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+    })
+    .await;
+    let started = |line: &Line| matches!(line.entry, Entry::ToolCallStarted { .. });
+    let last = scratch.lines().iter().rposition(started);
+    let last = last.expect("the second command has started");
+    let record = scratch.sessions().join(SESSION).join("record.jsonl");
+    let text = fs::read_to_string(&record).expect("the session has a record");
+    let cut_off: String = text.split_inclusive('\n').take(last + 1).collect();
+    fs::write(&record, cut_off).expect("the record can be cut");
+
+    let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Refuse);
+    let clock = setup.clock.clone();
+    let store = real_store(&scratch, &clock).await;
+    setup.checkpoints = CheckpointSetup::On(Box::new(store));
+    let told = within_3_seconds(async {
+        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the record opens");
+        let mut session = reopen(stopped, setup, ScriptedModel::new(vec![]), None)
+            .expect("the session opens again");
+        let told = changes(&mut session).await;
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        told
+    });
+
+    let told = told.await.expect("the store has the files");
+    let named: Vec<&str> = told
+        .files
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(named, ["whole.txt"]);
+    let cut = LeftAlonePath {
+        path: "cut.txt".to_owned(),
+        reason: LeftAloneReason::CutOff,
+    };
+    assert_eq!(told.no_difference, [cut]);
 }
 
 #[tokio::test]

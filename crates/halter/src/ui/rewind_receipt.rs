@@ -350,6 +350,15 @@ fn not_undone(receipt: &Receipt) -> Vec<Item> {
     items
 }
 
+/// The places that checkpoints leave out, in rows of at most `width` columns.
+pub(crate) fn not_covered_rows(
+    not_tracked: &NotTracked,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Vec<Span<'static>>> {
+    item_rows(&not_covered(not_tracked), width, theme)
+}
+
 fn not_covered(not_tracked: &NotTracked) -> Vec<Item> {
     let NotTracked {
         ignored_folders,

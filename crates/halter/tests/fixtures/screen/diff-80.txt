@@ -16,7 +16,7 @@
       notes.md
 
 
-      1 command or edit ran without a checkpoint. A file that only it changed
+      Checkpoints don't cover these, so what changed in them doesn't show
 
       ↑ ↓   scroll
       esc   go back
