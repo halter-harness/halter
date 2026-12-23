@@ -10,6 +10,7 @@ mod drive;
 mod edit_entry;
 mod environment_names;
 mod exit;
+mod extensions_setup;
 mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;
@@ -53,6 +54,7 @@ mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
+mod skills_setup;
 mod snapshot_entry;
 mod start_warnings;
 mod text_log;
