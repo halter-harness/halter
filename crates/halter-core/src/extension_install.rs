@@ -2,10 +2,24 @@
 //! ones its sandbox shows.
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use crate::install_files::install_files;
-use crate::pinned_files::{PinError, PinnedFiles, pin_install};
+use crate::install_files::{install_files, is_node_or_python, programs};
+use crate::mach_program::is_mach_program;
+use crate::pinned_files::{PinError, PinnedEntry, PinnedFiles, pin_install};
+
+/// What checks whether the certificate of a host is to be trusted when a program connects to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertificateCheck {
+    /// The program itself, by its own list of authorities. Node and Python come with one, and
+    /// nothing else in the install is a compiled program.
+    Program,
+    /// The operating system, as far as is known. On macOS a compiled program, such as one written
+    /// in Go or Swift, asks a service of the system. That service can fetch an address that the
+    /// certificate names, so a program that may ask it has a narrow way out past its proxy.
+    System,
+}
 
 /// The files of one program, read a moment ago.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +27,7 @@ pub struct ExtensionInstall {
     /// The files and folders the pin starts from, as the policy file and the program name them.
     pub(crate) roots: Vec<PathBuf>,
     pub(crate) pinned: PinnedFiles,
+    pub(crate) certificate_check: CertificateCheck,
 }
 
 impl ExtensionInstall {
@@ -29,7 +44,18 @@ impl ExtensionInstall {
         let mut roots = install_files(command, search_path);
         roots.extend_from_slice(read);
         let pinned = pin_install(&roots)?;
-        Ok(ExtensionInstall { roots, pinned })
+        let certificate_check = certificate_check(command, search_path, &pinned);
+        Ok(ExtensionInstall {
+            roots,
+            pinned,
+            certificate_check,
+        })
+    }
+
+    /// What checks the certificates of the hosts the program connects to. The sandbox on macOS
+    /// lets a program ask the system only when this is `System` and it may reach a host.
+    pub fn certificate_check(&self) -> CertificateCheck {
+        self.certificate_check
     }
 
     /// What each file held, to compare with what the user approved.
@@ -38,25 +64,156 @@ impl ExtensionInstall {
     }
 }
 
+/// What checks certificates for the program that `command` starts, whose install is `pinned`. A
+/// script of Node or Python may be there only to start a compiled program from its package.
+fn certificate_check(
+    command: &[String],
+    search_path: &OsStr,
+    pinned: &PinnedFiles,
+) -> CertificateCheck {
+    let programs = programs(command, search_path);
+    if !programs.iter().any(|program| is_node_or_python(program)) {
+        return CertificateCheck::System;
+    }
+    // These run the script and nothing else, such as `env`. The pins have each by its real path.
+    let runs_it: Vec<PathBuf> = programs
+        .iter()
+        .filter_map(|program| fs::canonicalize(program).ok())
+        .collect();
+    let is_in_the_package =
+        |file: &Path| !runs_it.iter().any(|program| program == file) && !is_node_or_python(file);
+    let has_a_compiled_program = pinned.entries().iter().any(|(path, entry)| {
+        let file = Path::new(path);
+        matches!(entry, PinnedEntry::File(_)) && is_in_the_package(file) && is_mach_program(file)
+    });
+    if has_a_compiled_program {
+        CertificateCheck::System
+    } else {
+        CertificateCheck::Program
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::mach_program::tests::compiled;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    /// A folder of its own, removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let folder = format!("halter-extension-install-{name}-{}", std::process::id());
+            let folder = std::env::temp_dir().join(folder);
+            fs::create_dir_all(&folder).expect("the temporary folder is writable");
+            // A Mac's temporary folder is reached through a link.
+            Scratch(folder.canonicalize().expect("the folder was just made"))
+        }
+
+        /// Writes a program at the path `inside`, and returns its whole path.
+        fn program(&self, inside: &str, bytes: impl AsRef<[u8]>) -> String {
+            let path = self.0.join(inside);
+            let folder = path.parent().expect("a file lies in a folder");
+            fs::create_dir_all(folder).expect("the scratch folder is writable");
+            fs::write(&path, bytes).expect("the scratch folder is writable");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                .expect("the file was just made");
+            path.display().to_string()
+        }
+
+        /// What checks certificates for `command`, with `bin` as the only folder of the search
+        /// path.
+        fn checked_by(&self, command: &[&str]) -> CertificateCheck {
+            let command: Vec<String> = command.iter().map(|word| (*word).to_owned()).collect();
+            ExtensionInstall::read(&command, &[], self.0.join("bin").as_os_str())
+                .expect("the install can be read")
+                .certificate_check()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A drop cannot report an error, and a folder left in the temporary folder harms
+            // nothing.
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn the_program_and_all_it_may_read_are_pinned() {
-        let folder =
-            std::env::temp_dir().join(format!("halter-extension-install-{}", std::process::id()));
-        fs::create_dir_all(folder.join("data")).unwrap();
-        // A Mac's temporary folder is reached through a link.
-        let folder = folder.canonicalize().unwrap();
-        for file in ["serve", "data/words"] {
-            fs::write(folder.join(file), file).unwrap();
-        }
-        let command = [folder.join("serve").display().to_string()];
-        let install = ExtensionInstall::read(&command, &[folder.join("data")], OsStr::new(""));
-        let pinned = pin_install(&[folder.join("serve"), folder.join("data")]);
-        fs::remove_dir_all(&folder).unwrap();
+        let scratch = Scratch::new("pinned");
+        let serve = scratch.program("serve", "serve");
+        scratch.program("data/words", "words");
+        let data = scratch.0.join("data");
+        let install = ExtensionInstall::read(
+            std::slice::from_ref(&serve),
+            std::slice::from_ref(&data),
+            OsStr::new(""),
+        );
+        let pinned = pin_install(&[serve.into(), data]);
         assert_eq!(install.unwrap().pinned(), &pinned.unwrap());
+    }
+
+    #[test]
+    fn a_script_of_node_or_python_checks_certificates_itself() {
+        let scratch = Scratch::new("scripts");
+        let node = scratch.program("bin/node", compiled(2));
+        let python = scratch.program("bin/python3.13", compiled(2));
+        let env = scratch.program("bin/env", compiled(2));
+        let bin = scratch.0.join("bin");
+        symlink("python3.13", bin.join("python3")).unwrap();
+        symlink("python3.13", bin.join("snake")).unwrap();
+        let script = scratch.program("serve", "#!/usr/bin/env node\n");
+        let by_link = scratch.program("notes", format!("#!{}/snake -I\n", bin.display()));
+        let own_script = scratch.program("server.js", "");
+        for command in [
+            vec![node.as_str(), &own_script],
+            vec![&script],
+            vec![&by_link],
+            vec![&env, "python3", "-m", "server"],
+            vec![&python],
+        ] {
+            let checked_by = scratch.checked_by(&command);
+            assert_eq!(checked_by, CertificateCheck::Program, "{command:?}");
+        }
+        for name in ["Python", "python", "python3.13t", "pythonw", "pypy3"] {
+            let program = scratch.program(name, compiled(2));
+            let checked_by = scratch.checked_by(&[&program]);
+            assert_eq!(checked_by, CertificateCheck::Program, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_system_checks_certificates_for_what_neither_node_nor_python_runs() {
+        let scratch = Scratch::new("compiled");
+        let node = scratch.program("bin/node", compiled(2));
+        let server = scratch.program("github-mcp-server", compiled(2));
+        let python_tool = scratch.program("python-tool", compiled(2));
+        let shell = scratch.program("start", format!("#!{server}\n"));
+        // One that is only given Node does not run in it.
+        for command in [
+            vec![server.as_str()],
+            vec![&server, &node],
+            vec![&python_tool],
+            vec![&shell],
+        ] {
+            let checked_by = scratch.checked_by(&command);
+            assert_eq!(checked_by, CertificateCheck::System, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn the_system_checks_certificates_for_a_script_that_comes_with_a_compiled_program() {
+        let scratch = Scratch::new("wrapper");
+        scratch.program("bin/node", compiled(2));
+        let script = "#!/usr/bin/env node\n";
+        let wrapper = scratch.program("one/node_modules/wrapper/start.js", script);
+        assert_eq!(scratch.checked_by(&[&wrapper]), CertificateCheck::Program);
+        // A library runs inside Node.
+        scratch.program("one/node_modules/wrapper/build/part.node", compiled(8));
+        assert_eq!(scratch.checked_by(&[&wrapper]), CertificateCheck::Program);
+        scratch.program("one/node_modules/wrapper-mac/bin/server", compiled(2));
+        assert_eq!(scratch.checked_by(&[&wrapper]), CertificateCheck::System);
     }
 }

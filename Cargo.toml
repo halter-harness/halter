@@ -38,6 +38,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.11"
 similar = { version = "3.3", default-features = false, features = ["text"] }
+# Splits a hosted server's answer into its events, as the protocol's own client does.
+sse-stream = "0.2.6"
 # Pure-Rust regexes, so the build needs no C library.
 syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 thiserror = "2.0"
