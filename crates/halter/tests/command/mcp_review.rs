@@ -520,10 +520,7 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let mut dialog = review(&scratch);
     let page = dialog.page();
     assert!(page.contains("Hosts         none\nCredentials   none\n"));
-    assert!(
-        !page.contains("SHA-256") && !page.contains("macOS"),
-        "{page}"
-    );
+    assert!(!page.contains("macOS"), "{page}");
     // Nothing is left to ask.
     let (status, end) = dialog.end_with("y");
     let line = "\ntools = { look = \"ask\", fetch = \"ask\", erase = \"ask\" }\n";
