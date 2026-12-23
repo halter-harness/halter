@@ -14,6 +14,7 @@ use serde_json::json;
 use url::Url;
 
 use crate::extensions::{HookTime, SearchService};
+use crate::policy::project_servers::ProjectServers;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
 use crate::tool_word::ToolWord;
@@ -68,41 +69,7 @@ pub struct ExtensionSettings {
     pub notes: NoteSettings,
 }
 
-/// What one project table says that bears on servers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectServers {
-    /// The project's folder, with `~` expanded.
-    pub folder: PathBuf,
-    /// The names of the servers it turns on.
-    pub servers: Vec<String>,
-    /// The folders outside the workspace that its commands may write.
-    pub writable: Vec<PathBuf>,
-}
-
 impl ExtensionSettings {
-    /// The folder of each project table that turns `server` on.
-    pub fn projects_with(&self, server: &str) -> impl Iterator<Item = &Path> {
-        let projects = self.projects.iter();
-        projects
-            .filter(move |project| project.servers.iter().any(|name| name == server))
-            .map(|project| project.folder.as_path())
-    }
-
-    /// The folders that commands may write in some session that has `server`: each project that
-    /// turns it on, and the writable folders of every table that can apply together with that one.
-    pub fn written_beside(&self, server: &str) -> Vec<&Path> {
-        let mut folders: Vec<&Path> = self.projects_with(server).collect();
-        // Two tables can apply to one workspace when one folder lies in the other.
-        let applies_with_one = |project: &&ProjectServers| {
-            self.projects_with(server).any(|folder| {
-                folder.starts_with(&project.folder) || project.folder.starts_with(folder)
-            })
-        };
-        let together = self.projects.iter().filter(applies_with_one);
-        folders.extend(together.flat_map(|project| project.writable.iter().map(PathBuf::as_path)));
-        folders
-    }
-
     /// Every variable that holds a credential of a server or of the search.
     pub fn credentials(&self) -> impl Iterator<Item = &String> {
         let of_servers = self
@@ -131,7 +98,8 @@ pub struct ServerSettings {
 impl ServerSettings {
     /// What the user approves of these settings, by the keys of the server's table: where it runs
     /// and all it may use. The words on its tools and the time limit are left out, so a change of
-    /// one of those needs no new yes.
+    /// one of those needs no new yes, unless it switches on a tool that was off at the yes and so not
+    /// shown.
     pub fn pinned(&self) -> BTreeMap<String, serde_json::Value> {
         let settings = match &self.place {
             ServerPlace::Local(local) => vec![

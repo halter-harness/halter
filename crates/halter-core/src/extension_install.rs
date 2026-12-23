@@ -61,29 +61,32 @@ impl ExtensionInstall {
 
     /// What the program sees besides the system's own folders: the files and folders the install
     /// starts from, as the policy file and the program name them, and each place outside them that
-    /// a link in them leads to. All that lies in one of the folders is part of the install.
-    pub fn places(&self) -> Vec<&Path> {
-        let mut places: Vec<&Path> = Vec::new();
+    /// one of them leads to when it is a link, or that a link in one of them leads to. All that
+    /// lies in one of the folders is part of the install.
+    pub fn places(&self) -> Vec<PathBuf> {
+        let mut places: Vec<PathBuf> = Vec::new();
         for root in &self.roots {
-            if !places.contains(&root.as_path()) {
-                places.push(root);
+            if !places.contains(root) {
+                places.push(root.clone());
             }
         }
-        let mut known: Vec<PathBuf> = system_folders().map(Path::to_owned).collect();
-        known.extend(
-            self.roots
-                .iter()
-                .filter_map(|root| root.canonicalize().ok()),
-        );
-        for entry in self.pinned.entries().values() {
-            if let PinnedEntry::Link(target) = entry
-                && Path::new(target).exists()
-                && !known
-                    .iter()
-                    .any(|place| Path::new(target).starts_with(place))
-            {
-                places.push(Path::new(target));
-                known.push(target.into());
+        let targets = self.pinned.entries().values().filter_map(|entry| {
+            let PinnedEntry::Link(target) = entry else {
+                return None;
+            };
+            // One that leads nowhere has nothing to show.
+            Path::new(target).exists().then(|| target.into())
+        });
+        let roots = self
+            .roots
+            .iter()
+            .filter_map(|root| root.canonicalize().ok());
+        let system: Vec<&Path> = system_folders().collect();
+        for real in roots.chain(targets) {
+            let is_known = system.iter().any(|folder| real.starts_with(folder))
+                || places.iter().any(|place| real.starts_with(place));
+            if !is_known {
+                places.push(real);
             }
         }
         places
@@ -205,6 +208,30 @@ mod tests {
         );
         let places = [Path::new(&serve), &server, &data];
         assert_eq!(install.unwrap().places(), places);
+    }
+
+    #[test]
+    fn an_install_that_is_itself_a_link_is_named_with_the_place_it_leads_to() {
+        let scratch = Scratch::new("linked");
+        let real = scratch.program("app/2.1/serve", "serve");
+        let other = scratch.program("app/2.1/other", "other");
+        fs::create_dir(scratch.0.join("bin")).unwrap();
+        let serve = scratch.0.join("bin/serve");
+        symlink(&real, &serve).unwrap();
+        let files = scratch.0.join("files");
+        symlink("app", &files).unwrap();
+        let command = [serve.display().to_string()];
+        let places = |more: &[PathBuf]| {
+            let install = ExtensionInstall::read(&command, more, OsStr::new(""));
+            install.unwrap().places()
+        };
+        assert_eq!(places(&[]), [serve.clone(), real.into()]);
+        let app = scratch.0.join("app");
+        assert_eq!(
+            places(&[other.clone().into(), files.clone()])[..3],
+            [serve, other.into(), files]
+        );
+        assert!(places(&[scratch.0.join("files")]).contains(&app));
     }
 
     #[test]

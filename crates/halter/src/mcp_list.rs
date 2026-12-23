@@ -2,6 +2,7 @@
 
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::ServerSettings;
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use jiff::tz::TimeZone;
 
@@ -18,6 +19,7 @@ use crate::sandboxed_server::first_changed_file;
 /// of each approved one are read, which can take seconds for a large install.
 pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
     let place = ReviewPlace::new()?;
+    let sandbox = place.sandbox()?;
     let extensions = &place.policy.extensions;
     let pins = pins_path().map_err(Outcome::CannotRun)?;
     let pins = Pins::read(&pins).map_err(|error| Outcome::CannotRun(error.to_string()))?;
@@ -28,7 +30,7 @@ pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
     let mut ready = 0;
     let mut servers = Vec::new();
     for (name, settings) in &extensions.servers {
-        let state = match state(name, settings, pins.servers.get(name), &place).await {
+        let state = match state(name, settings, pins.servers.get(name), &place, &sandbox).await {
             Ok(approved) => {
                 ready += 1;
                 approved
@@ -67,12 +69,13 @@ async fn state(
     settings: &ServerSettings,
     approved: Option<&ApprovedServer>,
     place: &ReviewPlace,
+    sandbox: &SessionSandbox,
 ) -> Result<String, String> {
     if is_switched_off(settings) {
         return Err("the policy file switches off all its tools.".to_owned());
     }
     let (local, approved) = usable(settings, approved).map_err(|why| reason(name, &why))?;
-    let install = place.install(name, local).await;
+    let install = place.install(sandbox, name, local).await;
     let install = install.map_err(|why| format!("{why}."))?;
     if let Some(change) = first_changed_file(&install, &approved.pin) {
         return Err(reason(name, &LeftOut::Changed(change)));

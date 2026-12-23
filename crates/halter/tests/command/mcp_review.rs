@@ -5,7 +5,9 @@ use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use halter_core::pins::Pins;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -262,13 +264,38 @@ fn nothing_left(scratch: &Scratch) {
 }
 
 #[test]
-fn a_stop_after_the_first_yes_ends_the_server_that_is_starting() {
-    let scratch = with_server("#!/bin/bash\nwhile read -r line; do :; done\n");
-    let mut dialog = Dialog::start(&scratch);
+fn a_stop_ends_the_server_that_runs_for_the_review() {
+    // It goes on when its input closes, and says where the test sees it that it runs.
+    let scratch = with_server("#!/bin/bash\ntouch \"$TMPDIR/runs\"\nwhile :; do sleep 1; done\n");
+    let temp = scratch.path().join("tmp");
+    fs::create_dir_all(&temp).unwrap();
+    let mut dialog = Dialog::start_with(&scratch, &[("TMPDIR", temp.to_str().unwrap())]);
     dialog.page();
     dialog.send("y");
+    let servers = scratch.path().join("home/.halter/temp");
+    wait_until("the server runs", || {
+        let folders = fs::read_dir(&servers).into_iter().flatten().flatten();
+        folders
+            .map(|folder| folder.path().join("runs"))
+            .any(|runs| runs.exists())
+    });
     dialog.stop();
     nothing_left(&scratch);
+    assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    let program = scratch.path().join("home/tracker/serve");
+    wait_until("the server is gone", || {
+        let found = Command::new("pgrep").arg("-f").arg(&program).output();
+        found.unwrap().stdout.is_empty()
+    });
+}
+
+/// Waits until `holds`. Fails after 10 seconds.
+fn wait_until(what: &str, holds: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !holds() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+        thread::yield_now();
+    }
 }
 
 #[test]
@@ -544,6 +571,14 @@ fn a_credential_too_short_to_look_for_is_told_of_before_the_yes() {
     let page = dialog.answer("c");
     assert!(flat(&page).contains(told), "{page}");
     assert!(!page.contains("482913"), "{page}");
+    dialog.end_with("n");
+
+    write_program(&scratch, "#!/bin/bash\nexit 1\n");
+    let mut dialog = Dialog::start_with(&scratch, &[(TOKEN_NAME, "482913")]);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(page.contains("y   start it with its credentials"), "{page}");
+    assert!(flat(&page).contains(told), "{page}");
     dialog.end_with("n");
 }
 

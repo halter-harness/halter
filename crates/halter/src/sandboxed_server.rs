@@ -37,7 +37,9 @@ impl StartServer for SandboxedServer {
     fn start(&self) -> StartingServer<'_> {
         Box::pin(async move {
             let search_path = std::env::var_os("PATH").unwrap_or_default();
-            let search_path = self.sandbox.server_search_path(&search_path);
+            let search_path =
+                self.sandbox
+                    .server_search_path(&search_path, &self.policy, &self.name);
             let install = self.approved_install(search_path).await?;
             self.start_from(&install).map_err(NotStarted::Failed)
         })

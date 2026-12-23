@@ -505,47 +505,73 @@ fn a_project_table_that_does_not_apply_is_still_checked() {
 #[test]
 fn what_commands_may_write_beside_a_server_is_known_wherever_the_workspace_is() {
     let scratch = Scratch::new();
+    let home = scratch.home();
+    for folder in [
+        "code/shop",
+        "code/tools",
+        "code/tools/deep",
+        "site",
+        "all",
+        "shop-data",
+        "tools-data",
+        "deep-data",
+        "site-data",
+    ] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink(home.join("code"), home.join("work")).unwrap();
     scratch.write_user(
         r#"
 mcp = { github = { command = ["/opt/github"] }, wiki = { command = ["/opt/wiki"] }, idle = { command = ["/opt/idle"] } }
 
 [[project]]
-path = "~/elsewhere"
-mcp = ["github", "wiki"]
-writable = ["/data/elsewhere"]
+path = "~/work"
+mcp = ["wiki"]
+writable = ["~/all", "~/not-there"]
 
 [[project]]
-path = "~/elsewhere/deep"
-writable = ["/data/deep"]
-
-[[project]]
-path = "/srv"
-writable = ["/data/srv"]
-
-[[project]]
-path = "/srv/site"
+path = "~/code/shop"
 mcp = ["github"]
-mcp_off = ["wiki"]
+writable = ["~/shop-data"]
 
 [[project]]
-path = "/srv/other"
-writable = ["/data/other"]
+path = "~/code/tools"
+mcp_off = ["wiki"]
+writable = ["~/tools-data"]
+
+[[project]]
+path = "~/code/tools/deep"
+writable = ["~/deep-data"]
+
+[[project]]
+path = "~/site"
+mcp = ["github"]
+writable = ["~/site-data"]
 "#,
     );
     let read = scratch.read().unwrap().extensions;
-    assert_eq!(read.project_servers, BTreeSet::new());
-    let elsewhere = scratch.home().join("elsewhere");
-    let of_elsewhere = [Path::new("/data/elsewhere"), Path::new("/data/deep")];
+    let home = home.canonicalize().unwrap();
+    let written = |server: &str| {
+        let folders = read.written_beside(server);
+        let inside = folders.iter().map(|path| path.strip_prefix(&home).unwrap());
+        let inside = inside.map(|path| path.display().to_string());
+        inside.collect::<Vec<_>>()
+    };
 
+    // The table of the folder above applies in the shop too, by the other name of that folder.
+    assert_eq!(
+        written("github"),
+        ["all", "code/shop", "shop-data", "site", "site-data"]
+    );
+    // No session with the wiki may write what only the tools' tables list.
+    assert_eq!(written("wiki"), ["all", "code", "code/shop", "shop-data"]);
+    assert_eq!(written("idle"), [""; 0]);
     let projects: Vec<_> = read.projects_with("github").collect();
-    assert_eq!(projects, [&*elsewhere, Path::new("/srv/site")]);
-    let mut written = projects;
-    written.extend(of_elsewhere);
-    written.push(Path::new("/data/srv"));
-    assert_eq!(read.written_beside("github"), written);
-
-    let mut written = vec![&*elsewhere];
-    written.extend(of_elsewhere);
-    assert_eq!(read.written_beside("wiki"), written);
-    assert_eq!(read.written_beside("idle"), Vec::<&Path>::new());
+    assert_eq!(
+        projects,
+        [
+            scratch.home().join("code/shop"),
+            scratch.home().join("site")
+        ]
+    );
 }

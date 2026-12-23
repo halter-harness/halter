@@ -35,20 +35,20 @@ pub(crate) fn mcp_review(name: &str) -> Outcome {
     unless_stopped(review(name, width()), "stopped, and nothing was approved")
 }
 
-/// Runs `command` to its end, or until a signal asks to stop. Then it is dropped, which ends the
+/// Runs `command` to its end, or until a signal asks to stop or the terminal goes away. Then it is dropped, which ends the
 /// server it runs and removes its folders, and the outcome says `stopped`.
 fn unless_stopped(
     command: impl Future<Output = Result<Ending, Outcome>>,
     stopped: &str,
 ) -> Outcome {
     let ended = wait_here(async {
-        let mut signals = Signals::listen().map_err(Outcome::CannotRun)?;
+        let mut signals = Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?;
         tokio::select! {
             // A signal that came while a step kept this thread busy stops the next step.
             biased;
             _ = signals.next() => {
-                // The last line starts on a line of its own.
-                print("\n")?;
+                // The last line starts on a line of its own, if there is a terminal left.
+                let _ = print("\n");
                 Err(Outcome::CannotRun(stopped.to_owned()))
             }
             ended = command => ended,

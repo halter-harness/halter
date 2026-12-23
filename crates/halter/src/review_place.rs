@@ -64,9 +64,8 @@ impl ReviewPlace {
         })
     }
 
-    /// A sandbox for the server `name`, not checked yet. It keeps the server off all that commands
-    /// may write in some session that has the server, so what starts here starts there too.
-    pub(crate) fn sandbox_for(&self, name: &str) -> Result<SessionSandbox, Outcome> {
+    /// The sandbox, with nothing granted and not checked yet.
+    pub(crate) fn sandbox(&self) -> Result<SessionSandbox, Outcome> {
         let places = SandboxPlaces {
             workspace: &self.workspace,
             sessions_dir: &self.folders.sessions,
@@ -74,46 +73,27 @@ impl ReviewPlace {
             profile: &self.profile,
             workspace_access: WorkspaceAccess::Writable,
         };
-        let mut policy = Policy::clone(&self.policy);
-        let written = self.written_beside(name)?;
-        policy.writable.extend(written);
-        session_sandbox(&places, &policy, &[])
+        session_sandbox(&places, &self.policy, &[])
     }
 
     /// Reads the files of the server `name` as a session does before it starts the server. Fails
-    /// with a reason that ends without a full stop, also when a session's commands could change
-    /// one of the files.
+    /// with a reason that ends without a full stop, also when the commands of some session that
+    /// has the server could change one of the files.
     pub(crate) async fn install(
         &self,
+        sandbox: &SessionSandbox,
         name: &str,
         server: &LocalServer,
     ) -> Result<ExtensionInstall, String> {
-        let reason = |problem: Outcome| problem.status_and_last_line().1;
-        let sandbox = self.sandbox_for(name).map_err(reason)?;
         let search_path = std::env::var_os("PATH").unwrap_or_default();
-        let search_path = sandbox.server_search_path(&search_path);
+        let search_path = sandbox.server_search_path(&search_path, &self.policy, name);
         let (command, read) = (server.command.clone(), server.read.clone());
         // An install can hold up to 1 GiB.
         let reading = aside(move || ExtensionInstall::read(&command, &read, &search_path));
         let install = reading.await?.map_err(|error| error.to_string())?;
-        let written = self.written_beside(name).map_err(reason)?;
+        let written = sandbox.written_beside(&self.policy, name);
         changeable(&install, &written).map_or(Ok(()), Err)?;
         Ok(install)
-    }
-
-    /// The real paths of the folders that commands may write in some session that has the server
-    /// `name`.
-    fn written_beside(&self, name: &str) -> Result<Vec<PathBuf>, Outcome> {
-        let halter_home = halter_home().map_err(Outcome::CannotRun)?;
-        let halter_home = halter_home.canonicalize().unwrap_or(halter_home);
-        let folders = self.policy.extensions.written_beside(name).into_iter();
-        // One that is not there holds nothing.
-        let real = folders.filter_map(|folder| folder.canonicalize().ok());
-        // No session opens in a folder that holds Halter's own, such as the home folder. Its table
-        // is there for the projects below it.
-        Ok(real
-            .filter(|folder| !halter_home.starts_with(folder))
-            .collect())
     }
 }
 

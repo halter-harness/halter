@@ -118,7 +118,7 @@ mcp = ["github"]
 
 Then `halter mcp review github` shows you the server before anything of it is used. First come its files and what a session would give it. After your yes, Halter starts it with no network, no credentials and no workspace, and shows the tools it lists with what the model would read of each. A second yes approves it. If your policy lists no tools yet, the page has a line of them to copy. A server that won't start without its credentials gets them only after a yes of its own.
 
-A yes covers the exact files, settings and tools you were shown. Halter checks them each time it starts the server, so after an update the server is off until you have run the review again, which shows what changed. The words on the tools and `timeout_s` need no new yes. `halter mcp` lists your servers and says why one is off.
+A yes covers the exact files, settings and tools you were shown. Halter checks them each time it starts the server, so after an update the server is off until you have run the review again, which shows what changed. The words on the tools and `timeout_s` need no new yes, unless you switch on a tool that was `off`, which the review didn't show. `halter mcp` lists your servers and says why one is off.
 
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 

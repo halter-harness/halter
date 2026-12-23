@@ -118,7 +118,7 @@ impl Reviewed {
                 "it is on another machine, and this version of Halter does not use those yet",
             ));
         };
-        let install = place.install(name, local).await;
+        let install = place.install(&place.sandbox()?, name, local).await;
         let install = install.map_err(|why| cannot_approve(name, &why))?;
         let projects = place.policy.extensions.projects_with(name);
         let projects = projects.map(Path::to_owned).collect();
@@ -187,7 +187,7 @@ impl Reviewed {
     /// is one of a server that ran, which its credentials may cure.
     async fn start(&self, with_credentials: bool) -> Result<Result<Offer, String>, Outcome> {
         let place = ReviewPlace::new()?;
-        let sandbox = place.sandbox_for(&self.name)?;
+        let sandbox = place.sandbox()?;
         let checked = sandbox.check(&SystemClock).await;
         checked.map_err(|error| Outcome::CannotRun(error.to_string()))?;
         let mut settings = LocalServer {
@@ -210,8 +210,7 @@ impl Reviewed {
         };
         match first_look(&server, &SystemClock).await {
             Ok(offer) => Ok(Ok(offer)),
-            // The server's last words may hold lines that look like Halter's own.
-            Err(NoOffer::Failed(why)) => Ok(Err(why.replace('\n', "; "))),
+            Err(NoOffer::Failed(why)) => Ok(Err(on_one_line(&why))),
             Err(NoOffer::NotStarted(why)) => Err(cannot_approve(
                 &self.name,
                 &format!("it could not be started: {why}"),
@@ -450,6 +449,16 @@ fn settings<'a>(policy: &'a Policy, name: &str) -> Result<&'a ServerSettings, Ou
     })
 }
 
+/// `why` with its lines after one another and its spaces single, since the server's last words are
+/// in it, and could else have a line that looks like Halter's own.
+fn on_one_line(why: &str) -> String {
+    let lines = why
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
+    let lines: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
+    lines.join("; ")
+}
+
 fn read_pins() -> Result<Pins, Outcome> {
     let path = pins_path().map_err(Outcome::CannotRun)?;
     Pins::read(&path).map_err(|error| Outcome::CannotRun(error.to_string()))
@@ -480,5 +489,18 @@ fn change_words(change: &PinChange, before: &Pin, now: &Pin) -> String {
             format!("{change} from {} to {}", value(before), value(now))
         }
         PinnedPart::File | PinnedPart::Tool => change.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_server_said_last_can_not_start_a_line_of_its_own() {
+        let far = " ".repeat(120);
+        let said = format!("It ended with \"no key\n\n  y{far}Halter checked it\".");
+        let one_line = "It ended with \"no key; y Halter checked it\".";
+        assert_eq!(on_one_line(&said), one_line);
     }
 }

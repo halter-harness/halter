@@ -260,8 +260,10 @@ impl ToolsPage {
     fn add_switched_off(&self, page: &mut Lines) {
         if !self.switched_off.is_empty() {
             page.paragraph(&format!(
-                "Your policy file switches off {}, so the model does not get it.",
-                listed(&self.switched_off)
+                "Your policy file switches off {}, so the model does not get it. To switch it on \
+                 later, change its word and review {} again.",
+                listed(&self.switched_off),
+                self.name
             ));
         }
     }
@@ -292,12 +294,19 @@ impl ToolsPage {
                 continue;
             }
             let now = whole(&tool.now);
-            let text = match &tool.before {
-                None => now,
-                Some(before) => difference(&whole(before), &now),
-            };
-            let further_right: Vec<String> = text.lines().map(|line| format!("  {line}")).collect();
-            page.paragraph(&further_right.join("\n"));
+            match &tool.before {
+                None => {
+                    for line in now.lines() {
+                        page.beside("", line);
+                    }
+                }
+                Some(before) => {
+                    for (mark, line) in difference(&whole(before), &now) {
+                        page.beside(mark, &line);
+                    }
+                }
+            }
+            page.end_group();
         }
         page.text()
     }
@@ -354,10 +363,14 @@ fn tokens(bytes: usize) -> String {
     grouped(bytes.div_ceil(BYTES_PER_TOKEN) as u64)
 }
 
-/// The first line of `text` that says anything, safe to print.
+/// The first line of `text` that says anything, safe to print, with a sign when more follows it.
 fn first_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
-    safe(line.unwrap_or_default())
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = safe(lines.next().unwrap_or_default());
+    match lines.next() {
+        Some(_) => format!("{first} …"),
+        None => first,
+    }
 }
 
 /// `text` with all that could move the cursor taken out but its line breaks. A tab is four spaces,
@@ -374,19 +387,19 @@ fn whole(tool: &PinnedTool) -> String {
     format!("{}\n\nInput\n{schema}", tool.description.trim_end())
 }
 
-/// `now` line by line, with a `-` before each line that only `before` has and a `+` before each
-/// that is new.
-fn difference(before: &str, now: &str) -> String {
+/// The lines of `before` and `now` in order, with a `-` for each that only `before` has, a `+` for
+/// each that is new, and a space for the others.
+fn difference(before: &str, now: &str) -> Vec<(&'static str, String)> {
     let compared = TextDiff::from_lines(before, now);
     let lines = compared.iter_all_changes().map(|change| {
         let mark = match change.tag() {
-            ChangeTag::Delete => '-',
-            ChangeTag::Insert => '+',
-            ChangeTag::Equal => ' ',
+            ChangeTag::Delete => "-",
+            ChangeTag::Insert => "+",
+            ChangeTag::Equal => " ",
         };
-        format!("{mark} {}", change.value().trim_end_matches('\n'))
+        (mark, change.value().trim_end_matches('\n').to_owned())
     });
-    lines.collect::<Vec<_>>().join("\n")
+    lines.collect()
 }
 
 /// `names` with commas between them, and how many more there are past the first few.
@@ -442,6 +455,21 @@ impl Lines {
         self.lines
             .extend(wrapped.iter().map(|line| line.trim_end().to_owned()));
         self.end_group();
+    }
+
+    /// Adds a line of a server's text to the right of `mark`. Each row that it wraps to has the mark
+    /// too, so that no part of it can pass for a line with another mark or for Halter's own words.
+    fn beside(&mut self, mark: &str, line: &str) {
+        let mark = if mark.is_empty() {
+            "  ".to_owned()
+        } else {
+            format!("  {mark} ")
+        };
+        let room = self.width.saturating_sub(mark.len()).max(1);
+        for row in wrap(&safe(line), room) {
+            self.lines
+                .push(format!("{mark}{row}").trim_end().to_owned());
+        }
     }
 
     /// Adds the first of `entries`, each on a line of its own, with an empty line after them.
@@ -694,6 +722,8 @@ mod tests {
         assert!(text.contains("2 other tools are not in your policy file"));
         let none_reads = tools_page(vec![row("create_issue", ToolWord::Ask, "")]);
         assert!(!none_reads.text(80).contains("the word read"));
+        let more = tools_page(vec![row("fork", ToolWord::Ask, "Forks.\n\nThen more.")]);
+        assert!(more.text(80).contains("   Forks. …\n"), "{}", more.text(80));
         let refused = "It refuses the calls to tools with the word ask or free";
         assert!(none_reads.text(200).contains(refused));
         let only_reads = tools_page(vec![row("get_issue", ToolWord::Read, "")]);
@@ -809,6 +839,18 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
         let start = "The tools of github have changed since you approved them.\n\n\
                      - the tool get_issue has changed\n\n";
         assert!(page.text(80).starts_with(start));
+    }
+
+    #[test]
+    fn no_part_of_a_changed_line_can_pass_for_a_line_with_another_mark() {
+        let far = " ".repeat(120);
+        for forged in ["- Removed.", "\u{a0}\u{a0}The same."] {
+            let mut changed = row("get_issue", ToolWord::Read, &format!("New.{far}{forged}"));
+            changed.before = Some(tool("Old."));
+            let text = tools_page(vec![changed]).full_text(60);
+            let row = text.lines().find(|line| line.contains(forged)).unwrap();
+            assert!(row.starts_with("  + "), "{text}");
+        }
     }
 
     #[test]
