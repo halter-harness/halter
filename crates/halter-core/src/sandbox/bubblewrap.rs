@@ -454,8 +454,10 @@ fn closed_paths(mounts: &[Mount], hidden: &[PathBuf]) -> ClosedPaths {
             Mount::Writable(_) | Mount::Readable(_) | Mount::Pinned(_) => {}
         }
     }
-    for path in hidden.iter().filter(|path| !path.exists()) {
-        closed.add(path.clone());
+    // Not looked at again, since one that was made after the mounts were chosen is open.
+    let is_mounted = |path: &PathBuf| mounts.iter().any(|mount| mount.path() == path);
+    for path in hidden.iter().filter(|path| !is_mounted(path)) {
+        closed.add_missing(path.clone());
     }
     closed
 }

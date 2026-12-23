@@ -367,8 +367,8 @@ impl SessionSandbox {
     /// say. It reaches only its own hosts, through a proxy that takes nobody else's requests,
     /// and gets only its own credentials, with their values from `current`, Halter's own
     /// environment. A host the `policy` refuses stays refused. The program starts in its own
-    /// temporary folder, and no variable names a folder that commands may write. Nothing starts
-    /// here but the proxy.
+    /// temporary folder. No variable but its credentials names a folder that commands may write.
+    /// Nothing starts here but the proxy.
     ///
     /// Fails when a file of the install lies where a command can write or in a hidden place,
     /// when the server may write a workspace with no repository of its own, when a credential is

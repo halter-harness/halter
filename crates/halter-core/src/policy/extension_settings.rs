@@ -36,8 +36,8 @@ const NAME_SEPARATOR: &str = "__";
 const OWN_TOOLS: [&str; 5] = ["shell", "edit", "web_search", "web_fetch", "propose_note"];
 
 /// Programs that look up or download the code they run each time they start.
-const PACKAGE_RUNNERS: [&str; 12] = [
-    "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "uv", "uvx", "pipx",
+const PACKAGE_RUNNERS: [&str; 13] = [
+    "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "dx", "uv", "uvx", "pipx",
     "poetry",
 ];
 
@@ -505,7 +505,12 @@ fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<Str
 
 /// Whether Deno, started with `arguments`, downloads what it runs, or finds it in another file.
 fn deno_downloads(arguments: &[String]) -> bool {
-    let is_address = |word: &String| word.starts_with("https:") || word.starts_with("http:");
+    let is_address = |word: &String| {
+        // As in `--import-map=https://...`.
+        let value = word.split_once('=').filter(|_| word.starts_with('-'));
+        let word = value.map_or(word.as_str(), |(_, value)| value);
+        word.starts_with("https:") || word.starts_with("http:")
+    };
     // An address after the script is the script's own. A flag's value can stand before it.
     let is_script = |word: &&String| {
         let ending = Path::new(word).extension().and_then(OsStr::to_str);

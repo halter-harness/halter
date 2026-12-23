@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
-use nix::dir::{Dir, Type};
-use nix::fcntl::{AT_FDCWD, OFlag};
-use nix::sys::stat::{FchmodatFlags, Mode, fchmodat};
+use nix::dir::Dir;
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag};
+use nix::sys::stat::{FchmodatFlags, Mode, SFlag, fchmodat, fstatat};
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
@@ -199,15 +199,22 @@ fn open_folders_to_owner(parent: BorrowedFd<'_>, name: &CStr) -> nix::Result<()>
     let mut folder = Dir::openat(parent, name, as_folder, Mode::empty())?;
     let mut inside = Vec::new();
     for entry in folder.iter() {
-        let entry = entry?;
-        let is_itself_or_parent = [c".", c".."].contains(&entry.file_name());
-        if entry.file_type() == Some(Type::Directory) && !is_itself_or_parent {
-            inside.push(entry.file_name().to_owned());
+        inside.push(entry?.file_name().to_owned());
+    }
+    inside.retain(|name| ![c".", c".."].contains(&name.as_c_str()));
+    for name in &inside {
+        // The listing itself doesn't give the kind on every disk.
+        let mode = fstatat(
+            folder.as_fd(),
+            name.as_c_str(),
+            AtFlags::AT_SYMLINK_NOFOLLOW,
+        )?
+        .st_mode;
+        if SFlag::from_bits_truncate(mode) & SFlag::S_IFMT == SFlag::S_IFDIR {
+            open_folders_to_owner(folder.as_fd(), name)?;
         }
     }
-    inside
-        .iter()
-        .try_for_each(|name| open_folders_to_owner(folder.as_fd(), name))
+    Ok(())
 }
 
 /// Reads a program's error output for as long as it runs, since a full pipe would stop it, and

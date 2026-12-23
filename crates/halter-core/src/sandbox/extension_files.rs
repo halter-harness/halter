@@ -29,9 +29,9 @@ const SYSTEM_FOLDERS: [&str; 8] = [
 /// that lead out of any sandbox.
 const FILLED_BY_THE_SANDBOX: [&str; 4] = ["/dev", "/proc", "/run", "/sys"];
 
-/// The most files, folders and links that are shown one by one. bubblewrap takes 9,000 arguments,
-/// at three for each.
-const MOST_PLACES: usize = 2_000;
+/// The most files, folders and links that are shown one by one. With this many, bubblewrap takes
+/// about a second to start, and it stops at 9,000 arguments, of which each place takes three.
+const MOST_PLACES: usize = 1_000;
 
 /// What a pinned path is called in an error.
 const EXTENSION_FILE: &str = "the extension's file or folder";
@@ -122,14 +122,29 @@ pub(crate) fn refuse_without_repository(rules: &FileRules) -> Result<(), FileRul
     let git = rules.workspace.join(".git");
     let may_write = rules.protected.contains(&git);
     // A linked worktree has a file there, which Git never passes over.
-    let is_repository =
-        git.join("HEAD").is_file() || (git.is_file() && !is_left_stand_in(&rules.workspace, &git));
-    if may_write && !is_repository {
+    let is_worktree = git.is_file() && !is_left_stand_in(&rules.workspace, &git);
+    if may_write && !is_worktree && !is_repository(&git) {
         return Err(FileRulesError::NoRepository {
             workspace: rules.workspace.clone(),
         });
     }
     Ok(())
+}
+
+/// Whether Git takes the folder `git` for a repository. It asks for these three and passes over
+/// a folder that lacks one.
+fn is_repository(git: &Path) -> bool {
+    let head = fs::read_to_string(git.join("HEAD")).unwrap_or_default();
+    let head = head.trim_end();
+    let names_a_branch = head
+        .strip_prefix("ref:")
+        .is_some_and(|name| name.trim_start().starts_with("refs/"));
+    let names_a_commit =
+        matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (names_a_branch || names_a_commit)
+        && ["objects", "refs"]
+            .iter()
+            .all(|folder| git.join(folder).is_dir())
 }
 
 fn refuse_too_many(places: usize) -> Result<(), FileRulesError> {
@@ -257,7 +272,7 @@ fn is_inside(path: &Path, folders: &[impl AsRef<Path>]) -> bool {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     /// A home folder with a workspace, an install and Halter's own folder in it, removed when
     /// dropped.
@@ -271,7 +286,8 @@ mod tests {
             ));
             for folder in [
                 "work/tools",
-                "work/.git",
+                "work/.git/objects",
+                "work/.git/refs",
                 "install",
                 "cache",
                 ".ssh",
@@ -281,13 +297,14 @@ mod tests {
             }
             for file in [
                 "work/tools/serve",
-                "work/.git/HEAD",
                 "install/serve",
                 "cache/serve",
                 ".ssh/id",
             ] {
                 fs::write(path.join(file), file).expect("the folder was just made");
             }
+            fs::write(path.join("work/.git/HEAD"), "ref: refs/heads/main\n")
+                .expect("the folder was just made");
             // A Mac's temporary folder is reached through a link.
             Scratch(path.canonicalize().expect("the folder was just made"))
         }
@@ -531,6 +548,62 @@ mod tests {
         fs::remove_file(scratch.path("install/0")).unwrap();
         fs::remove_file(scratch.path("install/1")).unwrap();
         assert!(shown(&["install"]).is_ok());
+    }
+
+    #[test]
+    fn links_that_lie_outside_the_shown_files_count_as_places_too() {
+        let scratch = Scratch::new("many-links");
+        fs::create_dir_all(scratch.path("links")).unwrap();
+        // All lead to the one file that is shown.
+        let links: Vec<String> = (0..MOST_PLACES)
+            .map(|number| format!("links/{number}"))
+            .collect();
+        let links: Vec<&str> = links.iter().map(String::as_str).collect();
+        for link in &links {
+            symlink(scratch.path("install/serve"), scratch.path(link)).unwrap();
+        }
+        let shown = |read: &[&str]| scratch.files("install/serve", read, ServerWorkspace::None);
+        assert!(shown(&links[1..]).is_ok());
+        let refused = shown(&links);
+        assert!(
+            matches!(refused, Err(FileRulesError::TooManyPlaces { .. })),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_folder_that_git_passes_over_is_no_repository() {
+        let scratch = Scratch::new("repository");
+        let git = scratch.path("work/.git");
+        let rules = FileRules {
+            protected: vec![git.clone()],
+            ..scratch.rules()
+        };
+        let is_refused = || refuse_without_repository(&rules).is_err();
+        assert!(!is_refused());
+        for (head, refused) in [
+            ("0123456789abcdef0123456789abcdef01234567\n", false),
+            ("0123456789abcdef0123456789abcdef0123456\n", true),
+            ("not a commit, though of the same length.\n", true),
+            ("ref: elsewhere\n", true),
+            ("ref: refs/heads/main\n", false),
+        ] {
+            fs::write(git.join("HEAD"), head).unwrap();
+            assert_eq!(is_refused(), refused, "{head}");
+        }
+        for folder in ["objects", "refs"] {
+            fs::remove_dir(git.join(folder)).unwrap();
+            assert!(is_refused(), "without {folder}");
+            fs::create_dir(git.join(folder)).unwrap();
+        }
+        fs::remove_dir_all(&git).unwrap();
+        assert!(is_refused(), "without any");
+        fs::write(&git, "gitdir: /made-up\n").unwrap();
+        assert!(!is_refused(), "a linked worktree");
+        // What a running command's sandbox leaves at a missing path.
+        fs::write(&git, "").unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(is_refused(), "an empty file that will go");
     }
 
     #[test]

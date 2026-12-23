@@ -42,6 +42,8 @@ const TOKEN: &str = "made-up-server-token";
 /// The folders of a session with a server whose program lies in the user's home folder.
 struct Place {
     scratch: Scratch,
+    /// The server's name.
+    name: String,
     paths: SessionPaths,
     policy: Policy,
     access: WorkspaceAccess,
@@ -50,7 +52,13 @@ struct Place {
 impl Place {
     fn new() -> Place {
         let scratch = Scratch::new();
-        for folder in ["home/server", "home/.halter/temp/s1", "home/.halter/cache"] {
+        for folder in [
+            "work/.git/objects",
+            "work/.git/refs",
+            "home/server",
+            "home/.halter/temp/s1",
+            "home/.halter/cache",
+        ] {
             fs::create_dir_all(scratch.path(folder)).expect("the scratch folder is writable");
         }
         write_program(&scratch.path("home/server/serve"), OBEYS);
@@ -74,6 +82,7 @@ impl Place {
         };
         Place {
             scratch,
+            name: "example".to_owned(),
             paths,
             policy: Policy::default(),
             access: WorkspaceAccess::Writable,
@@ -110,18 +119,19 @@ impl Place {
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
         let search_path = std::env::join_paths(folders).expect("no folder has a colon");
-        let search_path = session.server_search_path(&search_path);
-        let install = ExtensionInstall::read(&settings.command, &settings.read, &search_path)
+        let install_path = session.server_search_path(&search_path);
+        let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
             .expect("the install can be read");
         let current: Vec<(OsString, OsString)> = vec![
             ("PATH".into(), search_path),
             ("HOME".into(), self.paths.home.clone().into()),
+            ("GOPATH".into(), self.path("work/go").into()),
             (TOKEN_NAME.into(), TOKEN.into()),
             ("EXAMPLE_OTHER_TOKEN".into(), "another-made-up-token".into()),
         ];
         session.for_server(
             ServerProgram {
-                name: "example",
+                name: &self.name,
                 settings,
                 install: &install,
                 password: ProxyPassword::new([7; 16]),
@@ -438,8 +448,10 @@ async fn a_server_runs_nothing_that_a_command_left_in_the_workspace() {
     // Python and others load code from the folder they start in.
     assert_eq!(server.does("ls -A").await, "0");
     assert_eq!(server.does("echo here | cat").await, "here\n0");
-    let path = server.does("echo $PATH").await;
-    assert!(!path.contains("work/bin"), "{path}");
+    let environment = server.does("env").await;
+    for named in ["work/bin", "work/go"] {
+        assert!(!environment.contains(named), "{environment}");
+    }
     server.end().await;
 }
 
@@ -509,6 +521,28 @@ async fn a_server_reaches_its_own_hosts_and_no_other() {
     let direct = server.does(&direct).await;
     assert!(!direct.contains(SERVED), "{direct}");
     server.end().await;
+}
+
+#[tokio::test]
+async fn two_servers_of_one_session_each_have_a_way_out_of_their_own() {
+    let (one, _one) = local_server().await;
+    let (other, _other) = local_server().await;
+    let mut place = Place::new();
+    let mut settings = place.settings();
+    settings.hosts = vec![one.to_string()];
+    let mut first = place.start(&settings);
+    // Longer than the path of a socket may be.
+    place.name = "long".repeat(30);
+    settings.hosts = vec![other.to_string()];
+    let mut second = place.start(&settings);
+    for (server, reached, refused) in [(&mut first, one, other), (&mut second, other, one)] {
+        let answer = server.does(&fetch(&format!("http://{reached}/"))).await;
+        assert!(answer.contains(SERVED), "{answer}");
+        let answer = server.does(&fetch(&format!("http://{refused}/"))).await;
+        assert!(answer.contains("Halter's proxy refused"), "{answer}");
+    }
+    first.end().await;
+    second.end().await;
 }
 
 #[tokio::test]

@@ -25,7 +25,8 @@ enum AtStart {
 }
 
 /// Which file a path leads to. A new file can get the number of one that was just removed, so
-/// the time it was made counts too, where the disk keeps it.
+/// the time it was made counts too, where the disk keeps it. In a container that time can change
+/// with the first write to a file of its image, which then counts as another file once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileIdentity {
     disk: u64,
@@ -43,6 +44,11 @@ impl ClosedPaths {
     pub(crate) fn add(&mut self, path: PathBuf) {
         let at_start = identity(&path).map_or(AtStart::Missing, AtStart::There);
         self.0.push((path, at_start));
+    }
+
+    /// Adds `path`, a missing one that nothing keeps from being made.
+    pub(crate) fn add_missing(&mut self, path: PathBuf) {
+        self.0.push((path, AtStart::Missing));
     }
 
     /// Adds `path`, where the sandbox will put an empty file that nobody may write.
