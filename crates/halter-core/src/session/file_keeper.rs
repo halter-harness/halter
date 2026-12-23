@@ -8,11 +8,12 @@ use crate::event::Entry;
 use crate::grant::Mask;
 use crate::message_file::{MessageFile, MessageFileKind};
 use crate::picked_file::PickedFile;
+use crate::picture_clearing::Held;
 use crate::sha256::sha256_hex;
-use crate::told_of_file::{for_the_model, told_of_file};
+use crate::told_of_file::{for_the_model, told_of_file, why_no_picture};
 use crate::tool::output_file::{NotSaved, OUTPUTS_FOLDER, OutputFolder};
 use crate::view_input::ViewInput;
-use crate::viewed::{Made, PAGE_LINE, REGION_LINE, Viewed};
+use crate::viewed::{Made, PAGE_LINE, REGION_LINE, TOO_MANY_IN_MESSAGE, VIEW_LINE, Viewed};
 
 /// The largest file of which a copy is saved, in bytes.
 const LARGEST_ORIGINAL: u64 = 16 * 1024 * 1024;
@@ -59,9 +60,11 @@ impl FileKeeper {
     /// Saves `files`, and makes the message `text` with them, in their order.
     ///
     /// A file that can't be saved, or a picture for a model that reads none, is only named in the
-    /// message, with the reason. Keep one message at a time, so that they go out in order. This waits for the disk, away from the session, which goes on.
-    /// Dropping the future sends nothing. What was saved by then stays, and is not saved twice when
-    /// the file comes again.
+    /// message, with the reason. So are the pictures past what one message may bring. Keep one message
+    /// at a time, so that they go out in order.
+    ///
+    /// This waits for the disk, away from the session, which goes on. Dropping the future sends
+    /// nothing. What was saved by then stays, and is not saved twice when the file comes again.
     ///
     /// # Panics
     ///
@@ -75,8 +78,11 @@ impl FileKeeper {
     }
 
     fn kept(&self, text: &str, files: Vec<PickedFile>) -> KeptMessage {
-        let (told, attached): (Vec<Attached>, Vec<MessageFile>) =
-            files.into_iter().map(|file| self.keep_one(file)).unzip();
+        let mut held = Held::default();
+        let (told, attached): (Vec<Attached>, Vec<MessageFile>) = files
+            .into_iter()
+            .map(|file| self.keep_one(file, &mut held))
+            .unzip();
         // The block of a skill that the user called comes last, so that it is known for one.
         let words = words_of_a_call(text).unwrap_or(text);
         let skill = &text[words.len()..];
@@ -86,7 +92,8 @@ impl FileKeeper {
         }
     }
 
-    fn keep_one(&self, file: PickedFile) -> (Attached, MessageFile) {
+    /// Saves one file. `held` is the pictures that the message brings already, and gains this one.
+    fn keep_one(&self, file: PickedFile, held: &mut Held) -> (Attached, MessageFile) {
         let PickedFile {
             name,
             place,
@@ -99,16 +106,22 @@ impl FileKeeper {
             Made::Picture { .. } => ("picture", None),
             Made::Text { text, .. } => ("pdf", Some(text.pages)),
         };
+        let no_picture = why_no_picture(&made, self.reads_pictures, *held, TOO_MANY_IN_MESSAGE);
         let viewed = Viewed {
             asked: ViewInput::whole(&name),
             source_sha256: sha256.clone(),
             made,
         };
-        let told = told_of_file(viewed, self.reads_pictures, &self.mask, |ending, bytes| {
+        let told = told_of_file(viewed, no_picture, &self.mask, |ending, bytes| {
             self.save(ending, bytes)
         });
+        if let Some(picture) = &told.picture {
+            *held = held.and_one_of(picture.bytes);
+        }
         // Only a model that reads pictures and has the tool for them can look closer.
-        let can_look_closer = told.is_shown && self.can_view && self.reads_pictures == Some(true);
+        let can_look_closer = self.can_view
+            && self.reads_pictures == Some(true)
+            && (told.is_shown || no_picture.is_some());
         let original = (can_look_closer && size <= LARGEST_ORIGINAL)
             .then(|| self.save(ending, &bytes).ok())
             .flatten();
@@ -116,7 +129,14 @@ impl FileKeeper {
         if let Some(original) = &original {
             let original = for_the_model(original);
             text = match pages {
-                None => format!("{text}\n{}", REGION_LINE.replace("{file}", &original)),
+                None => {
+                    let line = if told.is_shown {
+                        REGION_LINE
+                    } else {
+                        VIEW_LINE
+                    };
+                    format!("{text}\n{}", line.replace("{file}", &original))
+                }
                 // The text of a short PDF ends the rest, so this goes before it.
                 Some(_) => format!("{}\n{text}", PAGE_LINE.replace("{file}", &original)),
             };

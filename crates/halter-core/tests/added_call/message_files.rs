@@ -485,3 +485,26 @@ async fn a_skill_called_with_a_picture_keeps_both_and_the_users_words() {
     assert_eq!(own_words(text), "/review shot.png");
     assert!(text.contains("[1] \"shot.png\" at ") && text.ends_with("\n</called_skill>"));
 }
+
+#[tokio::test]
+async fn a_message_with_too_many_pictures_goes_out_with_twenty_and_names_the_rest() {
+    let names: Vec<String> = (0..21).map(|at| format!("{at}.png")).collect();
+    let contents = names
+        .iter()
+        .map(|name| (name.as_str(), file(&picture(false), &png(name))));
+    let scratch = with_files(&contents.collect::<Vec<_>>());
+    let picked: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (lines, requests) = sent(&scratch, Some(true), &[("Compare them.", &picked)]).await;
+    assert_eq!(pictures_in(&requests[0]), [20]);
+    let (text, attached) = prompts(&lines)[0];
+    // The file itself may be gone by the time the model looks, so a copy is saved all the same.
+    let original = attached[20].original.as_deref().unwrap();
+    let saved = fs::read(session_folder(&scratch).join(original)).unwrap();
+    assert_eq!(saved, file(&picture(false), &png("20.png")));
+    let line = format!(
+        "20.png: picture, 1440x900. It was not sent, since one message holds at most 20 pictures \
+         and 10 MB of them.\nView $HALTER_{} if you need it.\n",
+        original.replace("outputs/", "OUTPUTS/")
+    );
+    assert!(text.contains(&line), "{text}");
+}
