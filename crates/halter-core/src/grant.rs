@@ -158,8 +158,10 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
         let mut forms = vec![
             value.to_vec(),
             raw_text::escape(value).into_bytes(),
-            percent_encoded(value, b"-._~"),
-            percent_encoded(value, b"-._~/"),
+            percent_encoded(value, b"-._~", CAPITAL_HEX),
+            percent_encoded(value, b"-._~", LOWER_HEX),
+            percent_encoded(value, b"-._~/", CAPITAL_HEX),
+            percent_encoded(value, b"-._~/", LOWER_HEX),
         ];
         let lowered: Vec<_> = forms.iter().map(|form| form.to_ascii_lowercase()).collect();
         forms.extend(lowered);
@@ -172,15 +174,22 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
     Mask::new(values)
 }
 
+/// The digits most programs percent-encode with.
+const CAPITAL_HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The digits some programs percent-encode with, such as those on .NET.
+const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
+
 /// `value` as it stands in a URL: every byte but letters, digits and those in `kept` becomes a
-/// percent sign with two capital hex digits.
-fn percent_encoded(value: &[u8], kept: &[u8]) -> Vec<u8> {
+/// percent sign with two of `digits`.
+fn percent_encoded(value: &[u8], kept: &[u8], digits: &[u8; 16]) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(value.len());
     for &byte in value {
         if byte.is_ascii_alphanumeric() || kept.contains(&byte) {
             encoded.push(byte);
         } else {
-            encoded.extend_from_slice(format!("%{byte:02X}").as_bytes());
+            let (high, low) = (usize::from(byte >> 4), usize::from(byte & 0xf));
+            encoded.extend_from_slice(&[b'%', digits[high], digits[low]]);
         }
     }
     encoded
@@ -422,8 +431,8 @@ mod tests {
     fn a_value_is_masked_in_lower_case_too() {
         let mask = masking_token("MadeUp/Token42");
         assert_eq!(
-            mask.text("MadeUp/Token42 madeup/token42 madeup%2ftoken42"),
-            "[CI_TOKEN] [CI_TOKEN] [CI_TOKEN]"
+            mask.text("MadeUp/Token42 madeup/token42 madeup%2ftoken42 MadeUp%2fToken42"),
+            "[CI_TOKEN] [CI_TOKEN] [CI_TOKEN] [CI_TOKEN]"
         );
     }
 
