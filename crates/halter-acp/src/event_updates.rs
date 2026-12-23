@@ -317,6 +317,7 @@ impl EventUpdates {
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
             Entry::CheckpointFailed { failure, .. } => vec![Told::Notice(format!(

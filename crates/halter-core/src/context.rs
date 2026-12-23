@@ -15,8 +15,8 @@ use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::message_file::{MessageFile, sent_as_pictures};
 use crate::model::{
-    Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE, Message, ModelRequest,
-    ProviderContent, StopReason, ToolResult, UNREADABLE_PICTURE_LINE,
+    Block, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
+    Message, ModelRequest, ProviderContent, StopReason, ToolResult, UNREADABLE_PICTURE_LINE,
 };
 use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
@@ -97,9 +97,10 @@ pub enum ContextError {
 ///   request once, at its first cleared result, and each later request only adds to the end
 ///   again.
 /// - The pictures of a result, and those the user added to a message, go with it, without their
-///   bytes. One that a `pictures_missing` line on
-///   the path names is left out, and the text ends with a line in its place. The replies between it
-///   and that line are marked, since what came before them has changed.
+///   bytes. One that a `pictures_missing` line on the path names is left out, and so is one whose
+///   line is at or before the `through_seq` of a `pictures_cleared` line. The text ends with a line in
+///   its place. The replies between it and what left it out are marked, since what came before them
+///   has changed.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let path = active_path(lines);
     let Some((first, rest)) = path.split_first() else {
@@ -118,6 +119,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         cleared_through: cleared_through(rest),
         before_words: told_before_words(lines, &path),
         missing_pictures: missing_pictures(rest),
+        cleared_pictures: cleared_pictures(rest),
         offered: &tools,
         replies: RepliesNow::of(lines),
         ..Messages::default()
@@ -199,6 +201,19 @@ fn unnamed(pictures: &[SavedPicture]) -> impl Iterator<Item = (Option<&str>, &Sa
     pictures.iter().map(|picture| (None, picture))
 }
 
+/// The `pictures_cleared` lines on the path, oldest first: the newest line that each clears, and its own
+/// number.
+fn cleared_pictures(path: &[&Line]) -> Vec<(u64, u64)> {
+    path.iter()
+        .filter_map(|line| {
+            let Entry::PicturesCleared { through_seq, .. } = line.entry else {
+                return None;
+            };
+            Some((through_seq, line.seq))
+        })
+        .collect()
+}
+
 /// The messages built so far, with the calls of the last reply still waiting for results.
 #[derive(Default)]
 struct Messages<'a> {
@@ -218,6 +233,8 @@ struct Messages<'a> {
     cleared_through: Option<u64>,
     /// The saved pictures that were found gone or changed, each with the lines that say so.
     missing_pictures: HashMap<&'a str, Vec<u64>>,
+    /// The lines that clear pictures: the newest line that each clears, and its own number.
+    cleared_pictures: Vec<(u64, u64)>,
     /// Whether a result or a message so far has a picture that isn't missing, shown or left out.
     has_pictures: bool,
     /// The newest line that changed a message which is built already. The replies before that line
@@ -334,8 +351,11 @@ impl Messages<'_> {
                 pictures,
                 ..
             } => {
+                let saved = output_file
+                    .as_deref()
+                    .or_else(|| self.saved_copy(pictures, line.seq));
                 let (output, pictures) =
-                    self.with_lines_for_missing(line.seq, output, unnamed(pictures));
+                    self.with_lines_for_left_out(line.seq, output, unnamed(pictures));
                 let cleared = self
                     .cleared_through
                     .is_some_and(|through| line.seq <= through);
@@ -349,7 +369,7 @@ impl Messages<'_> {
                         cleared_line: None,
                         pictures,
                     },
-                    output_file.as_deref(),
+                    saved,
                 )?;
             }
             Entry::SessionStarted(_)
@@ -361,6 +381,7 @@ impl Messages<'_> {
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
@@ -379,7 +400,7 @@ impl Messages<'_> {
         text: &str,
         attached: &[MessageFile],
     ) -> (String, Vec<Picture>) {
-        let (text, pictures) = self.with_lines_for_missing(seq, text, named(attached));
+        let (text, pictures) = self.with_lines_for_left_out(seq, text, named(attached));
         (self.with_what_goes_above(seq, &text), pictures)
     }
 
@@ -395,21 +416,36 @@ impl Messages<'_> {
         said.iter().copied().find(|by| *by > seq)
     }
 
+    /// The first of the `pictures` that line `seq` brought whose saved copy is there, as a path inside
+    /// the session folder.
+    fn saved_copy<'p>(&self, pictures: &'p [SavedPicture], seq: u64) -> Option<&'p str> {
+        let mut files = pictures.iter().map(|picture| picture.file.as_str());
+        files.find(|file| self.missing_since(file, seq).is_none())
+    }
+
     /// The output of a result, or the text of a message, that line `seq` holds, with a line for each
-    /// of its pictures that is missing or that the model can't read, and the pictures that are left. Where
-    /// several can have come, the line has the picture's name.
-    fn with_lines_for_missing<'p>(
+    /// of its pictures that is missing, cleared or not read by the model, and the pictures that are left.
+    /// Where several can have come, the line has the picture's name.
+    fn with_lines_for_left_out<'p>(
         &mut self,
         seq: u64,
         output: &str,
         pictures: impl Iterator<Item = (Option<&'p str>, &'p SavedPicture)>,
     ) -> (String, Vec<Picture>) {
+        let mut cleared = self.cleared_pictures.iter();
+        let cleared_by = cleared.find_map(|(through, by)| (seq <= *through).then_some(*by));
         let mut output = output.to_owned();
         let mut there = Vec::new();
         for (name, saved) in pictures {
-            let line = if let Some(by) = self.missing_since(&saved.file, seq) {
+            let copy = saved.file.rsplit('/').next().unwrap_or(&saved.file);
+            let left_out = match (self.missing_since(&saved.file, seq), cleared_by) {
+                (Some(by), _) => Some((by, MISSING_PICTURE_LINE.to_owned())),
+                (None, Some(by)) => Some((by, CLEARED_PICTURE_LINE.replace("{file}", copy))),
+                (None, None) => None,
+            };
+            let line = if let Some((by, line)) = left_out {
                 self.changed_by = self.changed_by.max(Some(by));
-                MISSING_PICTURE_LINE.to_owned()
+                line
             } else {
                 self.has_pictures = true;
                 if !self.replies.leaves_pictures_out {
@@ -419,7 +455,6 @@ impl Messages<'_> {
                     });
                     continue;
                 }
-                let copy = saved.file.rsplit('/').next().unwrap_or(&saved.file);
                 UNREADABLE_PICTURE_LINE.replace("{file}", copy)
             };
             output.push('\n');
@@ -432,7 +467,7 @@ impl Messages<'_> {
         (output, there)
     }
 
-    /// Gives an open call the `result` that line `seq` holds, whose whole output is in
+    /// Gives an open call the `result` that line `seq` holds, whose output or picture was saved in
     /// `output_file`.
     fn answer(
         &mut self,

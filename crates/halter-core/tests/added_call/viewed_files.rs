@@ -135,6 +135,56 @@ async fn a_picture_is_saved_and_the_model_gets_it_with_its_size() {
 }
 
 #[tokio::test]
+async fn a_reply_that_asks_for_too_many_pictures_gets_twenty_and_the_next_one_the_rest() {
+    let names: Vec<String> = (0..22).map(|at| format!("{at}.png")).collect();
+    let contents = names
+        .iter()
+        .map(|name| (name.as_str(), file(&picture(false), &png(name))));
+    let scratch = with_files(&contents.collect::<Vec<_>>());
+    let look = |names: &[String]| -> Vec<Block> {
+        let calls = names.iter();
+        calls
+            .map(|name| call(&format!("call_{name}"), VIEW, json!({"path": name})))
+            .collect()
+    };
+    let script = vec![look(&names[..21]), look(&names[20..])];
+    let (lines, model) = run(setup(&scratch, Some(true)), script).await;
+
+    let told = results(&lines);
+    let too_many = "20.png: picture, 1440x900. It is not shown, since one step holds at most 20 \
+                    pictures and 10 MB of them. Open the rest in your next step.";
+    assert_eq!(told[20], failed(too_many));
+    let shown = told.iter().filter(|told| told.0 == ToolStatus::Completed);
+    assert_eq!(shown.count(), 22);
+
+    // The two new ones make 22, so the last request holds the newest ten.
+    let cleared: Vec<u32> = lines
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::PicturesCleared { pictures, .. } => Some(pictures),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cleared, [12]);
+    let sent: Vec<usize> = model
+        .requests()
+        .iter()
+        .map(|request| {
+            let messages = request.messages.iter();
+            messages
+                .map(|message| match message {
+                    Message::ToolResults { results } => {
+                        results.iter().map(|result| result.pictures.len()).sum()
+                    }
+                    Message::User { .. } | Message::Assistant { .. } => 0,
+                })
+                .sum()
+        })
+        .collect();
+    assert_eq!(sent, [0, 20, 10]);
+}
+
+#[tokio::test]
 async fn a_picture_with_a_flaw_says_that_a_part_may_be_wrong() {
     let source = file(&picture(true), &png("half"));
     let (status, text) = told_of(source, json!({"path": "scan"})).await;

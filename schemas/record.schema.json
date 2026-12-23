@@ -841,6 +841,33 @@
       ]
     },
     {
+      "description": "Old pictures were cleared, since there were too many for one conversation. From here on, each\npicture of a line up to `through_seq` is replaced in each request by a line that names its\nsaved copy.",
+      "type": "object",
+      "properties": {
+        "pictures": {
+          "description": "How many pictures this line clears that were not cleared before.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "through_seq": {
+          "description": "The `seq` of the newest line whose pictures are cleared.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "pictures_cleared"
+        }
+      },
+      "required": [
+        "type",
+        "through_seq",
+        "pictures"
+      ]
+    },
+    {
       "description": "Saved copies of pictures are gone or changed. From here on, each request has a line in the\nplace of each such picture.",
       "type": "object",
       "properties": {

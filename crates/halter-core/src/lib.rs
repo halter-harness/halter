@@ -60,6 +60,7 @@ mod outside_actions;
 pub mod person_at;
 pub mod picked_file;
 pub mod picture;
+mod picture_clearing;
 pub mod pinned_files;
 pub mod pins;
 pub mod policy;

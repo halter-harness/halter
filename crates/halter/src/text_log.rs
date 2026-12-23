@@ -84,6 +84,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
+        Entry::PicturesCleared { pictures, .. } => {
+            format!("old pictures cleared: {pictures}. The model can open each again\n")
+        }
         Entry::PicturesMissing { files } => format!(
             "saved pictures gone or changed: {}. The model gets a line that says so in their \
              place\n",
@@ -851,6 +854,23 @@ mod tests {
         assert_eq!(
             render(&line).as_deref(),
             Some("old tool output cleared: 3 results, 12288 bytes\n")
+        );
+    }
+
+    #[test]
+    fn a_clear_of_pictures_says_how_many() {
+        let line = Line {
+            seq: 9,
+            parent: Some(8),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::PicturesCleared {
+                through_seq: 5,
+                pictures: 11,
+            },
+        };
+        assert_eq!(
+            render(&line).as_deref(),
+            Some("old pictures cleared: 11. The model can open each again\n")
         );
     }
 

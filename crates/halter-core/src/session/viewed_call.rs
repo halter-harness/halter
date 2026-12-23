@@ -7,10 +7,11 @@ use crate::clock::Clock;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::message_file::sent_as_pictures;
 use crate::model::ModelClient;
-use crate::told_of_file::told_of_file;
+use crate::picture_clearing::not_seen_yet;
+use crate::told_of_file::{told_of_file, why_no_picture};
 use crate::tool::shell::KeptAnswer;
 use crate::view_input::{VIEW, ViewInput};
-use crate::viewed::{FILE_CHANGED_LINE, Viewed};
+use crate::viewed::{FILE_CHANGED_LINE, TOO_MANY_IN_STEP, Viewed};
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Saves what `viewed` holds under the record number `seq` of the call's `tool_call_started`
@@ -20,7 +21,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let has_changed = viewed.asked.region.is_some()
             && shown_before(&viewed.asked, &self.log.lines)
                 .is_some_and(|before| before != viewed.source_sha256);
-        let mut told = told_of_file(viewed, reads_pictures, &self.mask, |ending, bytes| {
+        let no_picture = why_no_picture(
+            &viewed.made,
+            reads_pictures,
+            not_seen_yet(&self.log.lines),
+            TOO_MANY_IN_STEP,
+        );
+        let mut told = told_of_file(viewed, no_picture, &self.mask, |ending, bytes| {
             self.shell.keep_file(&format!("{seq}-1.{ending}"), bytes)
         });
         if told.is_shown && has_changed {
@@ -99,6 +106,7 @@ fn shown_before(asked: &ViewInput, lines: &[Line]) -> Option<String> {
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}

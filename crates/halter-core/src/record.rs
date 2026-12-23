@@ -485,6 +485,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ApprovalDecided { .. }
         | Entry::HookFinished { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::PromptEnded { .. } => false,
     };
