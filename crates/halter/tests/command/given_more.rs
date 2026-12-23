@@ -283,3 +283,20 @@ fn a_session_that_another_halter_takes_as_it_is_given_more_ends_with_its_convers
     assert!(printed.contains("The dates are fixed."), "{printed}");
     assert!(printed.contains("in use"), "{printed}");
 }
+
+#[test]
+fn a_quit_while_a_session_is_given_more_leaves_no_folder_behind() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    set_policy(&scratch, "[notes]\npropose = false\n");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    turn_the_notes_on(&mut halter);
+
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
+}

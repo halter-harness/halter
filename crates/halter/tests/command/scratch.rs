@@ -189,6 +189,14 @@ impl Scratch {
         fs::write(&record, older).expect("the record is written");
     }
 
+    /// The temporary folders that Halter made for sessions and has not removed.
+    pub(crate) fn temporary_folders(&self) -> Vec<String> {
+        let folders = fs::read_dir(self.path().join("home/.halter/temp"));
+        let folders = folders.into_iter().flatten();
+        let names = folders.map(|folder| folder.unwrap().file_name().into_string().unwrap());
+        names.collect()
+    }
+
     /// The only session's id.
     pub(crate) fn session_id(&self) -> String {
         let mut ids: Vec<String> = fs::read_dir(self.sessions())
