@@ -180,7 +180,9 @@ pub(crate) fn is_built_in(label: &str) -> bool {
 
 /// The rows the list shows for what has been typed: the commands whose names start with it,
 /// or once a command and a space are typed, that command's choices that start with what
-/// follows. The `skills` come after Halter's own commands. Nothing is listed past that, or for
+/// follows. The `skills` come after Halter's own commands, but for one whose whole name is typed:
+/// return takes the first row, and `/q` must not quit when there is a skill `q`. Nothing is
+/// listed past that, or for
 /// text that is not a command.
 pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     if !is_command(text) {
@@ -190,9 +192,11 @@ pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     // nothing.
     match text.split_once(' ') {
         None => {
-            let mut listed = starting_with(&COMMANDS, text);
             let called = skills.iter().filter(|skill| skill.label.starts_with(text));
-            listed.extend(called.map(skill_choice));
+            let (named, others): (Vec<_>, Vec<_>) = called.partition(|skill| skill.label == text);
+            let mut listed: Vec<Choice> = named.into_iter().map(skill_choice).collect();
+            listed.extend(starting_with(&COMMANDS, text));
+            listed.extend(others.into_iter().map(skill_choice));
             listed
         }
         Some((name, typed)) => starting_with(arguments(name), typed),
@@ -424,6 +428,19 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");
         assert_eq!(choices("/pdf fill", &pdf_and_plan()), []);
+    }
+
+    #[test]
+    fn a_skill_whose_whole_name_is_typed_comes_before_the_commands() {
+        let skills = ["q", "qr"].map(|name| SkillCommand::new(name, "Any.", "Any."));
+        let first = |text: &str| choices(text, &skills)[0].label.clone();
+        assert_eq!(first("/q"), "/q");
+        assert_eq!(first("/qu"), "/quit");
+        let labels: Vec<_> = choices("/q", &skills)
+            .into_iter()
+            .map(|c| c.label)
+            .collect();
+        assert_eq!(labels, ["/q", "/quit", "/qr"]);
     }
 
     #[test]

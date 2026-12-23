@@ -2,26 +2,32 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use halter_core::pins::Pins;
-use halter_core::skills::{FoundSkills, Skill, find_skills};
+use halter_core::policy::{Policy, read_policy};
+use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use halter_core::skills::{FoundSkill, FoundSkills, Skill, find_skills};
 
 use crate::exit::Outcome;
-use crate::halter_home::{home_folder, pins_path};
+use crate::halter_home::{home_folder, pins_path, policy_path};
 use crate::skill_page::{in_one_row, place_words};
 use crate::skills_setup::{
-    Standing, behind_the_projects, changed, left_out, name_among, past_the_limit, standings,
-    unreadable_places,
+    Standing, behind_the_projects, changed, holds_a_hidden_file, left_out, name_among,
+    past_the_limit, standings, unreadable_places,
 };
 use crate::text_log::shown;
 
-/// The skills of a project and of the user, with what the user approved.
+/// The skills of a project and of the user, with what the user approved and hides from commands.
 pub(crate) struct Skills {
     /// The skills there are.
     pub(crate) found: FoundSkills,
     /// What the user approved.
     pub(crate) pins: Pins,
+    /// The project's folder, with no links in its path.
+    pub(crate) workspace: PathBuf,
+    /// The user's policy for the project.
+    pub(crate) policy: Policy,
 }
 
 impl Skills {
@@ -31,20 +37,47 @@ impl Skills {
             let workspace = workspace.display();
             format!("cannot use the project folder {workspace}: {error}")
         })?;
-        let pins = Pins::read(&pins_path()?).map_err(|error| error.to_string())?;
-        let found = find_skills(&workspace, home_folder().as_deref());
-        Ok(Skills { found, pins })
+        let home = home_folder();
+        let policy = read_policy(policy_path().as_deref(), &workspace, home.as_deref());
+        Ok(Skills {
+            found: find_skills(&workspace, home.as_deref()),
+            pins: Pins::read(&pins_path()?).map_err(|error| error.to_string())?,
+            workspace,
+            policy: policy.map_err(|error| error.to_string())?,
+        })
+    }
+
+    /// Reads a skill as a session would, or says why none can use it.
+    pub(crate) fn read(&self, skill: &FoundSkill) -> Result<Skill, String> {
+        let read = Skill::read(skill).map_err(|error| error.to_string())?;
+        self.refusal(&read).map_or(Ok(read), Err)
+    }
+
+    /// Why a session leaves out a skill whose files can be read, as far as that is known before
+    /// one starts.
+    fn refusal(&self, skill: &Skill) -> Option<String> {
+        let followed = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        let rules = FileRules {
+            workspace: self.workspace.clone(),
+            workspace_access: WorkspaceAccess::Writable,
+            temp: self.workspace.clone(),
+            writable: self.policy.writable.iter().map(followed).collect(),
+            readable: Vec::new(),
+            protected: Vec::new(),
+            hidden: self.policy.hidden.iter().map(followed).collect(),
+        };
+        holds_a_hidden_file(skill, |path| rules.hides(path))
     }
 
     /// What becomes of each skill in a session, in the order they were found. One that nobody
     /// approved is read, so that one no yes could switch on is told apart.
     pub(crate) fn standings(&self) -> Vec<Standing> {
-        let mut standings = standings(&self.found, &self.pins, |_| None);
+        let mut standings = standings(&self.found, &self.pins, |skill| self.refusal(skill));
         for (skill, standing) in self.found.skills.iter().zip(&mut standings) {
             if let Standing::NotApproved = standing
-                && let Err(error) = Skill::read(skill)
+                && let Err(why) = self.read(skill)
             {
-                *standing = Standing::Unusable(error.to_string());
+                *standing = Standing::Unusable(why);
             }
         }
         standings

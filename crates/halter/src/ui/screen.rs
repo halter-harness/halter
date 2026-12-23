@@ -1298,6 +1298,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::skill_commands::SkillCommand;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::note_words::made_up_notes;
@@ -2640,6 +2641,26 @@ mod tests {
             screen.contains("↑ ↓ choose   return run   esc close"),
             "{screen}"
         );
+    }
+
+    #[test]
+    fn the_name_of_a_skill_is_whole_in_a_wide_window_and_cut_in_a_narrow_one() {
+        let mut state = finished();
+        let name = "fill-in-the-forms-of-the-shop";
+        state.skills = vec![SkillCommand::new(name, "Fills in forms.", "Any.")];
+        typed(&mut state, "/fill");
+
+        let wide = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        let narrow = text(&drawn(&mut state, 40, 38, "00:50.000"));
+
+        let row = |screen: &str| {
+            let mut rows = screen.lines().map(str::trim);
+            let row = rows.find(|row| row.starts_with("/fill-in"));
+            row.map(str::to_owned)
+        };
+        let whole = format!("/{name}  skill: Fills in forms.");
+        assert_eq!(row(&wide), Some(whole));
+        assert_eq!(row(&narrow).as_deref(), Some("/fill-in-the-form…  skill: …"));
     }
 
     #[test]

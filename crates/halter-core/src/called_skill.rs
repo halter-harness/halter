@@ -34,7 +34,11 @@ pub(crate) fn words_of_a_call(text: &str) -> Option<&str> {
     text.match_indices(&opening).find_map(|(start, _)| {
         let numbered = &text[start + opening.len()..];
         let rest = numbered.trim_start_matches(|c: char| c == '_' || c.is_ascii_digit());
-        let (_, inside) = rest.strip_prefix(" name=\"")?.split_once("\">\n")?;
+        // The name ends at the next quote. A search for the whole end of the tag would go to the
+        // end of the text for each tag that was never closed, and would take one in the user's
+        // words for the real one further down.
+        let (_, after_the_name) = rest.strip_prefix(" name=\"")?.split_once('"')?;
+        let inside = after_the_name.strip_prefix(">\n")?;
         inside.starts_with(CALLED_LINE).then(|| &text[..start])
     })
 }
