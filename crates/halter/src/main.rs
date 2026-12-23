@@ -25,6 +25,7 @@ mod os_sandbox;
 mod output;
 mod own_runtime;
 mod policy_file;
+mod policy_settings;
 mod price_list;
 mod private_process;
 mod program_entry;

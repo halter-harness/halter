@@ -45,12 +45,17 @@ pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
         .filter(|refused| {
             allowing_would_help(refused.reason)
                 && is_public_host(&refused.host)
-                // A name that starts `*.` is no host a request reached, and allowing it would
-                // allow every name under the domain.
-                && !refused.host.starts_with("*.")
+                && refused.host.chars().all(is_in_a_real_name)
         })
         .map(|refused| refused.host.clone())
         .collect()
+}
+
+/// Whether a host's name or address can hold `c`. A command can ask the proxy for a name with a
+/// quote, a comma or a star in it. Such a name leads nowhere, and among the lines of a policy it
+/// would read as more hosts, or as every name under a domain.
+fn is_in_a_real_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-_.:[]".contains(c)
 }
 
 /// Whether adding a host to the allowed hosts would let it through. A refuse rule or a
@@ -100,6 +105,7 @@ mod tests {
                 refused("8.8.8.8:8443", HostRefusal::BadForm),
                 refused("*.amazonaws.com", HostRefusal::NotAllowed),
                 refused("*.example:8443", HostRefusal::NotAllowed),
+                refused("pypi.org\",\"*.com", HostRefusal::NotAllowed),
                 refused("127.0.0.1:5432", HostRefusal::BadForm),
                 refused("169.254.169.254", HostRefusal::BadForm),
                 refused("[::1]:8080", HostRefusal::BadForm),

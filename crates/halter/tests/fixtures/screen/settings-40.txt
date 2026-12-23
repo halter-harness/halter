@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Checkpoints    On, kept for 30…
+      Approvals      Ask me. New ses…
+      Appearance     Auto theme, spa…
+
+      ↑ ↓ choose a row
+      return open checkpoints
+      e open policy.toml in your editor
+
+   esc close             cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+

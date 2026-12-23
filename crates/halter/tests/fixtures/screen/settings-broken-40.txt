@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Settings
+
+      policy.toml has an error on
+      line 3, so Halter can't change
+      your settings.
+
+      e open policy.toml at line 3
+
+   esc close             cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
