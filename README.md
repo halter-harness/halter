@@ -98,6 +98,32 @@ In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` sh
 
 A note can have 300 characters. One with a character that would not show on your screen is refused, and so is one that holds a credential the session was granted. Notes live in `~/.halter/notes`, which commands in Halter's sandbox can't see. A session with `--sandbox outside` is sent none.
 
+## MCP servers
+
+A server you run on your machine gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). Describe it in your policy file, and name it under each project that may use it:
+
+```toml
+[mcp.github]
+command = ["/usr/local/bin/github-mcp-server", "stdio"]
+tools = { get_issue = "read", search_code = "read", create_issue = "ask" }
+credentials = ["GITHUB_PERSONAL_ACCESS_TOKEN"]   # variables it gets, and no command does
+hosts = ["api.github.com"]                       # the only hosts it reaches
+workspace = "none"                               # or "read" or "write"
+read = ["~/.config/github-mcp"]                  # more files it may read
+
+[[project]]
+path = "~/code/shop"
+mcp = ["github"]
+```
+
+Then `halter mcp review github` shows you the server before anything of it is used. First come its files and what a session would give it. After your yes, Halter starts it with no network, no credentials and no workspace, and shows the tools it lists with what the model would read of each. A second yes approves it. If your policy lists no tools yet, the page has a line of them to copy. A server that won't start without its key gets it only after a yes of its own.
+
+A yes covers the exact files, settings and tools you were shown. Halter checks them each time it starts the server, so after an update the server is off until you have run the review again, which shows what changed. The words on the tools and `timeout_s` need no new yes. `halter mcp` lists your servers and says why one is off.
+
+Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
+
+`read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `free` does too, until the session has read text from outside, such as a server's answer. `ask` is for all others, and is what a tool gets when you list only its name. Halter can't ask about a server's tool yet, so it refuses those calls and tells the model.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.
