@@ -48,7 +48,9 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 - A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
 - Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the report.
 - `.github/workflows/ci.yml` runs on `main` after a merge and holds no pull request up. A failure there is fixed the same day. Nothing new goes into it or into `scripts/check.sh` without the owner's go-ahead.
-- A change to how commands run, to the sandbox or to a test that uses processes, sockets or the terminal also passes `scripts/check.sh` on a Mac before it merges. A sandbox change needs both Apple silicon and Intel. Use the owner's Mac when it is connected, and the button in `macos-branch.yml`, which offers both chips, for the rest.
+- A change to how commands run, to the sandbox or to a test that uses processes, sockets or the terminal also passes `scripts/check.sh` on the owner's Mac, which has Apple silicon, before it merges. When that Mac can't be reached, the button in `macos-branch.yml` with `macos-latest` stands in for it.
+- A sandbox change also gets a `macos-15-intel` run of that button, started before the merge. The merge doesn't wait for it. Whoever built the change reads the result, tells the owner, and fixes a failure the same day. A run cut off by its time limit counts only when every Rust test had passed. Otherwise start it again.
+- No other run on GitHub holds up a merge, except the check of a pull request from a fork.
 
 ## Review rules
 

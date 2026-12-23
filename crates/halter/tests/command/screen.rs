@@ -1213,6 +1213,32 @@ fn a_new_session_that_cannot_start_leaves_the_user_in_the_one_they_had() {
 }
 
 #[test]
+fn a_new_session_that_cannot_start_leaves_no_folder_behind() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let usual_profile = scratch.path().join("home/.halter/profile.toml");
+    fs::create_dir_all(usual_profile.parent().unwrap()).unwrap();
+    fs::copy(scratch.path().join("profile.toml"), usual_profile).unwrap();
+    let mut halter = OnTerminal::start_with(&scratch, &[]);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    // Commands that could write there could change what the next session may do.
+    let project = scratch.workspace();
+    let writable = format!("[[project]]\npath = {project:?}\nwritable = [\"~/.halter\"]\n");
+    set_policy(&scratch, &writable);
+
+    halter.press("/new\r");
+    halter
+        .written
+        .wait_for_a_row("The new session could not start");
+
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
+}
+
+#[test]
 fn a_new_session_after_a_read_only_one_says_that_it_can_change_files() {
     let server = ModelServer::start(vec![text("The dates are wrong.")]);
     let scratch = Scratch::new(&server.base_url);
@@ -1376,6 +1402,38 @@ fn a_quit_while_a_new_session_is_got_ready_leaves_halter() {
     assert_terminal_given_back(&written);
     let printed = printed_after_the_screen(&written);
     assert!(printed.contains("The dates are fixed."), "{printed:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
+}
+
+#[test]
+fn a_quit_while_an_earlier_session_is_opened_keeps_count_of_the_torn_line_it_cut() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let torn = "{\"seq\":9";
+    let earlier = scratch.sessions().join(scratch.session_id());
+    let record = earlier.join("record.jsonl");
+    let whole = scratch.record();
+    fs::write(&record, format!("{whole}{torn}")).unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    // The list takes return once it was in sight a second.
+    while halter.written.read_within(1050) {}
+
+    let (ended, written) = halter.end_with(Last::Keys("\r\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let now = fs::read_to_string(&record).unwrap();
+    let added = now.strip_prefix(&whole).unwrap();
+    let first: Line = serde_json::from_str(added.lines().next().unwrap()).unwrap();
+    let Entry::SessionResumed { bytes_cut, .. } = first.entry else {
+        panic!("the record goes on with {first:?}");
+    };
+    assert_eq!(bytes_cut, torn.len() as u64);
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
 }
 
 #[test]
@@ -1723,7 +1781,14 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
     assert!(policy.contains("[search]\nenabled = false"), "{policy}");
-    let with_both = ["shell", "edit", "web_search", "web_fetch", "propose_note"];
+    let with_both = [
+        "shell",
+        "edit",
+        "view",
+        "web_search",
+        "web_fetch",
+        "propose_note",
+    ];
     assert_eq!(offered(&server.requests()[0].body), with_both);
 
     let mut halter = OnTerminal::start(&scratch);
@@ -1733,7 +1798,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     halter.written.wait_for(PROMPT_END_MARK);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    let without = ["shell", "edit", "propose_note"];
+    let without = ["shell", "edit", "view", "propose_note"];
     assert_eq!(offered(&server.requests()[2].body), without);
 }
 
@@ -2685,9 +2750,9 @@ fn a_note_the_model_proposes_waits_in_notes_and_goes_to_the_next_session_once_ke
     let run = output(scratch.run("say hello", &["--sandbox", "os"]));
     assert_eq!(run.status.code(), Some(0));
     let requests = server.requests();
-    let with_the_tool = ["shell", "edit", "propose_note"];
+    let with_the_tool = ["shell", "edit", "view", "propose_note"];
     assert_eq!(offered(&requests[0].body), with_the_tool);
-    assert_eq!(offered(&requests[2].body), ["shell", "edit"]);
+    assert_eq!(offered(&requests[2].body), ["shell", "edit", "view"]);
     let sent = user_texts(&requests[2].body);
     assert!(sent[0].contains(note), "{sent:?}");
 }
@@ -2752,12 +2817,17 @@ fn a_session_that_began_without_proposed_notes_stays_without_them_until_it_is_gi
 
 #[test]
 fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
-    for (policy, flags) in [
+    for (policy, flags, tools) in [
         (
             "[search]\nenabled = false\n[notes]\npropose = false",
             &[][..],
+            &["shell", "edit", "view"][..],
         ),
-        ("[search]\nenabled = false", &["--sandbox", "outside"]),
+        (
+            "[search]\nenabled = false",
+            &["--sandbox", "outside"],
+            &["shell", "edit"],
+        ),
     ] {
         let server = ModelServer::start(vec![text("Hello.")]);
         let scratch = Scratch::on_disk(&server.base_url);
@@ -2770,7 +2840,7 @@ fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
         halter.written.wait_for("Hello.");
         let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
         assert_eq!(ended.status.code(), Some(0), "{written:?}");
-        assert_eq!(offered(&server.requests()[0].body), ["shell", "edit"]);
+        assert_eq!(offered(&server.requests()[0].body), tools);
     }
 }
 

@@ -4,12 +4,14 @@
 #[path = "support/scripted_server.rs"]
 mod scripted_server;
 
+use halter_core::file_reader::request::{PictureFormat, PixelSize};
 use halter_core::model::{
     Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelReply, ModelRequest,
     Provider, StopReason, ToolResult, Usage,
 };
+use halter_core::picture::{Picture, SavedPicture};
 use halter_core::tool::ToolSpec;
-use halter_models::{OpenaiCompatibleModel, SetupError};
+use halter_models::{OpenaiCompatibleModel, PicturePlace, SetupError};
 use scripted_server::{Reply, ScriptedServer};
 use serde_json::json;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -98,6 +100,52 @@ async fn the_request_carries_the_key_and_the_body() {
             "reasoning_effort": "high",
         })
     );
+}
+
+#[tokio::test]
+async fn a_picture_goes_where_its_server_takes_one() {
+    let picture = Picture {
+        saved: SavedPicture {
+            file: "outputs/4-1.png".to_owned(),
+            sha256: "b".repeat(64),
+            bytes: 1,
+            format: PictureFormat::Png,
+            size: PixelSize {
+                width: 640,
+                height: 480,
+            },
+            source_sha256: "a".repeat(64),
+        },
+        bytes: vec![1].into(),
+    };
+    let result = Message::ToolResults {
+        results: vec![ToolResult {
+            call_id: "call_a".to_owned(),
+            output: "shot.png".to_owned(),
+            is_error: false,
+            cleared: false,
+            cleared_line: None,
+            pictures: vec![picture],
+        }],
+    };
+    let asked = request(vec![result]);
+    let server = ScriptedServer::start(vec![
+        Reply::stream(REASONING_TEXT),
+        Reply::stream(REASONING_TEXT),
+    ])
+    .await;
+    let (deltas, _receiver) = DeltaSink::channel();
+    // Nobody knows whether this one takes a picture in a tool message.
+    model_at(&server).call(&asked, &deltas).await.unwrap();
+    let in_the_result = model_at(&server).with_pictures_in(PicturePlace::ToolResult);
+    in_the_result.call(&asked, &deltas).await.unwrap();
+
+    let sent = server.requests();
+    let [first, second] = [0, 1].map(|call| &sent[call].body["messages"]);
+    assert_eq!(first[1]["content"], "shot.png");
+    assert_eq!(first[2]["content"][1]["type"], "image_url");
+    assert_eq!(second[1]["content"][1]["type"], "image_url");
+    assert_eq!(second.as_array().unwrap().len(), 2);
 }
 
 #[tokio::test]

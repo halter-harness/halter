@@ -236,6 +236,12 @@ impl KnownProvider {
             .find(|provider| provider.is_reached_at(host))
     }
 
+    /// The first of the provider's usual key variables that `is_set` says yes to. A key's value is
+    /// never asked for.
+    pub fn key_set(&self, is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+        self.key_names.iter().copied().find(|name| is_set(name))
+    }
+
     fn is_reached_at(&self, host: &str) -> bool {
         let own = Url::parse(self.base_url).ok();
         own.as_ref().and_then(Url::host_str) == Some(host) || self.other_host == Some(host)

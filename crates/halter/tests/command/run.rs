@@ -762,3 +762,22 @@ fn ctrl_c_cancels_even_while_nobody_reads_standard_output() {
     assert_eq!(output.status.code(), Some(130));
     assert_eq!(end_of(&scratch.lines()), EndReason::Cancelled);
 }
+
+#[test]
+fn a_model_server_on_this_machine_is_reached_without_the_proxy() {
+    let server = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut command = scratch.run("Say done.", &["--sandbox", "outside"]);
+    // Nothing listens there, so a request that went to the proxy would fail.
+    for variable in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(variable, "http://127.0.0.1:9");
+    }
+    let output = output(command);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        last_error_line(&output)
+    );
+    assert_eq!(server.finish().len(), 1);
+}

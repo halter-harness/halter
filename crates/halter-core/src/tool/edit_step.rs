@@ -8,12 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::resume::{EditLanding, edit_landing};
 use crate::tool::edit::{EditError, EditInput, apply_edit, plan_edit};
+use crate::tool::file_read::FileRequest;
 use crate::tool::script_read::ScriptRequest;
 
-/// The halter binary's hidden mode that takes one step of an edit, or reads script files,
-/// inside a sandbox. It reads an [`EntryRequest`] as JSON on standard input and writes the
-/// reply as JSON on standard output: an [`EditReply`] for an edit, and the files read for
-/// script files.
+/// The halter binary's hidden mode that takes one step of an edit, reads script files or reads
+/// one file, inside a sandbox. It reads an [`EntryRequest`] as JSON on standard input and writes
+/// the reply as JSON on standard output: an [`EditReply`] for an edit, and the files read for
+/// script files. For one file, the reply is a line that says whether it was read, and its bytes
+/// follow.
 pub const EDIT_MODE: &str = "edit-entry";
 
 /// What the edit mode is asked to do.
@@ -24,6 +26,8 @@ pub enum EntryRequest {
     Edit(EditRequest),
     /// Read the script files a questioned command runs.
     Scripts(ScriptRequest),
+    /// Read one whole file.
+    File(FileRequest),
 }
 
 /// One step of an edit, with what every step needs.

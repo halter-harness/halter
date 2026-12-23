@@ -1,8 +1,11 @@
 //! Writes a model request as the body of a Messages API call.
 
 use halter_core::model::{Block, Effort, Message, ModelRequest, Provider, ToolResult};
+use halter_core::picture::Picture;
 use halter_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
+
+use crate::picture_data::{base64, media_type};
 
 /// The beta the server-side clearing of old tool results needs.
 pub(super) const CLEARING_BETA: &str = "context-management-2025-06-27";
@@ -86,10 +89,14 @@ fn messages(messages: &[Message]) -> Vec<Value> {
             Message::Assistant {
                 blocks,
                 provider_content,
-                ..
+                earlier_changed,
             } => match provider_content.provider {
                 // Sent back exactly as it arrived, thinking blocks and their signatures included,
-                // because the API refuses a history whose reasoning was changed.
+                // because the API refuses a history whose reasoning was changed. It refuses thinking
+                // that came after something that has changed too, so that is left out whole.
+                Provider::Anthropic if *earlier_changed => {
+                    without_thinking(provider_content.message.clone())
+                }
                 Provider::Anthropic => provider_content.message.clone(),
                 Provider::OpenaiCompatible | Provider::OpenaiResponses => {
                     assistant_from_blocks(blocks)
@@ -103,6 +110,14 @@ fn messages(messages: &[Message]) -> Vec<Value> {
         }
     }
     written
+}
+
+/// An assistant message with none of its thinking, which leaves its text and its tool calls.
+fn without_thinking(mut message: Value) -> Value {
+    if let Some(content) = message["content"].as_array_mut() {
+        content.retain(|block| block["type"] != "thinking" && block["type"] != "redacted_thinking");
+    }
+    message
 }
 
 fn user(content: Vec<Value>) -> Value {
@@ -121,13 +136,29 @@ fn append_content(message: &mut Value, mut next: Value) {
     }
 }
 
+/// One tool result, its pictures inside it. A cleared one keeps them, as it keeps its text.
 fn tool_result(result: &ToolResult) -> Value {
+    let content = if result.pictures.is_empty() {
+        json!(result.output)
+    } else {
+        std::iter::once(json!({"type": "text", "text": result.output}))
+            .chain(result.pictures.iter().map(picture))
+            .collect()
+    };
     json!({
         "type": "tool_result",
         "tool_use_id": result.call_id,
-        "content": result.output,
+        "content": content,
         "is_error": result.is_error,
     })
+}
+
+fn picture(picture: &Picture) -> Value {
+    json!({"type": "image", "source": {
+        "type": "base64",
+        "media_type": media_type(picture),
+        "data": base64(picture),
+    }})
 }
 
 /// An assistant message rebuilt from the plain blocks, for a reply that another provider wrote.
@@ -152,7 +183,9 @@ fn assistant_from_blocks(blocks: &[Block]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture_data::made_up_picture;
     use crate::turn_requests::{turn_requests, with_clears_of};
+    use halter_core::file_reader::request::PictureFormat;
     use halter_core::model::ProviderContent;
 
     /// Each content block of a body's messages with its role, as the bytes the API reads. Two
@@ -205,6 +238,38 @@ mod tests {
             }
         }
         assert_eq!(clears, 2, "the made-up session clears twice");
+    }
+
+    #[test]
+    fn a_picture_goes_inside_its_result_and_stays_there_once_cleared() {
+        for cleared in [false, true] {
+            let result = ToolResult {
+                call_id: "a".to_owned(),
+                output: "shot.png: picture, 640x480.".to_owned(),
+                is_error: false,
+                cleared,
+                cleared_line: None,
+                pictures: vec![made_up_picture(PictureFormat::Jpeg, &[1, 2])],
+            };
+            let asked = request(vec![Message::ToolResults {
+                results: vec![result],
+            }]);
+
+            assert_eq!(
+                body("claude-example-1", &asked)["messages"][0]["content"],
+                json!([{
+                    "type": "tool_result",
+                    "tool_use_id": "a",
+                    "content": [
+                        {"type": "text", "text": "shot.png: picture, 640x480."},
+                        {"type": "image", "source": {
+                            "type": "base64", "media_type": "image/jpeg", "data": "AQI=",
+                        }},
+                    ],
+                    "is_error": false,
+                }])
+            );
+        }
     }
 
     #[test]
@@ -323,6 +388,31 @@ mod tests {
         };
         let written = body("m", &request(vec![user_text("hi"), reply]));
         assert_eq!(written["messages"][1], stored);
+    }
+
+    #[test]
+    fn a_reply_after_something_that_has_changed_goes_back_without_its_thinking() {
+        let call = json!({"type": "tool_use", "id": "call_1", "name": "shell",
+            "input": {"command": "ls"}});
+        let stored = json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"},
+            {"type": "text", "text": "Looking."},
+            {"type": "redacted_thinking", "data": "aGlkZGVu"},
+            call,
+        ]});
+        let reply = Message::Assistant {
+            blocks: Vec::new(),
+            provider_content: ProviderContent {
+                provider: Provider::Anthropic,
+                message: stored,
+            },
+            earlier_changed: true,
+        };
+        let written = body("m", &request(vec![user_text("hi"), reply]));
+        assert_eq!(
+            written["messages"][1],
+            json!({"role": "assistant", "content": [{"type": "text", "text": "Looking."}, call]})
+        );
     }
 
     #[test]
