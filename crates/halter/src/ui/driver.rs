@@ -37,7 +37,7 @@ use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
-use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, PolicyFile, SAVED};
+use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, PolicyFile, saved};
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
@@ -385,7 +385,8 @@ fn do_with_settings(
         SettingsAsk::Show => {}
         SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
             Ok(ChangeOutcome::Written(new)) => {
-                said = Some(SAVED.to_owned());
+                said = Some(saved(&change, &facts.in_force));
+                state.settings_changed = true;
                 policy = Some(new);
             }
             Ok(ChangeOutcome::NotWritten(new)) => {
@@ -396,6 +397,7 @@ fn do_with_settings(
         },
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
+            state.settings_changed = true;
         }
     }
     let file = PolicyFile {

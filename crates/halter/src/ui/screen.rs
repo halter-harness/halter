@@ -1453,9 +1453,11 @@ mod tests {
         state.start_says = vec![
             crate::ui::NEW_SESSION.to_owned(),
             crate::ui::NO_LONGER_READ_ONLY.to_owned(),
+            crate::ui::NO_LONGER_IN_THE_SANDBOX.to_owned(),
         ];
         state.take_event(session_started());
         assert_fixture("new-session", &drawn(&mut state, 100, 38, "00:00.000"));
+        state.start_says.truncate(2);
         let small = text(&drawn(&mut state, 40, 16, "00:00.000"));
         assert!(small.contains("This is a new session."), "{small}");
     }

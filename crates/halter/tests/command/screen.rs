@@ -1594,6 +1594,14 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
     assert_eq!(server.requests().len(), 0);
 }
 
+/// Leaves the settings page and has `/new` start a session, though this one has no prompt.
+fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+}
+
 #[test]
 fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     let server = ModelServer::start(Vec::new());
@@ -1621,7 +1629,10 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     halter
         .written
         .wait_for_row(PAGE_ROW + 1, "On. New sessions take none.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    start_one_with_the_new_settings(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(
@@ -1658,7 +1669,8 @@ fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
     halter
         .written
         .wait_for_a_row("New sessions refuse the call.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    start_one_with_the_new_settings(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

@@ -111,6 +111,11 @@ const NEW_SESSION: &str = "This is a new session. The one before it is saved, an
 const NO_LONGER_READ_ONLY: &str = "The session before this one was read-only. This one can change \
                                    files.";
 
+/// What it says when the sandbox of the session before it is not around its commands.
+const NO_LONGER_IN_THE_SANDBOX: &str = "The session before this one ran its commands in a sandbox. \
+                                        This one has none, so they can do anything you can on \
+                                        this machine.";
+
 /// Opens a session on the full screen and runs it until the user quits or a signal ends it.
 pub(crate) fn open(args: OpenArgs) -> Outcome {
     match try_open(args) {
@@ -201,6 +206,38 @@ struct Shown {
     session_dir: Option<PathBuf>,
     /// Whether the session can only read the project.
     read_only: bool,
+}
+
+impl Shown {
+    fn limits(&self) -> Limits {
+        Limits {
+            read_only: self.read_only,
+            sandbox: self.facts.in_force.sandbox,
+        }
+    }
+}
+
+/// What holds a session's commands back.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Whether they can only read the project.
+    read_only: bool,
+    /// What is around them.
+    sandbox: SandboxSetting,
+}
+
+impl Limits {
+    /// A sentence for each of these limits that `now` doesn't have.
+    fn lifted_in(self, now: Limits) -> impl Iterator<Item = &'static str> {
+        let writes = self.read_only && !now.read_only;
+        let unboxed = self.sandbox == SandboxSetting::Os && now.sandbox == SandboxSetting::Outside;
+        [
+            writes.then_some(NO_LONGER_READ_ONLY),
+            unboxed.then_some(NO_LONGER_IN_THE_SANDBOX),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// What the screen takes over as it begins to show a session.
@@ -407,6 +444,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         session_id,
         args.session.session_dir.as_deref(),
         in_force(
+            args,
             recorded_sandbox(manifest),
             &setup.checkpoints,
             &setup.policy,
@@ -460,8 +498,9 @@ fn facts(
     }
 }
 
-/// The settings a session goes by that is set up with these.
+/// The settings a session goes by that is set up with these, for a Halter started with `args`.
 fn in_force(
+    args: &OpenArgs,
     sandbox: SandboxSetting,
     checkpoints: &CheckpointSetup,
     policy: &Policy,
@@ -470,6 +509,7 @@ fn in_force(
     InForce {
         sandbox,
         when_asked,
+        when_asked_is_a_flag: args.when_asked.is_some(),
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
@@ -501,6 +541,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.session_id,
         session_dir.as_deref(),
         in_force(
+            args,
             setup.sandbox,
             &setup.checkpoints,
             &setup.policy,
@@ -535,7 +576,7 @@ fn earlier_in_place_of(
     session_id: String,
 ) -> JoinHandle<Result<Opening, Outcome>> {
     let args = Arc::clone(args);
-    let left_read_only = shown.read_only;
+    let limits = shown.limits();
     tokio::task::spawn_blocking(move || {
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
@@ -552,12 +593,9 @@ fn earlier_in_place_of(
         }
         let granted = granted_in_both(&args.session.grant, &manifest);
         let mut opening = ready_again(&args, &session_id, &granted)?;
-        let in_force = &opening.shown.facts.in_force;
-        let mut notices = Vec::new();
-        if left_read_only && !opening.shown.read_only {
-            notices.push(NO_LONGER_READ_ONLY.to_owned());
-        }
-        notices.extend(allow_warning(in_force.when_asked, in_force.sandbox).map(str::to_owned));
+        let mut notices: Vec<_> = freer_than(limits, &opening.shown)
+            .map(str::to_owned)
+            .collect();
         notices.append(&mut opening.begins.start_notices);
         opening.begins.start_notices = notices;
         Ok(opening)
@@ -597,18 +635,23 @@ fn granted_in_both(granted: &[String], manifest: &Manifest) -> Vec<String> {
 fn new_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Opening, Outcome>> {
     let args = Arc::clone(args);
     let workspace = shown.facts.workspace.clone();
-    let left_read_only = shown.read_only;
+    let limits = shown.limits();
     tokio::task::spawn_blocking(move || {
         let mut opening = ready_new(&args, &workspace)?;
         let mut said = vec![NEW_SESSION.to_owned()];
-        if left_read_only && !opening.shown.read_only {
-            said.push(NO_LONGER_READ_ONLY.to_owned());
-        }
-        let in_force = &opening.shown.facts.in_force;
-        said.extend(allow_warning(in_force.when_asked, in_force.sandbox).map(str::to_owned));
+        said.extend(freer_than(limits, &opening.shown).map(str::to_owned));
         opening.begins.in_place_of = said;
         Ok(opening)
     })
+}
+
+/// What the user should know of the session `now`: which of the limits `before` it no longer
+/// has, and what its own setting for approvals gives up.
+fn freer_than(before: Limits, now: &Shown) -> impl Iterator<Item = &'static str> {
+    let in_force = &now.facts.in_force;
+    before
+        .lifted_in(now.limits())
+        .chain(allow_warning(in_force.when_asked, in_force.sandbox))
 }
 
 /// Starts the session and shows it, and then each new one the user asks for, until they leave.
@@ -1243,6 +1286,29 @@ mod tests {
         .expect("the boundary is one a record can hold");
         let granted = granted_in_both(&names(&["B", "C"]), &manifest);
         assert_eq!(granted, names(&["B"]));
+    }
+
+    #[test]
+    fn a_session_says_which_limits_of_the_one_before_it_are_gone() {
+        use SandboxSetting::{Os, Outside};
+
+        let limits = |read_only, sandbox| Limits { read_only, sandbox };
+        for (before, now, said) in [
+            (limits(true, Os), limits(true, Os), vec![]),
+            (limits(false, Outside), limits(true, Os), vec![]),
+            (
+                limits(true, Os),
+                limits(false, Os),
+                vec![NO_LONGER_READ_ONLY],
+            ),
+            (
+                limits(false, Os),
+                limits(false, Outside),
+                vec![NO_LONGER_IN_THE_SANDBOX],
+            ),
+        ] {
+            assert_eq!(before.lifted_in(now).collect::<Vec<_>>(), said);
+        }
     }
 
     #[test]
