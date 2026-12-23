@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use command_fds::CommandFdExt;
 
@@ -120,6 +120,16 @@ impl StoreGit {
     }
 }
 
+/// Why a git that did not succeed failed: its own words, or how it ended when it said nothing, as
+/// when it was killed.
+pub(crate) fn why_it_failed(ended: &Output) -> String {
+    let said = String::from_utf8_lossy(&ended.stderr);
+    match said.trim() {
+        "" => format!("git ended with {}", ended.status),
+        said => said.to_owned(),
+    }
+}
+
 /// Runs `command`, which carries out `job`, and returns what it printed. Fails with git's own
 /// message when it cannot start or does not succeed.
 pub(crate) fn output_of(job: &str, command: io::Result<Command>) -> Result<Vec<u8>, StoreError> {
@@ -138,4 +148,24 @@ pub(crate) fn output_of(job: &str, command: io::Result<Command>) -> Result<Vec<u
         ended.status,
         said.trim()
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    use super::*;
+
+    #[test]
+    fn a_git_that_failed_without_a_word_is_told_by_how_it_ended() {
+        let killed_after = |said: &str| Output {
+            status: ExitStatus::from_raw(9),
+            stdout: Vec::new(),
+            stderr: said.into(),
+        };
+        let why = why_it_failed(&killed_after("\n"));
+        assert!(why.starts_with("git ended with signal: 9"), "{why}");
+        assert_eq!(why_it_failed(&killed_after("fatal: no\n")), "fatal: no");
+    }
 }
