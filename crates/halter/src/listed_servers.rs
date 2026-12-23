@@ -354,11 +354,13 @@ mod tests {
             },
             ..settings(ServerWorkspace::None, &[])
         };
-        let mut refusing = Policy::default();
-        refusing.rules = vec![SourcedRule {
-            rule: PolicyRule::RefusedHost("tracker.example".to_owned()),
-            from: "policy.toml".into(),
-        }];
+        let refusing = Policy {
+            rules: vec![SourcedRule {
+                rule: PolicyRule::RefusedHost("tracker.example".to_owned()),
+                from: "policy.toml".into(),
+            }],
+            ..Policy::default()
+        };
         let missing = "HALTER_TEST_NOT_SET";
         for (settings, policy, problem) in [
             (hosted(None), Policy::default(), None),
