@@ -58,9 +58,9 @@ async fn a_server_that_kills_what_holds_it_is_ended_all_the_same() {
     server.end().await;
     let left = Command::new("/bin/ps")
         .args(["-p", &sleeps])
-        .status()
+        .output()
         .unwrap();
-    assert!(!left.success(), "{sleeps} still runs");
+    assert!(!left.status.success(), "{sleeps} still runs");
 }
 
 #[tokio::test]
@@ -78,9 +78,12 @@ async fn a_server_looks_at_every_folder_on_the_way_to_a_system_file() {
 async fn a_server_can_use_the_git_and_python_of_the_system() {
     let place = Place::new();
     let mut server = place.start(&place.settings());
-    // GitHub's machines have chosen the tools in Xcode, which a server does not see.
+    // GitHub's machines have chosen the tools in Xcode, which a server does not see. What finds the
+    // tools also says each time that it can't keep a list of them in the user's own folder.
     for (tool, says) in [("git", "git version"), ("python3", "Python 3")] {
-        let seen = server.does(&format!("/usr/bin/{tool} --version")).await;
+        let seen = server
+            .does(&format!("/usr/bin/{tool} --version 2>/dev/null"))
+            .await;
         assert!(seen.starts_with(says) && seen.ends_with("\n0"), "{seen}");
     }
     server.end().await;

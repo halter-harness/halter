@@ -101,8 +101,8 @@ pub struct ProgramPipes {
 impl ProgramSandbox {
     /// Starts the program in a sandbox of its own, in an empty folder for its temporary files.
     /// It may be started again once [`RunningProgram::end`] has returned. Fails with the reason,
-    /// and with nothing left running, when the sandbox cannot be made. A program that cannot be started inside it ends
-    /// at once instead, and its last words say why.
+    /// and with nothing left running, when the sandbox cannot be made. A program that cannot be
+    /// started inside it ends at once instead, and its last words say why.
     ///
     /// The program ends when Halter does, however that comes. On Linux it also ends with the
     /// thread that calls this, so call it from one that lasts as long as the session.
