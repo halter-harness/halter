@@ -416,6 +416,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failure_says_what_went_wrong_and_what_the_server_said() {
+        let refused = ModelFailure::BadRequest {
+            message: "no such tool".to_owned(),
+        };
+        let unexpected = ModelFailure::UnexpectedStatus {
+            status: 418,
+            message: "a teapot".to_owned(),
+        };
+        for (failure, words) in [
+            (ModelFailure::AuthFailed, "the provider refused the API key"),
+            (refused, "the provider refused the request (no such tool)"),
+            (
+                unexpected,
+                "the server answered with HTTP status 418 (a teapot)",
+            ),
+        ] {
+            assert_eq!(failure.to_string(), words);
+        }
+    }
+
+    #[test]
     fn a_reply_has_its_inputs_and_its_stored_message_in_name_order() {
         let input = json!({"timeout_seconds": 5, "command": "ls"});
         let reply = ModelReply {
