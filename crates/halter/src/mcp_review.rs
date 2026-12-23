@@ -415,7 +415,7 @@ fn tools_keys(
     if can_get_credentials {
         rows.push((
             "c",
-            "start it again with its credentials, for a server that lists other tools then",
+            "start it again with its credentials, which can list more tools",
         ));
     }
     rows.push(("n", "approve nothing, as Enter alone does"));
