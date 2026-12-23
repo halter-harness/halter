@@ -26,14 +26,11 @@ pub struct FileRequest {
 /// anything but a regular file, and when it is larger than [`LARGEST_FILE`]. A named pipe with
 /// nobody at its other end fails as well, and holds nothing up.
 pub fn read_file(request: &FileRequest) -> Result<Vec<u8>, String> {
-    read_up_to(&request.workspace.join(&request.path), LARGEST_FILE)
+    read_opened(open_to_read(&request.workspace.join(&request.path))?)
 }
 
-fn read_up_to(path: &Path, most: u64) -> Result<Vec<u8>, String> {
-    let as_text = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound => "there is no such file".to_owned(),
-        _ => error.to_string(),
-    };
+/// Opens the regular file at `path`, or says why not as `read_file` does.
+pub(crate) fn open_to_read(path: &Path) -> Result<File, String> {
     let file = File::options()
         .read(true)
         .custom_flags(OFlag::O_NONBLOCK.bits())
@@ -47,6 +44,15 @@ fn read_up_to(path: &Path, most: u64) -> Result<Vec<u8>, String> {
     if !details.is_file() {
         return Err("it is not a regular file".to_owned());
     }
+    Ok(file)
+}
+
+/// The bytes of an opened file, or why there are none, as `read_file` says it.
+pub(crate) fn read_opened(file: File) -> Result<Vec<u8>, String> {
+    read_up_to(file, LARGEST_FILE)
+}
+
+fn read_up_to(file: File, most: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     // It can grow while it is read.
     file.take(most + 1)
@@ -56,6 +62,17 @@ fn read_up_to(path: &Path, most: u64) -> Result<Vec<u8>, String> {
         return Err(format!("it is over {} MiB", most / 1024 / 1024));
     }
     Ok(bytes)
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "it stands where an error is turned into another"
+)]
+fn as_text(error: io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound => "there is no such file".to_owned(),
+        _ => error.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -88,7 +105,10 @@ mod tests {
         let name = format!("halter-file-read-test-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::write(&path, [&[b'a'; 1024].repeat(1024)[..], b"b"].concat()).unwrap();
-        let (at, past) = (read_up_to(&path, MIB + 1), read_up_to(&path, MIB));
+        let (at, past) = (
+            read_up_to(open_to_read(&path).unwrap(), MIB + 1),
+            read_up_to(open_to_read(&path).unwrap(), MIB),
+        );
         std::fs::remove_file(&path).unwrap();
         assert_eq!(at.map(|bytes| bytes.len()), Ok(1024 * 1024 + 1));
         assert_eq!(past, Err("it is over 1 MiB".to_owned()));

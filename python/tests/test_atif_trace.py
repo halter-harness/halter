@@ -763,6 +763,19 @@ def test_a_result_names_the_pictures_the_model_was_shown():
     assert "pictures" not in results_by_call(trace())["call_1"]
 
 
+def test_a_message_names_the_files_that_came_with_it():
+    document = trace_from_record(read_record(RECORD.with_name("picture_record.jsonl")))
+    Trajectory.model_validate(document)
+    [asked] = [step for step in document["steps"] if step["source"] == "user"]
+    picture, pdf = asked["extra"]["attached"]
+    assert (picture["path"], picture["picture"]["sha256"]) == ("shots/wanted.png", "e" * 64)
+    assert (pdf["path"], pdf["text_file"]) == (
+        "spec/prices.pdf",
+        "outputs/attached-1111111111111111.txt",
+    )
+    assert "attached" not in trace()["steps"][0]["extra"]
+
+
 def test_a_hook_goes_on_the_call_it_ran_for():
     document = trace_from_record(read_record(EXTENDED))
     [before] = call_of(document, "call_4")["extra"]["hooks"]

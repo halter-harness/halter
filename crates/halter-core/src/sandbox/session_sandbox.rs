@@ -389,6 +389,11 @@ impl SessionSandbox {
         self.bare_shell(Vec::new(), workspace, outputs)
     }
 
+    /// The rules on which files a command can reach.
+    pub(crate) fn rules(&self) -> &FileRules {
+        &self.rules
+    }
+
     /// What opens a stranger's file for this session, in a sandbox of its own.
     pub(crate) fn file_reader(&self) -> &FileReader {
         &self.file_reader

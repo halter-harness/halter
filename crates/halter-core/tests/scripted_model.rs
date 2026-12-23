@@ -13,6 +13,7 @@ fn request(text: &str) -> ModelRequest {
         tools: Vec::new(),
         messages: vec![Message::User {
             text: text.to_owned(),
+            pictures: Vec::new(),
         }],
         max_output_tokens: 1000,
         effort: None,

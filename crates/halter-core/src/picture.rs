@@ -1,4 +1,4 @@
-//! A picture that a tool gave back: how the record names it, and its bytes in a request.
+//! A picture that a tool gave back or the user added: how the record names it, and its bytes in a request.
 
 use std::fmt;
 use std::path::Path;
@@ -11,7 +11,7 @@ use crate::file_reader::request::{PictureFormat, PixelSize};
 use crate::model::{Message, ModelRequest};
 use crate::unchanged_file::read_unchanged;
 
-/// A picture saved in the session's folder, as the result of a call names it.
+/// A picture saved in the session's folder, as the result of a call or a message names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SavedPicture {
     /// Where it was saved, as a path inside the session folder.
@@ -69,15 +69,20 @@ impl fmt::Debug for PictureBytes {
 /// pictures are left without bytes, so such a request is not to be sent.
 pub(crate) fn load_pictures(session_folder: &Path, request: &mut ModelRequest) -> Vec<String> {
     let mut missing = Vec::new();
-    let results = request
+    let pictures = request
         .messages
         .iter_mut()
-        .filter_map(|message| match message {
-            Message::ToolResults { results } => Some(results),
-            Message::User { .. } | Message::Assistant { .. } => None,
-        })
-        .flatten();
-    for picture in results.flat_map(|result| &mut result.pictures) {
+        .flat_map(|message| -> Vec<&mut Picture> {
+            match message {
+                Message::ToolResults { results } => results
+                    .iter_mut()
+                    .flat_map(|result| &mut result.pictures)
+                    .collect(),
+                Message::User { pictures, .. } => pictures.iter_mut().collect(),
+                Message::Assistant { .. } => Vec::new(),
+            }
+        });
+    for picture in pictures {
         let saved = &picture.saved;
         match read_unchanged(
             &session_folder.join(&saved.file),

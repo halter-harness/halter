@@ -157,6 +157,7 @@ fn request() -> ModelRequest {
         }],
         messages: vec![Message::User {
             text: TASK.to_owned(),
+            pictures: Vec::new(),
         }],
         max_output_tokens: 4000,
         effort: None,

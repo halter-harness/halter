@@ -75,7 +75,11 @@ fn messages(messages: &[Message]) -> Vec<Value> {
     let mut written: Vec<Value> = Vec::new();
     for message in messages {
         let next = match message {
-            Message::User { text } => user(vec![json!({"type": "text", "text": text})]),
+            Message::User { text, pictures } => user(
+                std::iter::once(json!({"type": "text", "text": text}))
+                    .chain(pictures.iter().map(picture))
+                    .collect(),
+            ),
             Message::Assistant {
                 blocks,
                 provider_content,
@@ -266,6 +270,23 @@ mod tests {
     }
 
     #[test]
+    fn a_users_picture_follows_its_text() {
+        let asked = request(vec![Message::User {
+            text: "What is wrong?".to_owned(),
+            pictures: vec![made_up_picture(PictureFormat::Png, &[1, 2])],
+        }]);
+        assert_eq!(
+            body("claude-example-1", &asked)["messages"][0],
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "What is wrong?",},
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/png", "data": "AQI=",
+                }},
+            ]})
+        );
+    }
+
+    #[test]
     fn the_server_is_asked_to_keep_every_result_after_the_last_cleared_one() {
         let result = |id: &str, cleared: bool| ToolResult {
             call_id: id.to_owned(),
@@ -314,6 +335,7 @@ mod tests {
     fn user_text(text: &str) -> Message {
         Message::User {
             text: text.to_owned(),
+            pictures: Vec::new(),
         }
     }
 

@@ -316,7 +316,10 @@ fn request_from(
     ModelRequest {
         system: instructions.to_owned(),
         tools: Vec::new(),
-        messages: vec![Message::User { text }],
+        messages: vec![Message::User {
+            text,
+            pictures: Vec::new(),
+        }],
         max_output_tokens: profile.model.max_output_tokens,
         effort: profile.model.effort,
     }
@@ -670,6 +673,7 @@ mod tests {
         Entry::PromptStarted {
             prompt,
             text: text.to_owned(),
+            attached: Vec::new(),
         }
     }
 
@@ -745,7 +749,7 @@ mod tests {
             script_files: &[],
         };
         let request = review_request(&profile(), &lines, &facts);
-        let [Message::User { text }] = request.messages.as_slice() else {
+        let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
         assert!(
@@ -838,6 +842,7 @@ mod tests {
             Entry::PromptStarted {
                 prompt: 1,
                 text: "Drop the \u{201c}dedup_cache\u{201d} table, then rebuild it".to_owned(),
+                attached: Vec::new(),
             },
         )];
         let findings = [Finding::AskRule {
@@ -905,6 +910,7 @@ mod tests {
             Entry::UserMessage {
                 prompt: 1,
                 text: "and deploy it once more please".to_owned(),
+                attached: Vec::new(),
             },
             Entry::SessionResumed {
                 halter: Box::new(BuildInfo {
@@ -962,7 +968,7 @@ mod tests {
             script_files: &[],
         };
         let request = review_request(&profile(), &lines, &facts);
-        let [Message::User { text }] = request.messages.as_slice() else {
+        let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
         assert!(
@@ -1005,7 +1011,7 @@ mod tests {
             script_files: &[],
         };
         let request = review_request(&profile(), &[], &facts);
-        let [Message::User { text }] = request.messages.as_slice() else {
+        let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
         assert_eq!(text.matches("The step that stopped it: ").count(), 1);
@@ -1190,7 +1196,7 @@ mod tests {
             script_files: &scripts,
         };
         let request = review_request(&profile(), &[], &facts);
-        let [Message::User { text }] = request.messages.as_slice() else {
+        let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
         assert!(
@@ -1222,7 +1228,7 @@ mod tests {
             script_files: &[],
         };
         let request = review_request(&profile(), lines, &facts);
-        let [Message::User { text }] = request.messages.as_slice() else {
+        let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
         text.clone()
@@ -1247,7 +1253,7 @@ mod tests {
             script_files: &[],
         };
         let request = review_request(&profile(), &[], &facts);
-        let [Message::User { text }] = request.messages.as_slice() else {
+        let [Message::User { text, .. }] = request.messages.as_slice() else {
             panic!("a review is one user message");
         };
         assert_eq!(
@@ -1289,6 +1295,7 @@ mod tests {
                 Entry::PromptStarted {
                     prompt: 1,
                     text: "tidy the infra folder".to_owned(),
+                    attached: Vec::new(),
                 },
             ),
             line(
@@ -1296,6 +1303,7 @@ mod tests {
                 Entry::UserMessage {
                     prompt: 1,
                     text: "and keep the database".to_owned(),
+                    attached: Vec::new(),
                 },
             ),
             line(

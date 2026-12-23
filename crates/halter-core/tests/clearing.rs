@@ -39,6 +39,7 @@ impl Record {
         record.push(Entry::PromptStarted {
             prompt: 1,
             text: "made-up task".to_owned(),
+            attached: Vec::new(),
         });
         record
     }

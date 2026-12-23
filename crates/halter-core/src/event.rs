@@ -16,6 +16,7 @@ use crate::checkpoints::{CheckpointFailure, Checkpoints};
 use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHook};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
+use crate::message_file::MessageFile;
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::more_tools::MoreTools;
 use crate::network_use::NetworkUse;
@@ -143,8 +144,13 @@ pub enum Entry {
     PromptStarted {
         /// The prompt's number in the session, counted from 1.
         prompt: u32,
-        /// What the user asked.
+        /// What the user asked, with what the model is told of the files that came with it.
         text: String,
+        /// The files that came with it, in their order.
+        // Left out of the line when there are none, so a record without one reads and writes the
+        // same bytes as before the field existed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attached: Vec<MessageFile>,
     },
     /// The user added a message while a prompt ran. It is written when it arrives, and the
     /// model sees it at the prompt's next model call, after the results of the calls running
@@ -152,8 +158,12 @@ pub enum Entry {
     UserMessage {
         /// The prompt that was running.
         prompt: u32,
-        /// What the user wrote.
+        /// What the user wrote, with what the model is told of the files that came with it.
         text: String,
+        /// The files that came with it, in their order.
+        // Left out of the line when there are none, as in `prompt_started`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attached: Vec<MessageFile>,
     },
     /// One of Halter's guards added a message for the model. It is written before the model
     /// call that will see it, and the model sees it as a user message. It is not the user's

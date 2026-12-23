@@ -29,16 +29,18 @@ pub(crate) fn tool_findings(
     from_the_word.into_iter().chain(repeats).collect()
 }
 
-/// Whether the session has read text from a website or an MCP server.
+/// Whether the session has read text that a stranger can have written: from a website, from an MCP
+/// server, or in a picture or a PDF.
 pub fn has_outside_text(lines: &[Line]) -> bool {
     lines.iter().any(|line| {
-        matches!(
-            line.entry,
-            Entry::ToolCallFinished {
-                outside_text: true,
-                ..
+        match &line.entry {
+            Entry::ToolCallFinished { outside_text, .. } => *outside_text,
+            // A stranger can have written what a picture or a PDF says.
+            Entry::PromptStarted { attached, .. } | Entry::UserMessage { attached, .. } => {
+                !attached.is_empty()
             }
-        )
+            _ => false,
+        }
     })
 }
 
@@ -163,6 +165,32 @@ mod tests {
             found(ToolWord::Free, vec![read_outside_text()]),
             [Finding::ToolAsksAfterOutsideText]
         );
+        let bill = || crate::message_file::MessageFile {
+            path: "bill.pdf".to_owned(),
+            bytes: 9,
+            sha256: "a".repeat(64),
+            original: None,
+            kind: crate::message_file::MessageFileKind::Pdf {
+                pages: 1,
+                text_file: None,
+            },
+        };
+        for (attached, asks) in [(Vec::new(), false), (vec![bill()], true)] {
+            let text = "Pay it.".to_owned();
+            let first = Entry::PromptStarted {
+                prompt: 1,
+                text: text.clone(),
+                attached: attached.clone(),
+            };
+            let later = Entry::UserMessage {
+                prompt: 1,
+                text,
+                attached,
+            };
+            for message in [first, later] {
+                assert_eq!(!found(ToolWord::Free, vec![message]).is_empty(), asks);
+            }
+        }
     }
 
     #[test]
