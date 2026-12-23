@@ -31,11 +31,9 @@ pub(crate) fn make_private_folder(folder: &Path) -> io::Result<()> {
 
 /// Writes `bytes` to a file only the user can read, and waits until the disk has them.
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // One that is there already would keep the rights and the owner it has.
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        Ok(()) | Err(_) => {}
-    }
+    // One that is there already would keep the rights and the owner it has. When it can't be
+    // removed, making the new one fails and says why.
+    let _ = fs::remove_file(path);
     let mut file: File = OpenOptions::new()
         .write(true)
         .create_new(true)

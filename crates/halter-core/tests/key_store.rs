@@ -118,6 +118,10 @@ fn another_key_is_replaced_only_when_asked_to() {
         matches!(&refused, KeyStoreError::OtherKeyStored(of) if *of == owner),
         "{refused:?}"
     );
+    assert_eq!(
+        refused.to_string(),
+        "another key is already stored for EXAMPLE_TOKEN"
+    );
     assert_eq!(stored(&store, &owner).as_deref(), Some(KEY));
 
     store.replace(&owner, OTHER_KEY).unwrap();
@@ -186,6 +190,8 @@ fn a_damaged_or_newer_file_is_refused_whole_and_never_quoted() {
         let added = store.add(&owner, OTHER_KEY).unwrap_err();
         for refused in [read, added] {
             assert!(matches!(refused, KeyStoreError::NotValid(_)), "{refused:?}");
+            let file = scratch.key_file().display().to_string();
+            assert!(refused.to_string().contains(&file), "{refused}");
             assert!(!format!("{refused} {refused:?}").contains(KEY));
         }
         let kept = fs::read_to_string(scratch.key_file()).unwrap();
