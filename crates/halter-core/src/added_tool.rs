@@ -25,6 +25,11 @@ pub(crate) const REFUSED_NOT_SET_UP: &str = "Halter refused this call: this tool
 /// The result of a call whose tool answered with nothing to read.
 pub(crate) const ANSWERED_WITH_NO_TEXT: &str = "The tool answered with no text.";
 
+/// The result of a call whose arguments hold a credential.
+pub(crate) const REFUSED_HOLDS_A_CREDENTIAL: &str = "Halter refused this call: its arguments hold \
+    the value of a credential, which the tool would send out. Nothing was done. Leave the value \
+    out, or say what you need.";
+
 /// The end of the result of a call that was sent and got no answer.
 pub(crate) const MAY_HAVE_BEEN_DONE: &str = "The call was sent, so what it asks for may have been \
     done. Check before you make the same call again.";
@@ -56,6 +61,9 @@ pub type StopCall<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// A call under way.
 pub type RunningCall<'a> = Pin<Box<dyn Future<Output = ToolAnswer> + Send + 'a>>;
 
+/// The end of a tool under way.
+pub type EndingTool<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
 /// Carries out the calls of one tool or of several.
 ///
 /// The session relies on this:
@@ -73,6 +81,12 @@ pub trait RunTool: Debug + Send + Sync {
         limit: Duration,
         stop: StopCall<'a>,
     ) -> RunningCall<'a>;
+
+    /// Ends what the calls left running, such as a server. The session calls it once it makes no
+    /// more calls, once for each of its tools, and waits for it.
+    fn end(&self) -> EndingTool<'_> {
+        Box::pin(std::future::ready(()))
+    }
 }
 
 /// What came of one call.
@@ -80,6 +94,9 @@ pub trait RunTool: Debug + Send + Sync {
 pub struct ToolAnswer {
     /// How it ended.
     pub ending: CallEnding,
+    /// The images and other files it answered with. The session saves each, and the model reads
+    /// where.
+    pub files: Vec<AnsweredFile>,
     /// Whether the text of the ending was written outside: by a web page or an MCP server.
     pub outside_text: bool,
     /// Every address a web search returned, in its order.
@@ -87,6 +104,15 @@ pub struct ToolAnswer {
     /// The hosts reached and refused through a proxy, or none when there was no proxy or it was
     /// asked for no host.
     pub network: Option<NetworkUse>,
+}
+
+/// A file that a tool answered with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnsweredFile {
+    /// The kind of file, in the tool's words, such as `image/png`.
+    pub mime_type: String,
+    /// The file itself.
+    pub bytes: Vec<u8>,
 }
 
 /// How one call ended.

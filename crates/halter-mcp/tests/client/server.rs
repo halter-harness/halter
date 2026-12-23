@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use tokio::task::JoinHandle;
 
 /// Which version a server speaks, and how it takes a question it does not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,13 +21,17 @@ pub(crate) enum Speaks {
     NewOpenedAsOld,
     /// Neither, so it refuses both openings.
     Neither,
+    /// Nothing at all, whatever it is asked.
+    Mute,
 }
 
-/// Halter's two ends of the pipes, and every message the server read.
+/// Halter's two ends of the pipes, every message the server read, and the server's task.
+#[derive(Debug)]
 pub(crate) struct Started {
     pub(crate) output: DuplexStream,
     pub(crate) input: DuplexStream,
     pub(crate) seen: Seen,
+    pub(crate) task: JoinHandle<()>,
 }
 
 /// Every message a server read, in order.
@@ -49,6 +54,15 @@ impl Seen {
             .collect()
     }
 
+    /// The names of the tools that were called, in order.
+    pub(crate) fn calls(&self) -> Vec<String> {
+        self.messages()
+            .iter()
+            .filter(|message| message["method"] == "tools/call")
+            .filter_map(|message| message["params"]["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     pub(crate) fn last(&self, method: &str) -> Value {
         let messages = self.messages();
         let found = messages.iter().rfind(|message| message["method"] == method);
@@ -68,11 +82,11 @@ pub(crate) fn start(speaks: Speaks, pages: Vec<Value>) -> Started {
         to_halter,
         seen: seen.clone(),
     };
-    tokio::spawn(server.run());
     Started {
         output,
         input,
         seen,
+        task: tokio::spawn(server.run()),
     }
 }
 
@@ -88,8 +102,8 @@ impl Server {
     /// Serves until Halter closes its end, or a call tells it to stop.
     async fn run(mut self) {
         while let Some(message) = self.next().await {
-            // Notifications want no answer.
-            if message.get("id").is_none() {
+            // Notifications want no answer, and a mute server gives none.
+            if message.get("id").is_none() || self.speaks == Speaks::Mute {
                 continue;
             }
             let method = message["method"].as_str().unwrap_or_default();
@@ -182,6 +196,10 @@ impl Server {
             "never_answer" => {}
             "hang" => std::future::pending().await,
             "die" => return false,
+            "answer_and_die" => {
+                self.reply(request, json!({ "content": [] })).await;
+                return false;
+            }
             other => panic!("the test server has no tool {other}"),
         }
         true

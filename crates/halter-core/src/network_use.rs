@@ -16,6 +16,23 @@ pub struct NetworkUse {
     pub left_out: u64,
 }
 
+impl NetworkUse {
+    /// Adds the hosts of `later`, still naming each once.
+    pub fn add(&mut self, later: NetworkUse) {
+        for host in later.reached {
+            if !self.reached.contains(&host) {
+                self.reached.push(host);
+            }
+        }
+        for refused in later.refused {
+            if !self.refused.iter().any(|known| known.host == refused.host) {
+                self.refused.push(refused);
+            }
+        }
+        self.left_out = self.left_out.saturating_add(later.left_out);
+    }
+}
+
 // serde's `skip_serializing_if` passes the field by reference.
 #[expect(
     clippy::trivially_copy_pass_by_ref,
@@ -55,6 +72,36 @@ pub enum HostRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_added_later_are_named_once_with_their_first_reason() {
+        let refused = |host: &str, reason| RefusedHost {
+            host: host.to_owned(),
+            reason,
+        };
+        let mut all = NetworkUse {
+            reached: vec!["a.example".to_owned()],
+            refused: vec![refused("b.example", HostRefusal::Rule)],
+            left_out: 1,
+        };
+        all.add(NetworkUse {
+            reached: vec!["c.example".to_owned(), "a.example".to_owned()],
+            refused: vec![
+                refused("b.example", HostRefusal::LookupFailed),
+                refused("d.example", HostRefusal::NotAllowed),
+            ],
+            left_out: 2,
+        });
+        let expected = NetworkUse {
+            reached: vec!["a.example".to_owned(), "c.example".to_owned()],
+            refused: vec![
+                refused("b.example", HostRefusal::Rule),
+                refused("d.example", HostRefusal::NotAllowed),
+            ],
+            left_out: 3,
+        };
+        assert_eq!(all, expected);
+    }
 
     #[test]
     fn hosts_left_out_are_written_only_when_there_are_some() {

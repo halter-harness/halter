@@ -1,0 +1,468 @@
+//! One server's life in a session: started at the first call, compared with what the user
+//! approved, started again once if it dies, and ended with the session.
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use halter_core::added_tool::{
+    AnsweredFile, CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer,
+};
+use halter_core::clock::Clock;
+use halter_core::network_use::NetworkUse;
+use halter_core::pins::{Changed, PinChange, PinnedPart, PinnedTool};
+use halter_core::policy::offered_tool_name;
+use serde_json::Value;
+
+use crate::answer::{Answer, AnswerPart};
+use crate::client::{CallEnd, Client, Opening, ServerTool};
+use crate::fault::Fault;
+use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
+
+/// How long a server gets from its start until it has listed its tools.
+const START_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long a server gets to answer a question after a call it did not finish in time.
+const STILL_THERE_LIMIT: Duration = Duration::from_secs(5);
+
+/// How often a server may fail in a session, by not starting or by dying. It gets one more start
+/// after the first time and none after the second.
+const MOST_FAILURES: u32 = 2;
+
+/// Carries out the calls to one MCP server's tools, and owns the server's program.
+///
+/// The program starts at the first call, not before, and runs until [`RunTool::end`] or until
+/// this is dropped. A call never goes to a server that offers another tool than the user
+/// approved, and no call is sent twice.
+#[derive(Debug)]
+pub struct ServerLife<C> {
+    /// The server's name in the policy file.
+    server: String,
+    /// The tools the session offers, by the server's own names, as the user approved them.
+    tools: BTreeMap<String, PinnedTool>,
+    /// The opening that worked when the user approved the server.
+    opening: Option<Opening>,
+    starter: Box<dyn StartServer>,
+    clock: C,
+    /// Taken out while a call runs, so a call that is dropped takes the program with it. The
+    /// session makes one call at a time.
+    state: Mutex<Option<State>>,
+}
+
+/// What a server is in between two calls.
+#[derive(Debug, Default)]
+struct State {
+    running: Option<Running>,
+    /// How often it did not start or died.
+    failures: u32,
+    /// Why no call goes to it for the rest of the session, once that is so.
+    left_out: Option<String>,
+    /// The hosts it asked for since the last call that told of them.
+    network: NetworkUse,
+}
+
+/// A server that runs and offers the tools the user approved.
+#[derive(Debug)]
+struct Running {
+    // The field order matters on a drop: the server's input closes before the program is killed.
+    client: Client,
+    program: Box<dyn ServerProgram>,
+}
+
+/// What can cut a call short.
+struct Patience<'a> {
+    stop: StopCall<'a>,
+    time: Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
+    limit: Duration,
+}
+
+/// Why a call was cut short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// It was asked to stop.
+    Stopped,
+    /// This much time was up.
+    TimeUp(Duration),
+}
+
+impl Patience<'_> {
+    /// Resolves when the call is to be cut short. Nothing waits on this again afterwards.
+    async fn run_out(&mut self) -> Cut {
+        tokio::select! {
+            () = &mut self.stop => Cut::Stopped,
+            () = &mut self.time => Cut::TimeUp(self.limit),
+        }
+    }
+}
+
+/// Why a server is not ready for a call.
+enum NotReady {
+    /// The call was asked to stop. That says nothing about the server.
+    Stopped,
+    /// It is not what the user approved.
+    Changed(String),
+    /// It did not start, for the reason in the sentence.
+    Failed(String),
+}
+
+impl<C: Clock> ServerLife<C> {
+    /// The life of the server that the policy file names `server`, which `starter` starts.
+    ///
+    /// `tools` are those the session offers, by the server's own names and as the user approved
+    /// them. `opening` is the one that worked at the approval, if that is known.
+    pub fn new(
+        server: String,
+        tools: BTreeMap<String, PinnedTool>,
+        opening: Option<Opening>,
+        starter: Box<dyn StartServer>,
+        clock: C,
+    ) -> Self {
+        Self {
+            server,
+            tools,
+            opening,
+            starter,
+            clock,
+            state: Mutex::new(Some(State::default())),
+        }
+    }
+
+    fn take_state(&self) -> Option<State> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn put_back(&self, state: State) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
+    }
+
+    /// Makes one call to the server's own `tool`, starting the server when it does not run.
+    async fn call(
+        &self,
+        state: &mut State,
+        tool: &str,
+        input: &Value,
+        mut patience: Patience<'_>,
+    ) -> (CallEnding, Vec<AnsweredFile>) {
+        loop {
+            let running = match self.ready(state, &mut patience).await {
+                Ok(running) => running,
+                Err(why) => return (CallEnding::NotSent { why }, Vec::new()),
+            };
+            let arguments = input.as_object().cloned().unwrap_or_default();
+            let sent = tokio::select! {
+                biased;
+                end = running.client.call(tool, arguments) => Ok(end),
+                cut = patience.run_out() => Err(cut),
+            };
+            let why = match sent {
+                Ok(CallEnd::Answered(answer)) => return self.read(answer),
+                // It died since the last call. Each time counts, so this comes to an end.
+                Ok(CallEnd::NeverSent(fault)) => {
+                    let _ = self.give_up(state, fault).await;
+                    continue;
+                }
+                Ok(CallEnd::Unanswered(fault)) => self.give_up(state, fault).await,
+                Err(cut) => self.after_a_cut(state, cut).await,
+            };
+            return (CallEnding::NoAnswer { why }, Vec::new());
+        }
+    }
+
+    /// The server, running and offering what the user approved, or a sentence that says why it
+    /// is not there.
+    async fn ready<'a>(
+        &self,
+        state: &'a mut State,
+        patience: &mut Patience<'_>,
+    ) -> Result<&'a Running, String> {
+        let server = &self.server;
+        if let Some(why) = &state.left_out {
+            return Err(why.clone());
+        }
+        // A file that was hidden from it may be open to it now, and a new start hides it again.
+        let opened = state
+            .running
+            .take_if(|running| running.program.first_opened_path().is_some());
+        if let Some(running) = opened {
+            end(running, &mut state.network).await;
+        }
+        let running = match state.running.take() {
+            Some(running) => running,
+            None => match self.start(&mut state.network, patience).await {
+                Ok(running) => running,
+                Err(NotReady::Stopped) => {
+                    return Err(format!(
+                        "The call was stopped before {server} was ready, so it was never sent."
+                    ));
+                }
+                Err(NotReady::Changed(change)) => {
+                    let why = format!(
+                        "Halter left {server} out of this session, so the call was never sent: \
+                         {change} since the user approved it. The user can look at the change \
+                         with `halter mcp review {server}`."
+                    );
+                    state.left_out = Some(why.clone());
+                    return Err(why);
+                }
+                Err(NotReady::Failed(why)) => {
+                    self.count_a_failure(state);
+                    return Err(format!("{why} The call was never sent."));
+                }
+            },
+        };
+        Ok(state.running.insert(running))
+    }
+
+    /// Starts the server and compares its tools with those the user approved. Whatever goes
+    /// wrong, nothing is left running.
+    async fn start(
+        &self,
+        network: &mut NetworkUse,
+        patience: &mut Patience<'_>,
+    ) -> Result<Running, NotReady> {
+        let server = &self.server;
+        let mut too_slow = std::pin::pin!(self.clock.sleep(START_LIMIT));
+        let started = tokio::select! {
+            biased;
+            started = self.starter.start() => started,
+            cut = patience.run_out() => return Err(self.not_in_time(cut)),
+            () = &mut too_slow => return Err(self.not_in_time(Cut::TimeUp(START_LIMIT))),
+        };
+        let started = started.map_err(|problem| match problem {
+            NotStarted::Changed(change) => NotReady::Changed(change),
+            NotStarted::Failed(why) => {
+                NotReady::Failed(format!("{server} could not be started: {why}."))
+            }
+        })?;
+        let opened = tokio::select! {
+            biased;
+            opened = self.open(started.output, started.input) => opened,
+            cut = patience.run_out() => Err(self.not_in_time(cut)),
+            () = &mut too_slow => Err(self.not_in_time(Cut::TimeUp(START_LIMIT))),
+        };
+        // A file can have been replaced while it started.
+        let opened = opened.and_then(|client| match started.program.first_opened_path() {
+            None => Ok(client),
+            Some(path) => Err(NotReady::Failed(format!(
+                "{} was replaced while {server} started, which can open it to the server.",
+                path.display()
+            ))),
+        });
+        match opened {
+            Ok(client) => Ok(Running {
+                client,
+                program: started.program,
+            }),
+            Err(problem) => {
+                network.add(started.program.take_network_use());
+                let words = started.program.end().await;
+                Err(match problem {
+                    NotReady::Failed(why) => NotReady::Failed(with_last_words(&why, &words)),
+                    NotReady::Stopped | NotReady::Changed(_) => problem,
+                })
+            }
+        }
+    }
+
+    fn not_in_time(&self, cut: Cut) -> NotReady {
+        match cut {
+            Cut::Stopped => NotReady::Stopped,
+            Cut::TimeUp(limit) => NotReady::Failed(format!(
+                "{} did not start within {} seconds.",
+                self.server,
+                limit.as_secs()
+            )),
+        }
+    }
+
+    /// Opens the connection and compares the server's tools with those the user approved.
+    async fn open(
+        &self,
+        output: Box<dyn Output>,
+        input: Box<dyn Input>,
+    ) -> Result<Client, NotReady> {
+        let failed =
+            |error| NotReady::Failed(format!("{} could not be opened: {error}.", self.server));
+        // Boxed as a plain type, since the compiler cannot see through the library's future that
+        // it is `Send`.
+        let opening: Pin<Box<dyn Future<Output = _> + Send>> =
+            Box::pin(Client::open(output, input, self.opening));
+        let client = opening.await.map_err(failed)?;
+        let offered = client.tools().await.map_err(failed)?;
+        match self.first_change(&offered) {
+            None => Ok(client),
+            Some(change) => Err(NotReady::Changed(change.to_string())),
+        }
+    }
+
+    /// The first tool of the session that the server does not offer as the user approved it. A
+    /// tool the session does not have is no matter, since no call goes to it.
+    fn first_change(&self, offered: &[ServerTool]) -> Option<PinChange> {
+        self.tools.iter().find_map(|(name, approved)| {
+            let mut same_name = offered.iter().filter(|tool| tool.name == *name).peekable();
+            let how = if same_name.peek().is_none() {
+                Changed::Removed
+            } else if same_name.any(|tool| tool.pinned() != *approved) {
+                Changed::Altered
+            } else {
+                return None;
+            };
+            Some(PinChange {
+                part: PinnedPart::Tool,
+                name: name.clone(),
+                how,
+            })
+        })
+    }
+
+    /// Ends a server whose connection broke, and says so with its last words.
+    async fn give_up(&self, state: &mut State, fault: Fault) -> String {
+        let server = &self.server;
+        let mut words = String::new();
+        if let Some(running) = state.running.take() {
+            words = end(running, &mut state.network).await;
+        }
+        self.count_a_failure(state);
+        let why = format!("{server} was ended before it answered: {fault}.");
+        with_last_words(&why, &words)
+    }
+
+    /// Ends a server that is stuck after a call was cut short, and leaves one that still answers
+    /// running. The server was told that the call is cancelled.
+    async fn after_a_cut(&self, state: &mut State, cut: Cut) -> String {
+        let server = &self.server;
+        let why = match cut {
+            Cut::Stopped => format!("The call was stopped before {server} answered."),
+            Cut::TimeUp(limit) => {
+                format!(
+                    "{server} did not answer within {} seconds.",
+                    limit.as_secs()
+                )
+            }
+        };
+        let Some(running) = state.running.take() else {
+            return why;
+        };
+        let still_there = tokio::select! {
+            biased;
+            answers = running.client.answers() => answers,
+            () = self.clock.sleep(STILL_THERE_LIMIT) => false,
+        };
+        if still_there {
+            state.running = Some(running);
+            return why;
+        }
+        let words = end(running, &mut state.network).await;
+        self.count_a_failure(state);
+        with_last_words(&format!("{why} It was stuck, so Halter ended it."), &words)
+    }
+
+    fn count_a_failure(&self, state: &mut State) {
+        state.failures += 1;
+        if state.failures >= MOST_FAILURES {
+            let server = &self.server;
+            state.left_out = Some(format!(
+                "{server} failed {MOST_FAILURES} times in this session, so Halter does not start \
+                 it again. The call was never sent."
+            ));
+        }
+    }
+
+    /// The server's answer as the model reads it, under a line that names the server, and the
+    /// files that came with it.
+    fn read(&self, answer: Answer) -> (CallEnding, Vec<AnsweredFile>) {
+        let mut texts = Vec::new();
+        let mut files = Vec::new();
+        for part in answer.parts {
+            match part {
+                AnswerPart::Text(text) => texts.push(text),
+                AnswerPart::Binary { mime_type, bytes } => {
+                    files.push(AnsweredFile { mime_type, bytes });
+                }
+            }
+        }
+        let server = &self.server;
+        let text = if texts.iter().all(|text| text.trim().is_empty()) {
+            format!("The MCP server {server} answered with no text.")
+        } else {
+            format!("The MCP server {server} answered:\n{}", texts.join("\n"))
+        };
+        let is_error = answer.is_error;
+        (CallEnding::Answered { text, is_error }, files)
+    }
+}
+
+/// Ends a server and returns its last words. The hosts it asked for go to `network`.
+async fn end(running: Running, network: &mut NetworkUse) -> String {
+    network.add(running.program.take_network_use());
+    // Closes the server's input, which tells it to end.
+    drop(running.client);
+    running.program.end().await
+}
+
+/// `why` with the last a server wrote to its error output, when it wrote anything.
+fn with_last_words(why: &str, words: &str) -> String {
+    match words.trim() {
+        "" => why.to_owned(),
+        words => format!("{why} The end of its error output is \"{words}\"."),
+    }
+}
+
+impl<C: Clock + Debug> RunTool for ServerLife<C> {
+    fn run<'a>(
+        &'a self,
+        name: &'a str,
+        input: &'a Value,
+        limit: Duration,
+        stop: StopCall<'a>,
+    ) -> RunningCall<'a> {
+        Box::pin(async move {
+            let not_sent = |why| (CallEnding::NotSent { why }, Vec::new());
+            let own_name = self
+                .tools
+                .keys()
+                .find(|tool| offered_tool_name(&self.server, tool) == name);
+            let mut network = None;
+            let (ending, files) = match (own_name, self.take_state()) {
+                (Some(tool), Some(mut state)) => {
+                    let patience = Patience {
+                        stop,
+                        time: Box::pin(self.clock.sleep(limit)),
+                        limit,
+                    };
+                    let ended = self.call(&mut state, tool, input, patience).await;
+                    if let Some(running) = &state.running {
+                        state.network.add(running.program.take_network_use());
+                    }
+                    let used = std::mem::take(&mut state.network);
+                    network = (used != NetworkUse::default()).then_some(used);
+                    self.put_back(state);
+                    ended
+                }
+                (Some(_), None) => not_sent(format!("{} is not running any more.", self.server)),
+                (None, _) => not_sent(format!("{} has no tool {name:?}.", self.server)),
+            };
+            ToolAnswer {
+                ending,
+                files,
+                outside_text: true,
+                addresses: Vec::new(),
+                network,
+            }
+        })
+    }
+
+    fn end(&self) -> EndingTool<'_> {
+        Box::pin(async move {
+            let state = self.take_state();
+            if let Some(running) = state.and_then(|state| state.running) {
+                end(running, &mut NetworkUse::default()).await;
+            }
+        })
+    }
+}

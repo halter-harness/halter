@@ -6,8 +6,8 @@ use tokio::sync::oneshot;
 
 use super::{Before, Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
 use crate::added_tool::{
-    ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES,
-    REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
+    ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
+    REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
 };
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
@@ -84,7 +84,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         lasted: Duration,
         workspace_after: Option<String>,
     ) -> Entry {
-        let (status, text) = ended_as(answer.ending, asked_to_stop);
+        let (status, mut text) = ended_as(answer.ending, asked_to_stop);
+        // At the end, which is kept when the middle is cut out.
+        for line in self.shell.keep_files(&answer.files, seq) {
+            text.push('\n');
+            text.push_str(&line);
+        }
         let mut network = answer.network;
         if let Some(network) = &mut network {
             self.mask.network(network);
@@ -127,6 +132,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Err((ToolStatus::Rejected, text));
         }
         let refused = |text: &str| Err((ToolStatus::RefusedByBoundary, text.to_owned()));
+        if self.mask.finds_a_value_in(input) {
+            return refused(REFUSED_HOLDS_A_CREDENTIAL);
+        }
         match self.added_tools.iter().find(|tool| tool.spec.name == name) {
             None => refused(REFUSED_NOT_SET_UP),
             Some(tool) => match tool.word {

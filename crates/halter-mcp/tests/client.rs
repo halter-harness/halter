@@ -1,5 +1,7 @@
 //! Tests of the client against a small server of each version of the protocol.
 
+#[path = "client/life.rs"]
+mod life;
 #[path = "client/server.rs"]
 mod server;
 

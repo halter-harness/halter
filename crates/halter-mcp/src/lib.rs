@@ -1,4 +1,5 @@
-//! Halter's client for tools that run in another program, over the Model Context Protocol.
+//! Halter's client for tools that run in another program, over the Model Context Protocol, and the
+//! life of such a program in a session.
 //!
 //! No type or error of the protocol library leaves this crate.
 
@@ -6,7 +7,14 @@ mod answer;
 mod client;
 mod fault;
 mod message_lines;
+mod server_life;
+mod server_start;
 
 pub use answer::{Answer, AnswerPart};
 pub use client::{CallEnd, Client, Opening, ServerTool};
 pub use fault::{Fault, ServerError};
+pub use server_life::ServerLife;
+pub use server_start::{
+    EndingProgram, Input, NotStarted, Output, ServerProgram, StartServer, StartedServer,
+    StartingServer,
+};
