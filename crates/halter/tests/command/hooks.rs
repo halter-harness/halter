@@ -360,3 +360,22 @@ fn a_guard_whose_python_loads_modules_from_a_project_is_refused() {
     assert!(says(&listed, &wanted), "{listed}");
     assert!(last.starts_with("halter: 0 of 1 can run"), "{last}");
 }
+
+#[test]
+fn each_script_that_a_command_names_is_shown_once() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let guard = script(&scratch).display().to_string();
+    let rules = scratch.path().join("home/hooks/rules.sh");
+    write_script(&rules, "echo 'the rules'\n");
+    let command = [&guard, &rules.display().to_string(), &guard];
+    let table =
+        format!("[[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\ncommand = {command:?}\n");
+    write_policy(&scratch, &table);
+
+    let mut dialog = look(&scratch);
+    let page = dialog.page();
+
+    assert_eq!(page.matches("read -r call").count(), 1, "{page}");
+    assert_eq!(page.matches("echo 'the rules'").count(), 1, "{page}");
+    dialog.end_with("n");
+}
