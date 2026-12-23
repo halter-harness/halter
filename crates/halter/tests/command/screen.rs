@@ -1939,6 +1939,51 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
 }
 
 #[test]
+fn a_server_switched_on_after_a_resume_without_it_answers_once_the_session_is_opened_again() {
+    let server = ModelServer::start(vec![
+        text("Hello."),
+        tool_call("c1", "tracker__look", &json!({})),
+        text("It answered."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_up(&scratch, "");
+    approve(&scratch, &ALL_TOOLS);
+    let profile = scratch.path().join("profile.toml");
+    let token = [(TOKEN_NAME, TOKEN)];
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &token);
+    halter.written.wait_for("Type what you want done");
+    halter.press("hello\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    switch_the_tracker(&mut halter, "turn tracker off", "tracker is off in this");
+    halter.end_with(Last::Keys("\u{4}"));
+
+    let id = scratch.session_id();
+    let resumed = ["--resume", id.as_str()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &resumed, &token);
+    halter.written.wait_for("Type what you want done");
+    let on = "Saved to policy.toml. tracker was off when";
+    switch_the_tracker(&mut halter, "turn tracker on", on);
+    halter.end_with(Last::Keys("\u{4}"));
+
+    let mut halter = OnTerminal::start_with_env(&scratch, &resumed, &token);
+    halter.written.wait_for("Type what you want done");
+    halter.press("look\r");
+    halter.written.wait_until("the answer in the record", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    halter.end_with(Last::Keys("\u{4}"));
+
+    let requests = server.requests();
+    let read = results(&requests[2].body);
+    assert!(
+        read[0].starts_with("The MCP server tracker answered:"),
+        "{}",
+        read[0]
+    );
+}
+
+#[test]
 fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
     let server = ModelServer::start(Vec::new());
     let scratch = Scratch::new(&server.base_url);

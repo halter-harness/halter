@@ -475,6 +475,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_the_switch_does_stays_in_sight_under_a_long_list_of_tools() {
+        let mut long = unreviewed("wiki", false);
+        long.tools = (10..30)
+            .map(|number| ListedTool {
+                name: format!("tool_{number}"),
+                word: ToolWord::Read,
+                definition: None,
+            })
+            .collect();
+        let mut page = on(long, here());
+        let in_a_window = |page: &SettingsPage, rows: usize| {
+            let lines = page.lines(super::super::tests::LOOK, 80, &crate::ui::theme::DARK);
+            let lines = lines.folded_into(rows);
+            let in_sight = lines.lines[lines.in_sight.clone()].iter();
+            in_sight.map(ToString::to_string).collect::<Vec<String>>()
+        };
+
+        let shown = in_a_window(&page, 10);
+        assert_eq!(shown.len(), 10);
+        assert!(shown[0].contains("Status"), "{shown:?}");
+        assert!(shown[6].contains("tool_12"), "{shown:?}");
+        assert_eq!(shown[7].trim(), "…");
+        assert_eq!(shown[8], "");
+        assert!(shown[9].contains("wiki can't be used"), "{shown:?}");
+        // All of it fits, so nothing is left out.
+        let whole = in_a_window(&page, 40);
+        assert!(whole.iter().all(|line| line.trim() != "…"), "{whole:?}");
+        assert_eq!(in_a_window(&page, whole.len()), whole);
+        // The last tool has nothing between it and its words that could go.
+        press_all(&mut page, &[KeyCode::Down; 20]);
+        let last = in_a_window(&page, 3);
+        assert!(last[0].contains("tool_29"), "{last:?}");
+        assert!(last.iter().all(|line| line.trim() != "…"), "{last:?}");
+    }
+
+    #[test]
     fn a_servers_tools_are_listed_with_their_permission_and_what_the_server_says() {
         let mut page = on(server("github", true), here());
         press(&mut page, KeyCode::Down);
