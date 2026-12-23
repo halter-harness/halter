@@ -472,7 +472,7 @@ fn a_packing_that_was_killed_is_done_again_and_its_half_written_files_go() {
     project.write("a", "kept");
     let kept = project.snapshot("new", day(40));
     let packs = project.store().join("objects/pack");
-    for step in ["pack-objects", "show-index", "repack", "prune "] {
+    for step in ["pack-objects", "show-index", "repack", "rev-list"] {
         assert!(
             project
                 .tidy_with(project.git_failing_at(step), 30, day(40))
@@ -546,6 +546,47 @@ fn a_loose_file_that_cannot_be_removed_does_not_stop_the_tidying() {
     assert!(!project.has(&dropped));
     fs::remove_dir(stays).unwrap();
     project.check(&snapshot);
+    project.check(&kept);
+}
+
+/// A power cut can leave a file empty that git had just written.
+#[test]
+fn a_damaged_loose_file_that_nothing_holds_goes_and_does_not_stop_the_tidying() {
+    let project = Project::new();
+    project.write("a", "1");
+    let kept = project.snapshot("live", day(0));
+    let damaged = ["0", "1"].map(|digit| loose(&project, &digit.repeat(40)));
+    for (file, text) in damaged.iter().zip(["", "half"]) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    assert!(project.packs_now());
+
+    assert!(!damaged.iter().any(|file| file.exists()));
+    project.check(&kept);
+    assert!(!project.packs_now());
+}
+
+/// Git can report success for a pack it did not write, as on a full disk.
+#[test]
+fn a_loose_file_that_a_snapshot_or_the_index_holds_stays_when_no_pack_has_it() {
+    let project = Project::new();
+    project.write("a", "1");
+    let dropped = project.snapshot("old", day(0));
+    project.write("a", "2");
+    let kept = project.snapshot("live", day(40));
+    let git = project.root.join("git-packs-nothing");
+    let real = project.git.display();
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in pack-objects|repack) exit 0;; esac\nexec '{real}' \"$@\"\n"
+    );
+    write_program(&git, &script);
+
+    assert!(project.tidy_with(git, 30, day(40)).unwrap().packed);
+
+    assert_eq!(project.packs(), 0);
+    assert!(!project.has(&dropped));
     project.check(&kept);
 }
 

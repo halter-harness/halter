@@ -1,8 +1,9 @@
 //! Drops the snapshots of sessions that ended long ago, and packs the store.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use jiff::{SignedDuration, Timestamp};
@@ -178,7 +179,7 @@ fn start_packing(store: &Path) -> io::Result<bool> {
     let objects = store.join("objects");
     let packs = PackFiles::list(&objects.join("pack"))?;
     let most = if packs.whole { LOOSE_OBJECTS } else { 0 };
-    if !store.join(TO_PACK_FILE).exists() && loose_objects(&objects)? <= most {
+    if !store.join(TO_PACK_FILE).exists() && loose_objects(&objects)?.len() <= most {
         return Ok(false);
     }
     note_packing(store)?;
@@ -241,13 +242,21 @@ impl PackFiles {
     }
 }
 
-fn loose_objects(objects: &Path) -> io::Result<usize> {
-    let mut loose = 0;
+/// The files that hold one object each, by the ids that their places stand for. A file that git
+/// has not finished has a name that is no id.
+fn loose_objects(objects: &Path) -> io::Result<HashMap<String, PathBuf>> {
+    let mut loose = HashMap::new();
     for folder in fs::read_dir(objects)? {
         let folder = folder?;
-        // The loose objects lie in folders named by the first two digits of their ids.
-        if folder.file_name().len() == 2 {
-            loose += fs::read_dir(folder.path())?.count();
+        // They lie in folders named by the first two digits of their ids.
+        let start = folder.file_name().to_string_lossy().into_owned();
+        if start.len() != 2 {
+            continue;
+        }
+        for file in fs::read_dir(folder.path())? {
+            let file = file?;
+            let id = format!("{start}{}", file.file_name().to_string_lossy());
+            loose.insert(id, file.path());
         }
     }
     Ok(loose)
@@ -328,14 +337,39 @@ fn remove_what_it_replaces(git: &StoreGit, pack: Option<&str>) -> Result<(), Che
             command
         }),
     )?;
-    output_of(
+    remove_loose_that_nothing_holds(git)?;
+    fs::remove_file(git.store().join(TO_PACK_FILE)).map_err(|error| cannot_pack(&error))
+}
+
+/// Removes each loose object that no snapshot holds and the index doesn't either.
+///
+/// `git prune` reads every loose object first in newer versions of git, and stops at one that
+/// is damaged, such as the empty file that a power cut can leave. The store would then never be
+/// tidied again. This only looks at what is held, and a damaged file goes like any other.
+fn remove_loose_that_nothing_holds(git: &StoreGit) -> Result<(), CheckpointFailure> {
+    let loose = loose_objects(&git.store().join("objects"));
+    let mut loose = loose.map_err(|error| cannot_pack(&error))?;
+    if loose.is_empty() {
+        return Ok(());
+    }
+    let held = output_of(
         PACKING,
         git.command().map(|mut command| {
-            command.args(["prune", "--expire=now"]);
+            command
+                .args(["rev-list", "--objects", "--no-object-names"])
+                .args(["--all", "--reflog", "--indexed-objects"]);
             command
         }),
     )?;
-    fs::remove_file(git.store().join(TO_PACK_FILE)).map_err(|error| cannot_pack(&error))
+    for id in String::from_utf8_lossy(&held).lines() {
+        loose.remove(id);
+    }
+    for file in loose.values() {
+        // One that cannot be removed only takes up room, and must not keep the rest from being
+        // tidied.
+        let _ = fs::remove_file(file);
+    }
+    Ok(())
 }
 
 /// What failed, for the user.
