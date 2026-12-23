@@ -127,7 +127,10 @@ fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
     about.extend(problem);
     let (then, does, removes) = match to_review {
         Some(in_file) => (
-            OnReturn::Review(ToReview::Hook(in_file.pinned.clone())),
+            OnReturn::Review(ToReview::Hook {
+                settings: in_file.pinned.clone(),
+                is_on: in_file.is_on,
+            }),
             format!("review {name}"),
             in_file.is_on.then(|| Removal::Hook(Box::new(switches))),
         ),
@@ -540,7 +543,7 @@ pub(crate) mod tests {
         let switched_now = match asked {
             Asked::Change(_, PolicyChange::Hook { on, .. }) => InTheFile(on),
             Asked::SwitchHook(_, on) => HereAlone(on),
-            Asked::Review(ToReview::Hook(settings)) => {
+            Asked::Review(ToReview::Hook { settings, .. }) => {
                 assert_eq!(Some(settings), guard(true).in_file.map(|hook| hook.pinned));
                 IsReviewed
             }
@@ -732,10 +735,13 @@ pub(crate) mod tests {
                 "approve it and turn it on",
             ),
         ] {
-            let read = Reviewed::Hook(Box::new(ReadHook {
-                settings,
-                pin: Pin::default(),
-            }));
+            let read = Reviewed::Hook {
+                is_on: settings.enabled,
+                hook: Box::new(ReadHook {
+                    settings,
+                    pin: Pin::default(),
+                }),
+            };
             let mut page = page(vec![guard(true)], in_force());
             page.ask_about(read.clone());
             let shown = in_one_row(&text(&page));

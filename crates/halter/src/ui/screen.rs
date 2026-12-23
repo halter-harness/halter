@@ -3270,10 +3270,13 @@ mod tests {
         ] {
             assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
         }
-        state.ask_about(Reviewed::Hook(Box::new(ReadHook {
-            settings: crate::hooks::tests::hook("/home/dev/hooks/no-publish.sh"),
-            pin: Pin::default(),
-        })));
+        state.ask_about(Reviewed::Hook {
+            hook: Box::new(ReadHook {
+                settings: crate::hooks::tests::hook("/home/dev/hooks/no-publish.sh"),
+                pin: Pin::default(),
+            }),
+            is_on: true,
+        });
         assert_fixture(
             "settings-hook-approval",
             &drawn(&mut state, 80, 24, "00:50.000"),

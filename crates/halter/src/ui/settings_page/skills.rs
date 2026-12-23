@@ -78,7 +78,8 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
     let here = here(skill, in_force);
     let turns_on = !here && (!skill.is_on || in_force.may_get_skills);
     let is_held_off = turns_on && skill.is_off_above;
-    let is_reviewed = turns_on && !is_held_off && needs_review(skill);
+    // Also where this session can't get it, since the next one can.
+    let is_reviewed = !here && !skill.is_off_above && needs_review(skill);
     let then = if is_reviewed {
         OnReturn::Review(ToReview::Skill(skill.found.clone()))
     } else if is_held_off || (!here && skill.problem.is_some()) {
@@ -437,6 +438,17 @@ pub(crate) mod tests {
                 with(SkillProblem::NotApproved, false),
                 in_force(),
                 "Off",
+                review,
+                IsReviewed,
+            ),
+            // It comes with the next session.
+            (
+                with(SkillProblem::NotApproved, true),
+                InForce {
+                    may_get_skills: false,
+                    ..in_force()
+                },
+                "Needs review",
                 review,
                 IsReviewed,
             ),
