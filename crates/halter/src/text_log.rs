@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
-use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, Totals};
+use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, SessionChange, Totals};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -63,6 +63,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
         // The call's result says that a hook refused the call or failed after it.
         Entry::HookFinished { .. } => return None,
+        Entry::SessionChanged(change) => session_changed(change),
         Entry::ToolCallFinished {
             status,
             output,
@@ -105,6 +106,20 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+fn session_changed(change: &SessionChange) -> String {
+    let listed = |hosts: &[String]| match hosts {
+        [] => "none".to_owned(),
+        hosts => hosts.join(", "),
+    };
+    let public_hosts = change.public_hosts.as_deref();
+    let now = public_hosts.map(|hosts| format!("public_hosts changed to: {}\n", listed(hosts)));
+    let back = (!change.hosts_taken_back.is_empty()).then(|| {
+        let hosts = listed(&change.hosts_taken_back);
+        format!("hosts allowed for the session taken back: {hosts}\n")
+    });
+    now.into_iter().chain(back).collect()
 }
 
 fn rewound(target: u64, receipt: &Receipt) -> String {
@@ -586,6 +601,39 @@ mod tests {
             approval_requested(&question),
             "  needs a decision on refused hosts: metrics.example.net, cdn.example.org\n"
         );
+    }
+
+    #[test]
+    fn a_change_of_hosts_says_what_is_allowed_now_and_what_was_taken_back() {
+        let hosts = |hosts: &[&str]| {
+            hosts
+                .iter()
+                .map(|&host| host.to_owned())
+                .collect::<Vec<_>>()
+        };
+        for (public_hosts, taken_back, text) in [
+            (
+                Some(hosts(&["pypi.org", "api.example:8443"])),
+                hosts(&[]),
+                "public_hosts changed to: pypi.org, api.example:8443\n",
+            ),
+            (
+                Some(hosts(&[])),
+                hosts(&[]),
+                "public_hosts changed to: none\n",
+            ),
+            (
+                None,
+                hosts(&["cdn.example"]),
+                "hosts allowed for the session taken back: cdn.example\n",
+            ),
+        ] {
+            let change = SessionChange {
+                public_hosts,
+                hosts_taken_back: taken_back,
+            };
+            assert_eq!(session_changed(&change), text);
+        }
     }
 
     #[test]

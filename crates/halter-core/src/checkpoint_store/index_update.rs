@@ -7,6 +7,7 @@ use std::thread;
 use crate::checkpoint_store::snapshot::failure;
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoint_store::sorting::ToStore;
+use crate::checkpoint_store::store_git::why_it_failed;
 use crate::checkpoint_store::tidying::{cannot_pack, note_packing, remove_half_packs};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
@@ -166,7 +167,10 @@ fn update(
             passed_over: passed_over(paths, &ended.stderr),
         });
     }
-    let failure = failure(&format!("updating the store's index failed: {problem}"));
+    let failure = failure(&format!(
+        "updating the store's index failed: {}",
+        why_it_failed(&ended)
+    ));
     if failure == CheckpointFailure::DiskFull || is_the_stores(&problem) {
         return Err(failure);
     }
@@ -276,6 +280,19 @@ mod tests {
             matches!(&stored, Err(CheckpointFailure::GitFailed { .. })),
             "{stored:?}"
         );
+    }
+
+    #[test]
+    fn a_git_that_ends_without_a_word_still_leaves_a_reason() {
+        let (root, git) = scratch("silent");
+        let store = root.join("store");
+        let lock = File::open(store.join("lock")).unwrap();
+        let silent = StoreGit::new("/usr/bin/false".into(), store, lock);
+        let git = WorkspaceGit::new(silent, git.workspace().to_owned()).unwrap();
+        let dropped = drop_paths(&git, &[WorkspacePath::new("a").unwrap()]);
+        fs::remove_dir_all(&root).unwrap();
+        let problem = "updating the store's index failed: git ended with exit status: 1";
+        assert_eq!(dropped, Err(failure(problem)));
     }
 
     #[test]

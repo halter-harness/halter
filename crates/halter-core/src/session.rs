@@ -8,7 +8,7 @@ mod hooks_before;
 mod masked_line;
 mod rewinding;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, pending};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
-use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
+use crate::event::{EndReason, Entry, Guard, Line, SessionChange, ToolStatus};
 use crate::extensions::Extensions;
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -269,6 +269,10 @@ pub enum Command {
     /// Say what the session has changed in its workspace, up to the workspace as it is now. A
     /// `Changes` answers it, and no file changes. It is dropped while a prompt runs.
     ReadChanges,
+    /// Write to the record what the person changed. Hosts have been let through or stopped by
+    /// `PublicHosts` already. A `session_changed` line answers it at once, also while a prompt runs
+    /// or a question is open.
+    Change(SessionChange),
     /// Take the session back to an earlier line. Its `rewind_started` and `rewound` lines answer
     /// it, or a `RewindRefused`. With a prompt that was cut off waiting, that prompt first ends
     /// as a `Cancel` ends it, unless the line is not one to go back to. It is dropped while a
@@ -645,7 +649,6 @@ pub(crate) fn review_setup<M>(
                 SandboxSetting::Outside => None,
             },
             public_hosts,
-            hosts_allowed_since: Vec::new(),
         })),
         (
             WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow,
@@ -750,18 +753,17 @@ pub(crate) struct Review<M> {
     pub(crate) reviewer: Reviewer<M>,
     /// The policy's hosts, or none in the `outside` setting, where nothing holds a command back.
     pub(crate) allowed_hosts: Option<Vec<String>>,
-    /// The policy's public hosts, as the person has changed them since.
+    /// The policy's public hosts and those the person allowed for the session, as they are now.
     pub(crate) public_hosts: Option<PublicHosts>,
-    /// The hosts the person allowed while the session ran.
-    pub(crate) hosts_allowed_since: Vec<String>,
 }
 
 impl<M> Review<M> {
     /// Every host a command can reach, or none in the `outside` setting.
     fn reachable_hosts(&self) -> Option<Vec<String>> {
         let mut hosts = self.allowed_hosts.clone()?;
-        let public = self.public_hosts.iter().flat_map(PublicHosts::as_written);
-        for host in public.chain(self.hosts_allowed_since.iter().cloned()) {
+        let public = self.public_hosts.iter();
+        let since = public.clone().flat_map(PublicHosts::allowed_in_session);
+        for host in public.flat_map(PublicHosts::as_written).chain(since) {
             if !hosts.contains(&host) {
                 hosts.push(host);
             }
@@ -850,7 +852,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
-    let mut session = Session {
+    let session = Session {
         checkpoints,
         previewed: None,
         log: Log {
@@ -901,12 +903,20 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts
 /// whose decision, the line after it for the same call, allowed them, in the order they were
-/// asked about. A host allowed on a branch the user rewound away from is asked about again.
+/// asked about, without the ones taken back since. A host allowed on a branch the user rewound
+/// away from is asked about again, and a rewind brings back none that was taken back.
 pub fn recorded_allowed_hosts(lines: &[Line]) -> Vec<String> {
     // The question a decision answers: the last one asked, which is about hosts or not.
     let mut open: Option<(&str, Option<&[String]>)> = None;
-    let mut allowed = Vec::new();
-    for line in active_path(lines) {
+    let mut allowed: Vec<String> = Vec::new();
+    let on_path: BTreeSet<u64> = active_path(lines).iter().map(|line| line.seq).collect();
+    for line in lines {
+        if let Entry::SessionChanged(change) = &line.entry {
+            allowed.retain(|host| !change.hosts_taken_back.contains(host));
+        }
+        if !on_path.contains(&line.seq) {
+            continue;
+        }
         if let Entry::ApprovalRequested {
             call_id, question, ..
         } = &line.entry
@@ -1112,6 +1122,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 WhileIdle::Preview(to) => self.preview_rewind(to).await?,
                 WhileIdle::Differences(to) => self.tell_differences(to).await,
                 WhileIdle::Changes => self.tell_changes().await?,
+                WhileIdle::Changed(entry) => self.write(entry).await?,
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
             }
         }
@@ -1186,6 +1197,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 Some(WithCutOff::Preview(to)) => self.preview_rewind(to).await?,
                 Some(WithCutOff::Differences(to)) => self.tell_differences(to).await,
                 Some(WithCutOff::Changes) => self.tell_changes().await?,
+                Some(WithCutOff::Changed(entry)) => self.write(entry).await?,
                 // The prompt stays as it is for a rewind that can't be done.
                 Some(WithCutOff::Choice(Choice::Rewind(to))) if !self.is_target(to).await => {}
                 Some(WithCutOff::Choice(choice)) => return Ok(Some(choice)),
@@ -1484,7 +1496,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn run_turn(&mut self, turn: u32) -> Result<Option<EndReason>, SessionError> {
         let reply = loop {
             // Messages that came between steps go into this request rather than the next one.
-            self.write_messages().await?;
+            self.write_arrived().await?;
             self.clear_if_due().await?;
             let request = build_request(&self.log.lines)?;
             self.write(Entry::TurnStarted {
@@ -1523,7 +1535,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Ok(cut_short);
         }
         if calls.is_empty() {
-            self.write_messages().await?;
+            self.write_arrived().await?;
             // No prompt ends as completed with a message the model has not seen.
             if self.message_unseen() {
                 return Ok(None);
@@ -1574,7 +1586,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     ) -> Result<Option<EndReason>, SessionError> {
         let mut ends = None;
         for StartingCall { call, asked } in calls {
-            self.write_messages().await?;
+            self.write_arrived().await?;
             let asked = self.answered_early(&call.id, asked);
             // A decision the resume carries is written before anything else, so a prompt that
             // ends here still records it.
@@ -2057,6 +2069,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
                         self.log.write_now(&self.clock, entry)?;
                     }
+                    Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { call_id: answered, decision } => {
                         if answered == call_id {
                             break (Reviewed::ByPerson(decision), dropped(), sink.usage_seen());
@@ -2224,6 +2237,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
                         self.log.write_now(&self.clock, entry)?;
                     }
+                    Some(Arrival::Changed(entry)) => self.log.write_now(&self.clock, entry)?,
                     Some(Arrival::Decide { call_id: answered, decision }) => {
                         if answered == call_id {
                             return Ok((decision, self.answered_by()));
@@ -2349,24 +2363,21 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok((allowed, cancelled))
     }
 
-    /// Lets later commands reach each of `hosts` for the rest of the session, and tells the
-    /// reviewer so. Returns the hosts the proxy took.
-    fn allow_hosts(&mut self, hosts: Vec<String>) -> Vec<String> {
-        let allowed: Vec<String> = hosts
+    /// Lets later commands reach each of `hosts` for the rest of the session. Returns the hosts
+    /// the proxy took.
+    fn allow_hosts(&self, hosts: Vec<String>) -> Vec<String> {
+        hosts
             .into_iter()
             .filter(|host| self.shell.allow_host(host).is_ok())
-            .collect();
-        if let Some(review) = &mut self.review {
-            review.hosts_allowed_since.extend(allowed.iter().cloned());
-        }
-        allowed
+            .collect()
     }
 
-    /// Lets commands reach again each host the person allowed earlier in the session, as the
-    /// record shows. A refuse rule of the policy read now still wins over it.
-    fn allow_recorded_hosts(&mut self) {
-        let hosts = recorded_allowed_hosts(&self.log.lines);
-        self.allow_hosts(hosts);
+    /// Lets commands reach the hosts the person allowed for the session, as the record shows, and
+    /// none they allowed in a part of the conversation the session has left: the next command
+    /// that wants such a host asks again. A refuse rule of the policy read now still wins.
+    fn allow_recorded_hosts(&self) {
+        self.shell
+            .allow_only_hosts(&recorded_allowed_hosts(&self.log.lines));
     }
 
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
@@ -2575,7 +2586,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     async fn checkpoint_after(&mut self, call_id: &str) -> Result<After, SessionError> {
         // A cancel that came while the call ran is not meant for its snapshot. It stays for the
         // next step.
-        self.write_messages().await?;
+        self.write_arrived().await?;
         let cancelled_before = self.inbox.take_cancel();
         let left = self.limits.time_left(self.prompt_time());
         let Session {
@@ -2786,6 +2797,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                                 let entry = Entry::UserMessage { prompt: self.prompt, text };
                                 self.log.write_now(&self.clock, entry)?;
                             }
+                            Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
                             Arrival::Decide { .. } => {}
                         },
                         () = &mut waited => break,
@@ -2852,6 +2864,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = Entry::UserMessage { prompt: self.prompt, text };
                         self.log.write_now(&self.clock, entry)?;
                     }
+                    Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { .. } => {}
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
@@ -2877,7 +2890,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Writes `prompt_ended` with the totals counted from the record. A message that came and
     /// is not written yet is written first, so the next prompt reads it.
     async fn end_prompt(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
-        self.write_messages().await?;
+        self.write_arrived().await?;
         self.write_prompt_ended(end).await
     }
 
@@ -2934,14 +2947,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.log.announce(line).await;
     }
 
-    /// Writes a `user_message` line for each message that came and is not written yet.
-    async fn write_messages(&mut self) -> Result<(), SessionError> {
-        for text in self.inbox.take_messages() {
-            self.write(Entry::UserMessage {
-                prompt: self.prompt,
-                text,
-            })
-            .await?;
+    /// Writes a line for each message and each changed setting that came and is not written yet.
+    async fn write_arrived(&mut self) -> Result<(), SessionError> {
+        for entry in self.inbox.take_lines(self.prompt) {
+            self.write(entry).await?;
         }
         Ok(())
     }
@@ -2978,6 +2987,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::CheckpointFailed { .. }
+            | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
@@ -3063,6 +3073,7 @@ async fn until_done<T>(
                     }
                 }
                 Arrival::Message(text) => log.write_now(clock, Entry::UserMessage { prompt, text })?,
+                Arrival::Changed(entry) => log.write_now(clock, entry)?,
                 Arrival::Decide { .. } => {}
             },
             () = log.send_one() => {}
@@ -3094,6 +3105,7 @@ async fn unless_cancelled<T>(
             arrival = inbox.next() => match arrival {
                 Arrival::Cancel => return Ok(None),
                 Arrival::Message(text) => log.write_now(clock, Entry::UserMessage { prompt, text })?,
+                Arrival::Changed(entry) => log.write_now(clock, entry)?,
                 // No question is open while a snapshot is taken.
                 Arrival::Decide { .. } => {}
             },
@@ -3148,7 +3160,12 @@ fn open_question(step: &Step) -> Option<String> {
 enum Arrival {
     Cancel,
     Message(String),
-    Decide { call_id: String, decision: Decision },
+    Decide {
+        call_id: String,
+        decision: Decision,
+    },
+    /// The line of a setting that the person changed.
+    Changed(Entry),
 }
 
 /// What can come in while no prompt runs or waits.
@@ -3158,6 +3175,8 @@ enum WhileIdle {
     Preview(RewindTo),
     Differences(RewindTo),
     Changes,
+    /// The line of a setting that the person changed.
+    Changed(Entry),
     Rewind(RewindTo),
 }
 
@@ -3167,6 +3186,8 @@ enum WithCutOff {
     Preview(RewindTo),
     Differences(RewindTo),
     Changes,
+    /// The line of a setting that the person changed.
+    Changed(Entry),
 }
 
 /// What the person wants done with a prompt that was cut off.
@@ -3342,13 +3363,15 @@ impl Inbox {
         None
     }
 
-    /// Takes every command already in the channel, and returns the messages among them. A
-    /// cancel among them waits for `take_cancel`.
-    fn take_messages(&mut self) -> Vec<String> {
-        let mut messages = Vec::new();
+    /// Takes every command already in the channel, and returns the lines that the messages and
+    /// the changed settings among them get in prompt `prompt`. A cancel among them waits for
+    /// `take_cancel`.
+    fn take_lines(&mut self, prompt: u32) -> Vec<Entry> {
+        let mut lines = Vec::new();
         while let Ok(command) = self.commands.try_recv() {
             match self.arrival(command) {
-                Some(Arrival::Message(text)) => messages.push(text),
+                Some(Arrival::Message(text)) => lines.push(Entry::UserMessage { prompt, text }),
+                Some(Arrival::Changed(entry)) => lines.push(entry),
                 Some(Arrival::Cancel) => self.cancel_waiting = true,
                 // No other question is open between steps.
                 Some(Arrival::Decide { call_id, decision }) => {
@@ -3361,7 +3384,7 @@ impl Inbox {
                 None => {}
             }
         }
-        messages
+        lines
     }
 
     /// Whether a cancel has been taken in and not acted on. It counts as acted on now.
@@ -3378,6 +3401,9 @@ impl Inbox {
                 Some(Command::PreviewRewind(to)) => return Some(WhileIdle::Preview(to)),
                 Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WhileIdle::Changes),
+                Some(Command::Change(change)) => {
+                    return Some(WhileIdle::Changed(Entry::SessionChanged(change)));
+                }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
@@ -3398,6 +3424,9 @@ impl Inbox {
                 Some(Command::PreviewRewind(to)) => return Some(WithCutOff::Preview(to)),
                 Some(Command::ReadDifferences(to)) => return Some(WithCutOff::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WithCutOff::Changes),
+                Some(Command::Change(change)) => {
+                    return Some(WithCutOff::Changed(Entry::SessionChanged(change)));
+                }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
                 Some(Command::Close) | None => return None,
@@ -3422,6 +3451,7 @@ impl Inbox {
                 Some(Arrival::Cancel)
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
+            Command::Change(change) => Some(Arrival::Changed(Entry::SessionChanged(change))),
         }
     }
 }
@@ -3751,5 +3781,27 @@ mod tests {
             recorded_allowed_hosts(&lines),
             ["kept.example", "after.example"]
         );
+    }
+
+    #[test]
+    fn a_host_taken_back_stays_so_after_a_rewind_until_it_is_allowed_again() {
+        let taken_back = Entry::SessionChanged(SessionChange {
+            hosts_taken_back: vec!["back.example".to_owned()],
+            ..SessionChange::default()
+        });
+        let mut lines = recorded(vec![
+            asked_hosts("w", &["back.example", "kept.example"]),
+            decided("w", Decision::Allowed),
+            taken_back,
+            asked_hosts("x", &["back.example"]),
+            decided("x", Decision::Allowed),
+        ]);
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            ["kept.example", "back.example"]
+        );
+        // A rewind to the first answer leaves the line that took the host back.
+        lines[3].parent = Some(1);
+        assert_eq!(recorded_allowed_hosts(&lines[..4]), ["kept.example"]);
     }
 }
