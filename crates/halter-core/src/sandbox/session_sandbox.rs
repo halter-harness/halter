@@ -368,8 +368,10 @@ impl SessionSandbox {
     /// system's own folders, the files of its install, and of the workspace what its settings
     /// say. It reaches only its own hosts, through a proxy that takes nobody else's requests,
     /// and gets only its own credentials, with their values from `current`, Halter's own
-    /// environment. A host the `policy` refuses stays refused. The program starts in its own
-    /// temporary folder. No variable but its credentials names a folder that commands may write.
+    /// environment. A host the `policy` refuses stays refused. On macOS a program with a host can
+    /// also ask the system whether a certificate is trusted, and the system can fetch an address
+    /// the certificate names, which the proxy does not see. The program starts in its own temporary
+    /// folder. No variable but its credentials names a folder that commands may write.
     /// Nothing starts here but the proxy.
     ///
     /// Fails when a file of the install lies where a command can write or in a hidden place,

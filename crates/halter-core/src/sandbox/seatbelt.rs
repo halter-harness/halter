@@ -156,8 +156,8 @@ impl Seatbelt {
 
     /// The profile for the program of an extension, started by the same halter binary. The
     /// program sees `files` and the system's own folders. It can't open, list or start anything
-    /// else, though it learns that the folders above what it sees are there. It reaches nothing
-    /// but its proxy at `proxy_port`.
+    /// else, though it learns that the folders above what it sees are there. It reaches its proxy
+    /// at `proxy_port` and the services that check a certificate, or nothing without a proxy.
     #[must_use]
     pub(crate) fn for_extension(
         &self,

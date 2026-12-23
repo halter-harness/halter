@@ -107,6 +107,10 @@ impl ProgramSandbox {
     /// The program ends when Halter does, however that comes. On Linux it also ends with the
     /// thread that calls this, so call it from one that lasts as long as the session.
     ///
+    /// On macOS a program can get away on purpose: it can start a process in a session of its own
+    /// and then kill the mode that would end it. A command in its sandbox can do so too. That
+    /// process keeps to the same sandbox, and its proxy is gone.
+    ///
     /// # Errors
     ///
     /// Fails too when a command left something in the workspace that no sandbox may start with.
@@ -206,9 +210,9 @@ impl RunningProgram {
         }
     }
 
-    /// Ends the program and everything it started, and returns the last of what it wrote to its
-    /// error output, which may be empty. Drop its pipes first: a server ends when its input
-    /// closes, and one that has not within 2 seconds is made to.
+    /// Ends the program and everything it started, but for what `start` says of macOS, and returns
+    /// the last of what it wrote to its error output, which may be empty. Drop its pipes first: a
+    /// server ends when its input closes, and one that has not within 2 seconds is made to.
     ///
     /// The returned text is the program's own. It may hold its credentials, and anything that
     /// acts on a terminal.
