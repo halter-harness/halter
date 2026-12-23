@@ -669,7 +669,17 @@ fn extended_scratch(server: &ModelServer) -> Scratch {
 }
 
 #[test]
-fn a_session_with_hooks_and_a_server_stopped_at_any_line_repeats_no_call_and_tells_of_each_hook() {
+fn a_session_with_hooks_stopped_before_any_line_repeats_no_call_and_tells_of_each_hook() {
+    stop_the_extended_session_at_each_line("before");
+}
+
+#[test]
+fn a_session_with_hooks_stopped_after_any_line_repeats_no_call_and_tells_of_each_hook() {
+    stop_the_extended_session_at_each_line("after");
+}
+
+/// Two tests share this, so that the two sides run at the same time.
+fn stop_the_extended_session_at_each_line(side: &str) {
     let server = ModelServer::start_by_turn(extended_by_turn(), 200);
     let scratch = extended_scratch(&server);
     let with_credential = |mut command: Command| {
@@ -680,10 +690,7 @@ fn a_session_with_hooks_and_a_server_stopped_at_any_line_repeats_no_call_and_tel
     let clean = output(run());
     assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
     let last = scratch.lines().last().unwrap().seq;
-    for (side, seq) in ["before", "after"]
-        .into_iter()
-        .flat_map(|side| (1..=last).map(move |seq| (side, seq)))
-    {
+    for seq in 1..=last {
         let point = format!("{side}:{seq}");
         fs::remove_dir_all(scratch.sessions()).unwrap();
         for file in ["ledger", "noted", "new.txt"] {
