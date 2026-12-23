@@ -258,6 +258,7 @@ fn with_outside(mut receipt: Receipt, reach: OutsideReach) -> Receipt {
     receipt.not_tracked = by_calls(reach.calls, receipt.not_tracked);
     receipt.not_tracked.outside_folders = reach.folders;
     receipt.outside = reach.actions;
+    receipt.outside_calls = reach.outside_calls;
     receipt.network_known = reach.network_known;
     receipt
 }

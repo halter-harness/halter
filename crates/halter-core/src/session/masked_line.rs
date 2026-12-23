@@ -37,7 +37,8 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
                     *name = mask.text(name);
                 }
             }
-            Question::Hosts { .. } => {}
+            // The tool's name is the user's, and a finding about it holds no name.
+            Question::Hosts { .. } | Question::ToolCall { .. } => {}
         },
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }

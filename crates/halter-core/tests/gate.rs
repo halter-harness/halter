@@ -35,7 +35,10 @@ fn effects(command: &str) -> Vec<Effect> {
                 | Finding::AskRule { .. }
                 | Finding::Unreadable { .. }
                 | Finding::RepeatsCutOff { .. }
-                | Finding::SharesCutOffGrant { .. } => None,
+                | Finding::SharesCutOffGrant { .. }
+                | Finding::ToolAsks
+                | Finding::ToolAsksAfterOutsideText
+                | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),
         Verdict::Clear | Verdict::Refused { .. } => Vec::new(),
@@ -733,7 +736,10 @@ fn unreadable(command: &str) -> Vec<UnreadableReason> {
                 | Finding::AskRule { .. }
                 | Finding::Listed { .. }
                 | Finding::RepeatsCutOff { .. }
-                | Finding::SharesCutOffGrant { .. } => None,
+                | Finding::SharesCutOffGrant { .. }
+                | Finding::ToolAsks
+                | Finding::ToolAsksAfterOutsideText
+                | Finding::RepeatsUnanswered { .. } => None,
             })
             .collect(),
         Verdict::Clear | Verdict::Refused { .. } => Vec::new(),

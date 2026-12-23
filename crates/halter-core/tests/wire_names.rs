@@ -7,7 +7,7 @@ use halter_core::approval::{
     DecidedBy, Decision, Effect, Finding, NoAnswerReason, Question, ReviewAnswer, UnreadableReason,
 };
 use halter_core::boundary::Rule;
-use halter_core::event::{EndReason, ToolStatus};
+use halter_core::event::{CalledServer, EndReason, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
 use halter_core::network_use::HostRefusal;
@@ -355,6 +355,17 @@ fn findings_are_written_under_finding_with_their_details() {
             json!({"finding": "shares_cut_off_grant", "names": ["DEPLOY_TOKEN"],
                    "started_at": "2026-03-04T14:02:03.000Z", "command": "./deploy.sh"}),
         ),
+        (Finding::ToolAsks, json!({"finding": "tool_asks"})),
+        (
+            Finding::ToolAsksAfterOutsideText,
+            json!({"finding": "tool_asks_after_outside_text"}),
+        ),
+        (
+            Finding::RepeatsUnanswered {
+                started_at: "2026-03-04T14:02:03Z".parse().unwrap(),
+            },
+            json!({"finding": "repeats_unanswered", "started_at": "2026-03-04T14:02:03.000Z"}),
+        ),
     ] {
         match &finding {
             Finding::Grant { .. }
@@ -362,7 +373,10 @@ fn findings_are_written_under_finding_with_their_details() {
             | Finding::Listed { .. }
             | Finding::Unreadable { .. }
             | Finding::RepeatsCutOff { .. }
-            | Finding::SharesCutOffGrant { .. } => {}
+            | Finding::SharesCutOffGrant { .. }
+            | Finding::ToolAsks
+            | Finding::ToolAsksAfterOutsideText
+            | Finding::RepeatsUnanswered { .. } => {}
         }
         assert_eq!(written(&finding), expected);
         let read: Finding = serde_json::from_value(expected).unwrap();
@@ -452,8 +466,22 @@ fn questions_are_written_under_kind() {
             "changed_beside": ["lib/util.py"], "more_changed_beside": 4,
             "runs_unshown_code": true})
     );
+    let tool_call = Question::ToolCall {
+        name: "github__create_issue".to_owned(),
+        server: Some(CalledServer {
+            name: "github".to_owned(),
+            tool: "create_issue".to_owned(),
+        }),
+        findings: vec![Finding::ToolAsks],
+    };
+    assert_eq!(
+        written(&tool_call),
+        json!({"kind": "tool_call", "name": "github__create_issue",
+            "server": {"name": "github", "tool": "create_issue"},
+            "findings": [{"finding": "tool_asks"}]})
+    );
     match command {
-        Question::Command { .. } | Question::Hosts { .. } => {}
+        Question::Command { .. } | Question::Hosts { .. } | Question::ToolCall { .. } => {}
     }
 }
 
