@@ -39,7 +39,7 @@ pub(crate) struct Session<'a> {
     pub(crate) copy_key: &'a str,
     /// Whether a click reaches Halter, so the command can be clicked to copy it.
     pub(crate) clicks: bool,
-    /// Whether the profile gives prices, without which no call has a cost.
+    /// Whether the profile in force gives prices, without which no call has a cost.
     pub(crate) prices_known: bool,
     /// The searches the model made on the web.
     pub(crate) searches: usize,
@@ -95,9 +95,7 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
-    if !session.prices_known {
-        let text = "No cost is shown, because the profile has no prices. Add a \
-                    [price_usd_per_million_tokens] table to it for the next session.";
+    if let Some(text) = missing_cost(session.prices_known, rows) {
         lines.push(Line::default());
         lines.extend(paragraph(text, words, faint));
     }
@@ -158,6 +156,24 @@ pub(crate) fn status_page_lines(
 fn paragraph(text: &str, words: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
     let pieces = wrap(text, words).into_iter();
     pieces.map(move |piece| indented(vec![Span::styled(piece, style)]))
+}
+
+/// Why the calls in `rows` or their total show no cost, for a session whose model has a price when
+/// `prices_known`. None when nothing is missing.
+fn missing_cost(prices_known: bool, rows: &[MeterRow]) -> Option<&'static str> {
+    let is_unpriced = |row: &MeterRow| row.usage.is_some() && row.cost_usd.is_none();
+    if prices_known {
+        return rows.iter().any(is_unpriced).then_some(
+            "The session's cost is not known, because it had a call to a model without prices.",
+        );
+    }
+    Some(if rows.iter().any(|row| row.cost_usd.is_some()) {
+        "The model's calls have no cost from here on, because its profile has no prices. Add a \
+         [price_usd_per_million_tokens] table to it for the next session."
+    } else {
+        "No cost is shown, because the profile has no prices. Add a \
+         [price_usd_per_million_tokens] table to it for the next session."
+    })
 }
 
 /// What to say about the calls to the web, which are in no row of the table. None when there were
@@ -710,9 +726,14 @@ mod tests {
             ..SESSION
         };
         let priced = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK).0);
-        let lines = text(&status_page_lines(&unpriced, &session_rows(), 100, &DARK).0);
+        let without_cost = |mut row: MeterRow| {
+            (row.cost_usd, row.session_cost_usd) = (None, None);
+            row
+        };
+        let rows: Vec<MeterRow> = session_rows().into_iter().map(without_cost).collect();
+        let lines = text(&status_page_lines(&unpriced, &rows, 100, &DARK).0);
 
-        assert!(!priced.iter().any(|line| line.contains("no prices")));
+        assert!(!priced.iter().any(|line| line.contains("prices")));
         assert!(
             lines
                 .iter()
@@ -720,6 +741,32 @@ mod tests {
                     .contains("No cost is shown, because the profile has no prices. Add a")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn after_a_change_of_model_the_page_says_which_cost_is_missing() {
+        let first = row(1, 1, 2_000, 0);
+        let now_unpriced = missing_cost(false, std::slice::from_ref(&first)).unwrap();
+        assert!(
+            now_unpriced.starts_with("The model's calls have no cost from here on, because its"),
+            "{now_unpriced}"
+        );
+        let unpriced = MeterRow {
+            cost_usd: None,
+            ..first.clone()
+        };
+        assert_eq!(
+            missing_cost(true, &[first.clone(), unpriced.clone()]),
+            Some(
+                "The session's cost is not known, because it had a call to a model without prices."
+            )
+        );
+        // A refused call used nothing, so no price is missing.
+        let refused = MeterRow {
+            usage: None,
+            ..unpriced
+        };
+        assert_eq!(missing_cost(true, &[first, refused]), None);
     }
 
     #[test]

@@ -5,9 +5,12 @@ use std::fs;
 use std::path::Path;
 
 use halter_core::boundary::Boundary;
+use halter_core::changed_profile::ChangedProfile;
 use halter_core::event::Entry;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
+use halter_core::resume::StoppedSession;
 use halter_core::sandbox_setting::SandboxSetting;
+use jiff::Timestamp;
 use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
@@ -924,4 +927,50 @@ fn a_granted_value_in_a_refused_host_is_masked() {
             && !result.contains("\n\nHalter's"),
         "{result}"
     );
+}
+
+/// Changes the stopped session's model to one with the key variable `SECOND_MODEL_LOGIN`.
+fn change_the_model(scratch: &Scratch) {
+    let mut stopped = StoppedSession::open(&scratch.sessions(), &scratch.session_id()).unwrap();
+    let mut profile = stopped.manifest().profile.clone();
+    "example-model-2".clone_into(&mut profile.model.id);
+    profile.model.api_key_env = Some("SECOND_MODEL_LOGIN".to_owned());
+    stopped
+        .change_profile(ChangedProfile::new(profile, None), Timestamp::UNIX_EPOCH)
+        .unwrap();
+}
+
+#[test]
+fn after_a_change_of_model_a_command_sees_the_key_of_neither_model() {
+    for setting in ["os", "outside"] {
+        let probe = "echo \"first=[$EXAMPLE_API_KEY] second=[$SECOND_MODEL_LOGIN]\"";
+        let server = ModelServer::start(vec![
+            text("Hello."),
+            tool_call("call_1", "shell", &json!({"command": probe})),
+            text("Done."),
+        ]);
+        let scratch = Scratch::new(&server.base_url);
+        let run = output(scratch.run(TASK, &["--sandbox", setting]));
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+        change_the_model(&scratch);
+        fs::write(
+            scratch.path().join("home/.halter/policy.toml"),
+            "[checkpoints]\nenabled = false\n\
+             [environment]\npass = [\"SECOND_MODEL_LOGIN\"]\n",
+        )
+        .unwrap();
+
+        let mut resume = scratch.resume(&[TASK]);
+        resume.env("SECOND_MODEL_LOGIN", "made-up-second-key");
+        let resumed = output(resume);
+
+        assert_eq!(resumed.status.code(), Some(0), "{resumed:?}");
+        assert!(
+            outputs(&scratch)[0].contains("first=[] second=[]"),
+            "{setting}: {:?}",
+            outputs(&scratch)
+        );
+        let requests = server.finish();
+        assert_eq!(requests[1].body["model"], json!("example-model-2"));
+    }
 }

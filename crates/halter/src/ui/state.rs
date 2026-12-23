@@ -9,6 +9,7 @@ use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
 use halter_core::attached_files::{without_called_skill, words_to_send_again};
 use halter_core::boundary::Boundary;
+use halter_core::changed_profile::profile_now;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
@@ -19,10 +20,11 @@ use halter_core::event::{
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
-use halter_core::meter::{MeterRow, meter_rows};
+use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::policy::{Policy, PolicyChange};
+use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
@@ -61,6 +63,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::model_facts::ModelFacts;
 use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
@@ -230,7 +233,7 @@ pub(crate) struct StepEnd {
 }
 
 /// What a key press asks the session to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
     /// Start a prompt with this text.
     Send(String),
@@ -440,6 +443,8 @@ pub(crate) struct State {
     pub(crate) activity: Activity,
     /// The meter's row for the latest model call, if there was one.
     pub(crate) meter: Option<MeterRow>,
+    /// The model the session was changed to while it is open, or none.
+    changed_model: Option<ModelFacts>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
@@ -628,6 +633,7 @@ impl State {
             writing: TextArea::default(),
             activity: Activity::Idle,
             meter: None,
+            changed_model: None,
             quit_armed: false,
             stop_armed: false,
             command_held: false,
@@ -798,7 +804,14 @@ impl State {
         }
         self.lines = lines.to_vec();
         self.earlier_lines = lines.len();
-        self.meter = meter_rows(&self.lines).pop();
+        self.meter = meter_now(&self.lines);
+        // What the screen says of an opened session is read from its whole record.
+        self.changed_model = None;
+    }
+
+    /// The model the session goes by, which was `opened_with` this one.
+    pub(crate) fn model<'a>(&'a self, opened_with: &'a ModelFacts) -> &'a ModelFacts {
+        self.changed_model.as_ref().unwrap_or(opened_with)
     }
 
     /// Shows the session that this screen showed until now, opened again, from its whole record.
@@ -962,10 +975,15 @@ impl State {
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
         );
+        let changes_model =
+            matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
         lines.push(line);
         self.lines = lines;
-        if ends_a_call {
-            self.meter = meter_rows(&self.lines).pop();
+        if changes_model {
+            self.changed_model = profile_now(&self.lines).map(ModelFacts::of);
+        }
+        if ends_a_call || changes_model {
+            self.meter = meter_now(&self.lines);
         }
     }
 
@@ -1104,10 +1122,25 @@ impl State {
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
             Entry::HookFinished { .. } => self.hook_ended(&line.entry),
-            // The page the change was made on says what it did.
-            Entry::SessionChanged(_)
-            | Entry::ApprovalReviewed { .. }
-            | Entry::RewindStarted { .. } => {}
+            // The page a change was made on says what it did. One of the model stays in the
+            // conversation, since other words follow from here on.
+            Entry::SessionChanged(change) => {
+                if let Some(new) = &change.profile {
+                    let earlier = record.partition_point(|earlier| earlier.seq < line.seq);
+                    self.model_changed(profile_now(&record[..earlier]), &new.settings);
+                }
+            }
+            Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
+        }
+    }
+
+    /// Says that the session goes on with the model of the profile `new`, unless `old` named it too.
+    fn model_changed(&mut self, old: Option<&Profile>, new: &Profile) {
+        if let Some(old) = old.filter(|old| old.model.id != new.model.id) {
+            self.notice(crate::text_log::shown(&format!(
+                "You switched from {} to {}.",
+                old.model.id, new.model.id
+            )));
         }
     }
 
@@ -2994,6 +3027,7 @@ mod tests {
     };
     use halter_core::rewind::RewindRefused;
     use ratatui::crossterm::event::KeyEventState;
+    use serde_json::json;
 
     use super::*;
     use crate::ui::item_lines::conversation_lines;
@@ -5609,6 +5643,63 @@ mod tests {
         assert_eq!(state.waiting, []);
         assert_eq!(state.take_key(press(KeyCode::Up)), None);
         assert_eq!(state.text(), "fix the failing date test");
+    }
+
+    /// The line that changes the model to one with `id`, no prices and a window of 20,000 tokens.
+    fn model_changed(seq: u64, at: &str, id: &str) -> Event {
+        let Event::Recorded(first) = session_started() else {
+            unreachable!("the session starts with a line");
+        };
+        let mut profile = json!(first)["profile"].clone();
+        profile["model"]["id"] = json!(id);
+        profile["model"]["window_tokens"] = json!(20_000);
+        profile["price_usd_per_million_tokens"] = json!(null);
+        let change = json!({"sha256": "a".repeat(64), "settings": profile});
+        line(seq, at, "session_changed", json!({"profile": change}))
+    }
+
+    #[test]
+    fn a_change_of_model_is_said_in_the_conversation_and_moves_the_meter() {
+        let opened_with = ModelFacts {
+            id: "example-model-1".to_owned(),
+            window_known: false,
+            prices_known: true,
+            price_of_a_cache_miss: None,
+        };
+        let mut state = State::new();
+        for event in a_prompt_with_a_command() {
+            state.take_event(event);
+        }
+        assert_eq!(state.model(&opened_with), &opened_with);
+        let before = state.meter.clone().unwrap();
+        let seq = state.lines.len() as u64;
+
+        state.take_event(model_changed(seq, "00:50.000", "example-model-2"));
+
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Notice {
+                text: "You switched from example-model-1 to example-model-2.".to_owned()
+            })
+        );
+        let now = state.model(&opened_with);
+        assert_eq!(now.id, "example-model-2");
+        assert!(now.window_known && !now.prices_known);
+        let meter = state.meter.clone().unwrap();
+        assert_eq!(meter.cache_read_share, None);
+        // The window went from 200,000 tokens to 20,000.
+        let grew = meter.window_share.unwrap() / before.window_share.unwrap();
+        assert!((grew - 10.0).abs() < 1e-9, "{grew}");
+
+        // Other settings of the same model are no switch.
+        let shown = state.items.len();
+        state.take_event(model_changed(seq + 1, "00:51.000", "example-model-2"));
+        assert_eq!(state.items.len(), shown);
+
+        let mut again = State::new();
+        again.show_earlier(&state.lines);
+        assert_eq!(again.items, state.items);
+        assert_eq!(again.meter, state.meter);
     }
 
     #[test]

@@ -725,6 +725,17 @@ def test_a_tool_that_the_session_was_given_later_is_one_of_the_agents():
     assert tools.count("tracker__find") == 1
 
 
+def test_a_change_of_the_model_goes_into_the_trace_where_it_happened():
+    lines = read_record(EXTENDED)
+    document = trace_from_record(lines)
+    change = document["extra"]["after_last_step"][-1]
+    assert change["type"] == "session_changed"
+    assert change["profile"] == lines[-1]["profile"]
+    assert change["profile"]["settings"]["model"]["id"] == "example-model-2"
+    # The agent keeps the model the session began with, and each reply names its own.
+    assert document["agent"]["model_name"] == "example-model-1"
+
+
 def test_a_call_to_a_server_names_it_and_results_say_they_are_outside_text():
     document = trace_from_record(read_record(EXTENDED))
     assert call_of(document, "call_1")["extra"] == {

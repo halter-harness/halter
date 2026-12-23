@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
+use crate::changed_profile::ChangedProfile;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
 use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHook};
 use crate::limits::Limits;
@@ -72,7 +73,7 @@ pub struct Line {
 
 /// What the user changed in an open session. Each part holds until a later change gives it again,
 /// whatever a rewind takes back.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionChange {
     /// The policy's `public_hosts` as the session goes by them now, or none when they are as
     /// before. They hold in this process: a resume reads the policy file again.
@@ -104,7 +105,13 @@ pub struct SessionChange {
     // Left out of the line when absent, so the schema has no null for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "MoreTools")]
-    pub more_tools: Option<MoreTools>,
+    pub more_tools: Option<Box<MoreTools>>,
+    /// The profile the session goes by from its next request on, or none when it stays the same.
+    /// Line 0 keeps the one the session began with.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "ChangedProfile")]
+    pub profile: Option<Box<ChangedProfile>>,
 }
 
 /// A hook that the user switched on or off in an open session.

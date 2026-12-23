@@ -1,11 +1,13 @@
 //! Builds model requests from session records, and replays the made-up record's requests.
 
+use halter_core::changed_profile::{ChangedProfile, key_variables, profile_now};
 use halter_core::context::{ContextError, build_request, request_sha256};
 use halter_core::event::{Entry, Line, SessionChange, SwitchedSkill, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
 use halter_core::model::{
-    Block, CLEARED_LINE, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
+    Block, CLEARED_LINE, Effort, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
+use halter_core::more_tools::manifest_now;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::RewindKind;
 use serde_json::json;
@@ -696,6 +698,114 @@ fn the_skills_and_the_notes_go_between_the_instructions_and_the_first_prompt_and
                  changed since.\n- 2027-01-10: The tests need a database.\n</project_notes>\n\n";
     assert_eq!(*text, format!("{before}{close}{skills}{notes}{prompt}"));
     assert_eq!(with.messages[1..], without.messages[1..]);
+}
+
+/// The change to a model with another limit and effort than the one of `lines`.
+fn changed_model(lines: &[Line], id: &str) -> Entry {
+    let mut settings = profile_now(lines).expect("line 0 is the manifest").clone();
+    id.clone_into(&mut settings.model.id);
+    settings.model.max_output_tokens = 9_000;
+    settings.model.effort = Some(Effort::Low);
+    Entry::SessionChanged(Box::new(SessionChange {
+        profile: Some(Box::new(ChangedProfile::new(settings, None))),
+        ..SessionChange::default()
+    }))
+}
+
+#[test]
+fn a_request_goes_by_the_profile_in_force_and_an_old_turn_by_the_one_before() {
+    let mut lines = fixture();
+    let before = build_request(&lines).unwrap();
+    assert_ne!(before.effort, Some(Effort::Low));
+    let turns = turns_rebuilt(&lines);
+
+    let change = changed_model(&lines, "example-model-2");
+    push(&mut lines, change);
+    push(&mut lines, prompt(3, "go on"));
+
+    let after = build_request(&lines).unwrap();
+    assert_eq!(after.max_output_tokens, 9_000);
+    assert_eq!(after.effort, Some(Effort::Low));
+    assert_eq!((after.system, after.tools), (before.system, before.tools));
+    assert_eq!(turns_rebuilt(&lines), turns);
+
+    // A later change of something else leaves the model as it is.
+    push(&mut lines, Entry::SessionChanged(Box::default()));
+    let model = |lines: &[Line]| profile_now(lines).unwrap().model.id.clone();
+    assert_eq!(model(&lines), "example-model-2");
+    let last = changed_model(&lines, "example-model-3");
+    push(&mut lines, last);
+    assert_eq!(model(&lines), "example-model-3");
+}
+
+#[test]
+fn the_key_variable_of_every_model_so_far_is_named_once() {
+    let mut lines = fixture();
+    let first = profile_now(&lines).unwrap().model.api_key_env.clone();
+    let first = first.expect("the first profile names a key variable");
+    let change_to = |key: Option<&str>, lines: &mut Vec<Line>| {
+        let mut settings = profile_now(lines).unwrap().clone();
+        settings.model.api_key_env = key.map(str::to_owned);
+        let profile = Some(Box::new(ChangedProfile::new(settings, None)));
+        let change = SessionChange {
+            profile,
+            ..SessionChange::default()
+        };
+        push(lines, Entry::SessionChanged(Box::new(change)));
+    };
+    for key in [Some("OTHER_API_KEY"), None, Some(first.as_str())] {
+        change_to(key, &mut lines);
+    }
+
+    assert_eq!(key_variables(&lines), [first.as_str(), "OTHER_API_KEY"]);
+}
+
+#[test]
+fn a_rewind_to_before_the_change_keeps_the_new_model() {
+    let mut lines = fixture();
+    let change = changed_model(&lines, "example-model-2");
+    push(&mut lines, change);
+    let seq = lines.last().unwrap().seq + 1;
+    lines.push(Line {
+        seq,
+        parent: Some(0),
+        ts: lines[0].ts,
+        entry: Entry::Rewound {
+            target: 0,
+            kind: RewindKind::Conversation,
+            receipt: Box::default(),
+            message: None,
+            workspace_after: None,
+            closed_late: false,
+        },
+    });
+    push(&mut lines, prompt(3, "start again"));
+
+    let request = build_request(&lines).unwrap();
+
+    assert_eq!(request.messages.len(), 1);
+    assert_eq!(request.max_output_tokens, 9_000);
+}
+
+#[test]
+fn the_manifest_of_now_holds_the_profile_in_force_with_its_hash() {
+    let mut lines = lines_of(include_str!("fixtures/extension_record.jsonl"));
+    let now = manifest_now(&lines).unwrap();
+    assert_eq!(now.profile.model.id, "example-model-2");
+    assert_eq!(now.profile_sha256, "f".repeat(64));
+    let filled = now.profile_defaults.unwrap().filled;
+    assert_eq!(filled, ["model.window_tokens"]);
+
+    // The next profile needed nothing filled in.
+    let change = changed_model(&lines, "example-model-3");
+    push(&mut lines, change);
+    let now = manifest_now(&lines).unwrap();
+    assert_eq!(now.profile_sha256, now.profile.sha256());
+    assert_eq!(now.profile_defaults, None);
+    let Entry::SessionStarted(first) = &lines[0].entry else {
+        panic!("line 0 is the manifest");
+    };
+    assert_eq!(first.profile.model.id, "example-model-1");
 }
 
 /// The session's change that switches these skills.

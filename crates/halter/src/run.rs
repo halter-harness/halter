@@ -90,7 +90,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         may_have_skills: skills.any_approved(),
         credentials: &credentials,
     };
-    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
+    let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let added = added_tools(
         &policy,
