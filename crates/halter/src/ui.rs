@@ -13,7 +13,7 @@ mod editor;
 mod exit_print;
 mod file_differences;
 mod foreground;
-mod gate_question;
+pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
 mod item_lines;

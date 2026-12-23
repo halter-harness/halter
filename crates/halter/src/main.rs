@@ -44,6 +44,7 @@ mod sandbox_entry;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
+mod skills_setup;
 mod snapshot_entry;
 mod text_log;
 mod ui;

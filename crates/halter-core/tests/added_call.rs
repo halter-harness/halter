@@ -104,6 +104,7 @@ impl Scratch {
             cache: self.path("halter/cache"),
             home: self.path("home"),
             outputs: self.path(&format!("halter/sessions/{SESSION}/outputs")),
+            skills: None,
             sessions: self.path("halter/sessions"),
             profile: self.path("halter/profile.toml"),
             halter_home: self.path("halter"),

@@ -56,6 +56,8 @@ pub struct SessionPaths {
     pub sessions: PathBuf,
     /// The session's saved outputs, which a command reads back.
     pub outputs: PathBuf,
+    /// The session's copy of the user's skills, which a command reads, when it has any.
+    pub skills: Option<PathBuf>,
     /// The profile file.
     pub profile: PathBuf,
 }
@@ -243,7 +245,9 @@ impl FileRules {
             workspace_access,
             temp: paths.temp.clone(),
             writable,
-            readable: vec![paths.outputs.clone()],
+            readable: std::iter::once(paths.outputs.clone())
+                .chain(paths.skills.clone())
+                .collect(),
             protected,
             hidden,
         };
@@ -372,6 +376,7 @@ fn resolved_paths(given: &SessionPaths) -> SessionPaths {
         halter_home: resolved(&given.halter_home),
         sessions: resolved(&given.sessions),
         outputs: resolved(&given.outputs),
+        skills: given.skills.as_deref().map(resolved),
         profile: resolved(&given.profile),
     }
 }
@@ -447,6 +452,7 @@ mod tests {
             halter_home: PathBuf::from("/no-such-home/someone/.halter"),
             sessions: PathBuf::from("/no-such-home/someone/.halter/sessions"),
             outputs: PathBuf::from("/no-such-home/someone/.halter/sessions/s1/outputs"),
+            skills: None,
             profile: PathBuf::from("/no-such-home/someone/.halter/profile.toml"),
         }
     }
@@ -521,6 +527,7 @@ mod tests {
         let paths = SessionPaths {
             sessions: PathBuf::from("/no-such-data/sessions"),
             outputs: PathBuf::from("/no-such-data/sessions/s1/outputs"),
+            skills: None,
             ..session_paths()
         };
         let rules =

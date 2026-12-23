@@ -29,6 +29,13 @@ pub struct Extensions {
     pub notes: Vec<SentNote>,
 }
 
+impl Extensions {
+    /// These, or none when nothing is set up, which is how line 0 has them.
+    pub fn if_any(self) -> Option<Extensions> {
+        (self != Extensions::default()).then_some(self)
+    }
+}
+
 /// An MCP server and the tools it offers in the session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OfferedServer {

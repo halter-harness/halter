@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::event::{Entry, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION};
+use halter_core::extensions::{Extensions, OfferedSkill, SkillPlace};
 use halter_core::manifest::Manifest;
 use halter_core::receipt::RewindKind;
 use halter_core::record::{Record, RecordError, read_lines};
+use halter_core::skills::waiting_copy;
 use jiff::Timestamp;
 
 const FIXTURE: &str = include_str!("fixtures/record.jsonl");
@@ -87,6 +89,57 @@ fn add_bytes(path: &Path, bytes: &[u8]) {
         .open(path)
         .and_then(|mut file| file.write_all(bytes))
         .expect("the record file can be added to");
+}
+
+/// A manifest that names one skill.
+fn manifest_with_a_skill() -> Manifest {
+    let skill = OfferedSkill {
+        name: "pdf".to_owned(),
+        description: "Fills in PDF forms.".to_owned(),
+        from: SkillPlace::Workspace,
+        pin_sha256: "0".repeat(64),
+    };
+    Manifest {
+        extensions: Some(Extensions {
+            skills: vec![skill],
+            ..Extensions::default()
+        }),
+        ..manifest()
+    }
+}
+
+#[test]
+fn a_new_session_takes_the_copy_of_its_skills_into_its_folder() {
+    let scratch = Scratch::new();
+    let waiting = waiting_copy(scratch.sessions(), SESSION);
+    fs::create_dir_all(waiting.join("pdf")).unwrap();
+    fs::write(waiting.join("pdf/SKILL.md"), "Fill in the form.").unwrap();
+
+    let created = Record::create(
+        scratch.sessions(),
+        time("2027-01-10T09:00:00Z"),
+        manifest_with_a_skill(),
+    );
+
+    assert!(created.is_ok(), "{:?}", created.err());
+    assert!(!waiting.exists());
+    let copy = scratch.sessions().join(SESSION).join("skills/pdf/SKILL.md");
+    assert_eq!(fs::read_to_string(copy).unwrap(), "Fill in the form.");
+}
+
+#[test]
+fn a_session_whose_skills_were_never_copied_gets_no_line_0() {
+    let scratch = Scratch::new();
+
+    let created = Record::create(
+        scratch.sessions(),
+        time("2027-01-10T09:00:00Z"),
+        manifest_with_a_skill(),
+    );
+
+    let error = created.err().unwrap().to_string();
+    assert!(error.contains("move the skills to"), "{error}");
+    assert!(!scratch.record_file().exists());
 }
 
 #[test]

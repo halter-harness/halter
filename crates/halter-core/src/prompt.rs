@@ -106,6 +106,7 @@ mod tests {
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
     };
+    use crate::skills::{SKILLS_CLOSE, SKILLS_OPEN};
     use crate::tool::shell::{
         DISK_NEARLY_FULL_REASON, DISK_TOO_SLOW_REASON, LEFT_OUT_NOT_SAVED_LINE,
         LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE, SESSION_LIMIT_REASON,
@@ -213,13 +214,21 @@ mod tests {
     }
 
     /// The texts around what is sent with the user's words.
-    fn texts_around_words() -> [(&'static str, Vec<u8>); 4] {
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 6] {
         let file = Attached {
             name: "notes.md".to_owned(),
             uri: "file:///work/notes.md".to_owned(),
             text: Some("Run the tests.".to_owned()),
         };
         [
+            (
+                "Opening lines of the skills",
+                SKILLS_OPEN.as_bytes().to_vec(),
+            ),
+            (
+                "Closing line of the skills",
+                SKILLS_CLOSE.as_bytes().to_vec(),
+            ),
             ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
             ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),
             (

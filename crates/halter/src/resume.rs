@@ -216,6 +216,10 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|boundary| boundary.read_only),
         ),
+        has_skills: manifest
+            .extensions
+            .as_ref()
+            .is_some_and(|extensions| !extensions.skills.is_empty()),
     };
     if setting == SandboxSetting::Os {
         check_workspace_is_in_its_place(places.workspace)?;

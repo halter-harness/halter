@@ -36,6 +36,8 @@ serde = { version = "1.0", features = ["derive"] }
 # The editor protocol's library turns `preserve_order` on for the whole program. Naming it here
 # gives a crate that is built or tested alone the same behaviour.
 serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
+# Reads the front part of a skill, which is YAML, with limits on what it may expand to.
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 sha2 = "0.11"
 similar = { version = "3.3", default-features = false, features = ["text"] }
 # Pure-Rust regexes, so the build needs no C library.

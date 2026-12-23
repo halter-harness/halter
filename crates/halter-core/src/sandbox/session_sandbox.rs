@@ -27,6 +27,7 @@ use crate::sandbox::file_rules::{
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
+use crate::skills::SKILLS_VARIABLE;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
@@ -128,6 +129,10 @@ impl SessionSandbox {
             .cloned()
             .collect();
         let mut environment = clean_environment(current, &also_pass, &paths.cache, &paths.temp);
+        if let Some(skills) = &paths.skills {
+            let variable = (SKILLS_VARIABLE.into(), skills.clone().into_os_string());
+            environment.passed.push(variable);
+        }
         let mut loopback = LoopbackPorts::Closed;
         let proxy;
         let (launcher, tool) = match program {
@@ -410,6 +415,7 @@ mod tests {
             halter_home: PathBuf::from("/no-such-root/home/.halter"),
             sessions: PathBuf::from("/no-such-root/home/.halter/sessions"),
             outputs: PathBuf::from("/no-such-root/home/.halter/sessions/s1/outputs"),
+            skills: None,
             profile: PathBuf::from("/no-such-root/home/.halter/profile.toml"),
         }
     }

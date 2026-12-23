@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
+use halter_core::extensions::Extensions;
 use halter_core::reviewer::Reviewer;
 use halter_core::session::SessionSetup;
 use uuid::Uuid;
@@ -24,6 +25,7 @@ use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
+use crate::skills_setup::{copied, skills_setup};
 use crate::when_asked_choice::{
     Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
 };
@@ -77,17 +79,25 @@ pub(crate) fn ready_to_start(
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let skills = skills_setup(&workspace, sandbox);
+    let mut notices = skills.notices;
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
         session_id: &session_id,
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
+        has_skills: !skills.chosen.is_empty(),
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    notices.extend(credential_warning(
+        &credential_files,
+        &workspace,
+        &policy.hidden,
+        sandbox,
+    ));
     notices.extend(unapplied_settings_warnings(sandbox, &policy));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     if let Some(sandbox) = &os_sandbox {
@@ -100,8 +110,15 @@ pub(crate) fn ready_to_start(
         os_sandbox.as_ref(),
     );
     notices.extend(no_checkpoints);
-    let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
+    let (notes, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
     notices.extend(notes_warnings);
+    let (skills, not_copied) = copied(&skills.chosen, &sessions_dir, &session_id);
+    notices.extend(not_copied);
+    let extensions = Extensions {
+        skills,
+        notes,
+        ..Extensions::default()
+    };
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -119,7 +136,7 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions,
+        extensions: extensions.if_any(),
         added_tools: Vec::new(),
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,
