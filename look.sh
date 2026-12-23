@@ -1,9 +1,10 @@
 #!/bin/bash
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+cargo --version
 cargo build -q -p halter-harness & BUILD=$!
 cargo test -q -p halter-core --lib --no-run & T=$!
-brew install node python@3.13 >/tmp/brew.log 2>&1; tail -1 /tmp/brew.log
-wait $BUILD $T; ls -la target/debug/halter
+brew install --force-bottle node >/tmp/brew.log 2>&1; tail -3 /tmp/brew.log; brew install --force-bottle python@3.13 >/tmp/brew.log 2>&1; tail -3 /tmp/brew.log; date
+wait $BUILD $T; date; ls -la target/debug/halter
 B=$(brew --prefix); H=$HOME; mkdir -p $H/.halter $H/look/shop $H/look/s; W=$PWD
 cat > $H/look/s/serve.py <<'P'
 import sys, json, ssl, asyncio, sqlite3, urllib.request, ctypes, os, hashlib
