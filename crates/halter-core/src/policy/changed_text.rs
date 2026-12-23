@@ -189,8 +189,8 @@ fn with_hook(
         let settings = table.map(|table| hook_settings(table, project.home));
         settings.is_ok_and(|settings| settings.is_ok_and(|settings| settings.pinned() == *hook))
     };
-    let in_folders = project_tables(&mut document, |path| project.is_in(path));
-    let folders = in_folders.filter(|table| {
+    let tables = project_tables(&mut document, |path| project.folder(path).is_some());
+    let folders = tables.filter(|table| {
         let hooks = table.get("hooks").map(hooks_in);
         hooks.is_some_and(|hooks| hooks.into_iter().any(is_it))
     });
@@ -336,11 +336,6 @@ impl ProjectFolder<'_> {
     fn is_at(self, path: &str) -> bool {
         self.folder(path)
             .is_some_and(|folder| folder == self.workspace)
-    }
-
-    /// Whether a table's `path` names this project's folder or one above it.
-    fn is_in(self, path: &str) -> bool {
-        self.folder(path).is_some()
     }
 
     /// The folder that a table's `path` names, where the project lies in it.
