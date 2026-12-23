@@ -188,14 +188,24 @@ pub(crate) fn server_call_started(seq: u64, at: &str, call_id: &str, input: &Val
 
 /// A search of the web starting.
 pub(crate) fn search_started(seq: u64, at: &str, call_id: &str, query: &str) -> Event {
+    own_call_started(seq, at, call_id, ("web_search", &json!({"query": query})))
+}
+
+/// A call starting to the tool of Halter's own `name`, with `input`.
+pub(crate) fn own_call_started(
+    seq: u64,
+    at: &str,
+    call_id: &str,
+    (name, input): (&str, &Value),
+) -> Event {
     line(
         seq,
         at,
         "tool_call_started",
         json!({
             "call_id": call_id,
-            "name": "web_search",
-            "input": {"query": query},
+            "name": name,
+            "input": input,
             "before_sha256": null,
             "after_sha256": null
         }),

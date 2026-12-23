@@ -1,3 +1,2 @@
-
-The user added more tools to this session. The descriptions in your tool list say what each one
+This session has more tools than those. The descriptions in your tool list say what each one
 does.

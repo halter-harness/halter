@@ -1,6 +1,6 @@
 //! The file that holds a project's notes, one JSON line for each thing that happened to one.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -78,6 +78,12 @@ pub enum NotesError {
         path: PathBuf,
         /// What the system said about the write.
         source: io::Error,
+    },
+    /// Another process is writing a note, and this write was not to wait.
+    #[error("another Halter process is writing the notes in {path}")]
+    Busy {
+        /// The file.
+        path: PathBuf,
     },
     /// A line is none that this build writes.
     #[error("line {line} of the notes in {path} can't be read: {problem}")]
@@ -169,8 +175,18 @@ impl NotesFile {
     /// Writes a note and returns its number. One of the user's is kept at once, and one of a
     /// model waits.
     pub fn write(&self, note: NewNote, at: Timestamp) -> Result<u64, NotesError> {
+        self.add(&self.open_locked()?, note, at)
+    }
+
+    /// Writes a note as [`NotesFile::write`] does, but never waits for another process that is
+    /// writing one: that is [`NotesError::Busy`].
+    pub fn write_unless_busy(&self, note: NewNote, at: Timestamp) -> Result<u64, NotesError> {
+        self.add(&self.open_unless_busy()?, note, at)
+    }
+
+    fn add(&self, locked: &Locked, note: NewNote, at: Timestamp) -> Result<u64, NotesError> {
         let mut number = 0;
-        self.append(|contents| {
+        self.append(locked, |contents| {
             number = contents.last_number + 1;
             Ok(vec![written(number, note, at)])
         })?;
@@ -180,7 +196,7 @@ impl NotesFile {
     /// Writes what the user said about `note`, as they saw it. A note that another process
     /// answered meanwhile is reported.
     pub fn answer(&self, note: &Note, answer: NoteAnswer, at: Timestamp) -> Result<(), NotesError> {
-        self.append(|contents| {
+        self.append(&self.open_locked()?, |contents| {
             let number = note.number;
             let (line, from, to) = match answer {
                 NoteAnswer::Keep => (
@@ -211,7 +227,7 @@ impl NotesFile {
     /// one is kept, about the same files and folders. After a crash part way both can be there,
     /// and never neither.
     pub fn reword(&self, note: &Note, text: NoteText, at: Timestamp) -> Result<(), NotesError> {
-        self.append(|contents| {
+        self.append(&self.open_locked()?, |contents| {
             let number = note.number;
             let old = if contents.notes.waiting.contains(note) {
                 NoteLine::Dropped { note: number, at }
@@ -232,9 +248,9 @@ impl NotesFile {
     /// Adds the lines that `make` gives for what the file holds now.
     fn append(
         &self,
+        Locked(file): &Locked,
         make: impl FnOnce(&Contents) -> Result<Vec<NoteLine>, NotesError>,
     ) -> Result<(), NotesError> {
-        let Locked(file) = &self.open_locked()?;
         let mut bytes = Vec::new();
         (&*file)
             .read_to_end(&mut bytes)
@@ -284,21 +300,38 @@ impl NotesFile {
 
     /// Opens the file for one more line, and waits while another process writes one.
     fn open_locked(&self) -> Result<Locked, NotesError> {
+        let file = self.open()?;
+        file.lock().map_err(|source| self.failed("lock", source))?;
+        Ok(Locked(file))
+    }
+
+    /// Opens the file for one more line, unless another process is writing one.
+    fn open_unless_busy(&self) -> Result<Locked, NotesError> {
+        let file = self.open()?;
+        match file.try_lock() {
+            Ok(()) => Ok(Locked(file)),
+            Err(TryLockError::WouldBlock) => Err(NotesError::Busy {
+                path: self.path.clone(),
+            }),
+            Err(TryLockError::Error(source)) => Err(self.failed("lock", source)),
+        }
+    }
+
+    /// Opens the file for writing, and makes it with its folders when it is missing.
+    fn open(&self) -> Result<File, NotesError> {
         let folder = self.path.parent().unwrap_or(Path::new("."));
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(folder)
             .map_err(|source| self.failed("make the folder for", source))?;
-        let file = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
             .mode(0o600)
             .open(&self.path)
-            .map_err(|source| self.failed("open", source))?;
-        file.lock().map_err(|source| self.failed("lock", source))?;
-        Ok(Locked(file))
+            .map_err(|source| self.failed("open", source))
     }
 
     /// Reads the file's lines. A last line with no end was cut off as it was written, so it is
