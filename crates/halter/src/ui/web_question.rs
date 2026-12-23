@@ -15,13 +15,14 @@ const SEARCHES: &str = "Halter wants to search the web for:";
 const OPENS: &str = "Halter wants to open this web page:";
 
 /// What turning the search on means.
-const TURN_IT_ON: &str = "Web search is not turned on yet. Searches and page addresses go to \
-    Parallel, a search service, which may keep them and train models on them. It needs no account.";
+const TURN_IT_ON: &str = "Web search is off until you turn it on. Searches and page addresses go \
+    to Parallel, a search service that needs no account. Parallel may keep them and train models \
+    on them.";
 
 /// What stays as it is with the search on, and where the answer is kept.
-const WHAT_STAYS: &str = "Halter makes these calls itself, so commands reach no new hosts. It \
-    never sends a credential of this session. Your answer is kept in policy.toml, as enabled \
-    under [search], and you can change it there.";
+const WHAT_STAYS: &str = "Halter makes these calls itself, so commands reach no new hosts, and it \
+    never sends a credential of this session. Your answer is kept in policy.toml, under [search], \
+    where you can change it.";
 
 /// Why an address waits for an answer.
 const NOBODY_GAVE_IT: &str = "This address is in none of your messages and no search returned it. \

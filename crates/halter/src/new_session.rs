@@ -95,7 +95,10 @@ pub(crate) fn ready_to_start(
     let web = web_tools_for_a_new_session(
         &policy,
         os_sandbox.as_ref(),
-        AskingAboutSearch::in_a_session(who_answers, reviewer.as_ref()),
+        AskingAboutSearch::in_a_session(
+            who_answers,
+            reviewer.as_ref().map(|reviewer| reviewer.fallback),
+        ),
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);

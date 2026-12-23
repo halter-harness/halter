@@ -10,7 +10,7 @@ use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
 use halter_core::manifest::Manifest;
 use halter_core::policy::{Policy, PolicyRule, SearchSettings};
-use halter_core::reviewer::{Fallback, Reviewer};
+use halter_core::reviewer::Fallback;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::WebTool;
@@ -44,14 +44,12 @@ pub(crate) enum AskingAboutSearch {
 }
 
 impl AskingAboutSearch {
-    /// Whether it is possible in a session whose questions `when_asked` answers, and `reviewer`
-    /// where that is the reviewer model.
-    pub(crate) fn in_a_session<M>(when_asked: WhenAsked, reviewer: Option<&Reviewer<M>>) -> Self {
+    /// Whether it is possible in a session whose questions `when_asked` answers, with `fallback`
+    /// for those that the reviewer model leaves open.
+    pub(crate) fn in_a_session(when_asked: WhenAsked, fallback: Option<Fallback>) -> Self {
         let person = match when_asked {
             WhenAsked::Ask => true,
-            WhenAsked::Review => {
-                reviewer.is_some_and(|reviewer| reviewer.fallback == Fallback::Person)
-            }
+            WhenAsked::Review => fallback == Some(Fallback::Person),
             WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         };
         if person {
@@ -248,5 +246,38 @@ fn none_used(why: &str) -> WebTools {
     WebTools {
         notices: vec![format!("The web search is off in this session: {why}.")],
         ..WebTools::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_is_asked_about_only_where_a_person_answers() {
+        for (when_asked, fallback, expected) in [
+            (WhenAsked::Ask, None, AskingAboutSearch::Possible),
+            (WhenAsked::Wait, None, AskingAboutSearch::NotPossible),
+            (WhenAsked::Refuse, None, AskingAboutSearch::NotPossible),
+            (WhenAsked::Allow, None, AskingAboutSearch::NotPossible),
+            (
+                WhenAsked::Review,
+                Some(Fallback::Person),
+                AskingAboutSearch::Possible,
+            ),
+            (
+                WhenAsked::Review,
+                Some(Fallback::Wait),
+                AskingAboutSearch::NotPossible,
+            ),
+            (
+                WhenAsked::Review,
+                Some(Fallback::Refuse),
+                AskingAboutSearch::NotPossible,
+            ),
+        ] {
+            let asking = AskingAboutSearch::in_a_session(when_asked, fallback);
+            assert_eq!(asking, expected, "{when_asked:?}, {fallback:?}");
+        }
     }
 }

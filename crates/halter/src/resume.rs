@@ -163,7 +163,10 @@ pub(crate) fn get_ready(
         &policy,
         os_sandbox.as_ref(),
         stopped.manifest(),
-        AskingAboutSearch::in_a_session(when_asked, reviewer.as_ref()),
+        AskingAboutSearch::in_a_session(
+            when_asked,
+            reviewer.as_ref().map(|reviewer| reviewer.fallback),
+        ),
     );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),

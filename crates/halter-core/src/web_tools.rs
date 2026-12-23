@@ -284,6 +284,11 @@ mod tests {
         line
     }
 
+    /// What has to be asked before a fetch of `address` after `lines`.
+    fn asked(address: &str, lines: &[Line]) -> Vec<Finding> {
+        WebTool::Fetch.findings(ToolWord::Read, &json!({ "address": address }), lines)
+    }
+
     /// What a fetch of `address` is answered after `lines`, or none when it may run.
     fn fetch(address: &str, lines: &[Line]) -> Option<(ToolStatus, String)> {
         WebTool::Fetch.refusal(&json!({ "address": address }), lines)
@@ -324,7 +329,7 @@ mod tests {
             "https://later.example/notes",
             "https://found.example/a",
         ] {
-            assert_eq!(fetch(address, &lines), None, "{address}");
+            assert_eq!(asked(address, &lines), [], "{address}");
         }
         for address in [
             "https://name.example/",
@@ -334,8 +339,8 @@ mod tests {
             "https://found.example/a?key=abc",
         ] {
             assert_eq!(
-                fetch(address, &lines),
-                Some(refused(REFUSED_ADDRESS)),
+                asked(address, &lines),
+                [Finding::AddressNotGiven],
                 "{address}"
             );
         }
@@ -348,6 +353,59 @@ mod tests {
         assert_eq!(firsts.collect::<Vec<_>>(), [false, true, false]);
     }
 
+    /// The question whether the search is on, about the call `call_id`.
+    fn asks_about_the_search(call_id: &str) -> Entry {
+        Entry::ApprovalRequested {
+            call_id: call_id.to_owned(),
+            input_sha256: "a".repeat(64),
+            question: Question::ToolCall {
+                name: WebTool::Search.name().to_owned(),
+                server: None,
+                findings: vec![Finding::SearchNotChosen],
+            },
+        }
+    }
+
+    fn decided(call_id: &str, decision: Decision, decided_by: DecidedBy) -> Entry {
+        Entry::ApprovalDecided {
+            call_id: call_id.to_owned(),
+            decision,
+            decided_by,
+            waited_ms: 0,
+        }
+    }
+
+    #[test]
+    fn only_a_persons_answer_to_the_question_about_the_search_is_their_choice() {
+        let yes = |call_id, by| decided(call_id, Decision::Allowed, by);
+        let no = |by| decided("call_1", Decision::Refused, by);
+        for (answer, choice) in [
+            (yes("call_1", DecidedBy::Person), Some(Decision::Allowed)),
+            (no(DecidedBy::Person), Some(Decision::Refused)),
+            (no(DecidedBy::ResumeFlag), Some(Decision::Refused)),
+            // A prompt that was stopped, and an answer about another call.
+            (no(DecidedBy::Cancel), None),
+            (yes("call_2", DecidedBy::Person), None),
+        ] {
+            let lines = record([asks_about_the_search("call_1"), answer]);
+            assert_eq!(search_choice(&lines), choice, "{lines:?}");
+        }
+        assert_eq!(
+            search_choice(&record([yes("call_1", DecidedBy::Person)])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_call_after_the_question_about_the_search_is_not_told_again_where_it_goes() {
+        let lines = record([
+            asks_about_the_search("call_1"),
+            decided("call_1", Decision::Allowed, DecidedBy::Person),
+            started(WebTool::Search.name()),
+        ]);
+        assert!(!is_first_web_call(&lines, &lines[2]));
+    }
+
     #[test]
     fn what_a_rewind_left_behind_gives_no_address_and_its_calls_still_count() {
         let mut lines = record([
@@ -358,8 +416,8 @@ mod tests {
         lines.push(line(3, Some(0), prompt("Go on")));
 
         assert_eq!(
-            fetch("https://found.example/a", &lines),
-            Some(refused(REFUSED_ADDRESS))
+            asked("https://found.example/a", &lines),
+            [Finding::AddressNotGiven]
         );
         assert_eq!(calls_made(&lines), (0, 1));
     }

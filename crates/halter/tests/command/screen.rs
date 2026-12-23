@@ -14,6 +14,7 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, output};
 use crate::skills::{LIST, PDF, put_pdf};
+use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
@@ -1656,6 +1657,48 @@ fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
     halter.press("/new\r");
     // The list has no session without a prompt, so its own command is named.
     halter.written.wait_for_a_row("and halter --resume");
+}
+
+#[test]
+fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
+    let query = json!({"query": "rust 1.100 release notes"});
+    let server = ModelServer::start(vec![
+        tool_call("c1", "web_search", &query),
+        text("I can't look it up."),
+        text("I don't know."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("When was it released?\r");
+    halter
+        .written
+        .wait_for_a_row("Halter wants to search the web for:");
+    // An answer counts only once the question has been in sight for half a second. A second key
+    // after it would take the note away.
+    halter.press_every(700, "n", || scratch.record().contains("approval_decided"));
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "Your answer is saved to policy.toml.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
+    assert!(policy.contains("[search]\nenabled = false"), "{policy}");
+    let with_both = ["shell", "edit", "web_search", "web_fetch"];
+    assert_eq!(offered(&server.requests()[0].body), with_both);
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("And the one before?\r");
+    halter.written.wait_for_a_row("I don't know.");
+    halter.written.wait_for(PROMPT_END_MARK);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
 }
 
 #[test]

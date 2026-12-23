@@ -1,7 +1,10 @@
 //! Halter's own web tools in a session, with a stand-in for the search service.
 
+use halter_core::approval::{Decision, Finding, Question};
+use halter_core::reviewer::Fallback;
 use halter_core::web_tools::WebTool;
 
+use super::tool_questions::{findings, question, reviewer, steps};
 use super::*;
 
 /// The web tool `web`, whose calls `runner` carries out.
@@ -16,6 +19,26 @@ fn web_tool(web: WebTool, runner: &Arc<StandIn>) -> AddedTool {
 
 fn web_tools(runner: &Arc<StandIn>) -> Vec<AddedTool> {
     WebTool::ALL.map(|web| web_tool(web, runner)).to_vec()
+}
+
+/// The web tools of a session whose user has not said yet whether the search is on.
+fn not_chosen(runner: &Arc<StandIn>) -> Vec<AddedTool> {
+    let ask = |tool| AddedTool {
+        word: ToolWord::Ask,
+        ..tool
+    };
+    web_tools(runner).into_iter().map(ask).collect()
+}
+
+fn search(id: &str) -> Block {
+    call(id, "web_search", json!({"query": "rust"}))
+}
+
+fn decide(call_id: &str, decision: Decision) -> Command {
+    Command::Decide {
+        call_id: call_id.to_owned(),
+        decision,
+    }
 }
 
 fn fetch(id: &str, address: &str) -> Block {
@@ -83,4 +106,138 @@ async fn a_query_or_an_address_with_a_credential_is_never_sent() {
         assert!(text.contains("the value of a credential"), "{text}");
     }
     assert_eq!(runner.calls(), []);
+}
+
+#[tokio::test]
+async fn an_address_that_nobody_gave_opens_only_when_the_person_says_so() {
+    let address = "https://linked.example/a?b=c";
+    for (decision, sent) in [(Decision::Allowed, 1), (Decision::Refused, 0)] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([text("The page")]);
+        let setup = SessionSetup {
+            when_asked: WhenAsked::Ask,
+            ..scratch.setup(web_tools(&runner))
+        };
+        let model = model(vec![vec![fetch("call_1", address)]]);
+        let mut handle = start(setup, "read it".to_owned(), model, None).unwrap();
+
+        let Entry::ApprovalRequested {
+            question: asked, ..
+        } = question(&mut handle).await
+        else {
+            panic!("the line asks");
+        };
+        assert_eq!(runner.calls(), []);
+        handle
+            .commands
+            .send(decide("call_1", decision))
+            .await
+            .unwrap();
+        let (ended, _) = end(handle).await;
+
+        assert_eq!(
+            asked,
+            Question::ToolCall {
+                name: "web_fetch".to_owned(),
+                server: None,
+                findings: vec![Finding::AddressNotGiven],
+            }
+        );
+        assert_eq!(ended, EndReason::Completed);
+        assert_eq!(runner.calls().len(), sent);
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_nobody_gave_is_refused_where_no_person_answers_at_once() {
+    for (when_asked, reviewer) in [
+        (WhenAsked::Allow, None),
+        (WhenAsked::Refuse, None),
+        (WhenAsked::Wait, None),
+        (WhenAsked::Review, Some(reviewer(Fallback::Refuse))),
+        (WhenAsked::Review, Some(reviewer(Fallback::Wait))),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([]);
+        let setup = SessionSetup {
+            when_asked,
+            ..scratch.setup(web_tools(&runner))
+        };
+        let model = model(vec![vec![fetch("call_1", "https://linked.example/")]]);
+        let handle = start(setup, "read it".to_owned(), model, reviewer).unwrap();
+        let (_, lines) = end(handle).await;
+
+        assert_eq!(steps(&lines), ["RefusedByBoundary"], "{when_asked:?}");
+        let text = &results(&lines)[0].1;
+        assert!(text.contains("only when the user wrote it"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn the_first_search_asks_whether_it_is_on_and_the_answer_holds_for_the_session() {
+    for (decision, after, later) in [
+        (
+            Decision::Allowed,
+            vec![
+                "Allowed by Person",
+                "started",
+                "Completed",
+                "started",
+                "Completed",
+            ],
+            ToolStatus::Completed,
+        ),
+        (
+            Decision::Refused,
+            vec![
+                "Refused by Person",
+                "RefusedByBoundary",
+                "RefusedByBoundary",
+            ],
+            ToolStatus::RefusedByBoundary,
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([text("Ten pages"), text("Ten pages")]);
+        let setup = SessionSetup {
+            when_asked: WhenAsked::Ask,
+            ..scratch.setup(not_chosen(&runner))
+        };
+        let calls = model(vec![vec![search("call_1")], vec![search("call_2")]]);
+        let mut handle = start(setup, "look".to_owned(), calls, None).unwrap();
+        question(&mut handle).await;
+        assert_eq!(runner.calls(), []);
+        handle
+            .commands
+            .send(decide("call_1", decision))
+            .await
+            .unwrap();
+        let (_, lines) = end(handle).await;
+        assert_eq!(steps(&lines), after);
+
+        // The same holds once the session is opened again.
+        let runner = StandIn::answering([text("Ten pages")]);
+        let setup = scratch.resume_setup(not_chosen(&runner));
+        let prompt = Some("look again".to_owned());
+        let calls = model(vec![vec![search("call_3")]]);
+        let handle = resume(scratch.stopped(), setup, prompt, calls, None).unwrap();
+        let (_, lines) = end(handle).await;
+        assert_eq!(findings(&lines), Vec::<Vec<Finding>>::new());
+        assert_eq!(results(&lines)[0].0, later);
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_nobody_gave_never_shares_a_question_with_the_search() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([]);
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Ask,
+        ..scratch.setup(not_chosen(&runner))
+    };
+    let calls = vec![vec![fetch("call_1", "https://linked.example/")]];
+
+    let (lines, _) = run(setup, calls).await;
+
+    assert_eq!(steps(&lines), ["RefusedByBoundary"]);
 }
