@@ -1,9 +1,7 @@
 //! Which API key a model gets: the one in the environment, else the one the user stored.
 
-use std::path::Path;
-
 use halter_core::key_address::KeyAddress;
-use halter_core::key_store::{KeyOwner, KeyStore, key_file};
+use halter_core::key_store::{KeyOwner, KeyStore, places_with_keys};
 use halter_core::model::Provider;
 use halter_core::profile::ModelSettings;
 use halter_core::sandbox_setting::SandboxSetting;
@@ -66,22 +64,16 @@ fn address(model: &ModelSettings) -> Option<KeyAddress> {
 
 /// The warning before a session in `setting` whose commands could read the stored keys, or none.
 pub(crate) fn readable_keys_warning(setting: SandboxSetting) -> Option<String> {
-    readable_keys_in(&halter_home().ok()?, setting)
-}
-
-fn readable_keys_in(home: &Path, setting: SandboxSetting) -> Option<String> {
     match setting {
         SandboxSetting::Os => None,
         SandboxSetting::Outside => {
-            let file = key_file(home);
-            // A file that can't be looked at is warned of too, since a command may know a way.
-            let is_there = file.try_exists().unwrap_or(true);
-            is_there.then(|| {
+            let places = places_with_keys(&halter_home().ok()?);
+            (!places.is_empty()).then(|| {
                 format!(
                     "The sandbox is outside, so commands can read the API keys stored in {}. \
-                     Halter does not use them here. Remove the file, and give each key in an \
+                     Halter does not use them here. Remove them, and give each key in an \
                      environment variable.",
-                    file.display()
+                    places.join(" and ")
                 )
             })
         }
@@ -90,8 +82,6 @@ fn readable_keys_in(home: &Path, setting: SandboxSetting) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     fn model(text: &str) -> ModelSettings {
@@ -133,19 +123,5 @@ mod tests {
     #[test]
     fn stored_keys_are_for_the_os_sandbox_alone() {
         assert!(stored_keys(SandboxSetting::Outside).is_none());
-    }
-
-    #[test]
-    fn a_key_file_that_commands_can_read_is_warned_of() {
-        let name = format!("halter-stored-keys-test-{}", std::process::id());
-        let home = std::env::temp_dir().join(name);
-        fs::create_dir_all(&home).unwrap();
-        assert_eq!(readable_keys_in(&home, SandboxSetting::Outside), None);
-
-        fs::write(key_file(&home), "{}").unwrap();
-        let warning = readable_keys_in(&home, SandboxSetting::Outside).unwrap();
-        assert!(warning.contains(&key_file(&home).display().to_string()));
-        assert_eq!(readable_keys_in(&home, SandboxSetting::Os), None);
-        fs::remove_dir_all(&home).unwrap();
     }
 }

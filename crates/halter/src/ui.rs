@@ -1231,7 +1231,7 @@ fn show_session(
             std::env::var(name).ok()
         }),
         notes: begins.notes,
-        policy: PolicySettings::new(&facts.workspace),
+        policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
         public_hosts: begins.public_hosts,
         hooks: begins.hooks,
         sessions: sessions_dir(shown.session_dir.clone()),

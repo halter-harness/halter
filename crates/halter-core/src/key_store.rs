@@ -16,10 +16,12 @@ use crate::file_lock::FileLock;
 use crate::key_address::KeyAddress;
 use crate::private_file::make_private_folder;
 
-pub use key_file::key_file;
-
 /// The version of the stored form that this build reads and writes.
 const KEYS_VERSION: u32 = 1;
+
+/// What a message calls the Keychain.
+#[cfg(target_os = "macos")]
+const KEYCHAIN: &str = "the macOS Keychain";
 
 /// A key or credential from the store. Its `Debug` output does not show it.
 #[derive(Clone, PartialEq, Eq)]
@@ -72,6 +74,12 @@ pub enum KeyStoreError {
         .0.display()
     )]
     OpenToOthers(PathBuf),
+    /// The key file is a link. No sandbox hides the file it leads to, so it is not used.
+    #[error(
+        "{} is a link, and commands could read the file it leads to: move that file here",
+        .0.display()
+    )]
+    IsALink(PathBuf),
     /// The store holds something this build does not read. Nothing was changed.
     #[error("the stored API keys in {0} are damaged or from a newer Halter")]
     NotValid(String),
@@ -83,7 +91,9 @@ pub enum KeyStoreError {
         /// What the operating system said.
         problem: String,
     },
-    /// The store could not be written, and what it held is still there.
+    /// The store could not be written, and what it held is still there. Only when the very last
+    /// step failed, the flush of the home folder, does it hold the new key, and a power cut may
+    /// undo that.
     #[error("cannot store the API key in {place}: {problem}")]
     NotWritten {
         /// Where the keys are.
@@ -96,8 +106,8 @@ pub enum KeyStoreError {
 /// Where the keys of one Halter home folder are kept.
 ///
 /// All of them are one entry, so macOS asks about them once. Every call reads the store afresh
-/// and blocks until it is done. On macOS that can be a question to the user, so no call belongs
-/// on a thread that draws the screen.
+/// and blocks until it is done. On macOS that can take as long as the user needs to answer the
+/// system's own question, which comes when another build of Halter made the entry.
 #[derive(Debug, Clone)]
 pub struct KeyStore {
     home: PathBuf,
@@ -121,6 +131,18 @@ struct Keys {
     version: u32,
     addresses: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
+}
+
+/// Each place that holds keys of the Halter whose home folder is `home`, named for a message.
+/// Looking gives no key out, so macOS asks the user nothing.
+///
+/// A file that can't be looked at is named too, since a command may know a way.
+pub fn places_with_keys(home: &Path) -> Vec<String> {
+    let files = key_file::files_with_keys(home);
+    let places = files.iter().map(|file| file.display().to_string());
+    #[cfg(target_os = "macos")]
+    let places = places.chain(keychain::has_entry(home).then(|| KEYCHAIN.to_owned()));
+    places.collect()
 }
 
 impl KeyStore {
@@ -231,9 +253,9 @@ impl KeyStore {
     /// What a message calls the place.
     fn place_name(&self) -> String {
         match self.place {
-            Place::File => key_file(&self.home).display().to_string(),
+            Place::File => key_file::key_file(&self.home).display().to_string(),
             #[cfg(target_os = "macos")]
-            Place::Keychain => "the macOS Keychain".to_owned(),
+            Place::Keychain => KEYCHAIN.to_owned(),
         }
     }
 }

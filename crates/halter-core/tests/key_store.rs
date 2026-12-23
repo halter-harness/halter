@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::key_address::KeyAddress;
-use halter_core::key_store::{KeyOwner, KeyStore, KeyStoreError, key_file};
+use halter_core::key_store::{KeyOwner, KeyStore, KeyStoreError, places_with_keys};
 
 const KEY: &str = "example-key-not-real";
 const OTHER_KEY: &str = "another-key-not-real";
@@ -38,13 +38,17 @@ impl Scratch {
         self.0.join("user/.halter")
     }
 
+    fn key_file(&self) -> PathBuf {
+        self.home().join("keys.json")
+    }
+
     fn store(&self) -> KeyStore {
         KeyStore::in_a_file(&self.home())
     }
 
     /// Puts `text` where the key file is, for the user alone.
     fn write_key_file(&self, text: &str) {
-        let file = key_file(&self.home());
+        let file = self.key_file();
         fs::create_dir_all(self.home()).unwrap();
         fs::write(&file, text).unwrap();
         fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
@@ -142,7 +146,7 @@ fn only_the_user_can_open_what_is_stored() {
 
     let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(scratch.home()), 0o700);
-    assert_eq!(mode(key_file(&scratch.home())), 0o600);
+    assert_eq!(mode(scratch.key_file()), 0o600);
 }
 
 #[test]
@@ -153,7 +157,7 @@ fn a_key_file_that_others_can_open_is_not_used() {
     store.add(&owner, KEY).unwrap();
 
     for mode in [0o640, 0o604, 0o620, 0o601] {
-        let file = key_file(&scratch.home());
+        let file = scratch.key_file();
         fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
         let refused = store.key_of(&owner).unwrap_err();
         assert!(
@@ -184,7 +188,7 @@ fn a_damaged_or_newer_file_is_refused_whole_and_never_quoted() {
             assert!(matches!(refused, KeyStoreError::NotValid(_)), "{refused:?}");
             assert!(!format!("{refused} {refused:?}").contains(KEY));
         }
-        let kept = fs::read_to_string(key_file(&scratch.home())).unwrap();
+        let kept = fs::read_to_string(scratch.key_file()).unwrap();
         assert_eq!(kept, text);
     }
 }
@@ -243,6 +247,81 @@ fn debug_output_does_not_show_the_key() {
     assert!(!shown.contains(KEY), "{shown}");
 }
 
+#[test]
+fn a_key_file_that_is_a_link_is_not_used() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    let owner = at("https://a.example");
+    store.add(&owner, KEY).unwrap();
+    let elsewhere = scratch.0.join("elsewhere.json");
+    fs::rename(scratch.key_file(), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, scratch.key_file()).unwrap();
+
+    for refused in [
+        store.key_of(&owner).unwrap_err(),
+        store.replace(&owner, OTHER_KEY).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&refused, KeyStoreError::IsALink(path) if *path == scratch.key_file()),
+            "{refused:?}"
+        );
+    }
+    assert!(fs::read_to_string(elsewhere).unwrap().contains(KEY));
+}
+
+#[test]
+fn a_file_left_by_a_kill_never_lends_its_rights_to_the_new_one() {
+    let scratch = Scratch::new();
+    let left = scratch.home().join("keys.json.new");
+    fs::create_dir_all(scratch.home()).unwrap();
+    fs::write(&left, "{}").unwrap();
+    fs::set_permissions(&left, Permissions::from_mode(0o644)).unwrap();
+
+    let owner = at("https://a.example");
+    scratch.store().add(&owner, KEY).unwrap();
+
+    let mode = fs::metadata(scratch.key_file())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(stored(&scratch.store(), &owner).as_deref(), Some(KEY));
+    assert!(!left.exists());
+}
+
+#[test]
+fn each_file_that_holds_keys_is_named_the_one_a_kill_left_too() {
+    let scratch = Scratch::new();
+    assert_eq!(places_with_keys(&scratch.home()), Vec::<String>::new());
+
+    let left = scratch.home().join("keys.json.new");
+    fs::create_dir_all(scratch.home()).unwrap();
+    fs::write(&left, "{}").unwrap();
+    assert_eq!(
+        places_with_keys(&scratch.home()),
+        [left.display().to_string()]
+    );
+
+    fs::write(scratch.key_file(), "{}").unwrap();
+    assert_eq!(
+        places_with_keys(&scratch.home()),
+        [
+            scratch.key_file().display().to_string(),
+            left.display().to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_file_that_cant_be_looked_at_counts_as_one_with_keys() {
+    let scratch = Scratch::new();
+    // A path that goes through a file can't be looked at, whoever asks.
+    let not_a_folder = scratch.0.join("file");
+    fs::write(&not_a_folder, "").unwrap();
+    let home = not_a_folder.join(".halter");
+    assert_eq!(places_with_keys(&home).len(), 2);
+}
+
 /// The user's login Keychain holds a made-up entry for a moment here, named after the scratch
 /// folder.
 #[cfg(target_os = "macos")]
@@ -273,6 +352,7 @@ fn on_a_mac_the_keys_are_one_entry_of_the_keychain_and_no_file() {
         KeyOwner::Name("EXAMPLE_TOKEN".to_owned()),
     );
     assert_eq!(stored(&store, &server), None);
+    assert_eq!(places_with_keys(&scratch.home()), Vec::<String>::new());
 
     store.add(&server, KEY).unwrap();
     store.add(&name, OTHER_KEY).unwrap();
@@ -284,5 +364,5 @@ fn on_a_mac_the_keys_are_one_entry_of_the_keychain_and_no_file() {
         Some("a-third-key-not-real")
     );
     assert_eq!(stored(&store, &name).as_deref(), Some(OTHER_KEY));
-    assert!(!key_file(&scratch.home()).exists());
+    assert_eq!(places_with_keys(&scratch.home()), ["the macOS Keychain"]);
 }

@@ -4,9 +4,11 @@
 //! program and asks the user before another one may read it. An entry made with
 //! `/usr/bin/security` would be open to every program that runs that tool.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use apple_native_keyring_store::keychain::{Cred, MacKeychainDomain};
+use apple_native_keyring_store::keychain::{Cred, MacKeychainDomain, Store};
+use keyring_core::api::CredentialStoreApi;
 use keyring_core::{Entry, Error};
 
 /// The name the Keychain Access app shows for the entry.
@@ -26,6 +28,18 @@ pub(super) fn write(home: &Path, bytes: &[u8]) -> Result<(), String> {
     entry(home)
         .and_then(|entry| entry.set_secret(bytes))
         .map_err(|error| problem(&error))
+}
+
+/// Whether that entry is there. Only its name is read and not what it
+/// holds, so macOS asks the user nothing.
+pub(super) fn has_entry(home: &Path) -> bool {
+    let account = home.to_string_lossy();
+    let wanted = HashMap::from([("service", SERVICE), ("user", &*account)]);
+    match Store::new().and_then(|store| store.search(&wanted)) {
+        Ok(found) => !found.is_empty(),
+        // With no Keychain to look in there is no entry either.
+        Err(_) => false,
+    }
 }
 
 /// The entry of one home folder, so a Halter with another home has other keys.

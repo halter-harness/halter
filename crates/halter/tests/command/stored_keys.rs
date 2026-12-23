@@ -1,7 +1,7 @@
 //! Runs that find no key in the environment and use the one the user stored.
 
 use halter_core::key_address::KeyAddress;
-use halter_core::key_store::{KeyOwner, KeyStore, key_file};
+use halter_core::key_store::{KeyOwner, KeyStore};
 
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{KEY, Scratch, last_error_line, output};
@@ -83,7 +83,7 @@ fn with_the_sandbox_outside_a_stored_key_is_warned_of_and_not_used() {
     let with = output(scratch.run(TASK, &["--sandbox", "outside"]));
     assert_eq!(with.status.code(), Some(0), "{}", last_error_line(&with));
     let said = String::from_utf8_lossy(&with.stderr);
-    let file = key_file(&scratch.path().join("home/.halter"));
+    let file = scratch.path().join("home/.halter/keys.json");
     let warning = format!(
         "commands can read the API keys stored in {}",
         file.display()

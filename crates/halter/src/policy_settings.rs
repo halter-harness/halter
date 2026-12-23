@@ -7,13 +7,13 @@ use halter_core::policy::{
     ChangeOutcome, Policy, PolicyChange, PolicyError, change_policy, read_policy,
 };
 use halter_core::reviewer::Fallback;
+use halter_core::sandbox_setting::SandboxSetting;
 
 use crate::halter_home::{home_folder, policy_path};
 use crate::model_catalog::built_in;
 use crate::own_runtime::wait_here;
 use crate::reviewer_choice::reviewer;
 use crate::run::utc_day;
-use crate::sandbox_choice::sandbox_setting;
 use crate::stored_keys::stored_keys;
 use crate::ui::with_home_as_tilde;
 
@@ -24,17 +24,20 @@ pub(crate) struct PolicySettings {
     pub(crate) file: PathBuf,
     workspace: PathBuf,
     home: Option<PathBuf>,
+    /// What holds the commands of the open session, and so of the ones after it.
+    sandbox: SandboxSetting,
 }
 
 impl PolicySettings {
-    /// The policy file for sessions in `workspace`, whose links are followed already, or none
-    /// when Halter has no home folder.
-    pub(crate) fn new(workspace: &Path) -> Option<PolicySettings> {
+    /// The policy file for sessions in `workspace`, whose links are followed already and whose
+    /// commands `sandbox` holds, or none when Halter has no home folder.
+    pub(crate) fn new(workspace: &Path, sandbox: SandboxSetting) -> Option<PolicySettings> {
         Some(PolicySettings {
             // The user's editor starts in another folder.
             file: std::path::absolute(policy_path()?).ok()?,
             workspace: workspace.to_owned(),
             home: home_folder(),
+            sandbox,
         })
     }
 
@@ -54,12 +57,9 @@ impl PolicySettings {
     ) -> Result<ChangeOutcome, String> {
         if let PolicyChange::WhenAsked(who) = change {
             let today = utc_day(clock.now());
-            sandbox_setting(None, shown)
-                .and_then(|sandbox| {
-                    let stored = stored_keys(sandbox);
-                    let stored = stored.as_ref();
-                    reviewer(*who, shown, Fallback::Person, &today, stored, built_in)
-                })
+            let stored = stored_keys(self.sandbox);
+            let stored = stored.as_ref();
+            reviewer(*who, shown, Fallback::Person, &today, stored, built_in)
                 .map_err(|outcome| outcome.status_and_last_line().1)?;
         }
         let home = self.home.as_deref();
@@ -117,6 +117,7 @@ mod tests {
             file: folder.join("policy.toml"),
             workspace: folder.join("project"),
             home: Some(folder.clone()),
+            sandbox: SandboxSetting::Os,
         };
         let text = "[review]\nprofile = \"~/missing.toml\"\n";
         fs::write(&settings.file, text).unwrap();
@@ -140,6 +141,35 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewer_whose_key_the_next_sessions_can_t_use_is_not_put_in_charge() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-policy-reviewer-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let settings = PolicySettings {
+            file: folder.join("policy.toml"),
+            workspace: folder.join("project"),
+            home: Some(folder.clone()),
+            sandbox: SandboxSetting::Outside,
+        };
+        let profile = "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\n\
+                       id = \"example-1\"\nbase_url = \"https://a.example/v1\"\n\
+                       api_key_env = \"HALTER_TEST_KEY_NOBODY_SETS\"\n";
+        fs::write(folder.join("reviewer.toml"), profile).unwrap();
+        fs::write(&settings.file, "[review]\nprofile = \"~/reviewer.toml\"\n").unwrap();
+        let shown = settings.read().unwrap();
+
+        let review = PolicyChange::WhenAsked(WhenAsked::Review);
+        let refused = settings.change(&shown, &review, &SystemClock);
+
+        fs::remove_dir_all(&folder).unwrap();
+        // With the sandbox outside no stored key is looked for, so none is spoken of.
+        assert_eq!(
+            refused.unwrap_err(),
+            "the reviewer: the profile's key variable HALTER_TEST_KEY_NOBODY_SETS is not set"
+        );
+    }
+
+    #[test]
     fn a_policy_file_that_is_a_link_names_the_file_it_leads_to() {
         let folder =
             std::env::temp_dir().join(format!("halter-policy-link-{}", std::process::id()));
@@ -150,6 +180,7 @@ mod tests {
             file: home.join("policy.toml"),
             workspace: home.join("project"),
             home: Some(home.clone()),
+            sandbox: SandboxSetting::Os,
         };
         fs::write(&settings.file, "").unwrap();
         let of_a_file = settings.leads_to();
