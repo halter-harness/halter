@@ -101,7 +101,7 @@ fn take_status_pipe(number: i32) -> Result<File, String> {
 /// SIGTERM is caught rather than blocked: a blocked signal stays blocked in every program
 /// started from here, so no command could be stopped politely, and a caught one is back to its
 /// default in bash. Once caught, the last sweep's own SIGTERM does not end this process.
-fn listen_for_stop() -> Result<StopSignal, String> {
+pub(crate) fn listen_for_stop() -> Result<StopSignal, String> {
     check_signals_stay_inside()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -116,14 +116,14 @@ fn listen_for_stop() -> Result<StopSignal, String> {
 }
 
 /// SIGTERM, caught, with the runtime that waits for it.
-struct StopSignal {
+pub(crate) struct StopSignal {
     runtime: tokio::runtime::Runtime,
     signal: tokio::signal::unix::Signal,
 }
 
 impl StopSignal {
     /// Waits for SIGTERM. Returns false if it can no longer arrive.
-    fn wait(mut self) -> bool {
+    pub(crate) fn wait(mut self) -> bool {
         self.runtime.block_on(self.signal.recv()).is_some()
     }
 }
@@ -161,8 +161,7 @@ fn check_signals_stay_inside() -> Result<(), String> {
     match kill(getppid(), None) {
         Err(Errno::EPERM) => Ok(()),
         Ok(()) => Err(
-            "the sandbox lets a command signal processes outside it, so the command is not run"
-                .to_owned(),
+            "the sandbox lets a command signal processes outside it, so nothing is run".to_owned(),
         ),
         Err(error) => Err(format!(
             "cannot tell whether the sandbox keeps signals inside it: {error}"
@@ -194,7 +193,7 @@ fn stop_when_asked(stop: StopSignal, grace: Duration) {
 /// job starting up as the first signals go out would be missed. The pause lets it finish
 /// starting, so the SIGKILL reaches it. This process catches SIGTERM, so it lives to send the
 /// SIGKILL.
-fn end_everything() {
+pub(crate) fn end_everything() {
     signal_everything(Signal::SIGTERM);
     signal_everything(Signal::SIGCONT);
     // This runs in its own process, outside the clock Halter passes around.
