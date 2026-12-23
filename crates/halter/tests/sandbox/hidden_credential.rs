@@ -171,30 +171,28 @@ async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_ca
     };
     let model = ScriptedModel::new(vec![reply(StopReason::ToolUse, vec![call]), done()]);
 
-    let told = within_3_seconds(async {
-        let mut session = open(setup, model, None).expect("the session opens");
-        send(&session, Command::Message("copy the file".to_owned())).await;
-        prompt_end(&mut session.events).await;
-        let to = RewindTo {
-            target: 0,
-            kind: RewindKind::Files,
-            include_interrupted: false,
-        };
-        send(&session, Command::PreviewRewind(to)).await;
-        send(&session, Command::ReadDifferences(to)).await;
-        let told = differences_told(&mut session.events).await;
-        fs::write(broken, "").expect("the scratch folder is writable");
-        send(&session, Command::ReadDifferences(to)).await;
-        assert_eq!(
-            differences_told(&mut session.events).await,
-            Err(hidden_failure())
-        );
-        send(&session, Command::Close).await;
-        session.finish().await.expect("the session ends cleanly");
-        told
-    });
+    let mut session = open(setup, model, None).expect("the session opens");
+    send(&session, Command::Message("copy the file".to_owned())).await;
+    within_3_seconds(prompt_end(&mut session.events)).await;
+    let to = RewindTo {
+        target: 0,
+        kind: RewindKind::Files,
+        include_interrupted: false,
+    };
+    send(&session, Command::PreviewRewind(to)).await;
+    send(&session, Command::ReadDifferences(to)).await;
+    let told = within_3_seconds(differences_told(&mut session.events)).await;
+    fs::write(broken, "").expect("the scratch folder is writable");
+    send(&session, Command::ReadDifferences(to)).await;
+    assert_eq!(
+        within_3_seconds(differences_told(&mut session.events)).await,
+        Err(hidden_failure())
+    );
+    send(&session, Command::Close).await;
+    let ended = within_3_seconds(session.finish()).await;
+    ended.expect("the session ends cleanly");
 
-    let told = format!("{:?}", told.await.expect("the store has the files"));
+    let told = format!("{:?}", told.expect("the store has the files"));
     assert!(
         told.contains("copied.txt") && told.contains("key [CI_TOKEN]"),
         "{told}"

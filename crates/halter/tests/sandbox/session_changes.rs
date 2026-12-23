@@ -66,18 +66,27 @@ fn opened(scratch: &Scratch, checkpoints: CheckpointStore, commands: &[&str]) ->
 
 async fn prompt(session: &mut OpenSessionHandle) {
     send(session, Command::Message("go on".to_owned())).await;
-    prompt_end(&mut session.events).await;
+    within_3_seconds(prompt_end(&mut session.events)).await;
 }
 
 async fn changes(session: &mut OpenSessionHandle) -> Result<Box<SessionChanges>, FilesUntouched> {
     send(session, Command::ReadChanges).await;
-    loop {
-        match session.events.recv().await {
-            Some(Event::Changes(changes)) => return changes,
-            Some(_) => {}
-            None => panic!("the session ended"),
+    within_3_seconds(async {
+        loop {
+            match session.events.recv().await {
+                Some(Event::Changes(changes)) => return changes,
+                Some(_) => {}
+                None => panic!("the session ended"),
+            }
         }
-    }
+    })
+    .await
+}
+
+async fn close(session: OpenSessionHandle) {
+    send(&session, Command::Close).await;
+    let ended = within_3_seconds(session.finish()).await;
+    ended.expect("the session ends cleanly");
 }
 
 fn text(text: &str) -> HeldFile {
@@ -114,37 +123,33 @@ async fn a_session_tells_what_it_changed_since_it_began_whatever_was_rewound() {
     );
     let second = "echo more >> list.txt; echo more >> later.txt";
 
-    let told = within_3_seconds(async {
-        let mut session = opened(&scratch, store, &[&first, second]);
-        assert_eq!(changes(&mut session).await, Ok(Box::default()));
-        prompt(&mut session).await;
-        write("notes.md", "the user's\n");
-        write("theirs.txt", "the user's\n");
-        prompt(&mut session).await;
-        write("later.txt", "the user's\n");
-        let second = scratch
-            .lines()
-            .into_iter()
-            .find_map(|line| match line.entry {
-                Entry::PromptStarted { prompt: 2, .. } => line.parent,
-                _ => None,
-            });
-        let to = RewindTo {
-            target: second.expect("a second prompt has started"),
-            kind: RewindKind::FilesAndConversation,
-            include_interrupted: false,
-        };
-        send(&session, Command::Rewind(to)).await;
-        let lines = scratch.lines().len();
-        let told = changes(&mut session).await;
-        assert!(scratch.lines().len() > lines, "the rewind was done");
-        let lines = scratch.lines().len();
-        assert_eq!(changes(&mut session).await, told);
-        assert_eq!(scratch.lines().len(), lines, "asking leaves no line");
-        send(&session, Command::Close).await;
-        session.finish().await.expect("the session ends cleanly");
-        told
-    });
+    let mut session = opened(&scratch, store, &[&first, second]);
+    assert_eq!(changes(&mut session).await, Ok(Box::default()));
+    prompt(&mut session).await;
+    write("notes.md", "the user's\n");
+    write("theirs.txt", "the user's\n");
+    prompt(&mut session).await;
+    write("later.txt", "the user's\n");
+    let second = scratch
+        .lines()
+        .into_iter()
+        .find_map(|line| match line.entry {
+            Entry::PromptStarted { prompt: 2, .. } => line.parent,
+            _ => None,
+        });
+    let to = RewindTo {
+        target: second.expect("a second prompt has started"),
+        kind: RewindKind::FilesAndConversation,
+        include_interrupted: false,
+    };
+    send(&session, Command::Rewind(to)).await;
+    let lines = scratch.lines().len();
+    let told = changes(&mut session).await;
+    assert!(scratch.lines().len() > lines, "the rewind was done");
+    let lines = scratch.lines().len();
+    assert_eq!(changes(&mut session).await, told);
+    assert_eq!(scratch.lines().len(), lines, "asking leaves no line");
+    close(session).await;
 
     let changed = |path: &str, then, now| FileDifference {
         path: path.to_owned(),
@@ -155,7 +160,7 @@ async fn a_session_tells_what_it_changed_since_it_began_whatever_was_rewound() {
         path: path.to_owned(),
         reason: LeftAloneReason::ChangedOutsideHalter,
     };
-    let told = told.await.expect("the store has the files");
+    let told = told.expect("the store has the files");
     assert_eq!(
         told.files.files,
         [
@@ -194,15 +199,11 @@ async fn a_file_that_changed_while_a_command_was_cut_off_is_only_named() {
         fs::write(work.join(name), "pears\n").expect("the workspace is writable");
     }
     let store = real_store(&scratch, &clock()).await;
-    within_3_seconds(async {
-        let commands = ["echo plums >> whole.txt", "echo plums >> cut.txt"];
-        let mut session = opened(&scratch, store, &commands);
-        prompt(&mut session).await;
-        prompt(&mut session).await;
-        send(&session, Command::Close).await;
-        session.finish().await.expect("the session ends cleanly");
-    })
-    .await;
+    let commands = ["echo plums >> whole.txt", "echo plums >> cut.txt"];
+    let mut session = opened(&scratch, store, &commands);
+    prompt(&mut session).await;
+    prompt(&mut session).await;
+    close(session).await;
     let started = |line: &Line| matches!(line.entry, Entry::ToolCallStarted { .. });
     let last = scratch.lines().iter().rposition(started);
     let last = last.expect("the second command has started");
@@ -215,17 +216,13 @@ async fn a_file_that_changed_while_a_command_was_cut_off_is_only_named() {
     let clock = setup.clock.clone();
     let store = real_store(&scratch, &clock).await;
     setup.checkpoints = CheckpointSetup::On(Box::new(store));
-    let told = within_3_seconds(async {
-        let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the record opens");
-        let mut session = reopen(stopped, setup, ScriptedModel::new(vec![]), None)
-            .expect("the session opens again");
-        let told = changes(&mut session).await;
-        send(&session, Command::Close).await;
-        session.finish().await.expect("the session ends cleanly");
-        told
-    });
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the record opens");
+    let mut session =
+        reopen(stopped, setup, ScriptedModel::new(vec![]), None).expect("the session opens again");
+    let told = changes(&mut session).await;
+    close(session).await;
 
-    let told = told.await.expect("the store has the files");
+    let told = told.expect("the store has the files");
     let named: Vec<&str> = told
         .files
         .files
@@ -245,15 +242,11 @@ async fn a_credential_is_hidden_in_why_the_changes_cannot_be_told() {
     let scratch = Scratch::new();
     let store = failing_store(&scratch.0, scratch.0.join("work")).await;
 
-    let told = within_3_seconds(async {
-        let mut session = opened(&scratch, store, &["echo x > new.txt"]);
-        prompt(&mut session).await;
-        let told = changes(&mut session).await;
-        send(&session, Command::Close).await;
-        session.finish().await.expect("the session ends cleanly");
-        told
-    });
+    let mut session = opened(&scratch, store, &["echo x > new.txt"]);
+    prompt(&mut session).await;
+    let told = changes(&mut session).await;
+    close(session).await;
 
     let failure = hidden_failure();
-    assert_eq!(told.await, Err(FilesUntouched::SnapshotFailed { failure }));
+    assert_eq!(told, Err(FilesUntouched::SnapshotFailed { failure }));
 }

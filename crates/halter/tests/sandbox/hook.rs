@@ -2,14 +2,17 @@
 
 use std::fs;
 use std::future::{pending, ready};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
 use halter_core::extension_install::ExtensionInstall;
 use halter_core::extensions::{HookEnding, HookTime};
 use halter_core::hook::HookRun;
-use halter_core::policy::HookSettings;
+use halter_core::policy::{HookSettings, ProjectExtensions};
 use halter_core::sandbox::running_program::ProgramSandbox;
+#[cfg(target_os = "linux")]
+use halter_core::sandbox::session_sandbox::SandboxProgram;
 
 use crate::server::{NOT_SEEN, NOT_WRITTEN, Place, in_its_own_session};
 use crate::support::{clock, within_3_seconds, write_program};
@@ -101,6 +104,60 @@ async fn a_hook_whose_program_is_gone_is_not_started() {
     assert!(reason.contains("cannot start"), "{reason}");
 }
 
+/// A program in place of bubblewrap fails here before anything of Halter's runs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_hook_whose_sandbox_cannot_be_made_is_not_started_and_says_why() {
+    for (script, why) in [
+        ("echo 'no permission' >&2; exit 1", "no permission"),
+        ("exit 1", "the sandbox ended before it"),
+    ] {
+        let mut place = Place::new();
+        let SandboxProgram::Bubblewrap { program, .. } = &mut place.program else {
+            panic!("Linux has bubblewrap");
+        };
+        *program = place.scratch.path("home/bwrap");
+        write_program(program, &format!("#!/bin/sh\n{script}\n"));
+        let sandbox = hook(&place, HookTime::BeforeCall, "exit 0");
+        let run = within_3_seconds(sandbox.run_once("", LIMIT, pending(), &clock())).await;
+        let reason = why.to_owned();
+        assert_eq!(run.ending, HookEnding::NotStarted { reason }, "{run:?}");
+    }
+}
+
+#[test]
+fn the_folder_that_only_the_hooks_here_go_without_is_found_in_the_path() {
+    let mut place = Place::new();
+    let environment = place.path("work/.venv");
+    let of_the_blog = place.path("home/blog/bin");
+    for folder in [
+        &environment.join("bin"),
+        &of_the_blog,
+        &place.path("work/bin"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(environment.join("pyvenv.cfg"), "").unwrap();
+    place.policy.extensions.projects.push(ProjectExtensions {
+        folder: place.path("home/blog"),
+        hooks: Vec::new(),
+        on: Vec::new(),
+        off: Vec::new(),
+        writable: Vec::new(),
+    });
+    // Every hook goes without the second and the third, wherever it runs.
+    let everywhere = ["/usr/bin".into(), environment.join("bin"), of_the_blog];
+    let session = place.session(&place.search_path());
+    let hidden = |folders: &[PathBuf]| {
+        let search_path = std::env::join_paths(folders).unwrap();
+        session.hidden_from_hooks_here(&search_path, &place.policy)
+    };
+
+    assert_eq!(hidden(&everywhere), None);
+    let with_one_more = [&everywhere[..], &[place.path("work/bin")]].concat();
+    assert_eq!(hidden(&with_one_more), Some(place.path("work/bin")));
+}
+
 /// Both a hook that is out of time and one that is stopped end with all they started.
 #[tokio::test]
 async fn a_hook_is_stopped_at_its_time_limit_and_when_it_is_asked_to() {
@@ -122,6 +179,28 @@ async fn a_hook_is_stopped_at_its_time_limit_and_when_it_is_asked_to() {
     let stopped = sandbox.run_once("", LIMIT, ready(()), &time);
     let run = within_3_seconds(stopped).await;
     assert_eq!(run.ending, HookEnding::Cancelled);
+}
+
+#[tokio::test]
+async fn what_a_hook_wrote_before_it_was_stopped_is_told() {
+    let place = Place::new();
+    let begun = place.path("work/begun");
+    let script = format!("echo here >&2; touch {}; sleep 60", begun.display());
+    let sandbox = hook(&place, HookTime::AfterCall, &script);
+    let time = clock();
+    let stop = async {
+        while !begun.exists() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let stopped = within_3_seconds(sandbox.run_once("", LIMIT, stop, &time)).await;
+    assert_eq!(
+        stopped,
+        HookRun {
+            ending: HookEnding::Cancelled,
+            errors: "here".to_owned()
+        }
+    );
 }
 
 #[tokio::test]
