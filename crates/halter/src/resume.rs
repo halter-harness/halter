@@ -11,6 +11,7 @@ use halter_core::record::read_lines;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as resume_session};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::skills::SKILLS_VARIABLE;
 
 use halter_core::reviewer::Reviewer;
 
@@ -216,10 +217,11 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|boundary| boundary.read_only),
         ),
-        may_have_skills: manifest
-            .extensions
-            .as_ref()
-            .is_some_and(|extensions| !extensions.skills.is_empty()),
+        // As the session began, when it can have had a place for skills and been given none.
+        may_have_skills: manifest.boundary.as_ref().is_some_and(|boundary| {
+            let mut passed = boundary.environment.passed.iter();
+            passed.any(|name| name == SKILLS_VARIABLE)
+        }),
     };
     if setting == SandboxSetting::Os {
         check_workspace_is_in_its_place(places.workspace)?;

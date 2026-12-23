@@ -1080,7 +1080,18 @@ mod tests {
             assert!(rules.hides(&workspace.with_file_name("beside")));
             assert!(rules.hides(&paths.halter_home.join("policy.toml")));
             assert!(!rules.hides(&paths.outputs.join("1.txt")));
+            assert!(!rules.hides(&paths.temp.join("notes.txt")));
             assert!(!rules.hides(Path::new("/no-such-place/file")));
+
+            let policy = PolicyPaths {
+                hidden: vec![workspace.clone()],
+                ..PolicyPaths::default()
+            };
+            let rules = FileRules::for_session(&paths, &policy, access).unwrap();
+            assert!(
+                rules.hides(&workspace.join("notes.txt")),
+                "a folder that is open and hidden is hidden"
+            );
         }
     }
 }

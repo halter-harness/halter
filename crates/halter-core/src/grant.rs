@@ -245,6 +245,11 @@ impl GrantedValues {
         &self.mask
     }
 
+    /// `text` with each of them replaced by its name, apart from one too short for the mask.
+    pub fn masked(&self, text: &str) -> String {
+        self.mask.text(text)
+    }
+
     /// Whether `text` holds one of them, as it is, escaped or as it stands in a URL. One too
     /// short for the mask is found as it is.
     pub fn are_in(&self, text: &str) -> bool {

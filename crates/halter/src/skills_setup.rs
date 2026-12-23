@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use halter_core::extensions::{OfferedSkill, SkillPlace};
+use halter_core::grant::GrantedValues;
 use halter_core::pins::{ApprovedPin, PinChange, Pins};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::skills::{
@@ -61,22 +62,39 @@ pub(crate) fn skills_setup(
     sessions_dir: &Path,
     session_id: &str,
 ) -> (Vec<OfferedSkill>, Vec<String>) {
-    let Some(sandbox) = sandbox else {
-        let off = "Your skills are off, because Halter adds no sandbox here.".to_owned();
-        let off = skills.any_approved().then_some(off);
-        return (Vec::new(), off.into_iter().collect());
-    };
-    let (chosen, mut notices) = match &skills.pins {
-        Ok(pins) => choose(&skills.found, pins, |skill| shows_too_much(skill, sandbox)),
+    let pins = match &skills.pins {
+        Ok(pins) => pins,
         Err(_) if skills.found.skills.is_empty() => return (Vec::new(), Vec::new()),
         Err(error) => {
             let why = format!("Halter leaves out every skill: {error}.");
             return (Vec::new(), vec![why]);
         }
     };
+    let Some(sandbox) = sandbox else {
+        let off = "Your skills are off, because Halter adds no sandbox here.".to_owned();
+        let off = skills.any_approved().then_some(off);
+        return (Vec::new(), off.into_iter().collect());
+    };
+    let granted = sandbox.granted_values();
+    let refusal = |skill: &Skill| shows_too_much(skill, sandbox, &granted);
+    let (chosen, mut notices) = choose(&skills.found, pins, refusal);
     let (offered, not_copied) = copied(&chosen, &waiting_copy(sessions_dir, session_id));
     notices.extend(not_copied);
-    (offered, notices)
+    let safe = notices
+        .iter()
+        .map(|notice| with_no_credential(notice, &granted));
+    (offered, safe.collect())
+}
+
+/// The `notice` with no `granted` value in it: a folder or a file can be named after one.
+fn with_no_credential(notice: &str, granted: &GrantedValues) -> String {
+    let masked = granted.masked(notice);
+    if granted.are_in(&masked) {
+        return "Halter leaves out a skill, and can't say more without showing a credential this \
+                session was granted."
+            .to_owned();
+    }
+    masked
 }
 
 /// Writes the `copy` of the `chosen` skills. Returns them as line 0 has them, or none and a
@@ -97,29 +115,26 @@ fn copied(chosen: &[Skill], copy: &Path) -> (Vec<OfferedSkill>, Option<String>) 
     }
 }
 
-/// The sentence that leaves `skill` out because a session in `sandbox` must not see something in
-/// it, or none.
-fn shows_too_much(skill: &Skill, sandbox: &SessionSandbox) -> Option<String> {
-    let granted = sandbox.granted_values();
-    if granted.are_in(&skill.name) {
-        // The sentence must not say the name either.
-        return Some(
-            "Halter leaves out a skill, because its name holds a credential this session was \
-             granted."
-                .to_owned(),
-        );
+/// What in `skill` a session in `sandbox`, which was `granted` some credentials, must not see, or
+/// none.
+fn shows_too_much(
+    skill: &Skill,
+    sandbox: &SessionSandbox,
+    granted: &GrantedValues,
+) -> Option<String> {
+    for (part, text) in [("name", &skill.name), ("description", &skill.description)] {
+        if granted.are_in(text) {
+            return Some(format!(
+                "its {part} holds a credential this session was granted"
+            ));
+        }
     }
-    let name = std::slice::from_ref(&skill.name);
-    if granted.are_in(&skill.description) {
-        let why = "its description holds a credential this session was granted";
-        return Some(left_out(name, why));
-    }
-    let hidden = skill.first_hidden(|path| sandbox.hides(path))?;
-    let why = format!("commands are not allowed to read its file {hidden}");
-    Some(left_out(name, &why))
+    skill
+        .first_hidden(|path| sandbox.hides(path))
+        .map(|file| format!("commands are not allowed to read its file {file}"))
 }
 
-/// Of the skills that were `found`, those that `pins` approve, that `refusal` has nothing against
+/// Of the skills that were `found`, those that `pins` approve, that `refusal` gives no reason against
 /// and that fit in the list, and a sentence for each thing the user should know.
 fn choose(
     found: &FoundSkills,
@@ -153,12 +168,10 @@ fn choose(
             waiting.push(name_among(skill, found));
             continue;
         };
-        match as_approved(skill, yes) {
+        let read = as_approved(skill, yes);
+        match read.and_then(|read| refusal(&read).map_or(Ok(read), Err)) {
+            Ok(read) => usable.push(read),
             Err(why) => notices.push(left_out(&[name_among(skill, found)], &why)),
-            Ok(read) => match refusal(&read) {
-                Some(why) => notices.push(why),
-                None => usable.push(read),
-            },
         }
     }
     if !waiting.is_empty() {
@@ -287,7 +300,7 @@ mod tests {
         let found = scratch.found();
 
         let (chosen, notices) = choose(&found, &yes_to_all(&found), |skill| {
-            (skill.name == "skill-10").then(|| "The first is refused.".to_owned())
+            (skill.name == "skill-10").then(|| "it is the first".to_owned())
         });
 
         assert_eq!(chosen.len(), MOST_SKILLS_LISTED);
@@ -295,7 +308,7 @@ mod tests {
         assert_eq!(
             notices,
             [
-                "The first is refused.",
+                "Halter leaves out the skill skill-10, because it is the first.",
                 "Halter leaves out the skills skill-31, skill-32, skill-33, skill-34, skill-35 and \
                  3 more, because a session gets at most 20 skills and 8 KiB of their descriptions."
             ]
@@ -311,10 +324,13 @@ mod tests {
         let pins = yes_to_all(&found);
 
         let (refused, notices) = choose(&found, &pins, |skill| {
-            (skill.from == SkillPlace::Workspace).then(|| "The project's is refused.".to_owned())
+            (skill.from == SkillPlace::Workspace).then(|| "it is refused".to_owned())
         });
         assert_eq!(refused[0].description, "The user's own.");
-        assert_eq!(notices, ["The project's is refused."]);
+        assert_eq!(
+            notices,
+            ["Halter leaves out the skill pdf (this project's), because it is refused."]
+        );
 
         scratch.skill("project", "pdf", "Changed.");
         let (changed, notices) = choose(&found, &pins, |_| None);

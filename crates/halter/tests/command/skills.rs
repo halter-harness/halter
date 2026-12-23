@@ -156,6 +156,22 @@ fn a_skill_that_changed_since_the_yes_is_left_out_and_the_change_is_named() {
 }
 
 #[test]
+fn without_halters_sandbox_damaged_approvals_are_still_reported() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    fs::write(pins_file(&scratch), "{").unwrap();
+
+    let run = output(scratch.run("Say hello.", &["--sandbox", "outside"]));
+
+    let errors = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        errors.contains("halter: Halter leaves out every skill: the approvals in "),
+        "{errors}"
+    );
+}
+
+#[test]
 fn with_damaged_approvals_no_skill_is_offered() {
     let server = ModelServer::start(vec![text("Hello.")]);
     let scratch = Scratch::new(&server.base_url);
@@ -168,6 +184,28 @@ fn with_damaged_approvals_no_skill_is_offered() {
         errors.contains("halter: Halter leaves out every skill: the approvals in "),
         "{errors}"
     );
+}
+
+#[test]
+fn a_resume_after_every_skill_was_left_out_records_no_other_boundary() {
+    let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let folder = put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    fs::write(folder.join("SKILL.md"), "Changed.\n").unwrap();
+
+    run_without_a_skill(&scratch, &server);
+    let again = output(scratch.resume(&["Say it again."]));
+
+    assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
+    let resumed = scratch
+        .lines()
+        .into_iter()
+        .find_map(|line| match line.entry {
+            Entry::SessionResumed { boundary, .. } => Some(boundary),
+            _ => None,
+        });
+    assert_eq!(resumed, Some(None));
 }
 
 #[test]
@@ -258,6 +296,7 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
     for (name, description) in [
         ("deploy", "Log in with made-up-token-01."),
         ("made-up-token-01", "Deploys."),
+        ("pin-4930", "Unlocks the door."),
     ] {
         let folder = scratch.workspace().join(".agents/skills").join(name);
         fs::create_dir_all(&folder).unwrap();
@@ -265,6 +304,10 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
         fs::write(folder.join("SKILL.md"), text).unwrap();
     }
     approve_all(&scratch);
+    let waiting = scratch
+        .workspace()
+        .join(".agents/skills/x-made-up-token-01");
+    fs::create_dir_all(waiting).unwrap();
     let policy = scratch.path().join("home/.halter/policy.toml");
     let hide = format!(
         "[checkpoints]\nenabled = false\n[files]\nhidden = [\"{}\"]\n",
@@ -272,8 +315,11 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
     );
     fs::write(policy, hide).unwrap();
 
-    let mut run = scratch.run("Say hello.", &["--sandbox", "os", "--grant", "CI_TOKEN"]);
-    run.env("CI_TOKEN", "made-up-token-01");
+    let mut run = scratch.run(
+        "Say hello.",
+        &["--sandbox", "os", "--grant", "CI_TOKEN", "--grant", "PIN"],
+    );
+    run.env("CI_TOKEN", "made-up-token-01").env("PIN", "4930");
     let run = output(run);
 
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
@@ -287,14 +333,19 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
         [
             "halter: Halter leaves out the skill deploy, because its description holds a \
              credential this session was granted.",
-            "halter: Halter leaves out a skill, because its name holds a credential this session \
-             was granted.",
+            "halter: Halter leaves out the skill [CI_TOKEN], because its name holds a credential \
+             this session was granted.",
             "halter: Halter leaves out the skill pdf, because commands are not allowed to read \
              its file .env.",
+            // The value is too short to be put out of sight in a longer text.
+            "halter: Halter leaves out a skill, and can't say more without showing a credential \
+             this session was granted.",
+            "halter: Halter leaves out the skill x-[CI_TOKEN], because you have not approved it.",
         ]
     );
     assert_eq!(user_texts(&server.requests()[0].body), ["Say hello."]);
     assert!(!scratch.record().contains("made-up-token-01"));
+    assert!(!errors.contains("4930"), "{errors}");
     assert!(!errors.contains("made-up-token-01"), "{errors}");
 }
 
