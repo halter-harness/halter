@@ -129,3 +129,26 @@ fn listed(names: &[&str]) -> String {
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_says_how_many_of_its_models_halter_can_use() {
+        for (usable, models, says) in [
+            (0, 0, "It has no models."),
+            (1, 1, "Halter can use its model."),
+            (0, 1, "Halter can't use its model."),
+            (0, 2, "Halter can use 0 of its 2 models."),
+        ] {
+            let found = FoundServer {
+                program: Some("vLLM"),
+                port: 8000,
+                usable,
+                models,
+            };
+            assert_eq!(server(&found), format!("vLLM on localhost:8000. {says}"));
+        }
+    }
+}
