@@ -26,7 +26,7 @@ use crate::gate_environment::gate_environment;
 use crate::grant_warning::{grant_warning, unhidden_warning, warn_of_grants, warn_of_unhidden};
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
-use crate::note_proposals::note_proposals;
+use crate::note_proposals::note_proposals_for_a_resume;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, hidden_values, make_session_temp,
     remove_session_temp, workspace_access,
@@ -233,7 +233,13 @@ pub(crate) fn get_ready(
         ),
         decision.as_ref(),
     );
-    let proposals = note_proposals(&policy, workspace, os_sandbox.as_ref(), session_id, &person);
+    let proposals = note_proposals_for_a_resume(
+        &policy,
+        os_sandbox.as_ref(),
+        stopped.manifest(),
+        session_id,
+        &person,
+    );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),

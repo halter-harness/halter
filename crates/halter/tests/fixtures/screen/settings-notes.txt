@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+
+      All projects    Now
+      Web search      Off
+   ❯  Notes           Off here. On in new sessions.
+      Checkpoints     On, kept for 30 days
+      Approvals       Ask me. New sessions refuse the call.
+      Appearance      Auto theme, spacing by window height
+
+
+      Lets the model propose notes about the project. You keep or discard
+      each one in /notes, and no session is sent it before you keep it.
+
+      This session goes on without it. Turning it off keeps it out of new
+      sessions too.
+
+      ↑ ↓      choose a row
+      return   turn proposed notes off
+      e        open policy.toml in your editor
+
+   esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

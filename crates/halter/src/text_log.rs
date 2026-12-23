@@ -127,7 +127,7 @@ fn session_changed(change: &SessionChange) -> String {
     });
     let tools = change.tools.iter().map(|(tool, given)| {
         let given = word(*given);
-        format!("MCP tool {tool} set to {given}\n")
+        format!("tool {tool} set to {given}\n")
     });
     let all = now.into_iter().chain(back).chain(servers).chain(tools);
     all.collect()
@@ -673,7 +673,7 @@ mod tests {
         };
         assert_eq!(
             session_changed(&change),
-            "MCP tool docs__search set to read\nMCP tool github__create_issue set to off\n"
+            "tool docs__search set to read\ntool github__create_issue set to off\n"
         );
     }
 

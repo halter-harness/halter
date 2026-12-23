@@ -5,12 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
+use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
+use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::unseen_characters::with_unseen_written_out;
+use halter_core::web_tools::WebTool;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
@@ -28,17 +31,22 @@ use crate::ui::settings::spacing_name;
 use crate::ui::slash_command::{SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
+use crate::web_search_setup::SearchProblem;
 
 mod allowed_hosts;
+mod note_proposals;
 mod servers;
 mod tool_permission;
+mod web_search;
 
 pub(crate) use allowed_hosts::taken_back;
+pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
 pub(crate) use servers::switched_here;
 #[cfg(test)]
 pub(crate) use servers::tests as server_examples;
 use tool_permission::SetTool;
 pub(crate) use tool_permission::set_here;
+pub(crate) use web_search::{search_switched_here, words_for_the_search};
 
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
@@ -66,7 +74,8 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
         PolicyChange::Tool { server, tool, word } => {
             return tool_permission::saved_tool(server, tool, *word, in_force);
         }
-        PolicyChange::Search(_) => None,
+        PolicyChange::Search(on) => return web_search::saved_search(*on, in_force),
+        PolicyChange::NoteProposals(on) => return note_proposals::saved_proposals(*on, in_force),
     };
     match flag {
         None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
@@ -92,6 +101,8 @@ pub(crate) struct PolicyFile {
     pub(crate) leads_to: Option<String>,
     /// The MCP servers in it, with what the user has approved of each.
     pub(crate) servers: Vec<ListedServer>,
+    /// What would keep new sessions from the web search with it turned on.
+    pub(crate) search_problem: Option<SearchProblem>,
 }
 
 /// A policy file that stops new sessions.
@@ -127,7 +138,8 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
-    /// The user's word on each of its servers' tools, by the name the model calls it by.
+    /// The user's word on each of its MCP servers' tools and web tools, by the name the model
+    /// calls it by.
     pub(crate) tools: BTreeMap<String, ToolWord>,
     /// What is around the session's commands.
     pub(crate) sandbox: SandboxSetting,
@@ -152,6 +164,28 @@ impl InForce {
     /// Whether the model can call the tools of the MCP server `name`.
     fn uses(&self, name: &str) -> bool {
         self.servers.iter().any(|server| server == name) && !self.servers_off.contains(name)
+    }
+
+    /// Whether the session was set up to let the model propose notes, also while the user has that
+    /// off.
+    pub(crate) fn can_propose_notes(&self) -> bool {
+        self.tools.contains_key(PROPOSE_NOTE)
+    }
+
+    /// Whether the session was set up with the web search, also while the user has it off.
+    pub(crate) fn has_the_search(&self) -> bool {
+        self.tools.contains_key(WebTool::Search.name())
+    }
+
+    /// Takes in what the user said when they were asked whether the search is on. It holds where
+    /// the session asks first, since a policy file that says more was changed after it.
+    pub(crate) fn search_was_asked_about(&mut self, choice: Option<Decision>) {
+        if let Some(choice) = choice
+            && self.tools.get(WebTool::Search.name()) == Some(&ToolWord::Ask)
+        {
+            let is_on = choice == Decision::Allowed;
+            self.tools.extend(words_for_the_search(is_on));
+        }
     }
 }
 
@@ -183,6 +217,11 @@ pub(crate) enum Asked {
     /// To give the tool that the model calls by this name another word in the open session alone,
     /// since the policy file has it that way already.
     SetToolHere(String, ToolWord),
+    /// To turn the web search on or off in the open session alone, since the policy file has it
+    /// that way already.
+    SwitchSearch(bool),
+    /// To let the model propose notes or not in the open session alone.
+    SwitchProposals(bool),
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -260,6 +299,10 @@ enum Question {
     AllowHost(String),
     /// Whether a tool may run without a question.
     Unasked(SetTool),
+    /// Whether the web search is turned on.
+    SearchOn,
+    /// Whether the web search is turned on in the open session alone.
+    SearchOnHere,
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -316,6 +359,10 @@ enum OnReturn {
     SwitchServer(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
     SetToolHere(String, ToolWord),
+    /// To turn the web search on or off in the open session alone.
+    SwitchSearch(bool),
+    /// To let the model propose notes or not in the open session alone.
+    SwitchProposals(bool),
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
@@ -328,6 +375,7 @@ impl Question {
         let title = match self {
             Question::Unasked(set) => return set.title(),
             Question::AllowHost(_) => "Allow this host in every session?",
+            Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
             Question::UnreadableRuns => "Let commands run that Halter can't read?",
@@ -342,6 +390,8 @@ impl Question {
                 in_force.project
             ),
             Question::Unasked(set) => set.words(policy, in_force),
+            Question::SearchOn => web_search::what_turning_it_on_means(in_force),
+            Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),
@@ -382,6 +432,10 @@ impl Question {
                     allowed: true,
                 },
             ),
+            Question::SearchOn => ("turn it on", PolicyChange::Search(true)),
+            Question::SearchOnHere => {
+                return ("turn it on".to_owned(), OnReturn::SwitchSearch(true));
+            }
             Question::CheckpointsOff => ("turn them off", PolicyChange::Checkpoints(false)),
             Question::ReviewerAnswers => {
                 ("let it answer", PolicyChange::WhenAsked(WhenAsked::Review))
@@ -398,9 +452,11 @@ impl Question {
         match self {
             Question::AllowHost(_) => "go back",
             Question::CheckpointsOff => "keep them on",
-            Question::Unasked(_) | Question::ReviewerAnswers | Question::UnreadableRuns => {
-                "keep it as it is"
-            }
+            Question::Unasked(_)
+            | Question::SearchOn
+            | Question::SearchOnHere
+            | Question::ReviewerAnswers
+            | Question::UnreadableRuns => "keep it as it is",
         }
     }
 }
@@ -471,7 +527,7 @@ impl SettingsPage {
                 rows(
                     &self.sheet().sheet,
                     policy,
-                    &self.file.servers,
+                    &self.file,
                     &self.in_force,
                     look,
                 )
@@ -613,7 +669,7 @@ impl SettingsPage {
         match then {
             Some(OnReturn::Open(sheet)) => {
                 // A list of choices opens on the one that holds.
-                let current = rows(&sheet, &policy, &self.file.servers, &self.in_force, look)
+                let current = rows(&sheet, &policy, &self.file, &self.in_force, look)
                     .iter()
                     .position(|row| matches!(row.then, OnReturn::Stay));
                 self.open
@@ -624,6 +680,8 @@ impl SettingsPage {
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
             Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
+            Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
+            Some(OnReturn::SwitchProposals(on)) => Asked::SwitchProposals(on),
             Some(OnReturn::Look(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
@@ -719,13 +777,7 @@ impl SettingsPage {
             let end = lines.len();
             return PageLines::all_in_sight(lines, field..end);
         }
-        let tables = tables(
-            &sheet.sheet,
-            policy,
-            &self.file.servers,
-            &self.in_force,
-            look,
-        );
+        let tables = tables(&sheet.sheet, policy, &self.file, &self.in_force, look);
         let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
         let first_row = lines.len() + usize::from(!tables[0].headings.is_empty());
         let chosen_row = push_tables(&mut lines, &tables, sheet.chosen, width, theme);
@@ -933,11 +985,11 @@ impl Sheet {
 fn rows(
     sheet: &Sheet,
     policy: &Policy,
-    servers: &[ListedServer],
+    file: &PolicyFile,
     in_force: &InForce,
     look: Appearance,
 ) -> Vec<Row> {
-    let tables = tables(sheet, policy, servers, in_force, look);
+    let tables = tables(sheet, policy, file, in_force, look);
     tables.into_iter().flat_map(|table| table.rows).collect()
 }
 
@@ -945,10 +997,11 @@ fn rows(
 fn tables(
     sheet: &Sheet,
     policy: &Policy,
-    servers: &[ListedServer],
+    file: &PolicyFile,
     in_force: &InForce,
     look: Appearance,
 ) -> Vec<Table> {
+    let servers = file.servers.as_slice();
     let table = |headings: [&'static str; 2], rows| Table {
         headings: headings.to_vec(),
         rows,
@@ -968,7 +1021,7 @@ fn tables(
             ),
             table(
                 ["All projects", "Now"],
-                settings_rows(policy, in_force, look),
+                settings_rows(policy, file, in_force, look),
             ),
         ],
         Sheet::Servers => vec![servers::servers_table(servers, in_force)],
@@ -1015,13 +1068,20 @@ fn tables(
     }
 }
 
-fn settings_rows(policy: &Policy, in_force: &InForce, look: Appearance) -> Vec<Row> {
+fn settings_rows(
+    policy: &Policy,
+    file: &PolicyFile,
+    in_force: &InForce,
+    look: Appearance,
+) -> Vec<Row> {
     let spacing = look
         .spacing
         .map_or("spacing by window height".to_owned(), |spacing| {
             format!("{} spacing", spacing_name(spacing))
         });
     vec![
+        web_search::settings_row(policy, file.search_problem.as_ref(), in_force),
+        note_proposals::settings_row(policy, in_force),
         Row {
             name: "Checkpoints".to_owned(),
             value: checkpoints_now(policy.checkpoints, in_force),
@@ -1486,6 +1546,7 @@ pub(crate) mod tests {
             policy: policy.map_err(|error| BrokenFile::new(&error, &path, true)),
             leads_to: None,
             servers: Vec::new(),
+            search_problem: None,
         }
     }
 
@@ -1530,10 +1591,10 @@ pub(crate) mod tests {
         codes.iter().map(|code| press(page, *code)).last().unwrap()
     }
 
-    /// The page with its row for checkpoints chosen, which is the first under "All projects".
+    /// The page with its row for checkpoints chosen, which is the third under "All projects".
     fn on_checkpoints(file: PolicyFile, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file, in_force);
-        press_all(&mut page, &[DOWN, DOWN]);
+        press_all(&mut page, &[DOWN; 4]);
         page
     }
 
@@ -1774,7 +1835,6 @@ pub(crate) mod tests {
             assert!(held.contains(flag), "{held}");
             assert!(!held.contains("uses it"), "{held}");
         }
-        assert!(saved(&PolicyChange::Search(true), &policy, &flags).ends_with("uses it."));
     }
 
     #[test]
@@ -1791,6 +1851,7 @@ pub(crate) mod tests {
                 policy,
                 leads_to: None,
                 servers: Vec::new(),
+                search_problem: None,
             },
             in_force(),
         );
@@ -1856,6 +1917,7 @@ pub(crate) mod tests {
                 policy,
                 leads_to: None,
                 servers: Vec::new(),
+                search_problem: None,
             },
             in_force(),
         );

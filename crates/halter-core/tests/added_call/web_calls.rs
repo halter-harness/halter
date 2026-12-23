@@ -434,3 +434,41 @@ async fn a_search_a_setting_allowed_before_a_kill_asks_the_person_after_it() {
         ["asked", "Allowed by AllowSetting", "asked"]
     );
 }
+
+#[tokio::test]
+async fn the_search_switched_in_the_open_session_is_on_or_off_from_the_next_call_and_not_asked_about()
+ {
+    for (word, expected) in [
+        (ToolWord::Read, &["started", "Completed"][..]),
+        (ToolWord::Off, &["RefusedByBoundary"]),
+    ] {
+        for tools in [web_tools, not_chosen] {
+            let scratch = Scratch::new();
+            let runner = StandIn::answering([text("Ten pages")]);
+            let setup = SessionSetup {
+                when_asked: WhenAsked::Ask,
+                ..scratch.setup(tools(&runner))
+            };
+            let calls = model(vec![vec![search("call_1")]]);
+            let handle = start(setup, "look".to_owned(), calls, None).unwrap();
+            let words = WebTool::ALL.map(|web| (web.name().to_owned(), word));
+            let switch = Command::Change(SessionChange {
+                tools: words.into(),
+                ..SessionChange::default()
+            });
+            handle.commands.send(switch).await.unwrap();
+            let (_, lines) = end(handle).await;
+
+            assert_eq!(steps(&lines), expected, "{word:?}");
+
+            // The same holds once the session is opened again without a word of the policy file.
+            let runner = StandIn::answering([text("Ten pages")]);
+            let setup = scratch.resume_setup(not_chosen(&runner));
+            let calls = model(vec![vec![search("call_2")]]);
+            let prompt = Some("look again".to_owned());
+            let handle = resume(scratch.stopped(), setup, prompt, calls, None).unwrap();
+            let (_, lines) = end(handle).await;
+            assert_eq!(steps(&lines), expected, "{word:?}");
+        }
+    }
+}

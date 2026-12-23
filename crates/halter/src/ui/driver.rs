@@ -42,11 +42,14 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, set_here, switched_here, taken_back,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, proposals_switched_here, saved,
+    search_switched_here, set_here, switched_here, taken_back, words_for_proposals,
+    words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
+use crate::web_search_setup::search_problem;
 
 /// What the screen hands the terminal to while it is away, and the file it keeps the user's
 /// look in.
@@ -415,17 +418,8 @@ fn do_with_settings(
                         ..SessionChange::default()
                     }));
                 }
-                if let PolicyChange::Server { name, on } = &change
-                    && (in_force.servers.contains(name) || in_force.servers_off.contains(name))
-                {
-                    changed = Some(state.switch_server(name, *on));
-                    in_force = in_force_now(state, facts, handover);
-                }
-                if let PolicyChange::Tool { server, tool, word } = &change
-                    && let name = offered_tool_name(server, tool)
-                    && in_force.tools.contains_key(&name)
-                {
-                    changed = Some(state.give_word(&name, *word));
+                if let Some(switched) = switch_here(&change, state, &in_force) {
+                    changed = Some(switched);
                     in_force = in_force_now(state, facts, handover);
                 }
                 said = Some(saved(&change, &new, &in_force));
@@ -437,13 +431,16 @@ fn do_with_settings(
                 policy = Some(new);
             }
             Err(why) => {
-                changed = off_here_all_the_same(&change, state, &in_force);
-                in_force = in_force_now(state, facts, handover);
-                said = Some(if changed.is_some() {
-                    format!("Off in this session only. Nothing was saved: {why}.")
-                } else {
-                    format!("Nothing was saved: {why}.")
-                });
+                said = Some(format!("Nothing was saved: {why}."));
+                if turns_off(&change)
+                    && let Some(switched) = switch_here(&change, state, &in_force)
+                {
+                    changed = Some(switched);
+                    in_force = in_force_now(state, facts, handover);
+                    said = Some(format!(
+                        "Off in this session only. Nothing was saved: {why}."
+                    ));
+                }
             }
         },
         SettingsAsk::TakeBack(host) => {
@@ -463,9 +460,19 @@ fn do_with_settings(
             said = Some(switched_here(&name, on));
         }
         SettingsAsk::SetToolHere(name, word) => {
-            changed = Some(state.give_word(&name, word));
+            changed = Some(state.give_words([(name.clone(), word)].into()));
             in_force = in_force_now(state, facts, handover);
             said = Some(set_here(&name, word));
+        }
+        SettingsAsk::SwitchSearch(on) => {
+            changed = Some(state.give_words(words_for_the_search(on)));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(search_switched_here(on));
+        }
+        SettingsAsk::SwitchProposals(on) => {
+            changed = Some(state.give_words(words_for_proposals(on)));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(proposals_switched_here(on));
         }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
@@ -478,6 +485,7 @@ fn do_with_settings(
             |_| Vec::new(),
             |policy| listed_servers(policy, &in_force.servers),
         ),
+        search_problem: policy.as_ref().ok().and_then(search_problem),
         policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,
@@ -491,33 +499,44 @@ fn do_with_settings(
     Ok(changed)
 }
 
-/// Switches off in the open session what `change` could not switch off in the policy file, and
-/// returns what tells the session. None where the change does something else.
-fn off_here_all_the_same(
-    change: &PolicyChange,
-    state: &mut State,
-    in_force: &InForce,
-) -> Option<Action> {
+/// Switches in the open session what `change` switches in the policy file, and returns what tells
+/// the session. None where the session has no such thing.
+fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> Option<Action> {
     match change {
-        PolicyChange::Server { name, on: false } if in_force.servers.contains(name) => {
-            Some(state.switch_server(name, false))
+        PolicyChange::Server { name, on } => {
+            let is_here = in_force.servers.contains(name) || in_force.servers_off.contains(name);
+            is_here.then(|| state.switch_server(name, *on))
         }
-        PolicyChange::Tool {
-            server,
-            tool,
-            word: ToolWord::Off,
-        } => {
+        PolicyChange::Tool { server, tool, word } => {
             let name = offered_tool_name(server, tool);
             let is_here = in_force.tools.contains_key(&name);
-            is_here.then(|| state.give_word(&name, ToolWord::Off))
+            is_here.then(|| state.give_words([(name, *word)].into()))
         }
-        PolicyChange::Server { .. }
-        | PolicyChange::WhenAsked(_)
+        PolicyChange::Search(on) => in_force
+            .has_the_search()
+            .then(|| state.give_words(words_for_the_search(*on))),
+        PolicyChange::NoteProposals(on) => in_force
+            .can_propose_notes()
+            .then(|| state.give_words(words_for_proposals(*on))),
+        PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::Search(_)
-        | PolicyChange::Tool { .. }
         | PolicyChange::Host { .. } => None,
+    }
+}
+
+/// Whether `change` keeps something from the model, which has to work in the open session also
+/// when the policy file can't be written.
+fn turns_off(change: &PolicyChange) -> bool {
+    match change {
+        PolicyChange::Server { on, .. }
+        | PolicyChange::Search(on)
+        | PolicyChange::NoteProposals(on) => !on,
+        PolicyChange::Tool { word, .. } => *word == ToolWord::Off,
+        PolicyChange::WhenAsked(_)
+        | PolicyChange::Checkpoints(_)
+        | PolicyChange::CheckpointDays(_)
+        | PolicyChange::Host { .. } => false,
     }
 }
 
@@ -525,6 +544,7 @@ fn off_here_all_the_same(
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.search_was_asked_about(state.search_choice());
     in_force.tools.extend(state.words_given());
     if let Some(hosts) = &handover.public_hosts {
         in_force.policy_hosts.extend(hosts.as_written());
@@ -651,23 +671,62 @@ mod tests {
     use super::*;
     use crate::ui::settings_page::tests::in_force;
 
-    #[test]
-    fn a_server_that_the_session_does_not_have_is_not_switched_off_in_it() {
-        let mut session = in_force();
-        session.servers = vec!["github".to_owned()];
-        let change = |name: &str, on| PolicyChange::Server {
+    fn server(name: &str, on: bool) -> PolicyChange {
+        PolicyChange::Server {
             name: name.to_owned(),
             on,
-        };
-        for (change, is_switched) in [
-            (change("github", false), true),
-            (change("github", true), false),
-            (change("wiki", false), false),
+        }
+    }
+
+    fn tool(tool: &str, word: ToolWord) -> PolicyChange {
+        PolicyChange::Tool {
+            server: "github".to_owned(),
+            tool: tool.to_owned(),
+            word,
+        }
+    }
+
+    #[test]
+    fn only_what_the_session_has_is_switched_in_it() {
+        let mut session = in_force();
+        session.servers = vec!["github".to_owned()];
+        session.servers_off = ["docs".to_owned()].into();
+        session.tools = [("github__get_issue".to_owned(), ToolWord::Read)].into();
+        let mut with_the_search = session.clone();
+        with_the_search.tools = words_for_the_search(true);
+        let mut with_proposals = session.clone();
+        with_proposals.tools = words_for_proposals(true);
+        for (change, session, is_switched) in [
+            (server("github", false), &session, true),
+            (server("docs", true), &session, true),
+            (server("wiki", false), &session, false),
+            (tool("get_issue", ToolWord::Off), &session, true),
+            (tool("create_issue", ToolWord::Off), &session, false),
+            (PolicyChange::Search(false), &with_the_search, true),
+            (PolicyChange::Search(false), &session, false),
+            (PolicyChange::NoteProposals(false), &with_proposals, true),
+            (PolicyChange::NoteProposals(false), &session, false),
+            (PolicyChange::Checkpoints(false), &session, false),
         ] {
-            let mut state = State::new();
-            let switched = off_here_all_the_same(&change, &mut state, &session);
+            let switched = switch_here(&change, &mut State::new(), session);
             assert_eq!(switched.is_some(), is_switched, "{change:?}");
-            assert_eq!(state.servers_off().contains("github"), is_switched);
+        }
+    }
+
+    #[test]
+    fn only_a_change_that_keeps_something_from_the_model_turns_off() {
+        for (change, is_off) in [
+            (server("github", false), true),
+            (server("github", true), false),
+            (tool("get_issue", ToolWord::Off), true),
+            (tool("get_issue", ToolWord::Ask), false),
+            (PolicyChange::Search(false), true),
+            (PolicyChange::Search(true), false),
+            (PolicyChange::NoteProposals(false), true),
+            (PolicyChange::NoteProposals(true), false),
+            (PolicyChange::Checkpoints(false), false),
+        ] {
+            assert_eq!(turns_off(&change), is_off, "{change:?}");
         }
     }
 

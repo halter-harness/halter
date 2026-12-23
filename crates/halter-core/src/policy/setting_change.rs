@@ -32,6 +32,8 @@ pub enum PolicyChange {
     CheckpointDays(u32),
     /// Whether the model is offered the web search.
     Search(bool),
+    /// Whether the model may propose notes about the project.
+    NoteProposals(bool),
     /// Whether a server is on in this workspace. Other projects keep what they have.
     Server {
         /// The server's name.
@@ -74,6 +76,9 @@ impl PolicyChange {
                 .search
                 .as_ref()
                 .map(|search| PolicyChange::Search(search.enabled)),
+            PolicyChange::NoteProposals(_) => {
+                Some(PolicyChange::NoteProposals(extensions.notes.propose))
+            }
             PolicyChange::Server { name, .. } => Some(PolicyChange::Server {
                 name: name.clone(),
                 on: extensions.project_servers.contains(name),

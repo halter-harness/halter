@@ -19,7 +19,7 @@ use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::event::{EndReason, Entry, SessionChange};
+use halter_core::event::{EndReason, Entry, Line, SessionChange};
 use halter_core::notes::{Note, Writer};
 use halter_core::tool_word::ToolWord;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -1446,8 +1446,7 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
-    let started =
-        |line: &&halter_core::event::Line| matches!(line.entry, Entry::PromptStarted { .. });
+    let started = |line: &&Line| matches!(line.entry, Entry::PromptStarted { .. });
     assert_eq!(scratch.lines().iter().filter(started).count(), 1);
 }
 
@@ -1707,6 +1706,160 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
 }
 
 #[test]
+fn proposed_notes_switched_off_on_the_settings_page_are_refused_in_the_open_session() {
+    let note = "The tests need a database.";
+    let server = ModelServer::start(vec![
+        tool_call("c1", "propose_note", &json!({ "text": note })),
+        text("I can't propose it."),
+        tool_call("c2", "propose_note", &json!({ "text": note })),
+        text("I proposed it."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    let switch = |halter: &mut OnTerminal, said: &str| {
+        halter.press("/settings\r");
+        halter.written.wait_for_a_row("Approvals");
+        halter.press(&"\u{1b}[B".repeat(3));
+        halter
+            .written
+            .wait_for_a_row("Lets the model propose notes");
+        halter.press("\r");
+        halter.written.wait_for_a_row(said);
+        halter.press("\u{1b}");
+        halter.written.wait_for_a_row("Type what you want done");
+    };
+    let ended = || scratch.record().matches("prompt_ended").count();
+
+    switch(&mut halter, "The model can't propose notes in this session");
+    let with_it_off = fs::read_to_string(&policy).unwrap();
+    halter.press("Remember what the tests need.\r");
+    halter
+        .written
+        .wait_until("the first answer", || ended() == 1);
+    switch(&mut halter, "The model can propose notes in this session");
+    halter.press("Remember it now.\r");
+    halter
+        .written
+        .wait_until("the second answer", || ended() == 2);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        with_it_off.contains("[notes]\npropose = false"),
+        "{with_it_off}"
+    );
+    let requests = server.requests();
+    let refused = &results(&requests[1].body)[0];
+    let why = "the user switched the tool propose_note off";
+    assert!(refused.contains(why), "{refused}");
+    let proposed = results(&requests[3].body);
+    let last = proposed.last().unwrap();
+    assert!(last.contains("The note waits for the user"), "{last}");
+}
+
+#[test]
+fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_question() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "c1",
+            "web_search",
+            &json!({"query": "rust 1.100 release notes"}),
+        ),
+        text("I can't look it up."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    let open_the_search = |halter: &mut OnTerminal| {
+        halter.press("/settings\r");
+        halter.written.wait_for_a_row("Approvals");
+        halter.press("\u{1b}[B\u{1b}[B");
+        halter.written.wait_for_a_row("Gives the model web_search");
+    };
+    let close = |halter: &mut OnTerminal| {
+        halter.press("\u{1b}");
+        halter.written.wait_for_a_row("Type what you want done");
+    };
+    open_the_search(&mut halter);
+    halter.written.wait_for_a_row("Asks first");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Turn the web search on?");
+    // A yes counts only once the question has been in sight for a moment.
+    halter.press_until("y", || {
+        fs::read_to_string(&policy).unwrap().contains("[search]")
+    });
+    halter
+        .written
+        .wait_for_a_row("The web search is on in this session");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("The web search is off in this session");
+    let written_off = fs::read_to_string(&policy).unwrap();
+    close(&mut halter);
+    halter.press("When was it released?\r");
+    halter.written.wait_for_a_row("I can't look it up.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    // Another Halter turns it on for new sessions, and this one keeps it off until it is told.
+    set_policy(&scratch, "[search]\nenabled = true");
+    open_the_search(&mut halter);
+    halter
+        .written
+        .wait_for_a_row("Off here. On in new sessions.");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Turn the web search on?");
+    let count_changes = || {
+        let lines = scratch.lines().into_iter();
+        let changes = lines.filter(|line| matches!(line.entry, Entry::SessionChanged(_)));
+        changes.count()
+    };
+    halter.press_until("y", || count_changes() == 3);
+    halter.written.wait_for_a_row("on in this session now");
+    // Halter changes no file whose lines end in two ways, since it could not keep them.
+    let mixed = "# mine\r\n[search]\nenabled = true\n";
+    fs::write(&policy, mixed).unwrap();
+    close(&mut halter);
+    open_the_search(&mut halter);
+    halter.press("\r");
+    halter.written.wait_for_a_row("Off in this session only");
+    close(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        written_off.contains("[search]\nenabled = false"),
+        "{written_off}"
+    );
+    let requests = server.requests();
+    let read = results(&requests[1].body);
+    let refused = "the user switched the tool web_search off";
+    assert!(read[0].contains(refused), "{}", read[0]);
+    let lines = scratch.lines();
+    let asked = |line: &Line| matches!(line.entry, Entry::ApprovalRequested { .. });
+    assert!(!lines.iter().any(asked));
+    let given: Vec<_> = lines
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => Some(change.tools),
+            _ => None,
+        })
+        .collect();
+    let both = |word| {
+        let names = ["web_search", "web_fetch"].map(str::to_owned);
+        BTreeMap::from(names.map(|name| (name, word)))
+    };
+    let (on, off) = (both(ToolWord::Read), both(ToolWord::Off));
+    assert_eq!(given, [on.clone(), off.clone(), on, off]);
+    assert_eq!(fs::read_to_string(&policy).unwrap(), mixed);
+}
+
+#[test]
 fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
     let query = json!({"query": "rust 1.100 release notes"});
     let server = ModelServer::start(vec![
@@ -1891,7 +2044,8 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for 30 days");
-    halter.press("\u{1b}[B\u{1b}[B\r\r");
+    halter.press(&"\u{1b}[B".repeat(4));
+    halter.press("\r\r");
     halter
         .written
         .wait_for_row(PAGE_ROW - 2, "Turn checkpoints off?");
@@ -2377,6 +2531,33 @@ fn a_session_opened_again_still_proposes_notes() {
     let waiting = notes_file(&scratch).read().unwrap().waiting;
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].text.as_str(), note);
+}
+
+#[test]
+fn a_session_that_began_without_proposed_notes_stays_without_them_when_it_is_opened_again() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "[notes]\npropose = false");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_for("The dates are fixed.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    set_policy(&scratch, "");
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    halter.written.wait_for("The dates are fixed.");
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press(&"\u{1b}[B".repeat(3));
+    halter
+        .written
+        .wait_for_a_row("This session goes on without it.");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]

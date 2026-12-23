@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ❯  Web search      Off
+      …
+
+      Gives the model web_search and
+      ↑ ↓ choose a row
+      return turn the web search on
+      e open policy.toml in your editor
+
+   esc close             cost $0.0041
+--- fills
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
