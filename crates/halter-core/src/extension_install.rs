@@ -30,8 +30,8 @@ pub enum CertificateCheck {
 pub struct ExtensionInstall {
     /// The files and folders the pin starts from, as the policy file and the program name them.
     pub(crate) roots: Vec<PathBuf>,
-    /// Folders in the install that its Python passes over. They are neither pinned nor shown, so
-    /// what the user installs there for other programs changes nothing here.
+    /// Folders in the install that its Python does without. They are not shown, so whatever the
+    /// user's other programs put there changes nothing here.
     pub(crate) left_out: Vec<PathBuf>,
     /// The roots that are libraries, by the paths they are loaded from, with their settings.
     pub(crate) libraries: Vec<PathBuf>,
@@ -77,6 +77,20 @@ impl ExtensionInstall {
             pinned,
             certificate_check,
         })
+    }
+
+    /// This install without the folders of compiled modules, called `__pycache__`, that are not as
+    /// `approved` has them. In their place its pin has what was approved, and the program is not
+    /// shown them.
+    ///
+    /// Python writes such a folder beside a module when any program first uses it, so with the
+    /// library of a shared Python they change all the time. A program that can't see one compiles
+    /// the module itself, from the source that is pinned.
+    #[must_use]
+    pub fn with_approved_caches(mut self, approved: &PinnedFiles) -> ExtensionInstall {
+        self.left_out
+            .extend(self.pinned.keep_approved_caches(approved));
+        self
     }
 
     /// What checks the certificates of the hosts the program connects to. The sandbox on macOS
@@ -243,12 +257,6 @@ mod tests {
                 .to_string()
         }
 
-        /// The install of `program`, which may read `read` besides.
-        fn install(&self, program: &str, read: &[PathBuf]) -> ExtensionInstall {
-            ExtensionInstall::read(&[program.to_owned()], read, OsStr::new(""))
-                .expect("the install can be read")
-        }
-
         /// Whether the pin of `install` has a file at the path `inside`.
         fn pins(&self, install: &ExtensionInstall, inside: &str) -> bool {
             let path = self.path(inside).display().to_string();
@@ -275,6 +283,12 @@ mod tests {
                 .expect("the install can be read")
                 .certificate_check()
         }
+    }
+
+    /// The install of `program`, which may read `read` besides.
+    fn read_install(program: &str, read: &[PathBuf]) -> ExtensionInstall {
+        ExtensionInstall::read(&[program.to_owned()], read, OsStr::new(""))
+            .expect("the install can be read")
     }
 
     impl Drop for Scratch {
@@ -410,14 +424,14 @@ mod tests {
     fn the_library_of_a_python_is_part_of_what_it_runs() {
         let scratch = Scratch::new("python");
         let python = scratch.python("python");
-        let install = scratch.install(&python, &[]);
+        let install = read_install(&python, &[]);
         assert!(scratch.pins(&install, "python/lib/python3.13/json/decoder.py"));
         assert!(scratch.pins(&install, "python/lib/python3.13/site-packages/shared.py"));
         assert_eq!(install.left_out, [] as [PathBuf; 0]);
         // The one that a Mac's framework starts in its place.
         let started = "python/Resources/Python.app/Contents/MacOS/Python";
         scratch.program(started, "python");
-        assert!(scratch.pins(&scratch.install(&python, &[]), started));
+        assert!(scratch.pins(&read_install(&python, &[]), started));
     }
 
     #[test]
@@ -426,7 +440,7 @@ mod tests {
         let python = scratch.python("python");
         let shared = "python/lib/python3.13/site-packages/shared.py";
         let own = scratch.environment("own", &python, false);
-        let install = scratch.install(&own, &[]);
+        let install = read_install(&own, &[]);
         assert!(scratch.pins(&install, "own/pyvenv.cfg"));
         assert!(scratch.pins(&install, "python/lib/python3.13/os.py"));
         assert!(!scratch.pins(&install, shared));
@@ -436,12 +450,58 @@ mod tests {
         // One that uses them has them, and so does one whose policy names them or a folder
         // around them.
         let both = scratch.environment("both", &python, true);
-        assert!(scratch.pins(&scratch.install(&both, &[]), shared));
+        assert!(scratch.pins(&read_install(&both, &[]), shared));
         for read in [packages.join("shared.py"), scratch.path("python")] {
-            let install = scratch.install(&own, std::slice::from_ref(&read));
+            let install = read_install(&own, std::slice::from_ref(&read));
             assert!(scratch.pins(&install, shared), "{read:?}");
             assert_eq!(install.left_out, [] as [PathBuf; 0]);
         }
+    }
+
+    #[test]
+    fn modules_that_python_compiled_since_the_yes_are_set_aside() {
+        let scratch = Scratch::new("caches");
+        let python = scratch.python("python");
+        let library = "python/lib/python3.13";
+        let write = |cache: &str, text: &str| {
+            scratch.program(&format!("{library}/{cache}"), text);
+        };
+        write("json/__pycache__/decoder.pyc", "decoder");
+        write("__pycache__/os.pyc", "os");
+        write("test/__pycache__/deeper/__pycache__/old.pyc", "old");
+        let approved = read_install(&python, &[]);
+        let since = || {
+            let install = read_install(&python, &[]);
+            install.with_approved_caches(approved.pinned())
+        };
+        assert_eq!(since(), approved);
+
+        // One folder is new, one has a new file, one has a changed one and one is gone.
+        write("email/__pycache__/parser.pyc", "parser");
+        write("__pycache__/re.pyc", "re");
+        write("json/__pycache__/decoder.pyc", "another");
+        fs::remove_dir_all(scratch.path(&format!("{library}/test"))).unwrap();
+        let install = since();
+        assert_eq!(install.pinned(), approved.pinned());
+        let set_aside = [
+            "__pycache__",
+            "email/__pycache__",
+            "json/__pycache__",
+            "test/__pycache__",
+        ];
+        let set_aside = set_aside.map(|cache| scratch.path(library).join(cache));
+        assert_eq!(install.left_out, set_aside);
+
+        // A module itself is what the user approved, wherever it lies.
+        write("json/__pycache__.py", "a module");
+        write("os.py", "changed");
+        let changed = since();
+        assert!(scratch.pins(&changed, &format!("{library}/json/__pycache__.py")));
+        let os = scratch.path(library).join("os.py").display().to_string();
+        assert_ne!(
+            changed.pinned().entries()[&os],
+            approved.pinned().entries()[&os]
+        );
     }
 
     #[test]
@@ -449,10 +509,10 @@ mod tests {
         let scratch = Scratch::new("no-library");
         let python = scratch.program("python/bin/python3.13", "python");
         scratch.program("python/lib/python3.13/other.py", "");
-        assert_eq!(scratch.install(&python, &[]).roots, [Path::new(&python)]);
+        assert_eq!(read_install(&python, &[]).roots, [Path::new(&python)]);
         let ruby = scratch.program("ruby/bin/ruby", "ruby");
         scratch.program("ruby/lib/ruby/os.py", "");
-        assert_eq!(scratch.install(&ruby, &[]).roots, [Path::new(&ruby)]);
+        assert_eq!(read_install(&ruby, &[]).roots, [Path::new(&ruby)]);
     }
 
     #[test]
@@ -489,7 +549,7 @@ mod tests {
         scratch.program("app/lib/libunused.dylib", compiled(6));
         scratch.program("libwithout.dylib", compiled(6));
 
-        let install = scratch.install(&program, &[]);
+        let install = read_install(&program, &[]);
 
         let expected = [
             "app/lib/libb.dylib",
@@ -517,7 +577,7 @@ mod tests {
         scratch.program("server/libinside.dylib", compiled(6));
         scratch.program("opt/libssl.dylib", compiled(6));
         let serve = scratch.program("serve", "serve");
-        let install = scratch.install(&serve, &[folder.join("server")]);
+        let install = read_install(&serve, &[folder.join("server")]);
         assert_eq!(scratch.libraries(&install), ["opt/libssl.dylib"]);
     }
 
@@ -534,7 +594,7 @@ mod tests {
         let library = scratch.path("opt/openssl@3/lib/libcrypto.3.dylib");
         let library = library.to_str().unwrap();
         let node = scratch.program("node", compiled_with(2, &[library], &[]));
-        let install = scratch.install(&node, &[]);
+        let install = read_install(&node, &[]);
         let expected = [
             "etc/openssl@3/cert.pem",
             "etc/openssl@3/openssl.cnf",
@@ -548,7 +608,7 @@ mod tests {
         scratch.program("python/etc/openssl/openssl.cnf", "settings");
         let loads = compiled_with(2, &["@loader_path/lib/libcrypto.3.dylib"], &[]);
         let python = scratch.program("python/serve", loads);
-        let install = scratch.install(&python, &[]);
+        let install = read_install(&python, &[]);
         let expected = [
             "python/etc/openssl/openssl.cnf",
             "python/lib/libcrypto.3.dylib",

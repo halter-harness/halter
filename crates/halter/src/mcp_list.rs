@@ -77,6 +77,7 @@ async fn state(
     let (local, approved) = usable(settings, approved).map_err(|why| reason(name, &why))?;
     let install = place.install(sandbox, name, local).await;
     let install = install.map_err(|why| format!("{why}."))?;
+    let install = install.with_approved_caches(&approved.pin.files);
     if let Some(change) = first_changed_file(&install, &approved.pin) {
         return Err(reason(name, &LeftOut::Changed(change)));
     }

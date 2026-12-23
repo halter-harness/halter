@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 
 use crate::grant_use::GrantUse;
 use crate::host_rule::{check_host, is_public_host};
-use crate::profile::{is_variable_name, toml_problem, type_problem};
+use crate::profile::{is_variable_name, type_problem};
 use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::sandbox::stand_in::is_left_stand_in;
 use crate::sandbox_setting::SandboxSetting;
@@ -194,11 +194,13 @@ pub enum PolicyError {
         error: io::Error,
     },
     /// The file is not TOML of the policy's shape: bad syntax, an unknown key or a wrong type.
-    #[error("the policy file {} is not valid: {problem}", .path.display())]
+    #[error("the policy file {} is not valid: {}{problem}", .path.display(), at_line(*.line))]
     NotValid {
         /// The file.
         path: PathBuf,
-        /// What is wrong, with the line and the key where toml names them.
+        /// The line, counted from 1, where toml names it.
+        line: Option<usize>,
+        /// What is wrong, with the key where toml names it.
         problem: String,
     },
     /// A value has the right type and still cannot be used.
@@ -222,6 +224,33 @@ pub enum PolicyError {
         /// The key it may not hold.
         key: String,
     },
+}
+
+/// How a message starts that is about a line.
+fn at_line(line: Option<usize>) -> String {
+    line.map_or(String::new(), |line| format!("line {line}: "))
+}
+
+impl PolicyError {
+    /// The file it is about.
+    pub fn path(&self) -> &Path {
+        match self {
+            PolicyError::Unreadable { path, .. }
+            | PolicyError::NotValid { path, .. }
+            | PolicyError::BadValue { path, .. }
+            | PolicyError::ProjectFileAllows { path, .. } => path,
+        }
+    }
+
+    /// The line of the file that is wrong, counted from 1, where it is known.
+    pub fn line(&self) -> Option<usize> {
+        match self {
+            PolicyError::NotValid { line, .. } => *line,
+            PolicyError::Unreadable { .. }
+            | PolicyError::BadValue { .. }
+            | PolicyError::ProjectFileAllows { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -422,6 +451,7 @@ fn source(path: &Path, text: &str) -> PolicySource {
 fn too_large(path: &Path) -> PolicyError {
     PolicyError::NotValid {
         path: path.to_owned(),
+        line: None,
         problem: "it is larger than 1 MiB".to_owned(),
     }
 }
@@ -433,6 +463,7 @@ fn too_large(path: &Path) -> PolicyError {
 fn read_file(path: &Path, flags: OFlag) -> Result<Option<String>, PolicyError> {
     let not_valid = |problem: &str| PolicyError::NotValid {
         path: path.to_owned(),
+        line: None,
         problem: problem.to_owned(),
     };
     let unreadable = |error| PolicyError::Unreadable {
@@ -471,21 +502,18 @@ fn read_file(path: &Path, flags: OFlag) -> Result<Option<String>, PolicyError> {
 /// A message names the line and the key, and leaves out the file's longer strings: serde quotes
 /// a value it refuses, and a token pasted into the wrong place would otherwise be printed.
 fn parse<T: DeserializeOwned>(text: &str, path: &Path) -> Result<T, PolicyError> {
-    let not_valid = |problem| PolicyError::NotValid {
+    let not_valid = |error: &toml::de::Error, problem: String| PolicyError::NotValid {
         path: path.to_owned(),
+        line: error
+            .span()
+            .map(|span| text[..span.start].matches('\n').count() + 1),
         problem,
     };
     let table: toml::Table =
-        toml::from_str(text).map_err(|error| not_valid(toml_problem(text, &error)))?;
+        toml::from_str(text).map_err(|error| not_valid(&error, error.message().to_owned()))?;
     toml::from_str(text).map_err(|error| {
-        let message = type_problem(&toml::Value::Table(table), &error);
-        not_valid(match error.span() {
-            Some(span) => {
-                let line = text[..span.start].matches('\n').count() + 1;
-                format!("line {line}: {message}")
-            }
-            None => message,
-        })
+        let problem = type_problem(&toml::Value::Table(table), &error);
+        not_valid(&error, problem)
     })
 }
 

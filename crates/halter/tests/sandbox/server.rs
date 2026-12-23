@@ -337,14 +337,18 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
     server.end().await;
 }
 
+fn write_module(file: &Path) {
+    let folder = file.parent().expect("a file lies in a folder");
+    fs::create_dir_all(folder).expect("the scratch folder is writable");
+    fs::write(file, "a module\n").expect("the scratch folder is writable");
+}
+
 #[tokio::test]
 async fn a_python_sees_its_library_without_the_packages_its_environment_passes_over() {
     let place = Place::new();
     let library = place.path("home/python/lib/python3.13");
     for file in ["os.py", "site-packages/shared.py"] {
-        let file = library.join(file);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, "a module\n").unwrap();
+        write_module(&library.join(file));
     }
     for folder in ["home/python/bin", "home/tool/bin"] {
         fs::create_dir_all(place.path(folder)).unwrap();

@@ -60,7 +60,8 @@ impl SandboxedServer {
         let install = reading
             .await
             .map_err(|error| NotStarted::Failed(error.to_string()))?
-            .map_err(|error| NotStarted::Failed(error.to_string()))?;
+            .map_err(|error| NotStarted::Failed(error.to_string()))?
+            .with_approved_caches(&self.approved.files);
         match first_changed_file(&install, &self.approved) {
             Some(change) => Err(NotStarted::Changed(change.to_string())),
             None => Ok(install),
@@ -80,7 +81,7 @@ impl SandboxedServer {
             .for_server(program, &self.policy, std::env::vars_os())
             .map_err(|error| error.to_string())?;
         let (running, pipes) = sandbox.start()?;
-        Ok(StartedServer {
+        Ok(StartedServer::Program {
             output: Box::new(pipes.output),
             input: Box::new(pipes.input),
             program: Box::new(SandboxedProgram(running)),

@@ -10,15 +10,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use halter_core::pins::Pins;
+use halter_core::sha256::sha256_hex;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::pty::{Winsize, openpty};
+use nix::pty::{OpenptyResult, Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
 use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, run, set_up, write_program};
 use crate::model_server::{ModelServer, text};
-use crate::scratch::{Scratch, last_error_line, output};
+use crate::scratch::{Scratch, finish, last_error_line, output};
 
 /// The first lines of every test server.
 const START: &str = r#"#!/bin/bash
@@ -69,6 +70,19 @@ fn pins(scratch: &Scratch) -> String {
     fs::read_to_string(scratch.path().join("home/.halter/pins.json")).unwrap_or_default()
 }
 
+fn pseudo_terminal() -> OpenptyResult {
+    let size = Winsize {
+        ws_row: 30,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let pty = openpty(&size, None).unwrap();
+    // Halter must not get a copy of this end, or the other would never close.
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+    pty
+}
+
 /// A review on a pseudo-terminal.
 struct Dialog {
     child: Child,
@@ -83,15 +97,7 @@ impl Dialog {
 
     /// Starts it with these variables.
     fn start_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
-        let size = Winsize {
-            ws_row: 30,
-            ws_col: 100,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        let pty = openpty(&size, None).unwrap();
-        // Halter must not get a copy of this end, or the other would never close.
-        fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        let pty = pseudo_terminal();
         let mut command = scratch.halter(&["mcp", "review", "tracker"]);
         let child = command
             .envs(variables.iter().copied())
@@ -182,6 +188,8 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
     ] {
         assert!(page.contains(wanted), "{wanted}: {page}");
     }
+    let is_mac = cfg!(target_os = "macos");
+    assert_eq!(flat(&page).contains("may ask macOS"), is_mac, "{page}");
 
     let page = dialog.answer("y");
     // It had neither its key nor a way out.
@@ -207,6 +215,11 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
 
     let listed = output(scratch.halter(&["mcp"]));
     let page = String::from_utf8(listed.stdout.clone()).unwrap();
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let title = format!("The MCP servers in {}", policy.display());
+    // The path can be wider than the page, which then breaks it.
+    let unbroken = |text: &str| text.split_whitespace().collect::<String>();
+    assert!(unbroken(&page).starts_with(&unbroken(&title)), "{page}");
     // No key is set, and a session would say so too.
     assert!(flat(&page).contains("EXAMPLE_TRACKER_TOKEN is not set"));
     assert_eq!(last_error_line(&listed), "halter: 0 of 1 can be used");
@@ -328,6 +341,8 @@ fn a_server_gets_its_credentials_only_after_a_yes_to_that() {
     // The key alone, and no proxy.
     assert!(page.contains("Looks with [key].\n"), "{page}");
     assert!(!page.contains("start it again"), "{page}");
+    let page = dialog.answer("c");
+    assert!(page.contains("Type one of these letters"), "{page}");
     let (status, _) = dialog.end_with("y");
     assert_eq!(status, 0);
     assert!(pins(&scratch).contains("Looks with [key]."));
@@ -592,6 +607,10 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let mut dialog = Dialog::start(&scratch);
     let page = dialog.page();
     assert!(page.contains("Hosts         none\nCredentials   none\n"));
+    assert!(
+        !page.contains("SHA-256") && !page.contains("macOS"),
+        "{page}"
+    );
     // Nothing is left to ask.
     let (status, end) = dialog.end_with("y");
     let line = "\ntools = { look = \"ask\", fetch = \"ask\", erase = \"ask\" }\n";
@@ -601,6 +620,32 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let listed = output(scratch.halter(&["mcp"]));
     let page = String::from_utf8(listed.stdout).unwrap();
     assert!(page.contains("Projects      none\nTools         none\n"));
+
+    // With credentials it can still be asked whether it lists others with them.
+    let credentials = format!("{table}credentials = [{TOKEN_NAME:?}]\n");
+    fs::write(&policy, credentials).unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(page.contains("c   start it again"), "{page}");
+    assert!(!page.contains("d   show all"), "{page}");
+    let page = dialog.answer("d");
+    assert!(page.contains("Type one of these letters"), "{page}");
+    dialog.end_with("n");
+
+    // One that has none is not offered a start with them when it fails.
+    write_program(&scratch, "#!/bin/sh\nexit 1\n");
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    dialog.answer("y");
+    dialog.end_with("n");
+    fs::write(&policy, &table).unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let (status, end) = dialog.end_with("y");
+    assert_eq!(status, 2, "{end}");
+    assert!(end.contains("it did not list its tools"), "{end}");
+    write_program(&scratch, &format!("{START}{SERVE}"));
 
     fs::write(&policy, format!("{table}tools = [\"look\"]\n")).unwrap();
     let mut dialog = Dialog::start(&scratch);
@@ -642,4 +687,68 @@ fn a_policy_without_servers_has_nothing_to_list() {
     assert!(listed.stdout.is_empty(), "{listed:?}");
     let line = last_error_line(&listed);
     assert!(line.starts_with("halter: no MCP server is set up in "));
+}
+
+#[test]
+fn a_review_with_a_pipe_on_either_side_asks_nothing() {
+    let scratch = serving();
+    let pty = pseudo_terminal();
+    let terminal = || Stdio::from(pty.slave.try_clone().unwrap());
+    for (input, page) in [
+        (terminal(), Stdio::piped()),
+        (Stdio::null(), terminal()),
+        (Stdio::null(), Stdio::piped()),
+    ] {
+        let mut command = scratch.halter(&["mcp", "review", "tracker"]);
+        command.stdin(input).stdout(page).stderr(Stdio::piped());
+        let ended = finish(command.spawn().unwrap());
+        assert_eq!(ended.status.code(), Some(2));
+        let why = last_error_line(&ended);
+        assert!(why.contains("needs a terminal"), "{why}");
+        assert_eq!(pins(&scratch), "");
+    }
+}
+
+#[test]
+fn a_server_sees_no_workspace_before_the_yes_and_the_page_says_it_will() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    set_up(&scratch, "workspace = \"read\"\n");
+    let looks = format!("[ -e '{}' ] && has=seen\n", scratch.workspace().display());
+    write_program(&scratch, &format!("{START}{looks}{SERVE}"));
+    let mut dialog = Dialog::start(&scratch);
+    let page = dialog.page();
+    assert!(page.contains("Workspace     read\n"), "{page}");
+    let page = dialog.answer("y");
+    assert!(page.contains("Looks with [].\n"), "{page}");
+    dialog.end_with("n");
+}
+
+#[test]
+fn a_server_of_one_file_is_shown_with_its_hash() {
+    let scratch = serving();
+    let program = scratch.path().join("home/tracker/serve");
+    fs::remove_file(&program).unwrap();
+    fs::copy("/bin/cat", &program).unwrap();
+    let hash = sha256_hex(&fs::read(&program).unwrap());
+    let mut dialog = Dialog::start(&scratch);
+    let page = dialog.page();
+    assert!(page.contains("Files         1 file, "), "{page}");
+    assert!(page.contains(&format!("SHA-256       {hash}\n")), "{page}");
+    dialog.end_with("n");
+}
+
+#[test]
+fn tools_whose_names_no_provider_takes_are_counted() {
+    let tool = r#"{\"name\":\"NAME\",\"description\":\"\",\"inputSchema\":{\"type\":\"object\"}}"#;
+    let odd = ["a b", "a/b"].map(|name| tool.replace("NAME", name) + ",");
+    let last = r#"{\"name\":\"erase\""#;
+    let serve = SERVE.replace(last, &(odd.concat() + last));
+    assert_ne!(serve, SERVE);
+    let scratch = with_server(&format!("{START}{serve}"));
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(page.contains("2 more tools can't be used"), "{page}");
+    assert!(flat(&page).contains("1 other tool is not in your policy file"));
+    dialog.end_with("n");
 }

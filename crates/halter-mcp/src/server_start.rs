@@ -1,5 +1,5 @@
-//! What starts a server's program and what a program that runs can be asked, so that a server's
-//! life in a session does not depend on how its sandbox is made.
+//! What starts a server and what a program that runs can be asked, so that a server's life in a
+//! session does not depend on how its sandbox is made, or on whether it runs on this machine.
 
 use std::fmt::Debug;
 use std::path::Path;
@@ -8,6 +8,8 @@ use std::pin::Pin;
 use halter_core::network_use::NetworkUse;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::hosted_server::HostedServer;
+
 /// The start of a server under way.
 pub type StartingServer<'a> =
     Pin<Box<dyn Future<Output = Result<StartedServer, NotStarted>> + Send + 'a>>;
@@ -15,7 +17,8 @@ pub type StartingServer<'a> =
 /// The end of a server's program under way.
 pub type EndingProgram = Pin<Box<dyn Future<Output = String> + Send>>;
 
-/// Starts one server's program, as often as it is asked.
+/// Starts one server's program, as often as it is asked. A hosted server runs already, so its
+/// start does nothing.
 ///
 /// Each start first checks that what would run is still what the user approved. Dropping the
 /// future leaves nothing running.
@@ -25,15 +28,20 @@ pub trait StartServer: Debug + Send + Sync {
     fn start(&self) -> StartingServer<'_>;
 }
 
-/// A server's program that was just started, with its pipes.
+/// A server that was just started, and how to talk to it.
 #[derive(Debug)]
-pub struct StartedServer {
-    /// What the program writes.
-    pub output: Box<dyn Output>,
-    /// What the program reads.
-    pub input: Box<dyn Input>,
-    /// The program itself.
-    pub program: Box<dyn ServerProgram>,
+pub enum StartedServer {
+    /// A program on this machine, with its pipes.
+    Program {
+        /// What the program writes.
+        output: Box<dyn Output>,
+        /// What the program reads.
+        input: Box<dyn Input>,
+        /// The program itself.
+        program: Box<dyn ServerProgram>,
+    },
+    /// A server on somebody else's machine, where Halter has nothing to watch or end.
+    Hosted(HostedServer),
 }
 
 /// The end of a pipe that Halter reads a server's messages from.
@@ -73,4 +81,10 @@ pub trait ServerProgram: Debug + Send + Sync {
     /// output, with its secrets hidden. The caller has dropped the program's pipes, so a
     /// server that ends when its input closes gets a moment to.
     fn end(self: Box<Self>) -> EndingProgram;
+}
+
+impl StartServer for HostedServer {
+    fn start(&self) -> StartingServer<'_> {
+        Box::pin(std::future::ready(Ok(StartedServer::Hosted(self.clone()))))
+    }
 }

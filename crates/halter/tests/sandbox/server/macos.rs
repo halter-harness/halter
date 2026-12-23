@@ -158,14 +158,14 @@ int main(void) {
 /// Compiles `code` to the file at `made` for this Mac.
 fn compile(code: &str, made: &Path, options: &[&str]) {
     let source = made.with_extension("c");
-    fs::write(&source, code).unwrap();
+    fs::write(&source, code).expect("the scratch folder is writable");
     let compiler = Command::new("/usr/bin/cc")
         .arg(&source)
         .arg("-o")
         .arg(made)
         .args(options)
         .output()
-        .unwrap();
+        .expect("a Mac that built this has a compiler");
     let said = String::from_utf8_lossy(&compiler.stderr);
     assert!(compiler.status.success(), "{said}");
 }

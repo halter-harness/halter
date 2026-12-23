@@ -115,7 +115,14 @@ pub(crate) fn extension_files(
         seen.push(&session.workspace);
     }
     let links = links_outside(install, &seen);
-    refuse_too_many(shown.len() + links.len())?;
+    // One that is a link leads to what is not shown, so only a folder has to be hidden.
+    let left_out: Vec<PathBuf> = install
+        .left_out
+        .iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()))
+        .cloned()
+        .collect();
+    refuse_too_many(shown.len() + links.len() + left_out.len())?;
     let in_shown_workspace = |path: &Path| access.is_some() && path.starts_with(&session.workspace);
     // What commands may write is no part of what the user approved, wherever it lies.
     let written_by_commands = session
@@ -123,12 +130,6 @@ pub(crate) fn extension_files(
         .chain([session.workspace.as_path()])
         .filter(|path| !in_shown_workspace(path))
         .map(Path::to_owned);
-    // One that is a link leads to what is not shown, so only a folder has to be hidden.
-    let left_out = install
-        .left_out
-        .iter()
-        .filter(|path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()))
-        .cloned();
     let hidden = session
         .hidden
         .iter()

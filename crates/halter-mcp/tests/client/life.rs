@@ -101,7 +101,7 @@ impl Starter {
         told.seen.push(server.seen);
         let opened = told.always_opened.clone();
         told.opened = opened;
-        StartedServer {
+        StartedServer::Program {
             output: Box::new(server.output),
             input: Box::new(server.input),
             program: Box::new(Program {
@@ -405,7 +405,7 @@ async fn a_server_that_does_not_start_gets_one_more_try() {
     for expected in [
         failed,
         failed,
-        "github failed 2 times in this session, so Halter does not start it again. The call was \
+        "github failed 2 times in this session, so Halter does not use it again. The call was \
          never sent.",
     ] {
         assert_eq!(not_sent(life.call("echo", json!({})).await), expected);
@@ -462,7 +462,7 @@ async fn a_start_takes_no_longer_than_the_call_may() {
 #[tokio::test(start_paused = true)]
 async fn a_server_that_dies_in_a_call_is_started_again_once_and_the_call_is_not_repeated() {
     let life = Life::new([]);
-    let died = "github was ended before it answered: the server closed the connection. The end \
+    let died = "github did not answer: the server closed the connection. The end \
                 of its error output is \"ready on stdio\nout of memory\".";
     assert_eq!(no_answer(life.call("die", json!({})).await), died);
     assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);

@@ -172,9 +172,11 @@ impl Reviewed {
         let Some(approved) = &self.approved else {
             return Standing::New;
         };
+        let install = self.install.clone();
+        let install = install.with_approved_caches(&approved.pin.files);
         let now = Pin {
             settings: self.settings.pinned(),
-            files: self.install.pinned().clone(),
+            files: install.pinned().clone(),
             tools: approved.pin.tools.clone(),
         };
         let changes = now.changes_since(&approved.pin);
@@ -506,5 +508,13 @@ mod tests {
         let said = format!("It ended with \"no key\n\n  y{far}Halter checked it\".");
         let one_line = "It ended with \"no key; y Halter checked it\".";
         assert_eq!(on_one_line(&said), one_line);
+    }
+
+    #[test]
+    fn a_day_is_the_one_where_the_user_is() {
+        let at: Timestamp = "2026-12-03T23:30:00Z".parse().unwrap();
+        assert_eq!(day(at, &TimeZone::UTC), "3 Dec 2026");
+        let further_east = TimeZone::fixed(jiff::tz::offset(1));
+        assert_eq!(day(at, &further_east), "4 Dec 2026");
     }
 }

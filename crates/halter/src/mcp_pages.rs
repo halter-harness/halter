@@ -682,6 +682,8 @@ mod tests {
         let many: Vec<&str> = many.iter().map(String::as_str).collect();
         let text = files_page(approved(&many)).text(100);
         assert!(text.contains("- change 39\n  and 3 more\n\n"), "{text}");
+        let text = files_page(approved(&many[..MOST_LISTED])).text(100);
+        assert!(text.contains("- change 39\n\n"), "{text}");
     }
 
     #[test]
@@ -710,6 +712,14 @@ mod tests {
         }
         assert!(!text.contains("SHA-256"), "{text}");
         assert!(!files_page(Standing::New).text(100).contains("macOS"));
+    }
+
+    #[test]
+    fn two_empty_rows_stand_between_one_server_and_the_next() {
+        let server = |name: &str| (name.to_owned(), vec![("State", "off".to_owned())]);
+        let page = servers_text("The servers", &[server("one"), server("two")], 80);
+        let expected = "The servers\n\none\n\nState         off\n\n\ntwo\n\nState         off\n";
+        assert_eq!(page.trim_end(), expected.trim_end());
     }
 
     #[test]
@@ -819,7 +829,9 @@ mod tests {
         changed.before = Some(tool("Gets it."));
         let mut large = row("star", ToolWord::Ask, "Star it.");
         large.bytes = MOST_TOOL_BYTES + 1;
-        let mut page = tools_page(vec![changed, row("fork", ToolWord::Ask, "Fork it."), large]);
+        let mut largest = row("fork", ToolWord::Ask, "Fork it.");
+        largest.bytes = MOST_TOOL_BYTES;
+        let mut page = tools_page(vec![changed, largest, large]);
         page.changes = vec!["the tool get_issue has changed".to_owned()];
         assert_eq!(
             page.full_text(80),
@@ -878,7 +890,20 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
     }
 
     #[test]
+    fn a_table_gives_way_where_a_description_would_get_too_little_room() {
+        let page = tools_page(vec![row("create_issue", ToolWord::Ask, "Create.")]);
+        let before_description = "create_issue   Word   Tokens   Server says   ".len();
+        let table = page.text(before_description + LEAST_DESCRIPTION);
+        assert!(table.contains("Server says   Description\n"), "{table}");
+        let in_turn = page.text(before_description + LEAST_DESCRIPTION - 1);
+        assert!(in_turn.contains("\nDescription   Create.\n"), "{in_turn}");
+    }
+
+    #[test]
     fn keys_wrap_beside_themselves() {
+        let foot = |width| keys(&[("y", "run it")], width);
+        assert!(foot(10).starts_with("y   run it\n"));
+        assert!(foot(9).starts_with("y   run\n    it\n"));
         assert_eq!(
             keys(&[("y", "start it now"), ("n", "leave it")], 13),
             "y   start it\n    now\nn   leave it\n\nYour answer: "

@@ -382,6 +382,20 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_is_removed_once_and_a_failure_to_is_told() {
+        let scratch = Scratch::new("remove");
+        let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
+        lock.hold().unwrap().remove();
+        assert!(lock.0.is_file());
+        lock.clone().remove().unwrap();
+        assert!(!lock.0.exists());
+        lock.clone().remove().unwrap();
+
+        fs::create_dir(&lock.0).unwrap();
+        assert!(lock.remove().is_err());
+    }
+
+    #[test]
     fn a_path_that_cannot_be_looked_at_may_still_hold_a_stand_in() {
         let scratch = Scratch::new("unknown");
         let file = scratch.file("file", "x", 0o644);
