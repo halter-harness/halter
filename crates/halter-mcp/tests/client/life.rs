@@ -132,8 +132,11 @@ impl ServerProgram for Program {
     }
 
     fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
-        let written = String::from_utf8_lossy(written);
-        written.replace("made-up-token", "[TOKEN]").into_bytes()
+        // Bytes that are no text come back as they were, as from a real program.
+        match std::str::from_utf8(written) {
+            Ok(text) => text.replace("made-up-token", "[TOKEN]").into_bytes(),
+            Err(_) => written.to_vec(),
+        }
     }
 
     fn end(mut self: Box<Self>) -> EndingProgram {

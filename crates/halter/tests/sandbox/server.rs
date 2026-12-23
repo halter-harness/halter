@@ -597,6 +597,9 @@ async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
     }
     assert!(hidden.contains(&format!("[{TOKEN_NAME}]")), "{hidden}");
     assert!(hidden.contains("[proxy password]"), "{hidden}");
+    let image = [b"\x89PNG\xff".as_slice(), TOKEN.as_bytes(), b"\xfe"].concat();
+    let expected = [b"\x89PNG\xff[".as_slice(), TOKEN_NAME.as_bytes(), b"]\xfe"].concat();
+    assert_eq!(server.running.hide_secrets(&image), expected);
     server.running.take_network_use();
     server
         .does(&fetch(&format!("http://{TOKEN}.example/")))
