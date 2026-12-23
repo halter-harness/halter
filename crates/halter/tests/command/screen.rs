@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
-use crate::scratch::{Scratch, finish, output};
-use crate::skills::{LIST, PDF, put_pdf};
+use crate::scratch::{Scratch, finish, last_error_line, output};
+use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
@@ -1805,6 +1805,29 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     halter.end_with(Last::Keys("\u{4}"));
     let sent = user_texts(&server.requests()[1].body);
     assert_eq!(sent.last(), Some(&with_skill("/pdf again", "pdf", PDF)));
+}
+
+#[test]
+fn a_skill_whose_yes_is_gone_is_no_command_in_a_session_opened_again() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    fs::remove_file(scratch.path().join("home/.halter/pins.json")).unwrap();
+
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    let why = "Halter leaves out the skill pdf, because you no longer approve it.";
+    halter.written.wait_for_a_row(why);
+    halter.press("/pdf again\r");
+    halter.written.wait_for_a_row("/pdf is not a command.");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]

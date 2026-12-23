@@ -32,6 +32,7 @@ use crate::os_sandbox::{
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::prompt_text::read_prompt;
+use crate::resumed_skills::skills_for_a_resume;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::run::utc_day;
 use crate::sandbox_choice::warn_of_unapplied_settings;
@@ -182,6 +183,8 @@ pub(crate) fn get_ready(
         Path::new(&stopped.manifest().workspace),
         os_sandbox.as_ref(),
     );
+    let skills = skills_for_a_resume(stopped.manifest(), sessions_dir, os_sandbox.as_ref())
+        .map_err(Outcome::CannotRun)?;
     let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
     let web = web_tools_for_a_resume(
         &policy,
@@ -212,6 +215,7 @@ pub(crate) fn get_ready(
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
         decision,
+        skills: skills.usable,
         added_tools: servers
             .tools
             .into_iter()
@@ -225,7 +229,7 @@ pub(crate) fn get_ready(
         model,
         reviewer,
         no_checkpoints,
-        extension_notices: [servers.notices, web.notices].concat(),
+        extension_notices: [skills.notices, servers.notices, web.notices].concat(),
     })
 }
 

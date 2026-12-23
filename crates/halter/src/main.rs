@@ -43,6 +43,7 @@ mod proxy_bridge;
 mod receipt_text;
 mod restore_entry;
 mod resume;
+mod resumed_skills;
 mod review_place;
 mod review_verdicts;
 mod reviewer_choice;

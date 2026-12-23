@@ -1040,6 +1040,7 @@ fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
         gate_environment: halter_core::gate_environment::GateEnvironment::default(),
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        skills: None,
         decision: None,
         added_tools: Vec::new(),
     }

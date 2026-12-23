@@ -481,7 +481,8 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
-    let offered = offered(manifest.extensions.as_ref());
+    let skills = setup.skills.clone();
+    let offered = skills.unwrap_or_else(|| offered(manifest.extensions.as_ref()));
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
     Ok(Opening {

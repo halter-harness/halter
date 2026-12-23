@@ -213,6 +213,141 @@ fn a_resume_after_every_skill_was_left_out_records_no_other_boundary() {
     assert_eq!(resumed, Some(None));
 }
 
+/// The skills that commands could read in the process that took the session over last, as its
+/// line says.
+fn readable_after_the_resume(scratch: &Scratch) -> Option<Vec<OfferedSkill>> {
+    let mut resumes = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionResumed { skills, .. } => Some(skills),
+            _ => None,
+        });
+    resumes.next_back().expect("the session was resumed")
+}
+
+#[test]
+fn a_resume_keeps_from_its_commands_a_skill_that_no_yes_covers_any_more() {
+    let read = |call: &str| {
+        let command = "cat $HALTER_SKILLS/pdf/SKILL.md; ls -R $HALTER_SKILLS/..";
+        [
+            tool_call(call, "shell", &json!({ "command": command })),
+            text("Read."),
+        ]
+    };
+    let calls = ["call_1", "call_2", "call_3", "call_4", "call_5", "call_6"];
+    let server = ModelServer::start(calls.into_iter().flat_map(read).collect());
+    let scratch = Scratch::new(&server.base_url);
+    let folder = put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let run = output(scratch.run("Read the skill.", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let approved = fs::read(pins_file(&scratch)).unwrap();
+    // Halter's own copy, which no command can change.
+    let session = scratch.sessions().join(scratch.session_id());
+    let write_in_the_copy = |text: &str| {
+        let folders = ["skills", "closed-skills"].map(|folder| session.join(folder).join("pdf"));
+        let folder = folders.iter().find(|folder| folder.exists()).unwrap();
+        fs::write(folder.join("scripts/fill.py"), text).unwrap();
+    };
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let as_approved = || {
+        fs::write(pins_file(&scratch), &approved).unwrap();
+        fs::write(&policy, "").unwrap();
+    };
+    let result = |turn: usize| {
+        let messages = server.requests()[turn].body["messages"].clone();
+        let last = messages.as_array().unwrap().last().unwrap().clone();
+        last["content"].as_str().unwrap().to_owned()
+    };
+    assert!(result(1).contains("Run scripts/fill.py."), "{}", result(1));
+
+    let no_yes = || Pins::default().write(&pins_file(&scratch)).unwrap();
+    let damaged = || fs::write(pins_file(&scratch), "{").unwrap();
+    let hidden = || {
+        let hidden = format!("[files]\nhidden = [{:?}]\n", folder.join("SKILL.md"));
+        fs::write(&policy, hidden).unwrap();
+    };
+    let another_copy = || write_in_the_copy("print('swapped')\n");
+    let changes: [(&dyn Fn(), &str); 4] = [
+        (&no_yes, "the skill pdf, because you no longer approve it."),
+        (&damaged, "every skill: the approvals in "),
+        (
+            &hidden,
+            "the skill pdf, because commands are not allowed to read its file SKILL.md.",
+        ),
+        (
+            &another_copy,
+            "the skill pdf, because the session's copy of it is not what the session started with.",
+        ),
+    ];
+    for (turn, (change, why)) in changes.into_iter().enumerate() {
+        as_approved();
+        change();
+        let again = output(scratch.resume(&["Read it again."]));
+
+        assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
+        let errors = String::from_utf8(again.stderr).unwrap();
+        let notice = format!("halter: Halter leaves out {why}");
+        assert!(errors.contains(&notice), "{errors}");
+        let read = result(2 * turn + 3);
+        assert!(!read.contains("fill.py"), "{why} {read}");
+        assert_eq!(
+            readable_after_the_resume(&scratch),
+            Some(Vec::new()),
+            "{why}"
+        );
+    }
+
+    // With the yes and the copy as they were, the skill is back.
+    as_approved();
+    write_in_the_copy("print('filled in')\n");
+    let again = output(scratch.resume(&["Read it again."]));
+    assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
+    assert!(
+        result(11).contains("Run scripts/fill.py."),
+        "{}",
+        result(11)
+    );
+    assert_eq!(readable_after_the_resume(&scratch), None);
+}
+
+#[test]
+fn a_resume_keeps_the_other_skills_when_one_was_approved_anew() {
+    let command = "cat $HALTER_SKILLS/*/SKILL.md";
+    let server = ModelServer::start(vec![
+        text("Hello."),
+        tool_call("call_1", "shell", &json!({ "command": command })),
+        text("Read."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let pdf = put_pdf(&scratch, "home");
+    let notes = scratch.path().join("home/.agents/skills/notes");
+    fs::create_dir_all(&notes).unwrap();
+    let text = "---\nname: notes\ndescription: Any.\n---\nKeep them short.\n";
+    fs::write(notes.join("SKILL.md"), text).unwrap();
+    approve_all(&scratch);
+    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    fs::write(pdf.join("scripts/fill.py"), "print('newer')\n").unwrap();
+    approve_all(&scratch);
+
+    let again = output(scratch.resume(&["Read the skills."]));
+
+    assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
+    let errors = String::from_utf8(again.stderr).unwrap();
+    let notice = "halter: Halter leaves out the skill pdf, because you have approved another \
+                  version of it since. A new session gets that version.\n";
+    assert!(errors.contains(notice), "{errors}");
+    let messages = server.requests()[2].body["messages"].clone();
+    let read = messages.as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(read.contains("Keep them short."), "{read}");
+    assert!(!read.contains("Run scripts/fill.py."), "{read}");
+    let readable = readable_after_the_resume(&scratch).unwrap();
+    assert_eq!(readable.len(), 1);
+    assert_eq!(readable[0].name, "notes");
+}
+
 #[test]
 fn the_projects_skill_goes_before_the_users_own_and_halter_says_so() {
     let server = ModelServer::start(vec![text("Hello.")]);

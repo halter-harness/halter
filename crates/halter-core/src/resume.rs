@@ -16,7 +16,7 @@ use crate::call_gate::findings_text;
 use crate::clearing::can_clear_after_too_long;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line};
-use crate::extensions::{OfferedServer, OfferedTool};
+use crate::extensions::{OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
 use crate::limits::Limits;
@@ -81,6 +81,9 @@ pub struct ResumeSetup<C> {
     /// The tools beyond the shell and the edit tool that this process has. A call to one that line
     /// 0 offers and this leaves out is refused. The `outside` setting leaves them unused.
     pub added_tools: Vec<AddedTool>,
+    /// The skills of line 0 that commands can still read, when some were taken from them.
+    /// The `session_resumed` line records it.
+    pub skills: Option<Vec<OfferedSkill>>,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -396,13 +399,14 @@ fn take_over<C: Clock, M, T>(
         (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
     let added_tools = added_tools_in(setting, setup.added_tools);
     let resumed = Entry::SessionResumed {
-        halter: setup.halter,
+        halter: Box::new(setup.halter),
         bytes_cut: reopened.bytes_cut,
         calls_in_doubt: in_doubt.into_iter().collect(),
         limits: setup.limits,
         boundary,
         checkpoints: recorded_checkpoints,
         servers: changed_servers(&manifest, &added_tools),
+        skills: setup.skills,
     };
     let started = reopened
         .lines
@@ -578,13 +582,14 @@ fn keep_cut_count<C: Clock>(
 ) -> Result<(), SessionError> {
     if reopened.bytes_cut > 0 {
         let entry = Entry::SessionResumed {
-            halter: setup.halter.clone(),
+            halter: Box::new(setup.halter.clone()),
             bytes_cut: reopened.bytes_cut,
             calls_in_doubt: Vec::new(),
             limits: setup.limits,
             boundary: None,
             checkpoints: None,
             servers: None,
+            skills: None,
         };
         reopened.record.append(setup.clock.now(), entry)?;
     }
@@ -1155,11 +1160,11 @@ mod tests {
 
     fn resumed() -> Entry {
         Entry::SessionResumed {
-            halter: BuildInfo {
+            halter: Box::new(BuildInfo {
                 version: "0.0.1".to_owned(),
                 commit: "unknown".to_owned(),
                 dirty: false,
-            },
+            }),
             bytes_cut: 0,
             calls_in_doubt: Vec::new(),
             limits: Limits {
@@ -1170,6 +1175,7 @@ mod tests {
             boundary: None,
             checkpoints: None,
             servers: None,
+            skills: None,
         }
     }
 

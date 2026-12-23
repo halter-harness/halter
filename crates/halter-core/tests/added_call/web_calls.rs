@@ -278,6 +278,7 @@ async fn only_the_users_own_yes_on_a_resume_sends_what_was_asked_about() {
         let setup = ResumeSetup {
             decision: Some(ResumeDecision {
                 call_id: "call_1".to_owned(),
+                skills: None,
                 decision: Decision::Allowed,
             }),
             ..scratch.resume_setup(tools(&runner))

@@ -149,7 +149,7 @@ A new session tells the model the name and the description of each skill that is
 /pdf fill in application.pdf with my details from details.txt
 ```
 
-A session works from a copy made when it starts, so a change to a skill never reaches one that is open. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
+A session works from a copy made when it starts, so a change to a skill never reaches one that is open. When you open a session again, its commands lose a skill that you no longer approve, or that you approved in another version since, and Halter names it. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
 
 ## Web search
 

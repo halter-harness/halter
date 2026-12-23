@@ -498,6 +498,7 @@ pub(crate) fn resume_setup(
         environment_names: vec!["PATH".to_owned()],
         gate_environment: GateEnvironment::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        skills: None,
         decision: None,
         added_tools: Vec::new(),
     }

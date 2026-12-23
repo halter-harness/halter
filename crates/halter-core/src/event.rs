@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
-use crate::extensions::{HookEnding, HookTime, OfferedServer};
+use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
@@ -364,7 +364,7 @@ pub enum Entry {
     /// A new process took over the record.
     SessionResumed {
         /// The build that took over.
-        halter: BuildInfo,
+        halter: Box<BuildInfo>,
         /// How many bytes of a last write that was cut short were cut off the file.
         bytes_cut: u64,
         /// The tool calls that may have been interrupted part way, by call id.
@@ -389,6 +389,11 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Vec<OfferedServer>")]
         servers: Option<Vec<OfferedServer>>,
+        /// The skills whose files commands can read in this process, when some of line 0's were
+        /// taken from them. None when it is all of them. The model's list still names each.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Vec<OfferedSkill>")]
+        skills: Option<Vec<OfferedSkill>>,
     },
     /// A prompt ended. The session can take another prompt after this.
     PromptEnded {
