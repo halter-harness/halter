@@ -9,6 +9,7 @@ use halter_core::policy::{
 
 use crate::halter_home::{home_folder, policy_path};
 use crate::own_runtime::wait_here;
+use crate::ui::with_home_as_tilde;
 
 /// The user's policy file, as a session in one workspace reads it.
 #[derive(Debug, Clone)]
@@ -51,11 +52,11 @@ impl PolicySettings {
         })?
     }
 
-    /// The file that the policy file leads to, when it is a link.
-    pub(crate) fn leads_to(&self) -> Option<PathBuf> {
+    /// The file that the policy file leads to, when it is a link, with the home folder written
+    /// as `~`.
+    pub(crate) fn leads_to(&self) -> Option<String> {
         let is_link = std::fs::symlink_metadata(&self.file).is_ok_and(|file| file.is_symlink());
-        is_link
-            .then(|| std::fs::canonicalize(&self.file).ok())
-            .flatten()
+        let target = is_link.then(|| std::fs::canonicalize(&self.file).ok())?;
+        target.map(|path| with_home_as_tilde(&path, self.home.as_deref()))
     }
 }

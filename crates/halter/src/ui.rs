@@ -58,6 +58,7 @@ use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
+use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::record::in_use;
 use halter_core::resume::reopen;
@@ -86,6 +87,7 @@ use crate::ui::clipboard::Clipboard;
 use crate::ui::glyphs::Glyphs;
 use crate::ui::screen::Facts;
 use crate::ui::session_picker::Picker;
+use crate::ui::settings_page::InForce;
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
@@ -325,9 +327,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         Path::new(&manifest.workspace),
         session_id,
         args.session.session_dir.as_deref(),
-        &setup.checkpoints,
-        setup.policy.checkpoints.keep_days,
-        setup.when_asked,
+        in_force(&setup.checkpoints, &setup.policy, setup.when_asked),
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
@@ -351,9 +351,7 @@ fn facts(
     workspace: &Path,
     session_id: &str,
     session_dir: Option<&Path>,
-    checkpoints: &CheckpointSetup,
-    keep_days: u32,
-    when_asked: WhenAsked,
+    in_force: InForce,
 ) -> Facts {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     Facts {
@@ -367,13 +365,20 @@ fn facts(
         meter_command: meter_command(session_id, session_dir),
         window_known: profile.model.window_tokens.is_some(),
         prices_known: profile.price_usd_per_million_tokens.is_some(),
+        in_force,
+        time_zone: jiff::tz::TimeZone::system(),
+    }
+}
+
+/// The settings a session goes by that is set up with these.
+fn in_force(checkpoints: &CheckpointSetup, policy: &Policy, when_asked: WhenAsked) -> InForce {
+    InForce {
+        when_asked,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
-        keep_days,
-        when_asked,
-        time_zone: jiff::tz::TimeZone::system(),
+        keep_days: policy.checkpoints.keep_days,
     }
 }
 
@@ -400,9 +405,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.session_id,
         session_dir.as_deref(),
-        &setup.checkpoints,
-        setup.policy.checkpoints.keep_days,
-        setup.when_asked,
+        in_force(&setup.checkpoints, &setup.policy, setup.when_asked),
     );
     let notes = ProjectNotes::new(&setup.workspace, granted_values(setup.os_sandbox.as_ref()));
     Ok(Opening {
@@ -603,7 +606,7 @@ fn check_terminal(both_terminals: bool, term: Option<&str>) -> Result<(), Outcom
 }
 
 /// A path with the home folder at its start written as `~`, as a person writes it.
-fn with_home_as_tilde(path: &Path, home: Option<&Path>) -> String {
+pub(crate) fn with_home_as_tilde(path: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),

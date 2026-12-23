@@ -4,10 +4,8 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use halter_core::checkpoints::CheckpointsOff;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
-use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::Frame;
@@ -86,31 +84,16 @@ pub(crate) struct Facts {
     pub(crate) window_known: bool,
     /// Whether the profile has prices, so the session's cost can be shown.
     pub(crate) prices_known: bool,
-    /// Why the session takes no checkpoints, when it does not.
-    pub(crate) checkpoints_off: Option<CheckpointsOff>,
-    /// How many days the session keeps checkpoints.
-    pub(crate) keep_days: u32,
-    /// Who answers when a call needs a decision.
-    pub(crate) when_asked: WhenAsked,
+    /// The settings the session goes by, whatever the policy file says by now.
+    pub(crate) in_force: InForce,
     /// The user's time zone.
     pub(crate) time_zone: TimeZone,
-}
-
-impl Facts {
-    /// The settings the session goes by, whatever the policy file says by now.
-    pub(crate) fn in_force(&self) -> InForce {
-        InForce {
-            when_asked: self.when_asked,
-            checkpoints_off: self.checkpoints_off.clone(),
-            keep_days: self.keep_days,
-        }
-    }
 }
 
 /// What is known of the session's checkpoints.
 fn checkpoints<'a>(state: &'a State, facts: &'a Facts) -> Checkpoints<'a> {
     Checkpoints {
-        off: facts.checkpoints_off.as_ref(),
+        off: facts.in_force.checkpoints_off.as_ref(),
         storing: state.storing,
         store: &state.store,
     }
@@ -1342,9 +1325,7 @@ mod tests {
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             window_known: true,
             prices_known: true,
-            checkpoints_off: None,
-            keep_days: 30,
-            when_asked: WhenAsked::Ask,
+            in_force: in_force(),
             time_zone: TimeZone::UTC,
         }
     }
@@ -2871,7 +2852,7 @@ mod tests {
             state.screen_action.take(),
             Some(ScreenAction::Settings(SettingsAsk::Change(
                 _,
-                PolicyChange::WhenAsked(WhenAsked::Refuse)
+                PolicyChange::WhenAsked(halter_core::when_asked::WhenAsked::Refuse)
             )))
         ));
         press(&mut state, &[KeyCode::Esc, DOWN, ENTER, ENTER, DOWN, ENTER]);

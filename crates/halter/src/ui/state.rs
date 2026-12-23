@@ -302,7 +302,7 @@ pub(crate) enum Page {
     /// The user's notes about the project.
     Notes(NotesPage),
     /// Halter's settings.
-    Settings(SettingsPage),
+    Settings(Box<SettingsPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -1323,7 +1323,8 @@ impl State {
         if let Some(Page::Settings(page)) = &mut self.page {
             page.file_is(file, said);
         } else {
-            self.open_page(Page::Settings(SettingsPage::new(file, in_force)));
+            let page = SettingsPage::new(file, in_force);
+            self.open_page(Page::Settings(Box::new(page)));
         }
     }
 

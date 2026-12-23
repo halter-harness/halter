@@ -624,9 +624,10 @@ fn day_rows(current: u32) -> Vec<Row> {
     offered
         .into_iter()
         .map(|kept| {
-            let then = match kept == current {
-                true => OnReturn::Stay,
-                false => OnReturn::Change(PolicyChange::CheckpointDays(kept)),
+            let then = if kept == current {
+                OnReturn::Stay
+            } else {
+                OnReturn::Change(PolicyChange::CheckpointDays(kept))
             };
             Row {
                 name: days(kept),
@@ -966,7 +967,8 @@ pub(crate) mod tests {
 
     fn text(page: &SettingsPage) -> String {
         let (lines, _, _) = page.lines(LOOK, 100, &DARK);
-        lines.iter().map(|line| format!("{line}\n")).collect()
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        lines.join("\n")
     }
 
     const DOWN: KeyCode = KeyCode::Down;

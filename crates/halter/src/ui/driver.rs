@@ -22,7 +22,6 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
-use crate::halter_home::home_folder;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
 use crate::ui::ansi_text::ansi_text;
@@ -37,7 +36,7 @@ use crate::ui::screen::{Facts, draw};
 use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, PolicyFile, SAVED};
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
-use crate::ui::{editor, pager, settings, with_home_as_tilde};
+use crate::ui::{editor, pager, settings};
 
 /// What the screen hands the terminal to while it is away, and the file it keeps the user's
 /// look in.
@@ -338,11 +337,9 @@ fn do_with_settings(
                 editor::takes_a_line(&handover.editor),
             )
         }),
-        leads_to: settings
-            .leads_to()
-            .map(|path| with_home_as_tilde(&path, home_folder().as_deref())),
+        leads_to: settings.leads_to(),
     };
-    state.show_settings(file, facts.in_force(), said);
+    state.show_settings(file, facts.in_force.clone(), said);
     Ok(())
 }
 
