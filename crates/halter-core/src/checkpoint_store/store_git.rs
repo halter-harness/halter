@@ -120,13 +120,13 @@ impl StoreGit {
     }
 }
 
-/// Why a git that did not succeed failed: its own words, or how it ended when it said nothing, as
-/// when it was killed.
+/// Why a git that did not succeed failed: how it ended, and what it said, if anything. One that was
+/// killed says nothing of that, and what it printed before can be harmless.
 pub(crate) fn why_it_failed(ended: &Output) -> String {
     let said = String::from_utf8_lossy(&ended.stderr);
     match said.trim() {
         "" => format!("git ended with {}", ended.status),
-        said => said.to_owned(),
+        said => format!("git ended with {}: {said}", ended.status),
     }
 }
 
@@ -142,12 +142,7 @@ pub(crate) fn output_of(job: &str, command: io::Result<Command>) -> Result<Vec<u
     if ended.status.success() {
         return Ok(ended.stdout);
     }
-    let said = String::from_utf8_lossy(&ended.stderr);
-    Err(failed(format!(
-        "git ended with {}: {}",
-        ended.status,
-        said.trim()
-    )))
+    Err(failed(why_it_failed(&ended)))
 }
 
 #[cfg(test)]
@@ -158,14 +153,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_git_that_failed_without_a_word_is_told_by_how_it_ended() {
-        let killed_after = |said: &str| Output {
-            status: ExitStatus::from_raw(9),
+    fn a_killed_git_is_told_from_one_that_gave_a_reason() {
+        let ended = |status, said: &str| Output {
+            status: ExitStatus::from_raw(status),
             stdout: Vec::new(),
             stderr: said.into(),
         };
-        let why = why_it_failed(&killed_after("\n"));
-        assert!(why.starts_with("git ended with signal: 9"), "{why}");
-        assert_eq!(why_it_failed(&killed_after("fatal: no\n")), "fatal: no");
+        let killed = why_it_failed(&ended(9, "\n"));
+        assert!(killed.starts_with("git ended with signal: 9"), "{killed}");
+        assert!(!killed.ends_with(": "), "{killed}");
+        let warned = why_it_failed(&ended(9, "Ignoring path .git/x\n"));
+        assert_eq!(warned, format!("{killed}: Ignoring path .git/x"));
+        let refused = why_it_failed(&ended(128 << 8, "fatal: no\n"));
+        assert_eq!(refused, "git ended with exit status: 128: fatal: no");
     }
 }
