@@ -483,7 +483,8 @@ mod tests {
             let page = NotesPage::new(notes.clone());
             let (lines, chosen) = page.lines(at(0), &TimeZone::UTC, width, &DARK);
             let words = |lines: &[Line]| {
-                let text: String = lines.iter().map(|line| format!("{line} ")).collect();
+                let rows: Vec<String> = lines.iter().map(ToString::to_string).collect();
+                let text = rows.join(" ");
                 (text.matches("word").count(), text.matches("end").count())
             };
             assert_eq!(words(&lines), (4 * 59, 4), "{width}");

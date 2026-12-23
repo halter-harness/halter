@@ -52,9 +52,7 @@ pub(crate) fn notes_setup(
 /// The values of the credentials a session in `sandbox` was granted. One with no sandbox of
 /// Halter's is granted none.
 pub(crate) fn granted_values(sandbox: Option<&SessionSandbox>) -> GrantedValues {
-    sandbox
-        .map(SessionSandbox::granted_values)
-        .unwrap_or_default()
+    sandbox.map_or_else(GrantedValues::default, SessionSandbox::granted_values)
 }
 
 /// A sentence for each reason some notes are left out that the notes themselves don't show.
