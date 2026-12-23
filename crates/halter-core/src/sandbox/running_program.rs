@@ -3,7 +3,7 @@
 
 use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, DirBuilder};
-use std::io;
+use std::io::{self, PipeWriter};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
@@ -124,17 +124,27 @@ impl ProgramSandbox {
     ///
     /// Never: the program is always started with its input and both outputs on pipes.
     pub fn start(&self) -> Result<(RunningProgram, ProgramPipes), String> {
+        self.start_telling(None)
+    }
+
+    /// As `start`. What runs inside to start the program writes on `status`, when there is one,
+    /// how the program ended, as `EntryReport` reads it.
+    pub(crate) fn start_telling(
+        &self,
+        status: Option<PipeWriter>,
+    ) -> Result<(RunningProgram, ProgramPipes), String> {
         let cannot = |error: io::Error| format!("cannot start the sandbox: {error}");
         make_empty_folder(&self.temp).map_err(cannot)?;
         let (mut process, bubblewrap, closed) = match &self.launcher {
             ProgramLauncher::Bubblewrap(bubblewrap) => {
-                let (process, started) = self.start_in_bubblewrap(bubblewrap)?;
+                let (process, started) = self.start_in_bubblewrap(bubblewrap, status)?;
                 (process, Some(started), ClosedNames::default())
             }
             ProgramLauncher::Seatbelt(seatbelt, rules) => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = ClosedNames::of(rules.hidden.iter().chain(&rules.protected));
-                (self.start_under_seatbelt(seatbelt, rules)?, None, closed)
+                let process = self.start_under_seatbelt(seatbelt, rules, status)?;
+                (process, None, closed)
             }
         };
         let child = &mut process.child;
@@ -157,14 +167,19 @@ impl ProgramSandbox {
     fn start_in_bubblewrap(
         &self,
         bubblewrap: &Bubblewrap,
+        status: Option<PipeWriter>,
     ) -> Result<(EntryProcess, StartedBubblewrap), String> {
         let cannot = |error: io::Error| format!("cannot start the sandbox: {error}");
         let (info, info_writer) = io::pipe().map_err(cannot)?;
         let info = Receiver::from_owned_fd(info.into()).map_err(cannot)?;
-        let start = bubblewrap.start_program(info_writer.as_raw_fd())?;
+        let start = bubblewrap.start_program(
+            info_writer.as_raw_fd(),
+            status.as_ref().map(AsRawFd::as_raw_fd),
+        )?;
         // Halter's own copy is closed with the command, so the reader sees the end once
         // bubblewrap has written.
-        let passed: Vec<OwnedFd> = vec![info_writer.into()];
+        let mut passed: Vec<OwnedFd> = vec![info_writer.into()];
+        passed.extend(status.map(OwnedFd::from));
         let mut program = Command::new(bubblewrap.program());
         program
             .args(start.arguments())
@@ -183,13 +198,15 @@ impl ProgramSandbox {
         &self,
         seatbelt: &Seatbelt,
         rules: &FileRules,
+        status: Option<PipeWriter>,
     ) -> Result<EntryProcess, String> {
         refuse_without_repository(rules).map_err(|error| error.to_string())?;
         refuse_bare_repository(&rules.workspace)?;
         let mut program = Command::new(SANDBOX_EXEC);
         program
-            .args(seatbelt.program_arguments())
+            .args(seatbelt.program_arguments(status.as_ref().map(AsRawFd::as_raw_fd)))
             .args(&self.command)
+            .preserved_fds(status.map(OwnedFd::from).into_iter().collect())
             // Python and others load code from the folder they start in.
             .current_dir(&self.temp);
         let mut environment = self.environment.clone();
@@ -239,6 +256,25 @@ impl RunningProgram {
     /// values. It may hold anything that acts on a terminal.
     pub async fn end(mut self, clock: &impl Clock) -> String {
         self.process.end_within(END_TIME_LIMIT, clock).await;
+        self.clean_up(clock).await
+    }
+
+    /// As `end`, for a program that is to end at once. On macOS what ends it from inside gets 2
+    /// seconds.
+    pub(crate) async fn stop(mut self, clock: &impl Clock) -> String {
+        self.process.end_now(END_TIME_LIMIT, clock).await;
+        self.clean_up(clock).await
+    }
+
+    /// Waits until the program has ended on its own.
+    pub(crate) async fn ended(&mut self) {
+        // The wait fails only for a process that has been waited for already.
+        let _ = self.process.child.wait().await;
+    }
+
+    /// Puts back what the sandbox changed on the disk, once the program has ended. Returns the last
+    /// of its error output.
+    async fn clean_up(mut self, clock: &impl Clock) -> String {
         if let Some(bubblewrap) = &mut self.bubblewrap {
             // A process that is still ending could write a file that is put back here.
             wait_until_gone(&mut bubblewrap.info, clock).await;

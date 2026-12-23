@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod hooks_before;
 mod masked_line;
 mod rewinding;
 
@@ -42,6 +43,7 @@ use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
+use crate::hook::Hook;
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
@@ -66,6 +68,7 @@ use crate::rewind::{PlannedFiles, RewindRefused, RewindTo};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::script_file::named_script_files;
+use crate::session::hooks_before::HookVerdict;
 use crate::session::masked_line::masked_line;
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
@@ -144,6 +147,8 @@ pub struct SessionSetup<C> {
     pub extensions: Option<Extensions>,
     /// The tools the model is offered after the shell and the edit tool.
     pub added_tools: Vec<AddedTool>,
+    /// The hooks, in the order they run. The `outside` setting leaves them out too.
+    pub hooks: Vec<Hook>,
     /// Whether a person is asked, while a session that stays open runs, about a host the proxy
     /// refused. Otherwise it stays refused with no question, as in a session of one prompt.
     pub asks_about_hosts: bool,
@@ -600,6 +605,7 @@ fn create<C: Clock, M>(
         started: first_line.ts,
         checkpoints: setup.checkpoints,
         added_tools,
+        hooks: hooks_in(setup.sandbox, setup.hooks),
     };
     Ok((parts, first_line))
 }
@@ -674,6 +680,15 @@ pub(crate) fn added_tools_in(setting: SandboxSetting, given: Vec<AddedTool>) -> 
     }
 }
 
+/// The hooks a session in `setting` has: `given` in the `os` setting, and none in the `outside`
+/// setting.
+pub(crate) fn hooks_in(setting: SandboxSetting, given: Vec<Hook>) -> Vec<Hook> {
+    match setting {
+        SandboxSetting::Os => given,
+        SandboxSetting::Outside => Vec::new(),
+    }
+}
+
 /// What the gate reads where commands run: `given`, or in a sandbox what it passes on.
 pub(crate) fn gate_environment(
     given: GateEnvironment,
@@ -724,6 +739,8 @@ pub(crate) struct Parts<C, M> {
     pub(crate) checkpoints: CheckpointSetup,
     /// The tools beyond the shell and the edit tool that this process has.
     pub(crate) added_tools: Vec<AddedTool>,
+    /// The hooks, in the order they run.
+    pub(crate) hooks: Vec<Hook>,
 }
 
 /// A session's reviewer and what it is told a command can reach.
@@ -874,6 +891,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         clock: parts.clock,
         started: parts.started,
         added_tools: parts.added_tools,
+        hooks: parts.hooks,
     };
     session.allow_recorded_hosts();
     (session, events_receiver, commands_sender)
@@ -988,6 +1006,8 @@ pub(crate) struct Session<C, M> {
     /// The tools beyond the shell and the edit tool that this process has. One that line 0 does
     /// not offer is never called.
     added_tools: Vec<AddedTool>,
+    /// The hooks, in the order they run.
+    hooks: Vec<Hook>,
 }
 
 /// The record, the lines written to it, and the client the lines go to.
@@ -1632,6 +1652,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Some(Answer::Allowed(shown)) => Some(shown),
             Some(Answer::Refused(ends)) => return Ok(ends),
         };
+        if let HookVerdict::Over(ends) = self.run_hooks_for(&call).await? {
+            return Ok(ends);
+        }
         match call.checked {
             Checked::Rejected(reason) => {
                 self.write(finished(call.id, ToolStatus::Rejected, reason))
@@ -1674,10 +1697,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 } else {
                     // The files may change while the question is open.
                     before = None;
-                    match self.ask(&call.id, &input, &command, findings).await? {
-                        Answer::Allowed(shown) => Some(shown),
+                    let shown = match self.ask(&call.id, &input, &command, findings).await? {
+                        Answer::Allowed(shown) => shown,
                         Answer::Refused(ends) => return Ok(ends),
+                    };
+                    // What a hook looks at may have changed too.
+                    let hooks = self.run_hooks_before(&call.id, &call.name, &input).await?;
+                    if let HookVerdict::Over(ends) = hooks {
+                        return Ok(ends);
                     }
+                    Some(shown)
                 };
                 if before.is_none() {
                     before = match self.checkpoint_before(&call.id).await? {

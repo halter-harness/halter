@@ -1,6 +1,6 @@
 //! Closes the files a process inherited open, so the commands it starts cannot reach them.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::ops::Range;
 use std::os::fd::RawFd;
 
@@ -35,6 +35,19 @@ pub(crate) fn close_inherited(keep: &[RawFd]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Opens the status pipe that Halter passed at file number `number` again, as a file that no
+/// started program inherits, and closes the inherited one. So nothing that runs in the sandbox is
+/// given a pipe on which it could write a status of its own.
+pub(crate) fn take_status_pipe(number: RawFd) -> Result<File, String> {
+    let status = OpenOptions::new()
+        .write(true)
+        .open(format!("/dev/fd/{number}"))
+        .map_err(|error| format!("cannot open the status pipe: {error}"))?;
+    nix::unistd::close(number)
+        .map_err(|error| format!("cannot close the inherited status pipe: {error}"))?;
+    Ok(status)
 }
 
 /// Every file number this process could have open, from the first after the standard three.

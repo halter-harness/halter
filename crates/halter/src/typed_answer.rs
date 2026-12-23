@@ -36,3 +36,8 @@ pub(crate) fn print(text: &str) -> Result<(), Outcome> {
     let written = out.write_all(text.as_bytes()).and_then(|()| out.flush());
     written.map_err(|error| Outcome::CannotRun(format!("cannot write to standard output: {error}")))
 }
+
+/// Whether an answer is a yes.
+pub(crate) fn is_yes(answer: &str) -> bool {
+    matches!(answer, "y" | "yes")
+}

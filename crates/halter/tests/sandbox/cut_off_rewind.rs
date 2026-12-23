@@ -137,6 +137,7 @@ async fn rewound(
         checkpoints: CheckpointSetup::On(Box::new(store)),
         decision: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     };
     let to = RewindTo {
         target: 0,

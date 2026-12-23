@@ -261,7 +261,11 @@ impl Bubblewrap {
     /// standard input, output and error output. bubblewrap is told `info`, the number of the pipe
     /// where it names its first process inside. Fails as `start` does, and when the program may
     /// write a workspace that has no repository of its own.
-    pub(crate) fn start_program(&self, info: RawFd) -> Result<BubblewrapStart, String> {
+    pub(crate) fn start_program(
+        &self,
+        info: RawFd,
+        status: Option<RawFd>,
+    ) -> Result<BubblewrapStart, String> {
         self.refuse_planted_repository()?;
         refuse_without_repository(&self.rules).map_err(|error| error.to_string())?;
         let mut start = self.start_with_rules()?;
@@ -271,6 +275,11 @@ impl Bubblewrap {
         start.push_entry(&self.entry);
         start.arguments.push(PROGRAM_MODE.into());
         self.push_bridge(&mut start);
+        if let Some(status) = status {
+            start
+                .arguments
+                .push(format!("{STATUS_FD_FLAG}={status}").into());
+        }
         start.arguments.push("--".into());
         Ok(start)
     }
