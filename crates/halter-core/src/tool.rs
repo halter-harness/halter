@@ -15,7 +15,7 @@ pub mod script_read;
 pub mod shell;
 
 /// A tool as the model sees it: its name, what it does and the input it takes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolSpec {
     /// The name the model calls the tool by.
     pub name: String,

@@ -14,11 +14,11 @@
       Lets the model propose notes about the project. You keep or discard
       each one in /notes, and no session is sent it before you keep it.
 
-      This session goes on without it. Turning it off keeps it out of new
-      sessions too.
+      This session gets it from the next prompt on, with the rest of
+      policy.toml as it is now.
 
       ↑ ↓      choose a row
-      return   turn proposed notes off
+      return   turn proposed notes on
       e        open policy.toml in your editor
 
    esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041

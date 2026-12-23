@@ -2,11 +2,13 @@
 //! which results it holds.
 
 use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
-use halter_core::event::{Entry, Guard, Line, ToolStatus};
+use halter_core::event::{Entry, Guard, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
 use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
+use halter_core::more_tools::MoreTools;
 use halter_core::profile::ContextSettings;
 use halter_core::receipt::RewindKind;
+use halter_core::tool::ToolSpec;
 use serde_json::json;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
@@ -201,6 +203,29 @@ fn the_estimate_counts_a_guard_message_added_since_the_last_call() {
     });
     // 9,000 reported and 4,000 bytes since is 10,000 tokens, the threshold.
     assert!(record.before_turn().is_some());
+}
+
+#[test]
+fn the_estimate_counts_the_tools_added_since_the_last_call() {
+    let tool = |bytes: usize| ToolSpec {
+        name: "page".to_owned(),
+        description: "x".repeat(bytes),
+        input_schema: json!({}),
+    };
+    let more = |bytes: usize| MoreTools {
+        specs: vec![tool(bytes)],
+        ..MoreTools::default()
+    };
+    let around = serde_json::to_string(&[tool(0)]).unwrap().len();
+    // 4 bytes count as one token.
+    for (bytes, is_due) in [(4_000 - around, true), (3_996 - around, false)] {
+        let mut record = four_results_then_a_reply(9_000);
+        record.push(Entry::SessionChanged(SessionChange {
+            more_tools: Some(more(bytes)),
+            ..SessionChange::default()
+        }));
+        assert_eq!(record.before_turn().is_some(), is_due);
+    }
 }
 
 #[test]

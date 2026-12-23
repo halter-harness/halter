@@ -1,5 +1,6 @@
 //! Runs a call to a tool beyond the shell and the edit tool.
 
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
+use crate::more_tools::offered_tools;
 use crate::network_use::NetworkUse;
 use crate::notes::proposal;
 use crate::person_at::PersonAt;
@@ -336,11 +338,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
     ) -> Result<AddedTool, (ToolStatus, String)> {
         let offered = match self.log.lines.first().map(|line| &line.entry) {
-            Some(Entry::SessionStarted(manifest)) => manifest.tools.as_slice(),
-            Some(_) | None => &[],
+            Some(Entry::SessionStarted(manifest)) => offered_tools(manifest, &self.log.lines),
+            Some(_) | None => Cow::default(),
         };
         if !offered.iter().any(|spec| spec.name == name) {
-            let tools = listed_names(offered);
+            let tools = listed_names(&offered);
             let text = format!("there is no tool named {name:?}; the tools are {tools}");
             return Err((ToolStatus::Rejected, text));
         }

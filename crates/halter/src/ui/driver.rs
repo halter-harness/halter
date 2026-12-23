@@ -12,6 +12,7 @@ use std::time::Duration;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::hook::Hook;
+use halter_core::meter::CallOutcome;
 use halter_core::notes::NoteAnswer;
 use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
 use halter_core::proxy::public_hosts::PublicHosts;
@@ -29,6 +30,7 @@ use ratatui::crossterm::terminal::{
 };
 use tokio::sync::mpsc::Sender;
 
+use crate::additions::Addition;
 use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
@@ -40,15 +42,15 @@ use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
-use crate::ui::item_lines::conversation_lines;
+use crate::ui::item_lines::{conversation_lines, dollars, token_count};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
     BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, hook_stays_off, hook_switched_here,
-    proposals_switched_here, saved, search_switched_here, set_here, switched_here, taken_back,
-    words_for_proposals, words_for_the_search,
+    proposals_switched_here, saved, search_switched_here, server_switched_here, set_here,
+    taken_back, words_for_proposals, words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -141,6 +143,11 @@ pub(crate) fn run_screen(
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
+        }
+        if let Some(action) = state.due() {
+            changed = true;
+            // As for a key, below.
+            let _ = actions.blocking_send(action);
         }
         let now = clock.now();
         let since_frame = last_frame.map_or(Duration::MAX, |then| since(then, now));
@@ -424,10 +431,10 @@ fn do_with_settings(
                         ..SessionChange::default()
                     }));
                 }
-                if let Some(switched) = switch_here(&change, state, &in_force) {
-                    changed = Some(switched);
-                    in_force = in_force_now(state, facts, handover);
-                }
+                changed = switch_here(&change, state, &in_force)
+                    .into_action()
+                    .or(changed);
+                in_force = in_force_now(state, facts, handover);
                 said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
                 policy = Some(new);
@@ -439,9 +446,10 @@ fn do_with_settings(
             Err(why) => {
                 said = Some(format!("Nothing was saved: {why}."));
                 if let Some(on_or_off) = holds_unsaved(&change)
-                    && let Some(switched) = switch_here(&change, state, &in_force)
+                    && let switched = switch_here(&change, state, &in_force)
+                    && switched != SwitchedHere::Not
                 {
-                    changed = Some(switched);
+                    changed = switched.into_action();
                     in_force = in_force_now(state, facts, handover);
                     said = Some(format!(
                         "{on_or_off} in this session only. Nothing was saved: {why}."
@@ -461,9 +469,9 @@ fn do_with_settings(
             }
         }
         SettingsAsk::SwitchServer(name, on) => {
-            changed = Some(state.switch_server(&name, on));
+            changed = switch_server_here(&name, on, state, &in_force).into_action();
             in_force = in_force_now(state, facts, handover);
-            said = Some(switched_here(&name, on));
+            said = Some(server_switched_here(&name, on, &in_force));
         }
         SettingsAsk::SwitchHook(settings_sha256, on) => {
             if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
@@ -482,14 +490,14 @@ fn do_with_settings(
             said = Some(set_here(&name, word));
         }
         SettingsAsk::SwitchSearch(on) => {
-            changed = Some(state.give_words(words_for_the_search(on)));
+            changed = switch_search_here(on, state, &in_force).into_action();
             in_force = in_force_now(state, facts, handover);
-            said = Some(search_switched_here(on));
+            said = Some(search_switched_here(on, &in_force));
         }
         SettingsAsk::SwitchProposals(on) => {
-            changed = Some(state.give_words(words_for_proposals(on)));
+            changed = switch_proposals_here(on, state, &in_force).into_action();
             in_force = in_force_now(state, facts, handover);
-            said = Some(proposals_switched_here(on));
+            said = Some(proposals_switched_here(on, &in_force));
         }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
@@ -560,33 +568,96 @@ fn page_file(
     }
 }
 
-/// Switches in the open session what `change` switches in the policy file, and returns what tells
-/// the session. None where the session has no such thing.
-fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> Option<Action> {
+/// What a switch did in the open session.
+#[derive(Debug, PartialEq, Eq)]
+enum SwitchedHere {
+    /// The session has it as switched once it is told with this.
+    Told(Action),
+    /// The session gets it with its next prompt, or no longer does.
+    AtTheNextPrompt,
+    /// Nothing, since the session has no such thing.
+    Not,
+}
+
+impl SwitchedHere {
+    /// What tells the session, when there is anything to tell.
+    fn into_action(self) -> Option<Action> {
+        match self {
+            SwitchedHere::Told(action) => Some(action),
+            SwitchedHere::AtTheNextPrompt | SwitchedHere::Not => None,
+        }
+    }
+
+    fn told_if(is_here: bool, tell: impl FnOnce() -> Action) -> SwitchedHere {
+        if is_here {
+            SwitchedHere::Told(tell())
+        } else {
+            SwitchedHere::Not
+        }
+    }
+}
+
+/// Switches in the open session what `change` switches in the policy file.
+fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> SwitchedHere {
     match change {
-        PolicyChange::Server { name, on } => {
-            let is_here = in_force.servers.contains(name) || in_force.servers_off.contains(name);
-            is_here.then(|| state.switch_server(name, *on))
-        }
-        PolicyChange::Hook { hook, on } => {
-            let hook = in_the_session(&in_force.hooks, hook)?;
-            Some(state.switch_hook(hook.set.clone(), *on))
-        }
+        PolicyChange::Server { name, on } => switch_server_here(name, *on, state, in_force),
+        PolicyChange::Hook { hook, on } => match in_the_session(&in_force.hooks, hook) {
+            Some(hook) => SwitchedHere::Told(state.switch_hook(hook.set.clone(), *on)),
+            None => SwitchedHere::Not,
+        },
         PolicyChange::Tool { server, tool, word } => {
             let name = offered_tool_name(server, tool);
             let is_here = in_force.tools.contains_key(&name);
-            is_here.then(|| state.give_words([(name, *word)].into()))
+            SwitchedHere::told_if(is_here, || state.give_words([(name, *word)].into()))
         }
-        PolicyChange::Search(on) => in_force
-            .has_the_search()
-            .then(|| state.give_words(words_for_the_search(*on))),
-        PolicyChange::NoteProposals(on) => in_force
-            .can_propose_notes()
-            .then(|| state.give_words(words_for_proposals(*on))),
+        PolicyChange::Search(on) => switch_search_here(*on, state, in_force),
+        PolicyChange::NoteProposals(on) => switch_proposals_here(*on, state, in_force),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::Host { .. } => None,
+        | PolicyChange::Host { .. } => SwitchedHere::Not,
+    }
+}
+
+/// Switches the MCP server `name` in the open session, which gets it with its next prompt where it
+/// runs without it.
+fn switch_server_here(name: &str, on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    let is_here = in_force.servers.iter().any(|server| server == name);
+    if is_here {
+        return SwitchedHere::Told(state.switch_server(name, on));
+    }
+    let joins = join(Addition::Server(name.to_owned()), on, state, in_force);
+    if on && in_force.servers_off.contains(name) {
+        // It was switched off before the session was opened again, and its record still says so.
+        return SwitchedHere::Told(state.switch_server(name, true));
+    }
+    joins
+}
+
+/// Switches the web search in the open session, which gets it with its next prompt where it runs
+/// without it.
+fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    if in_force.has_the_search() {
+        return SwitchedHere::Told(state.give_words(words_for_the_search(on)));
+    }
+    join(Addition::WebSearch, on, state, in_force)
+}
+
+/// Switches proposed notes in the open session, which gets them with its next prompt where it runs
+/// without them.
+fn switch_proposals_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    if in_force.can_propose_notes() {
+        return SwitchedHere::Told(state.give_words(words_for_proposals(on)));
+    }
+    join(Addition::ProposedNotes, on, state, in_force)
+}
+
+/// Has the open session get `addition` with its next prompt, or no longer.
+fn join(addition: Addition, on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    if (!on || in_force.can_get(&addition)) && state.join(addition, on) {
+        SwitchedHere::AtTheNextPrompt
+    } else {
+        SwitchedHere::Not
     }
 }
 
@@ -611,6 +682,9 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.has_outside_text = state.has_outside_text();
+    in_force.joining.clone_from(state.joining());
+    in_force.uncached_once = uncached_once(state, facts.price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
         hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
     }
@@ -622,6 +696,30 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
         in_force.session_hosts = hosts.allowed_in_session();
     }
     in_force
+}
+
+/// What a model call costs more that reads the conversation without the cache, whose tokens each
+/// cost `price` more per million then, when that is known. None before the first call.
+fn uncached_once(state: &State, price: Option<f64>) -> Option<String> {
+    let rows = state.meter_rows();
+    let mut calls = rows.iter().rev();
+    let tokens = calls
+        .find(|row| row.outcome == CallOutcome::Reply)?
+        .request_tokens?;
+    let count = format!("{} tokens", token_count(tokens));
+    Some(match price {
+        Some(price) => format!("{count}, about {} more", dollars(cost_of(tokens, price))),
+        None => count,
+    })
+}
+
+/// What `tokens` cost at `price` per million.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "no conversation has the 2^53 tokens past which a count is rounded"
+)]
+fn cost_of(tokens: u64, price: f64) -> f64 {
+    tokens as f64 * price / 1_000_000.0
 }
 
 /// Opens `file` in the user's editor, and says why where it could not. The outer error is the
@@ -737,10 +835,12 @@ mod tests {
     use std::io::Write;
 
     use halter_core::extensions::{HookTime, SetHook};
+    use halter_core::sandbox_setting::SandboxSetting;
     use nix::pty::openpty;
 
     use super::*;
     use crate::listed_hooks::SessionHook;
+    use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
     use crate::ui::settings_page::tests::in_force;
 
     fn server(name: &str, on: bool) -> PolicyChange {
@@ -790,6 +890,7 @@ mod tests {
         for (change, session, is_switched) in [
             (server("github", false), &session, true),
             (server("docs", true), &session, true),
+            (server("docs", false), &session, false),
             (server("wiki", false), &session, false),
             (tool("get_issue", ToolWord::Off), &session, true),
             (tool("create_issue", ToolWord::Off), &session, false),
@@ -802,8 +903,68 @@ mod tests {
             (PolicyChange::Checkpoints(false), &session, false),
         ] {
             let switched = switch_here(&change, &mut State::new(), session);
-            assert_eq!(switched.is_some(), is_switched, "{change:?}");
+            let is_told = matches!(switched, SwitchedHere::Told(_));
+            assert_eq!(is_told, is_switched, "{change:?}");
+            assert!(is_switched || switched == SwitchedHere::Not, "{change:?}");
         }
+    }
+
+    #[test]
+    fn what_the_session_lacks_is_switched_on_from_its_next_prompt_and_off_again() {
+        let session = in_force();
+        let outside = InForce {
+            sandbox: SandboxSetting::Outside,
+            ..in_force()
+        };
+        let mut state = State::new();
+        for (on, then) in [
+            (true, SwitchedHere::AtTheNextPrompt),
+            (true, SwitchedHere::Not),
+            (false, SwitchedHere::AtTheNextPrompt),
+            (false, SwitchedHere::Not),
+        ] {
+            for change in [
+                server("wiki", on),
+                PolicyChange::Search(on),
+                PolicyChange::NoteProposals(on),
+            ] {
+                let switched = switch_here(&change, &mut state, &session);
+                assert_eq!(switched, then, "{change:?}");
+                let there = switch_here(&change, &mut State::new(), &outside);
+                assert_eq!(there, SwitchedHere::Not, "{change:?}");
+            }
+            assert_eq!(state.joining().len(), if on { 3 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn a_server_that_was_off_when_the_session_was_opened_joins_and_is_recorded_as_on() {
+        let mut session = in_force();
+        session.servers_off = ["docs".to_owned()].into();
+        let mut state = State::new();
+
+        let switched = switch_here(&server("docs", true), &mut state, &session);
+
+        assert!(matches!(switched, SwitchedHere::Told(_)), "{switched:?}");
+        let docs = Addition::Server("docs".to_owned());
+        assert_eq!(*state.joining(), [docs].into());
+    }
+
+    #[test]
+    fn a_read_without_the_cache_costs_what_the_last_reply_was_sent() {
+        let mut state = State::new();
+        assert_eq!(uncached_once(&state, Some(0.14)), None);
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "hi"));
+        state.take_event(turn_started(2, "00:00.010"));
+        state.take_event(reply(3, "00:01.000", "Hello.", 0));
+
+        let sent = state.meter_rows()[0].request_tokens.unwrap();
+        let count = format!("{} tokens", token_count(sent));
+        assert_eq!(uncached_once(&state, None), Some(count.clone()));
+        // At a million dollars per million tokens, the cost is the count.
+        let cost = format!("{count}, about ${sent}.0000 more");
+        assert_eq!(uncached_once(&state, Some(1_000_000.0)), Some(cost));
     }
 
     #[test]

@@ -20,6 +20,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::additions::Addition;
 use crate::listed_hooks::{ListedHook, SessionHook};
 use crate::listed_servers::ListedServer;
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
@@ -36,6 +37,7 @@ use crate::web_search_setup::SearchProblem;
 
 mod allowed_hosts;
 mod hooks;
+mod joining;
 mod note_proposals;
 mod servers;
 mod tool_permission;
@@ -47,7 +49,8 @@ use hooks::HookOff;
 pub(crate) use hooks::tests as hook_examples;
 pub(crate) use hooks::{hook_stays_off, hook_switched_here};
 pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
-pub(crate) use servers::switched_here;
+pub(crate) use servers::server_switched_here;
+use servers::switched_here;
 #[cfg(test)]
 pub(crate) use servers::tests as server_examples;
 use tool_permission::SetTool;
@@ -147,6 +150,16 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
+    /// Whether it has read text from a website or an MCP server, after which its model can propose
+    /// no notes.
+    pub(crate) has_outside_text: bool,
+    /// The tools that its model has been told of, by name, those that it can't use now included.
+    pub(crate) told_of: BTreeSet<String>,
+    /// What the user turned on in it that it has from its next prompt on.
+    pub(crate) joining: BTreeSet<Addition>,
+    /// What a model call costs more once the conversation is read without the cache, in words, or
+    /// none before there is a conversation.
+    pub(crate) uncached_once: Option<String>,
     /// The hooks that it was set up with, those that are switched off included.
     pub(crate) hooks: Vec<SessionHook>,
     /// The user's word on each of its MCP servers' tools and web tools, by the name the model
@@ -1605,6 +1618,10 @@ pub(crate) mod tests {
             servers: Vec::new(),
             first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
+            has_outside_text: false,
+            told_of: BTreeSet::new(),
+            joining: BTreeSet::new(),
+            uncached_once: None,
             hooks: Vec::new(),
             tools: BTreeMap::new(),
             sandbox: SandboxSetting::Os,

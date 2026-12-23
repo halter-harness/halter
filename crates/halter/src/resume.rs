@@ -1,5 +1,6 @@
 //! `halter resume`: carries on a stopped session, or gives it its next prompt.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use halter_core::approval::Decision;
@@ -14,10 +15,13 @@ use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::skills::SKILLS_VARIABLE;
+use halter_core::when_asked::WhenAsked;
+use jiff::Timestamp;
 
 use halter_core::reviewer::Reviewer;
 
 use crate::adapter::Adapter;
+use crate::additions::{Addition, given};
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
@@ -70,6 +74,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         AskedOfAResume {
             session_id: &args.session_id,
             granted: &args.grant,
+            additions: &BTreeSet::new(),
             when_asked: args.when_asked,
             person: PersonAt::Nowhere,
             decision: resume_decision(args.allow, args.refuse),
@@ -146,6 +151,8 @@ pub(crate) struct AskedOfAResume<'a> {
     pub(crate) session_id: &'a str,
     /// The names of the credentials its commands may use, each of which it began with.
     pub(crate) granted: &'a [String],
+    /// What the user has turned on for it since, and it goes without so far.
+    pub(crate) additions: &'a BTreeSet<Addition>,
     /// The flag `--when-asked`.
     pub(crate) when_asked: Option<WhenAskedChoice>,
     /// Where somebody answers questions while it runs, if anywhere.
@@ -170,6 +177,7 @@ pub(crate) fn get_ready(
     let AskedOfAResume {
         session_id,
         granted,
+        additions,
         when_asked,
         person,
         decision,
@@ -178,17 +186,7 @@ pub(crate) fn get_ready(
     } = asked;
     let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
     let now = SystemClock.now();
-    let who_answers = |policy: &Policy| {
-        let setting = when_asked_setting(when_asked, policy, &person)?;
-        let reviewer = reviewer(
-            setting,
-            policy,
-            fallback(when_asked, &person),
-            &utc_day(now),
-            |provider| price_list::newest_in_home(provider, now),
-        )?;
-        Ok::<_, Outcome>((setting, reviewer))
-    };
+    let who_answers = |policy: &Policy| who_answers(when_asked, policy, &person, now);
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
             Some(who_answers(policy)?),
@@ -196,7 +194,7 @@ pub(crate) fn get_ready(
         ),
         None => (None, None),
     };
-    let stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
+    let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), sessions_dir, granted)?,
@@ -240,6 +238,13 @@ pub(crate) fn get_ready(
         session_id,
         &person,
     );
+    let added = given(
+        additions,
+        &policy,
+        os_sandbox.as_ref(),
+        &mut stopped,
+        &person,
+    )?;
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),
@@ -259,6 +264,7 @@ pub(crate) fn get_ready(
             .into_iter()
             .chain(web.tools)
             .chain(proposals)
+            .chain(added.tools)
             .collect(),
         hooks,
     };
@@ -268,8 +274,27 @@ pub(crate) fn get_ready(
         model,
         reviewer,
         no_checkpoints,
-        extension_notices: [skills.notices, servers.notices, web.notices].concat(),
+        extension_notices: [skills.notices, servers.notices, web.notices, added.notices].concat(),
     })
+}
+
+/// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives
+/// where `person` is, and the reviewer model when it is one.
+pub(crate) fn who_answers(
+    when_asked: Option<WhenAskedChoice>,
+    policy: &Policy,
+    person: &PersonAt,
+    now: Timestamp,
+) -> Result<(WhenAsked, Option<Reviewer<Adapter>>), Outcome> {
+    let setting = when_asked_setting(when_asked, policy, person)?;
+    let reviewer = reviewer(
+        setting,
+        policy,
+        fallback(when_asked, person),
+        &utc_day(now),
+        |provider| price_list::newest_in_home(provider, now),
+    )?;
+    Ok((setting, reviewer))
 }
 
 /// The decision `--allow` or `--refuse` gives, which clap lets only one of them give.

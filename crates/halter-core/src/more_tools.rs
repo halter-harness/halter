@@ -1,0 +1,82 @@
+//! The tools that an open session was given after its start.
+
+use std::borrow::Cow;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::event::{Entry, Line};
+use crate::extensions::{Extensions, OfferedServer, SearchService};
+use crate::manifest::Manifest;
+use crate::tool::ToolSpec;
+
+/// Tools that the model is offered from the next request on, beside those it had.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MoreTools {
+    /// Their texts, in the order they follow the others.
+    pub specs: Vec<ToolSpec>,
+    /// The MCP servers that some of them belong to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<OfferedServer>,
+    /// The search service that answers the web tools among them, or none without those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SearchService")]
+    pub search: Option<SearchService>,
+    /// What the system prompt says of them at its end from here on, or none when it says so
+    /// already. `StoppedSession::offer` sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub prompt_end: Option<String>,
+}
+
+/// What each line of `lines` added. A rewind takes none of it back.
+pub(crate) fn added(lines: &[Line]) -> impl Iterator<Item = &MoreTools> {
+    lines.iter().filter_map(|line| match &line.entry {
+        Entry::SessionChanged(change) => change.more_tools.as_ref(),
+        _ => None,
+    })
+}
+
+/// The tools the model is offered after `lines`, whose session began as `manifest` says.
+pub(crate) fn offered_tools<'a>(manifest: &'a Manifest, lines: &'a [Line]) -> Cow<'a, [ToolSpec]> {
+    let more: Vec<&ToolSpec> = added(lines).flat_map(|more| &more.specs).collect();
+    if more.is_empty() {
+        return Cow::Borrowed(&manifest.tools);
+    }
+    Cow::Owned(manifest.tools.iter().chain(more).cloned().collect())
+}
+
+/// The system prompt after `lines`, whose session began as `manifest` says.
+pub(crate) fn system_prompt_now(manifest: &Manifest, lines: &[Line]) -> String {
+    let ends = added(lines).filter_map(|more| more.prompt_end.as_deref());
+    [manifest.prompt.text.as_str()]
+        .into_iter()
+        .chain(ends)
+        .collect()
+}
+
+/// The run manifest of the session of `lines`, with what the session was given since its start, or
+/// none when the first line holds none.
+pub fn manifest_now(lines: &[Line]) -> Option<Manifest> {
+    let Entry::SessionStarted(manifest) = &lines.first()?.entry else {
+        return None;
+    };
+    let mut manifest = (**manifest).clone();
+    for more in added(lines) {
+        manifest.add(more);
+    }
+    Some(manifest)
+}
+
+impl Manifest {
+    /// Takes in what the session was given after its start.
+    pub(crate) fn add(&mut self, more: &MoreTools) {
+        self.tools.extend_from_slice(&more.specs);
+        if more.servers.is_empty() && more.search.is_none() {
+            return;
+        }
+        let extensions = self.extensions.get_or_insert_with(Extensions::default);
+        extensions.servers.extend_from_slice(&more.servers);
+        extensions.search = more.search.or(extensions.search);
+    }
+}

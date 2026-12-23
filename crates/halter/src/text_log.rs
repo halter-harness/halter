@@ -134,8 +134,10 @@ fn session_changed(change: &SessionChange) -> String {
         let program = switched.hook.command.first().map_or("", String::as_str);
         format!("hook {} switched {on_or_off}\n", shown(program))
     });
+    let more = change.more_tools.iter().flat_map(|more| &more.specs);
+    let more = more.map(|tool| format!("tool {} added\n", tool.name));
     let all = now.into_iter().chain(back).chain(servers);
-    let all = all.chain(tools).chain(hooks);
+    let all = all.chain(tools).chain(hooks).chain(more);
     all.collect()
 }
 

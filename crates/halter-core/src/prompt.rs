@@ -23,7 +23,7 @@ const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
 
 /// The paragraph the prompt gains when the session has tools beyond the two the base text names.
-const ADDED_TOOLS_TEXT: &str = include_str!("prompt/added-tools.md");
+pub(crate) const ADDED_TOOLS_TEXT: &str = include_str!("prompt/added-tools.md");
 
 /// The paragraph in place of the sandbox paragraph when nothing in the workspace can be
 /// changed. It says so first and leaves out the project's folder from where commands write.

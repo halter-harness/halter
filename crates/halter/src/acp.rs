@@ -1,5 +1,6 @@
 //! `halter acp`: lets an editor run Halter over the Agent Client Protocol.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
@@ -248,6 +249,7 @@ fn ready_again(
         AskedOfAResume {
             session_id: &id,
             granted: &granted,
+            additions: &BTreeSet::new(),
             when_asked: args.when_asked,
             person,
             decision: None,

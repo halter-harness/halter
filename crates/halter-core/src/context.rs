@@ -11,6 +11,7 @@ use crate::model::{
     Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, Message, ModelRequest, StopReason,
     ToolResult,
 };
+use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
 use crate::project_instructions::ProjectInstructions;
 use crate::sha256::sha256_hex;
@@ -89,16 +90,24 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let Entry::SessionStarted(manifest) = &first.entry else {
         return Err(ContextError::NoManifest);
     };
+    let tools = offered_tools(manifest, lines);
     let mut messages = Messages {
         opening: opening(manifest),
         cleared_through: cleared_through(rest),
-        offered: &manifest.tools,
+        offered: &tools,
         ..Messages::default()
     };
     for line in rest {
         messages.add(line)?;
     }
-    Ok(request(manifest, messages.finish()?))
+    let messages = messages.finish()?;
+    Ok(ModelRequest {
+        system: system_prompt_now(manifest, lines),
+        tools: tools.into_owned(),
+        messages,
+        max_output_tokens: manifest.profile.model.max_output_tokens,
+        effort: manifest.profile.model.effort,
+    })
 }
 
 /// What goes at the top of the first user message: the project instructions, the list of skills
@@ -129,16 +138,6 @@ pub fn request_sha256(request: &ModelRequest) -> String {
     sha256_hex(&json)
 }
 
-fn request(manifest: &Manifest, messages: Vec<Message>) -> ModelRequest {
-    ModelRequest {
-        system: manifest.prompt.text.clone(),
-        tools: manifest.tools.clone(),
-        messages,
-        max_output_tokens: manifest.profile.model.max_output_tokens,
-        effort: manifest.profile.model.effort,
-    }
-}
-
 /// The newest line whose output a `context_cleared` line on the path clears, if any.
 fn cleared_through(path: &[&Line]) -> Option<u64> {
     path.iter()
@@ -165,7 +164,7 @@ struct Messages<'a> {
     opening: String,
     /// The newest result line whose output is cleared.
     cleared_through: Option<u64>,
-    /// The tools line 0 offers.
+    /// The tools the model is offered.
     offered: &'a [ToolSpec],
 }
 

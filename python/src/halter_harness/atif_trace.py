@@ -50,7 +50,14 @@ def trace_from_record(lines: list[dict[str, Any]]) -> dict[str, Any]:
     # The session's totals count every branch, so they are read from the last line that has them
     # and not from the last one on the path.
     totals = [line["session_totals"] for line in lines if line["type"] == "prompt_ended"]
-    builder = _TraceBuilder(lines[0], left=left, totals=totals[-1] if totals else None)
+    # A session can be given more tools after its start, and a rewind leaves it those.
+    more = [line["more_tools"]["specs"] for line in lines if "more_tools" in line]
+    builder = _TraceBuilder(
+        lines[0],
+        tools=[*lines[0]["tools"], *(tool for specs in more for tool in specs)],
+        left=left,
+        totals=totals[-1] if totals else None,
+    )
     for line in path[1:]:
         builder.add(line)
     return builder.finish().to_json_dict()
@@ -114,6 +121,8 @@ class _TraceBuilder:
     """The trace so far, built one record line at a time."""
 
     first: dict[str, Any]
+    # Every tool the model was offered, in the order it got them.
+    tools: list[dict[str, Any]]
     # The lines of the branches that rewinds left, and the session's totals over every branch.
     left: list[dict[str, Any]]
     totals: dict[str, Any] | None
@@ -192,7 +201,7 @@ class _TraceBuilder:
         return Trajectory(
             schema_version=ATIF_VERSION,
             session_id=self.first["session_id"],
-            agent=_agent(self.first),
+            agent=_agent(self.first, self.tools),
             steps=self.steps,
             final_metrics=_final_metrics(self.totals, len(self.steps)),
             extra=extra,
@@ -347,7 +356,7 @@ def _without_position(line: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in line.items() if key not in ("seq", "parent")}
 
 
-def _agent(first: dict[str, Any]) -> Agent:
+def _agent(first: dict[str, Any], tools: list[dict[str, Any]]) -> Agent:
     """The agent: Halter's version with its commit, the model and the tools it offered."""
     halter = first["halter"]
     version = f"{halter['version']}+{halter['commit']}" + ("-dirty" if halter["dirty"] else "")
@@ -364,7 +373,7 @@ def _agent(first: dict[str, Any]) -> Agent:
                     "parameters": tool["input_schema"],
                 },
             }
-            for tool in first["tools"]
+            for tool in tools
         ],
     )
 

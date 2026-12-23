@@ -4,9 +4,9 @@
 
       Turn the web search on?
 
-      The model can then search the web in new sessions. Searches and page
-      addresses go to Parallel, which may keep them and train models on them.
-
+      The model can then search the web in this session and new ones.
+      Searches and page addresses go to Parallel, which may keep them and
+      train models on them.
 
 
 

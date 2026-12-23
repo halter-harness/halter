@@ -3,6 +3,7 @@
 
 mod acp;
 mod adapter;
+mod additions;
 mod checkpoint_setup;
 mod closed_session;
 mod credential_warning;

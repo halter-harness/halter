@@ -9,6 +9,7 @@ use crate::model::{ModelFailure, Usage};
 use crate::notes;
 use crate::profile::ContextSettings;
 use crate::skills;
+use crate::tool::ToolSpec;
 
 /// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
 const BYTES_PER_TOKEN: u64 = 4;
@@ -220,12 +221,11 @@ fn request_tokens(usage: &Usage) -> u64 {
 fn text_bytes(entry: &Entry) -> u64 {
     match entry {
         Entry::SessionStarted(manifest) => {
-            let tools = serde_json::to_string(&manifest.tools).map_or(0, |json| json.len());
             let extensions = manifest.extensions.as_ref();
             let skills = extensions.and_then(|extensions| skills::block(&extensions.skills));
             let notes = extensions.and_then(|extensions| notes::block(&extensions.notes));
             byte_count(&manifest.prompt.text)
-                .saturating_add(widen(tools))
+                .saturating_add(tool_bytes(&manifest.tools))
                 .saturating_add(skills.as_deref().map_or(0, byte_count))
                 .saturating_add(notes.as_deref().map_or(0, byte_count))
         }
@@ -242,7 +242,6 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ModelCallStopped { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::CheckpointFailed { .. }
-        | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }
@@ -251,7 +250,16 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ApprovalReviewed { .. }
         | Entry::ApprovalDecided { .. }
         | Entry::PromptEnded { .. } => 0,
+        Entry::SessionChanged(change) => {
+            let more = change.more_tools.as_ref();
+            more.map_or(0, |more| tool_bytes(&more.specs))
+        }
     }
+}
+
+/// The bytes that the texts of `tools` take in a request.
+fn tool_bytes(tools: &[ToolSpec]) -> u64 {
+    serde_json::to_string(tools).map_or(0, |json| widen(json.len()))
 }
 
 fn byte_count(text: &str) -> u64 {

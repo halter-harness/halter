@@ -7,8 +7,10 @@ use halter_core::policy::{Policy, PolicyChange};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 
+use super::joining::{ON_FROM_THE_NEXT_PROMPT, from_the_next_prompt};
 use super::servers::{here_and_in_new_sessions, on_or_off};
 use super::{InForce, OnReturn, Row};
+use crate::additions::Addition;
 use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
 
 /// The word that lets the model of an open session propose notes or keeps it from it, by the name
@@ -25,7 +27,14 @@ pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
     let here = word.is_some_and(|word| *word != ToolWord::Off);
     let in_file = policy.extensions.notes.propose;
     let is_usable = policy.sandbox != Some(SandboxSetting::Outside);
-    let turns_on = !(if word.is_some() { here } else { in_file });
+    let is_getting_it = in_force.is_getting(&Addition::ProposedNotes);
+    let turns_on = !(if word.is_some() {
+        here
+    } else if why_not_here(in_force).is_none() && is_usable {
+        is_getting_it
+    } else {
+        in_file
+    });
     let not_for_new_ones = turns_on && !in_file && !is_usable;
     let is_blocked = not_for_new_ones && !in_force.can_propose_notes();
     let mut about = vec![
@@ -47,7 +56,12 @@ pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
     }
     Row {
         name: "Notes".to_owned(),
-        value: here_and_in_new_sessions(here, in_file, is_usable).to_owned(),
+        value: if is_getting_it {
+            ON_FROM_THE_NEXT_PROMPT
+        } else {
+            here_and_in_new_sessions(here, in_file, is_usable)
+        }
+        .to_owned(),
         more: Vec::new(),
         about,
         does: format!("turn proposed notes {}", on_or_off(turns_on)),
@@ -68,28 +82,37 @@ fn effect(turns_on: bool, in_force: &InForce) -> String {
         (true, true) => {
             "Turning it on takes effect now and costs nothing. The tool is still in the prompt."
         }
-        (true, false) => return new_sessions_only(in_force).to_owned(),
+        (true, false) => {
+            let is_in_the_prompt = in_force.told_of.contains(PROPOSE_NOTE);
+            return why_not_here(in_force).map_or_else(
+                || from_the_next_prompt(is_in_the_prompt, in_force),
+                str::to_owned,
+            );
+        }
         (false, true) => {
             "Turning it off takes effect now and costs nothing. Halter refuses every call to the \
              tool, which stays in the prompt so the cache still hits."
         }
-        (false, false) => {
-            "This session goes on without it. Turning it off keeps it out of new sessions too."
-        }
+        (false, false) => "This session goes on without it, and new sessions start without it.",
     };
     effect.to_owned()
 }
 
-/// Why proposals that are turned on now come from new sessions only.
-fn new_sessions_only(in_force: &InForce) -> &'static str {
-    match in_force.sandbox {
-        SandboxSetting::Os => {
-            "This session goes on without it. New sessions get it, such as the one /new starts."
-        }
-        SandboxSetting::Outside => {
-            "This session runs without Halter's sandbox, so its model proposes no notes. \
-             Sessions with the sandbox get it."
-        }
+/// Why the open session, which goes without the proposals, can't be given them, or none when it
+/// can.
+fn why_not_here(in_force: &InForce) -> Option<&'static str> {
+    if !in_force.can_be_given_tools() {
+        Some(
+            "This session runs without Halter's sandbox, so its model proposes no notes. Sessions \
+             with the sandbox get it.",
+        )
+    } else if in_force.has_outside_text {
+        Some(
+            "This session has read text from the web or an MCP server, so its model proposes no \
+             notes. New sessions get it.",
+        )
+    } else {
+        None
     }
 }
 
@@ -98,7 +121,12 @@ fn new_sessions_only(in_force: &InForce) -> &'static str {
 pub(super) fn saved_proposals(on: bool, in_force: &InForce) -> String {
     let now = match (on, in_force.can_propose_notes()) {
         (true, true) => "The model can propose notes in this session and in new ones.".to_owned(),
-        (true, false) => format!("Proposed notes are on. {}", new_sessions_only(in_force)),
+        (true, false) => match why_not_here(in_force) {
+            Some(why) => format!("Proposed notes are on. {why}"),
+            None => "The model can propose notes in new sessions, and in this one from the next \
+                     prompt on."
+                .to_owned(),
+        },
         (false, true) => {
             "The model can't propose notes in this session or in new ones. Other sessions that \
              are open go on as they are."
@@ -111,8 +139,14 @@ pub(super) fn saved_proposals(on: bool, in_force: &InForce) -> String {
 
 /// What the page says once the proposals are switched in the open session alone, since the policy
 /// file has them that way already.
-pub(crate) fn proposals_switched_here(on: bool) -> String {
-    format!("Proposed notes are {} in this session now.", on_or_off(on))
+pub(crate) fn proposals_switched_here(on: bool, in_force: &InForce) -> String {
+    match (in_force.can_propose_notes(), on) {
+        (true, _) => format!("Proposed notes are {} in this session now.", on_or_off(on)),
+        (false, true) => {
+            "Proposed notes are on in this session from the next prompt on.".to_owned()
+        }
+        (false, false) => "Proposed notes stay off in this session.".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -130,6 +164,22 @@ mod tests {
     fn started_with_it(on: bool) -> InForce {
         InForce {
             tools: words_for_proposals(on),
+            ..in_force()
+        }
+    }
+
+    /// A session that gets it with its next prompt.
+    fn about_to() -> InForce {
+        InForce {
+            joining: [Addition::ProposedNotes].into(),
+            ..in_force()
+        }
+    }
+
+    /// A session without it that has used the web search.
+    fn after_outside_text() -> InForce {
+        InForce {
+            has_outside_text: true,
             ..in_force()
         }
     }
@@ -176,8 +226,22 @@ mod tests {
                 "",
                 in_force(),
                 "Off here. On in new sessions.",
-                "keeps it out of new sessions",
+                "gets it from the next prompt on",
+                HereAlone(true),
+            ),
+            (
+                "",
+                about_to(),
+                "On from the next prompt",
+                "new sessions start without it",
                 InTheFile(false),
+            ),
+            (
+                OFF,
+                about_to(),
+                "On from the next prompt",
+                "This session goes on without it",
+                HereAlone(false),
             ),
             (
                 OFF,
@@ -191,7 +255,7 @@ mod tests {
                 OFF,
                 in_force(),
                 "Off",
-                "such as the one /new starts",
+                "gets it from the next prompt on",
                 InTheFile(true),
             ),
             (
@@ -240,10 +304,65 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_has_read_text_from_outside_is_promised_no_proposals() {
+        for (written, value, says, turns_on) in [
+            (OFF, "Off", "This session has read text from the web", true),
+            (
+                "",
+                "Off here. On in new sessions.",
+                "new sessions start without it",
+                false,
+            ),
+        ] {
+            let mut page = page(written, after_outside_text());
+
+            let shown = in_one_row(&text(&page));
+            assert!(
+                shown.contains(&format!("Notes {value} Checkpoints")),
+                "{shown}"
+            );
+            assert!(shown.contains(says), "{shown}");
+            let asked = press(&mut page, KeyCode::Enter);
+            assert!(
+                matches!(asked, Asked::Change(_, PolicyChange::NoteProposals(on)) if on == turns_on),
+                "{asked:?}"
+            );
+        }
+        let saved = saved_proposals(true, &after_outside_text());
+        assert!(saved.contains("New sessions get it."), "{saved}");
+        assert!(!after_outside_text().can_get(&Addition::ProposedNotes));
+        assert!(after_outside_text().can_get(&Addition::WebSearch));
+    }
+
+    #[test]
+    fn what_the_model_was_told_of_before_costs_nothing_to_turn_on_again() {
+        let costly = InForce {
+            uncached_once: Some("50K tokens".to_owned()),
+            ..in_force()
+        };
+        let told_of = InForce {
+            told_of: [PROPOSE_NOTE.to_owned()].into(),
+            ..costly.clone()
+        };
+        for (session, costs, says) in [
+            (costly, true, "without the cache: 50K tokens."),
+            (
+                told_of,
+                false,
+                "It costs nothing, since its tools are still",
+            ),
+        ] {
+            let shown = in_one_row(&text(&page(OFF, session)));
+            assert!(shown.contains(says), "{shown}");
+            assert_eq!(shown.contains("50K tokens"), costs, "{shown}");
+        }
+    }
+
+    #[test]
     fn what_the_switch_came_to_is_said_for_this_session_and_new_ones() {
         for (on, session, said) in [
             (true, started_with_it(true), "in this session and in new"),
-            (true, in_force(), "are on. This session goes on without it."),
+            (true, in_force(), "and in this one from the next prompt on."),
             (false, started_with_it(false), "can't propose notes in this"),
             (false, in_force(), "New sessions start without proposed"),
         ] {
@@ -251,9 +370,24 @@ mod tests {
             assert!(saved.starts_with("Saved to policy.toml. "), "{saved}");
             assert!(saved.contains(said), "{saved}");
         }
-        assert_eq!(
-            proposals_switched_here(true),
-            "Proposed notes are on in this session now."
-        );
+        for (session, on, said) in [
+            (
+                started_with_it(true),
+                true,
+                "Proposed notes are on in this session now.",
+            ),
+            (
+                in_force(),
+                true,
+                "Proposed notes are on in this session from the next prompt on.",
+            ),
+            (
+                in_force(),
+                false,
+                "Proposed notes stay off in this session.",
+            ),
+        ] {
+            assert_eq!(proposals_switched_here(on, &session), said);
+        }
     }
 }
