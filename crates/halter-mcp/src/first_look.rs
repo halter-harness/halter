@@ -8,7 +8,7 @@ use halter_core::pins::Opening;
 
 use crate::client::{Client, ServerTool};
 use crate::server_life::{START_LIMIT, with_last_words, without_secrets};
-use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
+use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer, StartedServer};
 
 /// What a server said when it was started for the user to look at.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +41,7 @@ pub enum NoOffer {
 /// Fails too when a file that is hidden from the server was replaced meanwhile, since the server
 /// can have read it, when the server lists two different tools by one name, since a call could go
 /// to either, and when the text of a tool holds a secret that the server was given. A secret that
-/// is too short to be hidden is not looked for.
+/// is too short to be hidden is not looked for. A server at an address is not started at all.
 pub async fn first_look(starter: &dyn StartServer, clock: &impl Clock) -> Result<Offer, NoOffer> {
     match started_once(starter, None, clock).await {
         Err(Problem::NotOpened(_)) => started_once(starter, Some(Opening::Initialize), clock).await,
@@ -75,11 +75,19 @@ async fn started_once(
         server = starter.start() => server.map_err(Problem::NotRun)?,
         () = &mut time_up => return Err(too_slow()),
     };
-    let program = server.program;
+    let StartedServer::Program {
+        output,
+        input,
+        program,
+    } = server
+    else {
+        let why = "a server at an address can't be looked at yet";
+        return Err(Problem::NotRun(NotStarted::Failed(why.to_owned())));
+    };
     // The client ends with this, which closes the server's input and so tells it to end.
     let asked = tokio::select! {
         biased;
-        asked = ask(server.output, server.input, known, program.as_ref()) => asked,
+        asked = ask(output, input, known, program.as_ref()) => asked,
         () = &mut time_up => Err(too_slow()),
     };
     let asked = asked.and_then(|offer| match program.first_opened_path() {

@@ -293,6 +293,13 @@ async fn a_name_that_resolves_to_a_refused_address_is_refused() {
 }
 
 #[test]
+fn an_address_is_refused_in_the_ipv6_form_that_reaches_it_too() {
+    let rule = rule(&["[::ffff:203.0.113.7]"], &["203.0.113.7"]);
+    assert!(rule.refuses(&connect("[::ffff:203.0.113.7]:443")));
+    assert!(!rule.refuses(&connect("[::ffff:203.0.113.8]:443")));
+}
+
+#[test]
 fn a_name_with_an_empty_label_does_not_read() {
     for target in [
         "secrets..example.com:443",

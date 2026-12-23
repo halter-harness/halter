@@ -2,6 +2,10 @@
 
 #[path = "client/first_look.rs"]
 mod first_look;
+#[path = "client/hosted.rs"]
+mod hosted;
+#[path = "client/https_front.rs"]
+mod https_front;
 #[path = "client/life.rs"]
 mod life;
 #[path = "client/server.rs"]
@@ -331,7 +335,7 @@ async fn a_server_that_breaks_off_leaves_the_call_unanswered_and_gets_no_other()
     let ways = [
         ("die", json!({}), Fault::Closed),
         ("print", json!({ "line": "Ready!" }), Fault::NotTheProtocol),
-        ("print_too_much", json!({}), Fault::LineTooLong),
+        ("print_too_much", json!({}), Fault::MessageTooLong),
         ("answer", json!({ "odd": true }), Fault::NotTheProtocol),
     ];
     for speaks in [Speaks::New, Speaks::Old] {
@@ -419,7 +423,12 @@ async fn a_dropped_call_is_cancelled_and_the_server_can_still_be_asked() {
 }
 
 async fn until_seen(seen: &Seen, method: &str) {
+    let start = std::time::Instant::now();
     while !seen.methods().iter().any(|name| name == method) {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "no {method} arrived"
+        );
         tokio::task::yield_now().await;
     }
 }
