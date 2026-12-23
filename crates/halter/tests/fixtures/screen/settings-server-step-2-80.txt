@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Credentials      EXAMPLE_TRACKER_TOKEN
+      Project access   None
+
+
+      Tool    Permission     Definition            Description from the serv…
+   ❯  erase   Ask            300 tokens, changed   Erase an issue for good. …
+      look    Always allow   212 tokens            Look at an issue.
+
+
+      Approving pins the files and the tool definitions by SHA-256. If one
+      changes, tracker stays off until you review it again.
+
+      This session gets it from the next prompt on, with the rest of
+      policy.toml as it is now.
+
+      ↑ ↓ choose a row   return change the permission of erase
+      y approve tracker and turn it on   d show the full tool definitions
+      e open policy.toml in your editor
+
+   esc leave it off            context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+

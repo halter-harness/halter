@@ -5,7 +5,7 @@ use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 
 use super::{InForce, OnReturn, Question, Row, Sheet, Table, marked_as_current};
-use crate::listed_servers::{ListedServer, ListedTool, past_a_limit};
+use crate::listed_servers::{ListedServer, ListedTool, ProblemKind, past_a_limit};
 use crate::mcp_pages::{tokens, word};
 
 /// What the page calls a tool's permission.
@@ -39,19 +39,18 @@ pub(super) fn tool_row(server: &str, tool: &ListedTool, in_force: &InForce) -> R
         }
         Some(_) | None => in_file.to_owned(),
     };
-    let (definition, about, then) = match &tool.definition {
+    let (definition, about, does, then) = match &tool.definition {
         Some(definition) => (
             format!("{} tokens", tokens(definition.bytes)),
             format!("{server} says of it: \"{}\"", definition.description),
+            format!("change the permission of {name}"),
             OnReturn::Open(Sheet::Tool(server.to_owned(), name.clone())),
         ),
         None => (
             "Not reviewed yet".to_owned(),
-            format!(
-                "You have not approved it, so the model doesn't get it. Look at it with `halter \
-                 mcp review {server}`."
-            ),
-            OnReturn::Nothing,
+            "You have not approved it, so the model doesn't get it.".to_owned(),
+            format!("review {server}"),
+            OnReturn::ReadServer(server.to_owned()),
         ),
     };
     Row {
@@ -59,7 +58,7 @@ pub(super) fn tool_row(server: &str, tool: &ListedTool, in_force: &InForce) -> R
         value,
         more: vec![definition],
         about: vec![about],
-        does: format!("change the permission of {name}"),
+        does,
         then,
         removes: None,
     }
@@ -183,8 +182,11 @@ fn asks_nobody(when_asked: WhenAsked) -> Option<&'static str> {
 }
 
 fn when_it_counts(server: &ListedServer, name: &str, is_here: bool) -> String {
+    let waits = server.problem.as_ref().map(|problem| problem.kind);
     let server = &server.name;
-    if is_here {
+    if !is_here && waits == Some(ProblemKind::NeedsReview) {
+        format!("It counts once you approve {server}, in every project that uses it.")
+    } else if is_here {
         format!(
             "It counts from the next call in this session, and in new sessions of every project \
              that uses {server}."
