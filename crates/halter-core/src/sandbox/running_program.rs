@@ -24,11 +24,16 @@ use crate::clock::Clock;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart};
-use crate::sandbox::extension_files::refuse_without_repository;
+use crate::sandbox::closed_names::ClosedNames;
+use crate::sandbox::extension_files::{COMMAND_LINE_TOOLS, refuse_without_repository};
 use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::first_process::wait_until_gone;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::shell::entry_process::EntryProcess;
+
+/// Where `/usr/bin/git` and `/usr/bin/python3` of a Mac look for the real programs. The person can
+/// have chosen the ones in Xcode, which lies among the apps, where a program sees nothing.
+const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
 
 /// How long a program gets to end once its input has closed, before it is made to.
 pub const END_TIME_LIMIT: Duration = Duration::from_secs(2);
@@ -69,6 +74,8 @@ pub struct RunningProgram {
     process: EntryProcess,
     /// None on macOS, where a sandbox leaves nothing on the disk and closes paths by their names.
     bubblewrap: Option<StartedBubblewrap>,
+    /// What the profile closes on macOS, and nothing on Linux.
+    closed: ClosedNames,
     temp: PathBuf,
     last_words: LastWords,
     /// Kept open for as long as the program runs.
@@ -93,8 +100,8 @@ pub struct ProgramPipes {
 
 impl ProgramSandbox {
     /// Starts the program in a sandbox of its own, in an empty folder for its temporary files.
-    /// It may be started again once it has ended. Fails with the reason, and with nothing left
-    /// running, when the sandbox cannot be made. A program that cannot be started inside it ends
+    /// It may be started again once [`RunningProgram::end`] has returned. Fails with the reason,
+    /// and with nothing left running, when the sandbox cannot be made. A program that cannot be started inside it ends
     /// at once instead, and its last words say why.
     ///
     /// The program ends when Halter does, however that comes. On Linux it also ends with the
@@ -110,13 +117,15 @@ impl ProgramSandbox {
     pub fn start(&self) -> Result<(RunningProgram, ProgramPipes), String> {
         let cannot = |error: io::Error| format!("cannot start the sandbox: {error}");
         make_empty_folder(&self.temp).map_err(cannot)?;
-        let (mut process, bubblewrap) = match &self.launcher {
+        let (mut process, bubblewrap, closed) = match &self.launcher {
             ProgramLauncher::Bubblewrap(bubblewrap) => {
                 let (process, started) = self.start_in_bubblewrap(bubblewrap)?;
-                (process, Some(started))
+                (process, Some(started), ClosedNames::default())
             }
             ProgramLauncher::Seatbelt(seatbelt, rules) => {
-                (self.start_under_seatbelt(seatbelt, rules)?, None)
+                // Taken before the start, so that a change in between shows as one.
+                let closed = ClosedNames::of(rules.hidden.iter().chain(&rules.protected));
+                (self.start_under_seatbelt(seatbelt, rules)?, None, closed)
             }
         };
         let child = &mut process.child;
@@ -127,6 +136,7 @@ impl ProgramSandbox {
         let running = RunningProgram {
             process,
             bubblewrap,
+            closed,
             temp: self.temp.clone(),
             last_words: LastWords::of(errors),
             _proxy: self.proxy.clone(),
@@ -172,7 +182,9 @@ impl ProgramSandbox {
             .args(&self.command)
             // Python and others load code from the folder they start in.
             .current_dir(&self.temp);
-        let process = EntryProcess::start_with(&mut program, &self.environment)?;
+        let mut environment = self.environment.clone();
+        environment.push((DEVELOPER_DIR.into(), COMMAND_LINE_TOOLS.into()));
+        let process = EntryProcess::start_with(&mut program, &environment)?;
         Ok(process.ending_when_asked())
     }
 }
@@ -181,15 +193,17 @@ impl RunningProgram {
     /// The first path hidden from the program, or closed to its writes, that may be open to it
     /// now. On Linux a sandbox closes the file that is there when it starts, so a file that is put
     /// in its place later is open, as when an editor saves one. A hidden path that is made later
-    /// is open too. On macOS it closes the path itself, and this names none.
+    /// is open too. On macOS it closes the path itself, which this names once it leads somewhere
+    /// else, as when a folder above it was renamed.
     ///
     /// Call it once the program has answered, and before each use of it. End a program for which
     /// this names a path, and start it again: the new sandbox closes the path as it is now. The
     /// program could have read or written the path since it was replaced.
     pub fn first_opened_path(&self) -> Option<&Path> {
-        self.bubblewrap
-            .as_ref()
-            .and_then(|bubblewrap| bubblewrap.start.first_opened())
+        match &self.bubblewrap {
+            Some(bubblewrap) => bubblewrap.start.first_opened(),
+            None => self.closed.first_opened(),
+        }
     }
 
     /// Ends the program and everything it started, and returns the last of what it wrote to its

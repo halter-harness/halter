@@ -122,6 +122,9 @@ impl EntryProcess {
         if !has_ended {
             self.kill();
             let _ = self.child.wait().await;
+        } else if self.when_dropped == WhenDropped::Ask {
+            // The program can have killed the mode, which then ended nothing.
+            self.group.kill();
         }
         self.group.stop_watchdog().await;
     }

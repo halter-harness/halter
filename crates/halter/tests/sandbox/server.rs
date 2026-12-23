@@ -3,9 +3,9 @@
 //! Its program is a shell script in the made-up home folder, which runs each line it reads.
 
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::{BufRead, Read};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -661,24 +661,22 @@ async fn a_program_that_cannot_start_says_so() {
 async fn a_server_that_is_started_again_finds_nothing_of_the_first() {
     let place = Place::new();
     let sandbox = place.sandbox(&place.settings()).unwrap();
-    let mut first = Server::start(&sandbox);
-    assert_eq!(
-        first.does("echo left > $TMPDIR/left; ls -A $TMPDIR").await,
-        "left\n0"
-    );
-    // Dropped as when a session is stopped part way, so nothing tidies up.
-    drop(first);
-    let mut second = Server::start(&sandbox);
-    assert_eq!(second.does("ls -A $TMPDIR").await, "0");
-    // As Go leaves each folder it downloads, so nothing in it can be removed.
+    // What a Halter that was killed left there. Go leaves each folder it downloads so that nothing
+    // in it can be removed.
+    let temp = place.path("home/.halter/temp/s1.mcp-example");
+    fs::create_dir_all(temp.join("a/b")).unwrap();
+    fs::write(temp.join("a/b/left"), "").unwrap();
+    let closed = Permissions::from_mode(0o555);
+    fs::set_permissions(temp.join("a/b"), closed.clone()).unwrap();
+    fs::set_permissions(temp.join("a"), closed).unwrap();
     let left = "cd $TMPDIR && mkdir -p a/b && echo left > a/b/c && chmod 555 a/b a";
-    assert_eq!(second.does(left).await, "0");
-    drop(second);
-    let mut third = Server::start(&sandbox);
-    assert_eq!(third.does("ls -A $TMPDIR").await, "0");
-    assert_eq!(third.does(left).await, "0");
-    third.end().await;
-    assert!(!place.path("home/.halter/temp/s1.mcp-example").exists());
+    for _ in 0..2 {
+        let mut server = Server::start(&sandbox);
+        assert_eq!(server.does("ls -A $TMPDIR").await, "0");
+        assert_eq!(server.does(left).await, "0");
+        server.end().await;
+        assert!(!temp.exists());
+    }
 }
 
 /// Set for a test that plays a Halter with a running server, until it is killed.

@@ -37,6 +37,10 @@ const ITS_WORKSPACE: &str = "/home/dev/dates";
 /// How long after a process takes a session on a command left running has ended for certain.
 const UNTIL_GONE: Duration = Duration::from_secs(3);
 
+/// How long a rewind may take before the test counts it as hung. It starts about 20 Gits, which take
+/// about a second on their own and have taken over 3 on a busy Intel Mac.
+const HUNG_AFTER: Duration = Duration::from_secs(20);
+
 fn sessions(scratch: &Scratch) -> PathBuf {
     scratch.path("home/.halter/sessions")
 }
@@ -141,8 +145,9 @@ async fn rewound(
     let stopped = StoppedSession::open(&sessions(scratch), ID).expect("the session opens");
     let wait = clock.advance_through_sleep(UNTIL_GONE);
     let both = async { tokio::join!(Box::pin(rewind(stopped, setup, to)), wait).0 };
-    let line = within_3_seconds(both)
+    let line = tokio::time::timeout(HUNG_AFTER, both)
         .await
+        .expect("the rewind should not hang")
         .expect("the record is writable")
         .expect("the line before the prompt is a place to go back to");
     let Entry::Rewound { receipt, .. } = line.entry else {

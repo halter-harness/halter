@@ -1,6 +1,7 @@
 //! What only the macOS sandbox of a server does. Its rules go by the names of paths.
 
 use std::fs;
+use std::process::Command;
 
 use halter_core::policy::ServerWorkspace;
 
@@ -27,6 +28,78 @@ async fn a_hidden_file_saved_as_a_new_file_or_made_later_stays_hidden() {
     }
     assert_eq!(server.running.first_opened_path(), None);
     server.end().await;
+}
+
+#[tokio::test]
+async fn a_hidden_file_whose_folder_got_another_name_is_told_of() {
+    let mut place = Place::new();
+    fs::create_dir(place.path("work/config")).unwrap();
+    let hidden = place.path("work/config/secret.env");
+    fs::write(&hidden, SECRET).unwrap();
+    place.policy.hidden = vec![hidden.clone()];
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Read;
+    let mut server = place.start_in_workspace(&settings).await;
+    assert_eq!(server.running.first_opened_path(), None);
+    fs::rename(place.path("work/config"), place.path("work/config-old")).unwrap();
+    assert_eq!(server.running.first_opened_path(), Some(hidden.as_path()));
+    server.end().await;
+}
+
+#[tokio::test]
+async fn a_server_that_kills_what_holds_it_is_ended_all_the_same() {
+    let place = Place::new();
+    let mut server = place.start(&place.settings());
+    // It pays no heed to its input's end, and the mode that would end it is gone.
+    let said = server
+        .does("trap '' HUP TERM; sleep 60 & echo $!; kill -9 $PPID")
+        .await;
+    let sleeps = said.lines().next().expect("a process id").to_owned();
+    server.end().await;
+    let left = Command::new("/bin/ps")
+        .args(["-p", &sleeps])
+        .status()
+        .unwrap();
+    assert!(!left.success(), "{sleeps} still runs");
+}
+
+#[tokio::test]
+async fn a_server_looks_at_every_folder_on_the_way_to_a_system_file() {
+    let place = Place::new();
+    let mut server = place.start(&place.settings());
+    for folder in ["/usr", "/private", "/private/etc", "/Library/Developer"] {
+        let seen = server.does(&format!("stat -f %HT {folder}")).await;
+        assert_eq!(seen, "Directory\n0", "{folder}");
+    }
+    server.end().await;
+}
+
+#[tokio::test]
+async fn a_server_can_use_the_git_and_python_of_the_system() {
+    let place = Place::new();
+    let mut server = place.start(&place.settings());
+    // GitHub's machines have chosen the tools in Xcode, which a server does not see.
+    for (tool, says) in [("git", "git version"), ("python3", "Python 3")] {
+        let seen = server.does(&format!("/usr/bin/{tool} --version")).await;
+        assert!(seen.starts_with(says) && seen.ends_with("\n0"), "{seen}");
+    }
+    server.end().await;
+}
+
+#[tokio::test]
+async fn a_file_named_by_the_second_name_of_its_disk_is_no_file_of_the_system() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.read = vec![format!("/System/Volumes/Data{}", place.path("home").display()).into()];
+    // The system may lead it back to its usual name, which would show it.
+    let real = settings.read[0].canonicalize().unwrap();
+    let is_usual = !real.starts_with("/System/Volumes");
+    assert_eq!(
+        place.sandbox(&settings).is_ok(),
+        is_usual,
+        "{}",
+        real.display()
+    );
 }
 
 #[tokio::test]

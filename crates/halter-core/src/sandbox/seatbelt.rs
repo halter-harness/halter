@@ -296,6 +296,7 @@ impl Profile {
             .chain(files.rules.readable.iter().map(PathBuf::as_path))
             .chain(files.links.keys().map(PathBuf::as_path))
             .flat_map(names_of)
+            .chain(system_folders().flat_map(names_of))
             .flat_map(|path| {
                 let above = path.ancestors().skip(1);
                 above.map(Path::to_owned).collect::<Vec<_>>()

@@ -43,12 +43,22 @@ const SYSTEM_FOLDERS: &[&str] = &[
     "/private/var/db/timezone",
     "/private/var/select",
     "/Library/Apple",
-    "/Library/Developer/CommandLineTools",
+    COMMAND_LINE_TOOLS,
 ];
 
-/// Folders the sandbox fills itself. The real ones hold other programs' memory and the sockets
-/// that lead out of any sandbox.
-const FILLED_BY_THE_SANDBOX: [&str; 4] = ["/dev", "/proc", "/run", "/sys"];
+/// Where a Mac installs its developer tools, Git and Python among them. Only an administrator can
+/// change them.
+pub(crate) const COMMAND_LINE_TOOLS: &str = "/Library/Developer/CommandLineTools";
+
+/// Folders whose files a program never sees. The sandbox fills these itself, since the real ones
+/// hold other programs' memory and the sockets that lead out of any sandbox.
+#[cfg(not(target_os = "macos"))]
+const NEVER_SHOWN: &[&str] = &["/dev", "/proc", "/run", "/sys"];
+
+/// As on Linux. Below `/System/Volumes`, every file of the user has a second name that no rule
+/// has.
+#[cfg(target_os = "macos")]
+const NEVER_SHOWN: &[&str] = &["/dev", "/System/Volumes"];
 
 /// The most files, folders and links that are shown one by one. With this many, bubblewrap takes
 /// about a second to start, and it stops at 9,000 arguments, of which each place takes three.
@@ -231,7 +241,11 @@ fn refuse_links_through_writable(
     session: &FileRules,
     install: &ExtensionInstall,
 ) -> Result<(), FileRulesError> {
-    let links = pinned_links(install).filter(|link| !session.is_written_by_commands(link));
+    let in_their_reach = |link: &Path| {
+        link.parent()
+            .is_some_and(|folder| session.is_written_by_commands(folder))
+    };
+    let links = pinned_links(install).filter(|link| !in_their_reach(link));
     for path in install.roots.iter().map(PathBuf::as_path).chain(links) {
         if let Some(place) = session.place_commands_reach(path) {
             return Err(FileRulesError::LeadsThroughWritable {
@@ -264,7 +278,7 @@ fn checked(session: &FileRules, path: &Path) -> Result<PathBuf, FileRulesError> 
         });
     }
     let hidden = session.hidden.iter().find(|hidden| lies_in(hidden));
-    let filled = FILLED_BY_THE_SANDBOX
+    let filled = NEVER_SHOWN
         .iter()
         .map(Path::new)
         .find(|folder| real.starts_with(folder) || folder.starts_with(&real));
@@ -531,6 +545,10 @@ mod tests {
             }
             fs::remove_file(link).unwrap();
         }
+        // One that leads to itself is no way for a command.
+        symlink("loop", scratch.path("package/loop")).unwrap();
+        let shown = scratch.files("install/serve", &["package"], ServerWorkspace::Read);
+        assert!(shown.is_ok(), "{shown:?}");
         let through = scratch.files("work/turned/serve", &[], ServerWorkspace::None);
         assert!(through.is_err(), "{through:?}");
     }
@@ -538,9 +556,9 @@ mod tests {
     #[test]
     fn a_device_or_a_folder_that_holds_them_is_refused() {
         let scratch = Scratch::new("devices");
-        for root in ["/", "/dev", "/proc"] {
+        for root in ["/"].iter().chain(NEVER_SHOWN) {
             let install = ExtensionInstall {
-                roots: vec![root.into()],
+                roots: vec![(*root).into()],
                 pinned: crate::pinned_files::PinnedFiles::default(),
             };
             let refused = extension_files(

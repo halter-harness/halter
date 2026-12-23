@@ -318,17 +318,23 @@ impl FileRules {
     }
 
     /// The first place on the way to `path`, which counts too, that a command can change: a link
-    /// that lies in a folder it can write, or a file or folder there. `path` has to be absolute,
-    /// and a link that can't be looked at counts as one a command can change.
+    /// that lies in a folder it can write, one there that can't be looked at, or a file or folder
+    /// there. `path` has to be absolute.
     pub(crate) fn place_commands_reach(&self, path: &Path) -> Option<PathBuf> {
         match follow_links_outside(path, |folder| self.is_written_by_commands(folder)) {
             Ok(real) => self.is_written_by_commands(&real).then_some(real),
-            Err(link) => Some(link),
+            // The way can also end at a link to itself, which is nothing a command did.
+            Err(link) => {
+                let folder = link.parent()?;
+                self.is_written_by_commands(folder).then_some(link)
+            }
         }
     }
 
-    /// Whether `path`, a real one, lies in a folder that a command of some session can write.
+    /// Whether `path` lies in a folder that a command of some session can write.
     pub(crate) fn is_written_by_commands(&self, path: &Path) -> bool {
+        // A Mac takes `Work` for `work`, and the rules have the name on disk.
+        let path = resolved(path);
         self.all_writable()
             .chain([self.workspace.as_path()])
             .any(|writable| path.starts_with(writable))
