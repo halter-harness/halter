@@ -10,6 +10,7 @@ use halter_models::{KnownProvider, LocalServer};
 use jiff::Timestamp;
 use url::Url;
 
+use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
 use crate::models_here::Looked;
@@ -76,6 +77,17 @@ pub(crate) struct ModelChoices {
     pub(crate) looked: Looked,
     /// The model that new sessions start with.
     pub(crate) of_new_sessions: OfNewSessions,
+    /// The keys that the user can give Halter.
+    pub(crate) keys_to_add: KeysToAdd,
+}
+
+/// The keys that Halter can store.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct KeysToAdd {
+    /// The providers that a stored key would be used for. None when nothing can be stored.
+    pub(crate) providers: Vec<KeyToAdd>,
+    /// Where the keys are stored, as in `the macOS Keychain`.
+    pub(crate) place: &'static str,
 }
 
 /// The model that new sessions start with, as far as it matters to a change of the open one.
@@ -292,6 +304,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         providers,
         looked: Looked::default(),
         of_new_sessions: OfNewSessions::default(),
+        keys_to_add: KeysToAdd::default(),
     }
 }
 
@@ -631,6 +644,23 @@ pub(crate) mod tests {
                 models: vec![model("example-unknown", None, None, None, None)],
             },
         ]
+    }
+
+    /// Those of `made_up_choices` with every provider but Anthropic to add a key for. Halter
+    /// stores one for DeepSeek.
+    pub(crate) fn made_up_choices_with_keys_to_add() -> ModelChoices {
+        let providers = KNOWN_PROVIDERS.iter().skip(1);
+        let providers = providers.map(|provider| KeyToAdd {
+            provider,
+            is_stored: provider.name == "DeepSeek",
+        });
+        ModelChoices {
+            keys_to_add: KeysToAdd {
+                providers: providers.collect(),
+                place: "the macOS Keychain",
+            },
+            ..made_up_choices()
+        }
     }
 
     /// The choices of a session that began on a local model and is on `deepseek-flash` now.

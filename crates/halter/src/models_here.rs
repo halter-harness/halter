@@ -14,10 +14,11 @@ use jiff::Timestamp;
 use tokio::runtime::Handle;
 
 use crate::halter_home::{ProfilePlace, halter_home};
+use crate::key_test::KeyToAdd;
 use crate::local_models::program_name;
 use crate::model_catalog::listed_model;
 use crate::model_choices::{
-    KeyPlace, ModelChoices, OfNewSessions, Sources, WithKey, model_choices,
+    KeyPlace, KeysToAdd, ModelChoices, OfNewSessions, Sources, WithKey, model_choices,
 };
 use crate::price_list;
 use crate::run::utc_day;
@@ -87,15 +88,22 @@ pub(crate) fn models_here(
             Vec::new()
         });
     let stored = stored_keys(setting).map(|store| store.with_a_key(owners()));
+    let is_set = |name: &str| std::env::var(name).is_ok_and(|key| !key.is_empty());
+    let mut keys_to_add = KeysToAdd {
+        providers: Vec::new(),
+        place: KEYS_PLACE,
+    };
     let stored = match stored {
         None => Vec::new(),
-        Some(Ok(stored)) => stored,
+        Some(Ok(stored)) => {
+            keys_to_add.providers = providers_to_add(is_set, &stored);
+            stored
+        }
         Some(Err(why)) => {
             problem = Some(format!("The stored keys can't be used: {why}."));
             Vec::new()
         }
     };
-    let is_set = |name: &str| std::env::var(name).is_ok_and(|key| !key.is_empty());
     let providers = KNOWN_PROVIDERS.iter().filter_map(|provider| {
         Some(WithKey {
             key: key_place(provider, is_set, &stored)?,
@@ -121,6 +129,7 @@ pub(crate) fn models_here(
         listed: &|profile| listed_model(profile, price_list::at_hand_in_home, &today),
     };
     let mut choices = model_choices(&sources, &today);
+    choices.keys_to_add = keys_to_add;
     choices.looked = looked(&providers, &servers, &choices, &ports);
     if let Some(flag) = profile.and_then(ProfilePlace::flag) {
         choices = choices.with_nothing_saved(flag);
@@ -136,6 +145,13 @@ const MACHINE: &str = if cfg!(target_os = "macos") {
     "this Mac"
 } else {
     "this machine"
+};
+
+/// Where Halter stores a key, as a screen says it.
+const KEYS_PLACE: &str = if cfg!(target_os = "macos") {
+    "the macOS Keychain"
+} else {
+    "a file that only you can read"
 };
 
 /// Holds the ports to look for model servers on in place of the usual ones, with a comma between
@@ -237,6 +253,22 @@ fn key_place(
     names.next().filter(|_| is_stored).map(KeyPlace::Stored)
 }
 
+/// The providers whose key would come from the store: those with no variable that `is_set`.
+fn providers_to_add(is_set: impl Fn(&str) -> bool, stored: &[KeyOwner]) -> Vec<KeyToAdd> {
+    let providers = KNOWN_PROVIDERS.iter().filter_map(|provider| {
+        let is_stored = match key_place(provider, &is_set, stored) {
+            Some(KeyPlace::Variable(_)) => return None,
+            Some(KeyPlace::Stored(_)) => true,
+            Some(KeyPlace::NotNeeded) | None => false,
+        };
+        Some(KeyToAdd {
+            provider,
+            is_stored,
+        })
+    });
+    providers.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use halter_core::model::Provider;
@@ -300,6 +332,16 @@ mod tests {
         let owners = owners();
         assert_eq!(owners.len(), KNOWN_PROVIDERS.len());
         assert!(owners.contains(&owner(&KNOWN_PROVIDERS[0]).unwrap()));
+    }
+
+    #[test]
+    fn a_key_can_be_added_where_no_variable_is_set() {
+        let (first, second) = (&KNOWN_PROVIDERS[0], &KNOWN_PROVIDERS[1]);
+        let stored = [owner(second).unwrap()];
+        let to_add = providers_to_add(|name| name == first.key_names[0], &stored);
+        assert_eq!(to_add.len(), KNOWN_PROVIDERS.len() - 1);
+        assert_eq!((to_add[0].provider, to_add[0].is_stored), (second, true));
+        assert!(to_add[1..].iter().all(|of| !of.is_stored));
     }
 
     #[test]

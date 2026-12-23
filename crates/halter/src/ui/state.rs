@@ -49,7 +49,9 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::additions::Addition;
+use crate::key_test::{KeyTest, KeyToAdd};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
+use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::skill_commands::SkillCommand;
@@ -325,6 +327,8 @@ pub(crate) enum ModelsAsk {
     Keep,
     /// Open the profile file in the user's editor.
     Edit,
+    /// Test this key with its provider, and store it when it works.
+    TestKey(KeyToAdd, PastedKey),
 }
 
 /// What a key asks of the user's notes about the project.
@@ -488,6 +492,8 @@ pub(crate) struct State {
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
     picked: Option<Box<Picked>>,
+    /// The key that the user pasted, while its provider is asked about it.
+    pub(crate) key_test: Option<KeyTest>,
     /// The model to go on with once the rewind that is under way is done.
     after_the_rewind: Option<Box<Picked>>,
     /// The model that the new session is to go on with, which takes this one's place.
@@ -673,6 +679,7 @@ impl State {
             replaced_by: None,
             joining: BTreeSet::new(),
             picked: None,
+            key_test: None,
             after_the_rewind: None,
             for_new_session: None,
             leaving: false,
@@ -1636,6 +1643,9 @@ impl State {
             model_page::Asked::Edit => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Edit));
             }
+            model_page::Asked::TestKey(of, key) => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::TestKey(of, key)));
+            }
             model_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
             }
@@ -1696,6 +1706,21 @@ impl State {
                 self.open_page(Page::Switch(Box::new(page)));
             }
             Err(picked) => self.go_on_with(picked),
+        }
+    }
+
+    /// The page that waits for the answer about a key, or none once the user went away from it.
+    pub(crate) fn page_of_the_key_test(&mut self) -> Option<&mut ModelPage> {
+        match &mut self.page {
+            Some(Page::Models(page)) if page.is_testing_a_key() => Some(page),
+            _ => None,
+        }
+    }
+
+    /// Goes to the models of the provider called `name` on the page of models.
+    pub(crate) fn show_provider(&mut self, name: &str) {
+        if let Some(Page::Models(page)) = &mut self.page {
+            page.open_provider(name);
         }
     }
 
@@ -3260,7 +3285,9 @@ mod tests {
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
-    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
+    use crate::model_choices::tests::{
+        made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
+    };
     use crate::ui::sample::{
         changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
@@ -6422,6 +6449,28 @@ mod tests {
             assert_eq!(state.screen_action, None);
             assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
         }
+    }
+
+    #[test]
+    fn a_key_test_belongs_to_its_page() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        for _ in 0..20 {
+            state.take_key(press(KeyCode::Down));
+        }
+        state.take_key(enter());
+        state.take_key(enter());
+        state.take_paste("made-up-key");
+        assert!(state.page_of_the_key_test().is_none());
+        state.take_key(enter());
+        let asked = state.screen_action.take();
+        let Some(ScreenAction::Models(ModelsAsk::TestKey(of, key))) = asked else {
+            panic!("the key is to be tested: {asked:?}");
+        };
+        assert_eq!((of.provider.name, key.expose()), ("OpenAI", "made-up-key"));
+        assert!(state.page_of_the_key_test().is_some());
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.page_of_the_key_test().is_none());
     }
 
     #[test]

@@ -1477,7 +1477,9 @@ mod tests {
 
     use super::*;
     use crate::model_choices::ModelChoices;
-    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
+    use crate::model_choices::tests::{
+        made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
+    };
     use crate::skill_commands::SkillCommand;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
@@ -3607,6 +3609,31 @@ mod tests {
         let mut state = on_the_page_of(choices, "/model claude");
         for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
             let name = format!("model-too-small{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
+    fn a_key_is_added_on_the_model_page() {
+        let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
+        let mut state = on_the_page_of(made_up_choices_with_keys_to_add(), "/model");
+        for _ in 0..20 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        let press = |state: &mut State, code| state.take_key(KeyEvent::from(code));
+        for page in ["model-add", "model-add-key", "model-paste-key"] {
+            for (size, columns, rows) in sizes {
+                let name = format!("{page}{size}");
+                assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+            }
+            press(&mut state, KeyCode::Enter);
+        }
+        state.take_paste("a-made-up-key-that-is-as-long-as-real-ones-are");
+        press(&mut state, KeyCode::Enter);
+        let page = state.page_of_the_key_test().unwrap();
+        page.key_not_saved("OpenAI rejected this key, so it was not saved.".to_owned());
+        for (size, columns, rows) in sizes {
+            let name = format!("model-key-refused{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }
