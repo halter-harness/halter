@@ -34,6 +34,15 @@ scripts/check.sh                # every check a change must pass
 cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it was built from>)
 ```
 
+## Guides
+
+- [Installing packages](docs/package-managers.md): the hosts each package manager needs
+- [Working with a database](docs/databases.md)
+- [Projects that use Docker](docs/docker-projects.md)
+- [Dev containers](docs/dev-containers.md)
+- [Other machines over SSH](docs/other-machines.md)
+- [Notebooks](docs/notebooks.md)
+
 ## Run it
 
 A profile names the model and the variable that holds its key:
@@ -304,7 +313,7 @@ writable = ["~/.cache/shop"]
 allowed_hosts = ["staging.shop.example"]
 public_hosts = ["api.shop.example"]   # more hosts, reached only at public addresses
 skills_off = ["pdf"]                  # approved skills that stay off here
-loopback = "open"                     # let commands reach the machine's own ports (closed by default)
+loopback = "open"                     # on macOS: let commands reach the machine's own ports (closed by default)
 
 [rules]
 refuse = [["terraform", "destroy"]]   # never run, whatever the answer setting
@@ -324,7 +333,7 @@ The policy file may be a link to one you keep elsewhere, and commands can't see 
 
 Checkpoints are kept in a folder per project under `$HALTER_HOME/checkpoints`. A session drops the old ones of its own project only, so delete the folder of a project you no longer open, which starts with the project's name.
 
-The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports set `loopback = "open"` for the project.
+The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports on macOS set `loopback = "open"` for the project. On Linux a command has a network of its own, and [the page on databases](docs/databases.md) shows how it gets to a port outside.
 
 A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
 
