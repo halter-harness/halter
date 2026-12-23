@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::policy::{Policy, PolicyRule};
+use crate::policy::{Policy, PolicyRule, USER_POLICY_FILE};
 use crate::sandbox::changeable_link::{follow_fixed_links, follow_links_outside};
 use crate::sandbox::hidden_paths::built_in_hidden;
 use crate::sandbox::stand_in::is_left_stand_in;
@@ -105,6 +105,17 @@ pub enum FileRulesError {
         path: PathBuf,
         /// The writable folder it lies in.
         writable: PathBuf,
+    },
+    /// The policy file is a link, and a command could change what it leads to.
+    #[error(
+        "{path} leads to {place}, where a command could change the policy of the next session; put \
+         the file itself in Halter's home folder, or keep it in a folder commands can't write"
+    )]
+    PolicyInWritable {
+        /// The policy file, as Halter opens it.
+        path: PathBuf,
+        /// The file it leads to, or the first link on the way that a command could change.
+        place: PathBuf,
     },
     /// A file or folder that a sandbox is to show lies in a place it has to hide.
     #[error(
@@ -216,7 +227,8 @@ impl FileRules {
     /// writable folder, since a command could then write a record line or a policy, when a
     /// protected path goes through a link, when a hidden one goes through a link in a writable
     /// folder or can't be looked at there, and when a writable folder of the policy goes through a link that a
-    /// command can change.
+    /// command can change. It fails too when the policy file is a link that leads through or into a
+    /// place commands can write. One that leads elsewhere is hidden where it leads.
     pub fn for_session(
         given: &SessionPaths,
         policy: &PolicyPaths,
@@ -271,7 +283,7 @@ impl FileRules {
             }
         }
         hidden.extend(policy.hidden.iter().map(|path| resolved(path)));
-        let rules = FileRules {
+        let mut rules = FileRules {
             workspace: paths.workspace.clone(),
             workspace_access,
             temp: paths.temp.clone(),
@@ -284,7 +296,25 @@ impl FileRules {
         rules.outside_writable("the sessions folder", &paths.sessions)?;
         rules.outside_writable("the profile", &paths.profile)?;
         rules.check_no_links_to_protected()?;
+        let policy_file = rules.policy_file_place(&given.halter_home)?;
+        if !policy_file.starts_with(&paths.halter_home) {
+            rules.hidden.push(policy_file);
+        }
         Ok(rules)
+    }
+
+    /// Where the user's policy file is once links are followed. Fails when a command could change
+    /// it, or a link on the way to it, and so write the policy of the next session.
+    fn policy_file_place(&self, halter_home: &Path) -> Result<PathBuf, FileRulesError> {
+        // A path that can't be made absolute has no current folder to lie in.
+        let path = std::path::absolute(halter_home.join(USER_POLICY_FILE))
+            .unwrap_or_else(|_| halter_home.join(USER_POLICY_FILE));
+        // A Mac takes `Work` for `work`, and the rules have the name on disk.
+        let is_written = |folder: &Path| self.is_written(&resolved(folder));
+        match follow_links_outside(&path, is_written) {
+            Ok(place) if !is_written(&place) => Ok(resolved(&place)),
+            Ok(place) | Err(place) => Err(FileRulesError::PolicyInWritable { path, place }),
+        }
     }
 
     /// Every writable folder: the workspace unless it is read-only, the temporary folder and
@@ -303,13 +333,16 @@ impl FileRules {
     /// Whether no command can change what is at `path`, or where it leads. A command of another
     /// session can write a workspace that is read-only in this one.
     pub(crate) fn is_out_of_commands_reach(&self, path: &Path) -> bool {
-        let is_written = |folder: &Path| {
-            self.all_writable()
-                .chain([self.workspace.as_path()])
-                .any(|writable| folder.starts_with(writable))
-        };
         path.is_absolute()
-            && follow_links_outside(path, is_written).is_ok_and(|real| !is_written(&real))
+            && follow_links_outside(path, |folder| self.is_written(folder))
+                .is_ok_and(|real| !self.is_written(&real))
+    }
+
+    /// Whether `path`, with its links followed, lies where a command of some session can write.
+    fn is_written(&self, path: &Path) -> bool {
+        self.all_writable()
+            .chain([self.workspace.as_path()])
+            .any(|writable| path.starts_with(writable))
     }
 
     /// The rules for the git that keeps the checkpoint store in the folder `store`, for a
@@ -682,6 +715,62 @@ mod tests {
         assert_eq!(project, Err(refused("work/current")));
         // No command can change a link in the user's own folder.
         assert!(first.unwrap().hidden.contains(&scratch.join("work/v1/key")));
+    }
+
+    #[test]
+    fn a_policy_file_that_leads_where_commands_can_write_is_refused_and_elsewhere_hidden() {
+        use std::os::unix::fs::symlink;
+        let scratch =
+            std::env::temp_dir().join(format!("halter-rules-policy-{}", std::process::id()));
+        for folder in ["home/.halter", "work", "data", "dotfiles"] {
+            std::fs::create_dir_all(scratch.join(folder)).unwrap();
+        }
+        let scratch = scratch.canonicalize().unwrap();
+        std::fs::write(scratch.join("work/policy.toml"), "").unwrap();
+        std::fs::write(scratch.join("dotfiles/policy.toml"), "").unwrap();
+        symlink("../dotfiles/policy.toml", scratch.join("work/link")).unwrap();
+        let paths = SessionPaths {
+            workspace: scratch.join("work"),
+            halter_home: scratch.join("home/.halter"),
+            ..session_paths()
+        };
+        let policy = PolicyPaths {
+            writable: vec![scratch.join("data")],
+            ..PolicyPaths::default()
+        };
+        let file = scratch.join("home/.halter/policy.toml");
+        let rules_when_it_leads_to = |place: &str, access| {
+            symlink(scratch.join(place), &file).unwrap();
+            let rules = FileRules::for_session(&paths, &policy, access);
+            std::fs::remove_file(&file).unwrap();
+            rules
+        };
+
+        let refused = [
+            ("work/policy.toml", WorkspaceAccess::Writable),
+            // Another session can write the workspace that is read-only in this one.
+            ("work/policy.toml", WorkspaceAccess::ReadOnly),
+            // Nothing is there yet, and a command could make it.
+            ("data/policy.toml", WorkspaceAccess::Writable),
+            // The file is safe, and a command could swap the link on the way to it.
+            ("work/link", WorkspaceAccess::Writable),
+        ]
+        .map(|(place, access)| (place, rules_when_it_leads_to(place, access)));
+        let elsewhere = rules_when_it_leads_to("dotfiles/policy.toml", WorkspaceAccess::Writable);
+        std::fs::write(&file, "").unwrap();
+        let no_link = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable);
+
+        std::fs::remove_dir_all(&scratch).unwrap();
+        for (place, rules) in refused {
+            let error = FileRulesError::PolicyInWritable {
+                path: file.clone(),
+                place: scratch.join(place),
+            };
+            assert_eq!(rules, Err(error));
+        }
+        let place = scratch.join("dotfiles/policy.toml");
+        assert!(elsewhere.unwrap().hidden.contains(&place));
+        assert!(!no_link.unwrap().hidden.contains(&file));
     }
 
     #[test]

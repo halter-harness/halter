@@ -2,6 +2,7 @@
 //! holds, and every command, resumed ones too, runs inside it.
 
 use std::fs;
+use std::path::Path;
 
 use halter_core::boundary::Boundary;
 use halter_core::event::Entry;
@@ -39,6 +40,16 @@ fn first_boundary(scratch: &Scratch) -> Boundary {
         .boundary
         .clone()
         .expect("line 0 records the boundary")
+}
+
+/// Puts a link to `kept` in the place of the scratch home's policy file.
+fn lead_the_policy_file_to(kept: &Path, scratch: &Scratch) {
+    let link = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    if link.exists() {
+        fs::remove_file(&link).unwrap();
+    }
+    std::os::unix::fs::symlink(kept, link).unwrap();
 }
 
 /// Every command's output in the record, in order.
@@ -91,6 +102,48 @@ fn every_command_of_an_os_session_runs_in_the_sandbox_line_0_describes() {
         fs::read_dir(temp).unwrap().count(),
         0,
         "the session's temp is removed"
+    );
+}
+
+#[test]
+fn commands_can_neither_read_nor_change_the_policy_file_behind_its_link() {
+    let probe = "cat ../dotfiles/policy.toml ~/.halter/policy.toml; \
+                 echo '[rules]' > ../dotfiles/policy.toml; echo probe-ended";
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": probe})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let policy = "[environment]\npass = [\"MADE_UP_NAME\"]\n";
+    let kept = scratch.path().join("dotfiles/policy.toml");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, policy).unwrap();
+    lead_the_policy_file_to(&kept, &scratch);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    let printed = &outputs(&scratch)[0];
+    assert!(printed.contains("probe-ended"), "{printed}");
+    assert!(!printed.contains("MADE_UP_NAME"), "{printed}");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), policy);
+}
+
+#[test]
+fn a_policy_file_that_leads_into_the_workspace_stops_the_session() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let kept = scratch.workspace().join("policy.toml");
+    fs::write(&kept, "").unwrap();
+    lead_the_policy_file_to(&kept, &scratch);
+
+    let run = output(scratch.run(TASK, &["--sandbox", "os"]));
+
+    assert_ne!(run.status.code(), Some(0));
+    let error = last_error_line(&run);
+    assert!(
+        error.contains("could change the policy of the next session"),
+        "{error}"
     );
 }
 

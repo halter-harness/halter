@@ -667,8 +667,13 @@ async fn a_cancel_asks_the_call_to_stop_and_runs_no_call_after_it() {
 }
 
 #[tokio::test]
-async fn a_tool_that_needs_a_yes_is_refused_and_never_called() {
-    for word in [ToolWord::Ask, ToolWord::Free] {
+async fn a_tool_that_needs_a_yes_or_is_off_is_refused_and_never_called() {
+    let not_marked = "the user has not marked this tool";
+    for (word, reason) in [
+        (ToolWord::Ask, not_marked),
+        (ToolWord::Free, not_marked),
+        (ToolWord::Off, "is not set up now"),
+    ] {
         let scratch = Scratch::new();
         let runner = StandIn::answering([]);
         let tool = AddedTool {
@@ -680,7 +685,7 @@ async fn a_tool_that_needs_a_yes_is_refused_and_never_called() {
 
         let (status, text) = &results(&lines)[0];
         assert_eq!(*status, ToolStatus::RefusedByBoundary);
-        assert!(text.contains("the user has not marked this tool"), "{text}");
+        assert!(text.contains(reason), "{text}");
         assert_eq!(started(&lines), 0);
         assert_eq!(runner.calls(), []);
     }

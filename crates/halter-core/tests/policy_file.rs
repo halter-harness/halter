@@ -323,6 +323,42 @@ fn a_project_table_applies_to_its_folder_and_folders_under_it_only() {
 }
 
 #[test]
+fn a_projects_public_hosts_are_reachable_there_and_hold_no_private_address() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        "[network]\nallowed_hosts = [\"pypi.org\"]\n\
+         [[project]]\npath = \"~/code/shop\"\n\
+         public_hosts = [\"registry.npmjs.org\", \"203.0.113.7:8443\"]\n",
+    );
+
+    let policy = scratch.read().unwrap();
+    assert_eq!(policy.allowed_hosts, ["pypi.org"]);
+    let public = ["registry.npmjs.org", "203.0.113.7:8443"];
+    assert_eq!(policy.public_hosts, public);
+    assert_eq!(policy.reachable_hosts(), ["pypi.org", public[0], public[1]]);
+    let sibling = scratch
+        .read_for(&scratch.home().join("code/shop2"))
+        .unwrap();
+    assert_eq!(sibling.reachable_hosts(), ["pypi.org"]);
+
+    for (host, wanted) in [
+        ("10.0.0.7", "goes under allowed_hosts"),
+        ("127.0.0.1:8080", "goes under allowed_hosts"),
+        ("[::1]", "goes under allowed_hosts"),
+        ("https://pypi.org", "not a host name"),
+    ] {
+        scratch.write_user(&format!(
+            "[[project]]\npath = \"~/code/shop\"\npublic_hosts = [\"pypi.org\", \"{host}\"]\n"
+        ));
+        let Err(PolicyError::BadValue { key, problem, .. }) = scratch.read() else {
+            panic!("{host} was taken");
+        };
+        assert_eq!(key, "project[0].public_hosts[1]");
+        assert!(problem.contains(wanted), "{host}: {problem}");
+    }
+}
+
+#[test]
 fn a_value_that_cannot_be_used_stops_and_names_its_key() {
     let scratch = Scratch::new();
     for (text, key) in [

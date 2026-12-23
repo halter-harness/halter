@@ -616,7 +616,7 @@ pub(crate) fn review_setup<M>(
         (WhenAsked::Review, Some(reviewer)) => Ok(Some(Review {
             reviewer,
             allowed_hosts: match sandbox {
-                SandboxSetting::Os => Some(policy.allowed_hosts.clone()),
+                SandboxSetting::Os => Some(policy.reachable_hosts()),
                 SandboxSetting::Outside => None,
             },
             hosts_allowed_since: Vec::new(),
@@ -3395,6 +3395,7 @@ mod tests {
     fn a_reviewer_is_told_the_sandboxs_hosts_and_is_kept_only_under_review() {
         let policy = Policy {
             allowed_hosts: vec!["registry.example.org".to_owned()],
+            public_hosts: vec!["docs.example.org".to_owned()],
             ..Policy::default()
         };
         let os = review_setup(
@@ -3406,7 +3407,10 @@ mod tests {
         .expect("a named reviewer sets up");
         assert_eq!(
             os.and_then(|review| review.allowed_hosts),
-            Some(vec!["registry.example.org".to_owned()])
+            Some(vec![
+                "registry.example.org".to_owned(),
+                "docs.example.org".to_owned(),
+            ])
         );
         let outside = review_setup(
             WhenAsked::Review,

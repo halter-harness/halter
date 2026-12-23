@@ -1,11 +1,9 @@
 //! The lines a result gains when the proxy refused hosts while the call ran, so the model can
 //! say what it needs, and when the user then allowed them.
 
-use crate::host_rule::check_host;
+use crate::host_rule::is_public_host;
 use crate::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use crate::proxy::refusal_text;
-use crate::public_address::is_public;
-use crate::request_target::{TargetHost, read_host, split_port};
 
 /// The line added to a call's result when the proxy refused hosts. `{hosts}` is filled in with
 /// each host and why it was refused.
@@ -46,26 +44,13 @@ pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
         .iter()
         .filter(|refused| {
             allowing_would_help(refused.reason)
-                && check_host(&refused.host)
+                && is_public_host(&refused.host)
                 // A name that starts `*.` is no host a request reached, and allowing it would
                 // allow every name under the domain.
                 && !refused.host.starts_with("*.")
-                && !names_an_address_kept_out(&refused.host)
         })
         .map(|refused| refused.host.clone())
         .collect()
-}
-
-/// Whether `host`, written as a policy's allowed host, is an address that is not public.
-fn names_an_address_kept_out(host: &str) -> bool {
-    let Some((host, _)) = split_port(host) else {
-        return false;
-    };
-    match read_host(host) {
-        // `is_public` also judges the IPv4 address an IPv6 form wraps.
-        Some(TargetHost::Address(address)) => !is_public(address),
-        Some(TargetHost::Name(_)) | None => false,
-    }
 }
 
 /// Whether adding a host to the allowed hosts would let it through. A refuse rule or a

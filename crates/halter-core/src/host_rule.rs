@@ -61,6 +61,12 @@ pub(crate) fn check_host(text: &str) -> bool {
     HostEntry::read(text).is_some()
 }
 
+/// Whether `text` reads as a policy's host and is no address off the public internet. A name
+/// passes, since only a lookup says where it leads.
+pub(crate) fn is_public_host(text: &str) -> bool {
+    HostEntry::read_public(text).is_some()
+}
+
 impl HostRule {
     /// Reads the allowed and the refused hosts as the policy wrote them.
     pub fn new(allowed_hosts: &[String], refused_hosts: &[String]) -> Result<HostRule, BadHost> {
@@ -69,6 +75,14 @@ impl HostRule {
             allowed_in_session: Vec::new(),
             refused: read_entries(refused_hosts, "refused_hosts")?,
         })
+    }
+
+    /// This rule with `hosts` allowed too, each only while it leads to public addresses. An
+    /// entry that is itself an address off the public internet is an error.
+    pub fn with_public_hosts(mut self, hosts: &[String]) -> Result<HostRule, BadHost> {
+        self.allowed
+            .extend(read_each(hosts, "public_hosts", HostEntry::read_public)?);
+        Ok(self)
     }
 
     /// Adds `host`, one host written as a policy's allowed host, to the allowed hosts. A
@@ -184,11 +198,19 @@ impl HostRule {
 }
 
 fn read_entries(hosts: &[String], list: &str) -> Result<Vec<HostEntry>, BadHost> {
+    read_each(hosts, list, HostEntry::read)
+}
+
+fn read_each(
+    hosts: &[String],
+    list: &str,
+    read: impl Fn(&str) -> Option<HostEntry>,
+) -> Result<Vec<HostEntry>, BadHost> {
     hosts
         .iter()
         .enumerate()
         .map(|(index, text)| {
-            HostEntry::read(text).ok_or_else(|| BadHost {
+            read(text).ok_or_else(|| BadHost {
                 key: format!("{list}[{index}]"),
             })
         })
@@ -214,6 +236,20 @@ impl HostEntry {
             port,
             reach,
         })
+    }
+
+    /// The entry for a host that may lead to public addresses only, or none when `text` is an
+    /// address off the public internet, which no lookup would check.
+    fn read_public(text: &str) -> Option<HostEntry> {
+        let entry = HostEntry::read(text)?;
+        match entry.pattern {
+            // `is_public` also judges the IPv4 address an IPv6 form wraps.
+            Pattern::Exact(TargetHost::Address(address)) if !is_public(address) => None,
+            Pattern::Exact(_) | Pattern::Under(_) => Some(HostEntry {
+                reach: Reach::Public,
+                ..entry
+            }),
+        }
     }
 
     /// A refused host refuses every port, unless it names one.

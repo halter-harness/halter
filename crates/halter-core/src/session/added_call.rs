@@ -132,6 +132,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Some(tool) => match tool.word {
                 ToolWord::Read => Ok(tool.clone()),
                 ToolWord::Ask | ToolWord::Free => refused(REFUSED_NEEDS_A_YES),
+                ToolWord::Off => refused(REFUSED_NOT_SET_UP),
             },
         }
     }
