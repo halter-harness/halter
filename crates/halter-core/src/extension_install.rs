@@ -467,6 +467,10 @@ mod tests {
         let packages = scratch.path("python/lib/python3.13/site-packages");
         assert_eq!(install.left_out, std::slice::from_ref(&packages));
 
+        scratch.program("words", "words");
+        let install = read_install(&own, &[scratch.path("words")]);
+        assert_eq!(install.left_out, std::slice::from_ref(&packages));
+
         // One that uses them has them, and so does one whose policy names them or a folder
         // around them.
         let both = scratch.environment("both", &python, true);
