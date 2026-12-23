@@ -36,7 +36,7 @@ const STOPS_NEW_SESSIONS: &str = "This session keeps the settings it started wit
 
 /// What the page says once a setting of the policy file is changed.
 pub(crate) const SAVED: &str =
-    "Saved to policy.toml. New sessions use it, and this one stays as it is.";
+    "Saved to policy.toml. This session stays as it is, and /new starts one that uses it.";
 
 /// What the page says when the file held another value than the page showed.
 pub(crate) const CHANGED_MEANWHILE: &str = "policy.toml was changed while this page was open, so \

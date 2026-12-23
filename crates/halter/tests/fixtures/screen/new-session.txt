@@ -1,0 +1,77 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Halter 0.2.0
+
+      ──────────────┬──────────────────────────────────────────────────────────
+       Project      │ ~/code/dates
+                    │ On branch main.
+      ──────────────┼──────────────────────────────────────────────────────────
+       Model        │ deepseek-flash
+                    │ Set in ~/.halter/profile.toml.
+      ──────────────┼──────────────────────────────────────────────────────────
+       Checkpoints  │ On
+                    │ Halter saves your files before each command and edit, so
+                    │ /rewind can undo it.
+      ──────────────┴──────────────────────────────────────────────────────────
+
+
+      This is a new session. The one before it is saved, and halter --resume
+      opens it again.
+
+      The session before this one was read-only. This one can change files.
+
+
+
+
+
+
+
+
+
+
+   ┃
+   ┃    Type what you want done
+   ┃
+
+   return send   ? all keys   / commands   ⌃J new line         context ━━━━━━━━ 0%   cost $0.0000
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+

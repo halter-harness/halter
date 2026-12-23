@@ -61,6 +61,15 @@ pub(crate) struct Handover {
     pub(crate) policy: Option<PolicySettings>,
 }
 
+/// What the screen hears while it runs.
+#[derive(Debug)]
+pub(crate) enum News {
+    /// An event of the session it shows.
+    Session(Event),
+    /// The new session the user asked for could not start, for this reason.
+    NoNewSession(String),
+}
+
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
 pub(crate) const FRAME: Duration = Duration::from_millis(33);
 
@@ -88,7 +97,7 @@ pub(crate) fn run_screen(
     keys: &KeyNames,
     handover: &Handover,
     clock: &impl Clock,
-    events: &Receiver<Event>,
+    events: &Receiver<News>,
     actions: &Sender<Action>,
 ) -> io::Result<()> {
     let mut changed = true;
@@ -96,8 +105,11 @@ pub(crate) fn run_screen(
     loop {
         loop {
             match events.try_recv() {
-                Ok(event) => {
-                    state.take_event(event);
+                Ok(news) => {
+                    match news {
+                        News::Session(event) => state.take_event(event),
+                        News::NoNewSession(why) => state.no_new_session(&why),
+                    }
                     changed = true;
                     if let Some(action) = state.screen_action.take() {
                         do_screen_action(screen, state, facts, handover, clock, action)?;
