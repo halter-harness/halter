@@ -62,7 +62,7 @@ fn a_hook_that_is_approved_on_the_page_guards_new_sessions() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
     for wanted in [
-        "you have not approved",
+        "Tools         shell",
         "  read -r call",
         "Network       none",
     ] {
