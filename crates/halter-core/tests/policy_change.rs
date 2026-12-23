@@ -317,6 +317,11 @@ async fn a_name_leaves_with_the_comment_on_its_own_line_and_no_other() {
         ("[\n  \"docs\", \"db\" # both\n]", "[\n  \"db\" # both\n]"),
         ("[\"docs\", # slow\n]", "[ # slow\n]"),
         ("[\n  \"docs\", \"db\",\n]", "[\n  \"db\",\n]"),
+        ("[\n  \"db\",\n  \"docs\"]", "[\n  \"db\"]"),
+        (
+            "[\"db\", # rows\n  \"docs\", \"github\"]",
+            "[\"db\", # rows\n  \"github\"]",
+        ),
     ] {
         let file = |list: &str| {
             format!(
@@ -426,7 +431,11 @@ async fn a_change_a_new_session_would_refuse_is_not_written() {
 
 #[tokio::test]
 async fn a_change_that_makes_the_file_too_large_to_read_is_not_written() {
-    let text = format!("#{}\n", "x".repeat(1024 * 1024 - 10));
+    let added = "\n[search]\nenabled = true\n";
+    let comment = |length: usize| format!("#{}\n", "x".repeat(length - 2));
+    let most = 1024 * 1024 - added.len();
+
+    let text = comment(most + 1);
     let scratch = Scratch::with(&text);
     let outcome = scratch.change(&PolicyChange::Search(true)).await;
     assert!(
@@ -434,6 +443,11 @@ async fn a_change_that_makes_the_file_too_large_to_read_is_not_written() {
         "{outcome:?}"
     );
     assert_eq!(scratch.text(), text);
+
+    let scratch = Scratch::with(&comment(most));
+    let outcome = scratch.change(&PolicyChange::Search(true)).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::Written(scratch.read()));
+    assert_eq!(scratch.text(), comment(most) + added);
 }
 
 #[tokio::test]
