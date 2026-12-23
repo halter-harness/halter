@@ -1062,6 +1062,8 @@ name = "halter-mcp"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "halter-core",
+ "jiff 1.1.1",
  "rmcp",
  "serde_json",
  "thiserror",

@@ -80,10 +80,9 @@ pub(crate) fn skills_setup(
     let (chosen, mut notices) = choose(&skills.found, pins, refusal);
     let (offered, not_copied) = copied(&chosen, &waiting_copy(sessions_dir, session_id));
     notices.extend(not_copied);
-    let safe = notices
-        .iter()
-        .map(|notice| with_no_credential(notice, &granted));
-    (offered, safe.collect())
+    // A folder or a file can be named after a credential, and a CI log keeps what is printed.
+    let masked = notices.iter().map(|notice| granted.masked(notice));
+    (offered, masked.collect())
 }
 
 /// Writes the `copy` of the `chosen` skills. Returns them as line 0 has them, or none and a

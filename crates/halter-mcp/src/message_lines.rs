@@ -1,6 +1,6 @@
 //! The connection to a server: one JSON message per line, each way.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::{io, mem};
 
@@ -17,6 +17,10 @@ use crate::fault::Fault;
 
 /// The longest line a server may send, its line ending included.
 const LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The most requests a server may have open at once. The library writes an answer to each and
+/// keeps it until the server reads it, so one that only asks would fill Halter's memory.
+const OPEN_REQUEST_LIMIT: usize = 16;
 
 /// What the client has to know about its connection, and the library does not tell.
 #[derive(Debug, Default)]
@@ -39,6 +43,17 @@ pub(crate) struct MessageLines<R, W: AsyncWrite> {
     /// The library's own writer, which never leaves half a message behind.
     writer: AsyncRwTransport<RoleClient, Empty, W>,
     watched: Arc<Watched>,
+    /// How many of the server's requests have no answer yet that the server has read.
+    open_requests: Arc<AtomicUsize>,
+}
+
+/// An answer to a server's request on its way. The request is open until this is dropped.
+struct Answering(Arc<AtomicUsize>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl<R, W> MessageLines<R, W>
@@ -52,6 +67,7 @@ where
             line: Vec::new(),
             writer: AsyncRwTransport::new_client(tokio::io::empty(), writer),
             watched,
+            open_requests: Arc::default(),
         }
     }
 
@@ -60,9 +76,15 @@ where
             fill_line(&mut self.reader, &mut self.line, LINE_LIMIT).await?;
             // Taken, not cleared, so one long line does not hold its memory to the end.
             let line = mem::take(&mut self.line);
-            if let Some(message) = read_message(&line)? {
-                return Ok(message);
+            let Some(message) = read_message(&line)? else {
+                continue;
+            };
+            if let JsonRpcMessage::Request(_) = message
+                && self.open_requests.fetch_add(1, Ordering::AcqRel) >= OPEN_REQUEST_LIMIT
+            {
+                return Err(Fault::TooManyRequests);
             }
+            return Ok(message);
         }
     }
 }
@@ -83,7 +105,16 @@ where
         {
             self.watched.initialized.store(true, Ordering::Release);
         }
-        self.writer.send(message)
+        let answers = matches!(
+            message,
+            JsonRpcMessage::Response(_) | JsonRpcMessage::Error(_)
+        );
+        let answering = answers.then(|| Answering(Arc::clone(&self.open_requests)));
+        let sending = self.writer.send(message);
+        async move {
+            let _answering = answering;
+            sending.await
+        }
     }
 
     async fn receive(&mut self) -> Option<ServerJsonRpcMessage> {

@@ -780,7 +780,15 @@ where
     T: Send + 'static,
 {
     let (session, events, commands) = session_and_client(parts);
-    let task = tokio::spawn(body(session));
+    let added_tools = session.added_tools.clone();
+    let body = body(session);
+    let task = tokio::spawn(async move {
+        let ended = body.await;
+        for tool in added_tools {
+            tool.runner.end().await;
+        }
+        ended
+    });
     (events, commands, task)
 }
 

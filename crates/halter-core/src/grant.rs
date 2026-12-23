@@ -328,6 +328,21 @@ impl Mask {
         String::from_utf8_lossy(&self.whole(text.as_bytes())).into_owned()
     }
 
+    /// Whether a text or a key anywhere in `input` holds a value.
+    pub(crate) fn finds_a_value_in(&self, input: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        let holds = |text: &str| self.text(text) != text;
+        match input {
+            Value::Null | Value::Bool(_) => false,
+            Value::Number(number) => holds(&number.to_string()),
+            Value::String(text) => holds(text),
+            Value::Array(items) => items.iter().any(|item| self.finds_a_value_in(item)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, value)| holds(key) || self.finds_a_value_in(value)),
+        }
+    }
+
     /// `bytes` with every value replaced, for bytes that are whole.
     pub(crate) fn whole(&self, bytes: &[u8]) -> Vec<u8> {
         self.replaced(bytes, true).0
