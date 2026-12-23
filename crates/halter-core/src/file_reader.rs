@@ -1,0 +1,266 @@
+//! Starts the process that opens a stranger's file, so that a file made to break a decoder breaks
+//! one that can reach nothing.
+//!
+//! Each request gets a process of its own, which ends with its answer. The bytes go in on its
+//! standard input, so it needs no file, no network and no other process.
+
+#[cfg(target_os = "macos")]
+mod memory_use;
+pub mod request;
+
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{io, net};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Command;
+
+use crate::clock::Clock;
+use crate::file_reader::request::{Attempts, ReaderReply, ReaderRequest};
+use crate::sandbox::reader_sandbox::{in_bubblewrap, under_seatbelt};
+use crate::sandbox::session_sandbox::SandboxProgram;
+use crate::tool::shell::entry_process::EntryProcess;
+
+/// The halter binary's hidden mode that reads one file.
+pub const READER_MODE: &str = "reader-entry";
+
+/// The most memory a reader may use, in bytes.
+pub const MOST_MEMORY: u64 = 1024 * 1024 * 1024;
+
+/// The exit status of a reader that ran out of memory and could still say so.
+pub const OUT_OF_MEMORY_STATUS: u8 = 12;
+
+/// How long a reader may take.
+const TIME_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long the last words of a reader that has ended are waited for. A process that got out of
+/// its group can hold them open.
+const LAST_WORDS_LIMIT: Duration = Duration::from_secs(2);
+
+/// The most bytes a reader may answer with.
+const MOST_ANSWER: u64 = 16 * 1024 * 1024;
+
+/// How Rust's own library begins the last words of a program that got no more memory.
+const NO_MEMORY_WORDS: &str = "memory allocation of ";
+
+/// Reads files, each in a process of its own.
+#[derive(Debug, Clone)]
+pub struct FileReader {
+    launcher: Launcher,
+}
+
+#[derive(Debug, Clone)]
+enum Launcher {
+    /// In the operating system's sandbox.
+    Sandboxed(SandboxProgram),
+    /// With no sandbox but the one Halter itself is in, by the halter binary at this path.
+    Outside(PathBuf),
+}
+
+/// Why a file was not read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadFailure {
+    /// It took too long.
+    #[error("Reading this file took more than {} seconds", TIME_LIMIT.as_secs())]
+    TimedOut,
+    /// It took too much memory.
+    #[error("Reading this file took more than 1 GiB of memory")]
+    OutOfMemory,
+    /// Halter could not see how much memory it took, so it was stopped.
+    #[error("Halter could not see how much memory reading this file took, and stopped it")]
+    MemoryNotSeen,
+    /// What was read is too long to pass on.
+    #[error("What this file holds is over {} MiB", MOST_ANSWER / 1024 / 1024)]
+    TooLong,
+    /// The reader could not start.
+    #[error("The process that reads files could not start: {0}")]
+    NotStarted(String),
+    /// The reader ended with no answer, as when a decoder fails. The words are the reader's own,
+    /// so they may hold anything the file led it to write.
+    #[error("The process that reads files gave no answer: {0}")]
+    NoAnswer(String),
+}
+
+/// Why no file may be read in this session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReaderCheckError {
+    /// Halter could not get ready for the check.
+    #[error("the check of the process that reads files could not start: {0}")]
+    NotReady(String),
+    /// The reader did not answer.
+    #[error(transparent)]
+    Failed(#[from] ReadFailure),
+    /// The reader could do what its sandbox must stop.
+    #[error("the sandbox of the process that reads files doesn't hold: it could {0}")]
+    DoesNotHold(String),
+}
+
+impl FileReader {
+    /// A reader in a sandbox that `program` builds, and that shows it no file but the halter
+    /// binary and the system's libraries. It gets no network and can start no other process.
+    pub fn sandboxed(mut program: SandboxProgram) -> FileReader {
+        let (SandboxProgram::Bubblewrap { entry, .. } | SandboxProgram::Seatbelt { entry }) =
+            &mut program;
+        // macOS knows a file by its real path. One that cannot be followed cannot be started
+        // either, and the start says so.
+        if let Ok(real) = entry.canonicalize() {
+            *entry = real;
+        }
+        FileReader {
+            launcher: Launcher::Sandboxed(program),
+        }
+    }
+
+    /// A reader for the `outside` setting, where a container is the boundary, started from the
+    /// halter binary `entry`. The limits hold there too, but a file that breaks a decoder reaches
+    /// what the container holds.
+    pub fn outside(entry: PathBuf) -> FileReader {
+        FileReader {
+            launcher: Launcher::Outside(entry),
+        }
+    }
+
+    /// Asks a new reader process to do `request` with the bytes `file`.
+    ///
+    /// The process gets an empty environment, and is ended once it took 20 seconds, more than
+    /// 1 GiB of memory or more than 16 MiB to answer. When this returns it has ended, with
+    /// everything in its process group. Dropping the future kills them. On Linux the kernel holds
+    /// it to the memory. On macOS Halter looks ten times a second, so it can use a little more for
+    /// a moment.
+    pub async fn read(
+        &self,
+        request: &ReaderRequest,
+        file: &[u8],
+        clock: &impl Clock,
+    ) -> Result<ReaderReply, ReadFailure> {
+        let mut reader = self.start().map_err(ReadFailure::NotStarted)?;
+        let process = reader.child.id();
+        let answered = tokio::select! {
+            // Biased, so an answer that came at the same moment as a limit counts.
+            biased;
+            answered = answer(&mut reader, request, file) => answered,
+            () = clock.sleep(TIME_LIMIT) => Err(NoAnswer::Because(ReadFailure::TimedOut)),
+            failure = memory_trouble(process, clock) => Err(NoAnswer::Because(failure)),
+        };
+        match answered {
+            Ok(reply) => {
+                reader.end_what_is_left().await;
+                Ok(reply)
+            }
+            Err(NoAnswer::Because(failure)) => {
+                // It gives nothing worth waiting for, so it gets no time to end by itself.
+                reader.end_now(Duration::ZERO, clock).await;
+                Err(failure)
+            }
+            Err(NoAnswer::Ended(status)) => {
+                reader.end_what_is_left().await;
+                let last_words = tokio::select! {
+                    words = reader.why_it_ended() => words,
+                    () = clock.sleep(LAST_WORDS_LIMIT) => "it did not say why".to_owned(),
+                };
+                let is_out_of_memory = status == Some(i32::from(OUT_OF_MEMORY_STATUS))
+                    || last_words.starts_with(NO_MEMORY_WORDS);
+                Err(if is_out_of_memory {
+                    ReadFailure::OutOfMemory
+                } else {
+                    ReadFailure::NoAnswer(last_words)
+                })
+            }
+        }
+    }
+
+    /// Lets a reader try to look into `folder`, make a file there, connect to a port and start a
+    /// process. Fails when any of that works, and no file may be read then.
+    ///
+    /// Call it once for a session, and only for a reader in a sandbox: nothing else stops these.
+    /// `folder` is one that Halter itself may write. Nothing in it is changed.
+    pub async fn check(&self, folder: &Path, clock: &impl Clock) -> Result<(), ReaderCheckError> {
+        let not_ready = |error: io::Error| ReaderCheckError::NotReady(error.to_string());
+        let listener = net::TcpListener::bind(("127.0.0.1", 0)).map_err(not_ready)?;
+        let port = listener.local_addr().map_err(not_ready)?.port();
+        let attempts = Attempts {
+            folder: folder.as_os_str().as_bytes().to_owned(),
+            port,
+        };
+        let request = ReaderRequest::TryToGetOut(attempts);
+        match self.read(&request, &[], clock).await? {
+            ReaderReply::GotOut { ways } if ways.is_empty() => Ok(()),
+            ReaderReply::GotOut { ways } => {
+                let ways: Vec<String> = ways.iter().map(ToString::to_string).collect();
+                Err(ReaderCheckError::DoesNotHold(ways.join(", ")))
+            }
+            ReaderReply::Identified { .. } => {
+                let problem = "it answered another question".to_owned();
+                Err(ReadFailure::NoAnswer(problem).into())
+            }
+        }
+    }
+
+    fn start(&self) -> Result<EntryProcess, String> {
+        let mut command = match &self.launcher {
+            Launcher::Sandboxed(SandboxProgram::Bubblewrap { program, entry, .. }) => {
+                in_bubblewrap(program, entry)
+                    .map_err(|error| format!("cannot start the sandbox: {error}"))?
+            }
+            Launcher::Sandboxed(SandboxProgram::Seatbelt { entry }) => under_seatbelt(entry),
+            Launcher::Outside(entry) => {
+                let mut command = Command::new(entry);
+                command.arg(READER_MODE);
+                command
+            }
+        };
+        EntryProcess::start(&mut command)
+    }
+}
+
+/// Why a reader gave no answer.
+enum NoAnswer {
+    /// Halter ends it for this reason.
+    Because(ReadFailure),
+    /// It ended by itself, with this exit status when it had one.
+    Ended(Option<i32>),
+}
+
+/// Sends the request and the file, and waits for the whole answer and the reader's end.
+async fn answer(
+    reader: &mut EntryProcess,
+    request: &ReaderRequest,
+    file: &[u8],
+) -> Result<ReaderReply, NoAnswer> {
+    let pipes = reader.child.stdin.take().zip(reader.child.stdout.take());
+    let (mut input, output) = pipes.expect("the reader was started with both on pipes");
+    let mut line = serde_json::to_vec(request).expect("a request is plain data");
+    line.push(b'\n');
+    let send = async move {
+        // A reader that has seen enough closes its input, and its answer counts all the same.
+        if input.write_all(&line).await.is_ok() {
+            let _ = input.write_all(file).await;
+        }
+    };
+    let mut answer = Vec::new();
+    // A failed read shows as an answer that cannot be read.
+    let mut output = output.take(MOST_ANSWER + 1);
+    let _ = tokio::join!(send, output.read_to_end(&mut answer));
+    if answer.len() as u64 > MOST_ANSWER {
+        return Err(NoAnswer::Because(ReadFailure::TooLong));
+    }
+    // The wait fails only for a process that has been waited for already.
+    let status = reader.child.wait().await.ok();
+    match serde_json::from_slice(&answer) {
+        Ok(reply) if status.is_some_and(|status| status.success()) => Ok(reply),
+        _ => Err(NoAnswer::Ended(status.and_then(|status| status.code()))),
+    }
+}
+
+/// Waits until the reader uses more memory than it may, or Halter cannot see how much it uses.
+#[cfg(target_os = "macos")]
+async fn memory_trouble(process: Option<u32>, clock: &impl Clock) -> ReadFailure {
+    memory_use::trouble(process, MOST_MEMORY, clock).await
+}
+
+/// The kernel holds the reader to its memory here, so there is nothing to look at.
+#[cfg(not(target_os = "macos"))]
+async fn memory_trouble(_process: Option<u32>, _clock: &impl Clock) -> ReadFailure {
+    std::future::pending().await
+}
