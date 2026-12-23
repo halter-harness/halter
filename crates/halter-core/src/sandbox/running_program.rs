@@ -2,10 +2,10 @@
 //! output connected until the session ends it.
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, PipeWriter};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -130,6 +130,18 @@ impl ProgramSandbox {
 }
 
 impl RunningProgram {
+    /// The first path hidden from the program, or closed to its writes, that may be open to it
+    /// now. A sandbox closes the file that is there when it starts, so a file that is put in its
+    /// place later is open, as when an editor saves one. A hidden path that is made later is open
+    /// too.
+    ///
+    /// Call it once the program has answered, and before each use of it. End a program for which
+    /// this names a path, and start it again: the new sandbox closes the path as it is now. The
+    /// program could have read or written the path since it was replaced.
+    pub fn first_opened_path(&self) -> Option<&Path> {
+        self.start.first_opened()
+    }
+
     /// Ends the program and everything it started, and returns the last of what it wrote to its
     /// error output, which may be empty. Drop its pipes first: a server ends when its input
     /// closes, and one that has not within 2 seconds is killed.
@@ -143,7 +155,7 @@ impl RunningProgram {
         let last_words = self.last_words.end(clock).await;
         self.start.restore_protected();
         // One that cannot be removed is emptied before the next start.
-        let _ = fs::remove_dir_all(&self.temp);
+        let _ = remove_folder(&self.temp);
         last_words
     }
 }
@@ -151,11 +163,41 @@ impl RunningProgram {
 /// Makes `folder`, which only the user can look into, without anything a program that was killed
 /// left there.
 fn make_empty_folder(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        Ok(()) | Err(_) => {}
-    }
+    remove_folder(folder)?;
     DirBuilder::new().recursive(true).mode(0o700).create(folder)
+}
+
+/// Removes `folder` with all in it, or does nothing when it is missing. Go, for one, takes its
+/// owner's right to write off every folder it downloads, and nothing in such a folder can be
+/// removed until it is given back.
+fn remove_folder(folder: &Path) -> io::Result<()> {
+    let removed = match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            open_folders_to_owner(folder)?;
+            fs::remove_dir_all(folder)
+        }
+        removed => removed,
+    };
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Gives the owner of `folder` and of every folder in it all rights to them. No link is followed.
+fn open_folders_to_owner(folder: &Path) -> io::Result<()> {
+    let mut left = vec![folder.to_owned()];
+    while let Some(folder) = left.pop() {
+        let mode = fs::symlink_metadata(&folder)?.permissions().mode();
+        fs::set_permissions(&folder, Permissions::from_mode(mode | 0o700))?;
+        for inside in fs::read_dir(&folder)? {
+            let inside = inside?;
+            if inside.file_type()?.is_dir() {
+                left.push(inside.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Reads a program's error output for as long as it runs, since a full pipe would stop it, and

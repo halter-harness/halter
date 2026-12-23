@@ -31,6 +31,7 @@ use crate::sandbox::running_program::ProgramSandbox;
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
+use crate::sha256::sha256_hex;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
@@ -385,8 +386,9 @@ impl SessionSandbox {
         let mut proxy = None;
         if !settings.hosts.is_empty() {
             let rule = host_rule(&settings.hosts, policy)?;
-            let socket = proxy_socket(&temp);
-            environment = environment.through_own_proxy(BRIDGE_PORT, &server.password);
+            let socket = server_proxy_socket(&self.rules.temp, server.name);
+            environment =
+                environment.through_own_proxy(BRIDGE_PORT, &server.password, &settings.hosts);
             proxy = Some(Arc::new(
                 RunningProxy::at_socket_with_password(rule, server.password, &socket)
                     .map_err(ServerSandboxError::Proxy)?,
@@ -469,10 +471,17 @@ fn host_rule(allowed: &[String], policy: &Policy) -> Result<HostRule, BadHost> {
     HostRule::new(allowed, &refused)
 }
 
-/// Where a proxy listens on Linux: beside the temporary folder `temp` of the session or the
-/// server it is for. So each has its own, and none is inside a folder commands can write.
+/// Where the session's proxy listens on Linux: beside its temporary folder `temp`, so each
+/// session has its own, and none is inside a folder commands can write.
 fn proxy_socket(temp: &Path) -> PathBuf {
     beside(temp, ".proxy")
+}
+
+/// Where the proxy of the server `name` listens in the session with the temporary folder `temp`.
+/// A socket's path may have about 100 bytes, so the name, which can be long, is not in it.
+fn server_proxy_socket(temp: &Path, name: &str) -> PathBuf {
+    let hash = sha256_hex(name.as_bytes());
+    beside(temp, &format!(".mcp-{}.proxy", &hash[..8]))
 }
 
 /// The path beside `folder` whose name is the folder's with `ending` after it.

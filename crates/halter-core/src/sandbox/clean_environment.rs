@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
 use crate::proxy::password::ProxyPassword;
+use crate::request_target::{read_host, split_port};
 
 /// Variables passed on as they are. None of them carries a secret.
 const PASSED: [&str; 21] = [
@@ -65,7 +66,7 @@ const PROXY_NAMES: [&str; 6] = [
 const NO_PROXY_NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
 /// The hosts reached without the proxy.
-const NO_PROXY: &str = "localhost,127.0.0.1,::1";
+const NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 /// Tells Node to use the proxy variables, which it ignores otherwise.
 const NODE_PROXY: &str = "NODE_USE_ENV_PROXY";
@@ -118,16 +119,26 @@ impl CleanEnvironment {
     /// Halter's own proxy variables are replaced, so they are neither passed nor held back.
     #[must_use]
     pub fn through_proxy(self, port: u16) -> CleanEnvironment {
-        self.sending_requests_to(&format!("http://127.0.0.1:{port}"))
+        self.sending_requests_to(&format!("http://127.0.0.1:{port}"), &NO_PROXY)
     }
 
-    /// As `through_proxy`, for a proxy that asks for `password`.
+    /// As `through_proxy`, for a proxy that asks for `password` and lets requests through to
+    /// `hosts`. A request to a loopback address that is one of them is sent to the proxy too,
+    /// since that service runs outside the sandbox.
     #[must_use]
-    pub(crate) fn through_own_proxy(self, port: u16, password: &ProxyPassword) -> CleanEnvironment {
-        self.sending_requests_to(&password.proxy_url(port))
+    pub(crate) fn through_own_proxy(
+        self,
+        port: u16,
+        password: &ProxyPassword,
+        hosts: &[String],
+    ) -> CleanEnvironment {
+        let mut direct = NO_PROXY.to_vec();
+        direct.retain(|host| !hosts.iter().any(|listed| names_host(listed, host)));
+        self.sending_requests_to(&password.proxy_url(port), &direct)
     }
 
-    fn sending_requests_to(mut self, proxy: &str) -> CleanEnvironment {
+    /// This environment with every request sent to `proxy`, but for those to the `direct` hosts.
+    fn sending_requests_to(mut self, proxy: &str, direct: &[&str]) -> CleanEnvironment {
         let is_proxy_name = |name: &str| {
             PROXY_NAMES.contains(&name) || NO_PROXY_NAMES.contains(&name) || name == NODE_PROXY
         };
@@ -138,12 +149,19 @@ impl CleanEnvironment {
             self.passed.push((name.into(), proxy.into()));
         }
         for name in NO_PROXY_NAMES {
-            self.passed.push((name.into(), NO_PROXY.into()));
+            // Programs read an IPv6 address here only without its brackets.
+            let direct = direct.join(",").replace(['[', ']'], "");
+            self.passed.push((name.into(), direct.into()));
         }
         self.passed.push((NODE_PROXY.into(), "1".into()));
         self.passed.sort();
         self
     }
+}
+
+/// Whether `listed`, a host with or without a port, is `host`.
+fn names_host(listed: &str, host: &str) -> bool {
+    split_port(listed).is_some_and(|(listed, _)| read_host(listed) == read_host(host))
 }
 
 fn passes(name: &OsStr, also_pass: &[String]) -> bool {
@@ -178,6 +196,23 @@ mod tests {
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_loopback_host_a_server_lists_is_reached_through_its_proxy() {
+        let password = ProxyPassword::new([7; 16]);
+        for (hosts, direct) in [
+            (vec!["api.example.com"], "localhost,127.0.0.1,::1"),
+            (vec!["127.0.0.1:8080"], "localhost,::1"),
+            (vec!["LOCALHOST", "[::1]:3000"], "127.0.0.1"),
+        ] {
+            let hosts: Vec<String> = hosts.into_iter().map(str::to_owned).collect();
+            let environment = build(&[], &[]).through_own_proxy(3128, &password, &hosts);
+            for name in NO_PROXY_NAMES {
+                let set = (OsString::from(name), OsString::from(direct));
+                assert!(environment.passed.contains(&set), "{hosts:?}");
+            }
+        }
     }
 
     fn build(pairs: &[(&str, &str)], also_pass: &[String]) -> CleanEnvironment {

@@ -626,6 +626,26 @@ fn a_grant_outside_the_sandbox_or_of_an_unset_name_stops_the_run() {
 }
 
 #[test]
+fn a_credential_of_a_server_cannot_be_granted() {
+    let scratch = Scratch::new("http://127.0.0.1:9/v1");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    std::fs::write(
+        policy,
+        "[mcp.made-up]\ncommand = [\"/opt/made-up\"]\ncredentials = [\"CI_TOKEN\"]\n",
+    )
+    .unwrap();
+    let mut command = scratch.run(TASK, &["--sandbox", "os", "--grant", "CI_TOKEN"]);
+    command.env("CI_TOKEN", TOKEN);
+    let refused = output(command);
+    assert_eq!(refused.status.code(), Some(2));
+    let said = last_error_line(&refused);
+    assert!(
+        said.contains("--grant CI_TOKEN: a server or the search uses it"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_resume_may_not_grant_a_credential_the_session_did_not_start_with() {
     let server = ModelServer::start(vec![text("Done.")]);
     let scratch = scratch_with_key(&server.base_url);

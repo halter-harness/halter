@@ -8,11 +8,13 @@ use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
 use crate::sandbox::bare_repository::refuse_bare_repository;
+use crate::sandbox::closed_paths::{ClosedPaths, is_missing};
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::sandbox::stand_in::{
-    HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
+    HeldStandIns, StandInLock, folder_stand_in, is_left_stand_in, open_parent_to_owner,
+    remove_stand_in,
 };
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -78,6 +80,11 @@ enum Mount {
     /// A protected path that does not exist yet. An empty read-only file is bound there, so
     /// nothing can be made at that name.
     Blocked(PathBuf),
+    /// The workspace's `.git` when it does not exist and all of it is protected. Halter makes an
+    /// empty folder there, which Git passes over, and the sandbox shows another empty one that is
+    /// read-only. So the user's own Git still works in the workspace while a program runs, and
+    /// can make a repository that the program cannot write.
+    BlockedFolder(PathBuf),
     /// A protected path that does not exist and where even an empty file would change what
     /// Git does. Nothing is bound there; whatever a command makes is removed when it ends,
     /// with every process that could still use it already gone.
@@ -97,6 +104,7 @@ impl Mount {
             | Mount::Pinned(path)
             | Mount::Protected(path)
             | Mount::Blocked(path)
+            | Mount::BlockedFolder(path)
             | Mount::Undone(path)
             | Mount::HiddenFolder(path)
             | Mount::HiddenFile(path) => path,
@@ -117,7 +125,9 @@ impl Mount {
             Mount::Blocked(_) | Mount::HiddenFile(_) => pair("--ro-bind", "/dev/null".as_ref()),
             // Made read-only only once every mount is in place, since a mount inside it needs
             // a folder made in it first.
-            Mount::HiddenFolder(_) => vec!["--tmpfs".into(), path.to_owned()],
+            Mount::HiddenFolder(_) | Mount::BlockedFolder(_) => {
+                vec!["--tmpfs".into(), path.to_owned()]
+            }
             Mount::Undone(_) => Vec::new(),
         }
     }
@@ -158,6 +168,7 @@ pub struct BubblewrapStart {
     held: Option<HeldStandIns>,
     leftovers: Vec<PathBuf>,
     undone: Vec<PathBuf>,
+    closed: ClosedPaths,
 }
 
 impl Bubblewrap {
@@ -412,6 +423,7 @@ impl Bubblewrap {
             .iter()
             .filter_map(|mount| match mount {
                 Mount::Blocked(path) => Some(path.clone()),
+                Mount::BlockedFolder(path) => Some(folder_stand_in(path)),
                 _ => None,
             })
             .collect();
@@ -427,13 +439,56 @@ impl Bubblewrap {
             Some(held) => Some(held.list(&leftovers).map_err(cannot_lock)?),
             None => None,
         };
-        Ok(BubblewrapStart {
+        let mut start = BubblewrapStart {
             arguments: layout(&self.rules, &self.view, &mounts, self.as_root),
             held,
             leftovers,
             undone,
-        })
+            closed: ClosedPaths::default(),
+        };
+        if let Err(problem) = make_blocked_folders(&mounts) {
+            start.restore_protected();
+            return Err(problem);
+        }
+        start.closed = closed_paths(&mounts, &self.rules.hidden);
+        Ok(start)
     }
+}
+
+/// Makes the empty folders that the `mounts` need on the real disk. bubblewrap would make them
+/// too, but then nobody would know them again.
+fn make_blocked_folders(mounts: &[Mount]) -> Result<(), String> {
+    for mount in mounts {
+        if let Mount::BlockedFolder(path) = mount {
+            match fs::create_dir(path) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                    return Err(format!("cannot make {}: {error}", path.display()));
+                }
+                Ok(()) | Err(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The paths that `mounts` close, and those in `hidden` that are missing, which no mount can hide.
+fn closed_paths(mounts: &[Mount], hidden: &[PathBuf]) -> ClosedPaths {
+    let mut closed = ClosedPaths::default();
+    for mount in mounts {
+        match mount {
+            Mount::Blocked(path) => closed.add_stand_in(path.clone()),
+            Mount::Protected(path)
+            | Mount::BlockedFolder(path)
+            | Mount::Undone(path)
+            | Mount::HiddenFolder(path)
+            | Mount::HiddenFile(path) => closed.add(path.clone()),
+            Mount::Writable(_) | Mount::Readable(_) | Mount::Pinned(_) => {}
+        }
+    }
+    for path in hidden.iter().filter(|path| !path.exists()) {
+        closed.add(path.clone());
+    }
+    closed
 }
 
 impl BubblewrapStart {
@@ -451,8 +506,14 @@ impl BubblewrapStart {
         &self.arguments
     }
 
+    /// The first hidden or protected path that the running sandbox may no longer close, because
+    /// something else is there now than when it started. Call it once the sandbox is up.
+    pub(crate) fn first_opened(&self) -> Option<&Path> {
+        self.closed.first_opened()
+    }
+
     /// Puts the protected paths back as they were before the command: removes the empty files
-    /// bubblewrap left where it blocked a missing path, and whatever the command made where
+    /// and folders left where a missing path was blocked, and whatever the command made where
     /// nothing may be made. Call it once the command and everything it started have ended.
     ///
     /// A blocked path's file is removed only while it still looks as bubblewrap left it, so a
@@ -488,14 +549,6 @@ fn remove_made(path: &Path) -> bool {
     true
 }
 
-/// Whether `error` says that a path is not there, which it can't be below a file either.
-fn is_missing(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    )
-}
-
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
 fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
     let mut layout: Vec<OsString> = ISOLATION.iter().map(OsString::from).collect();
@@ -529,7 +582,7 @@ fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Ve
         layout.extend(["--remount-ro".into(), "/".into()]);
     }
     for mount in mounts {
-        if let Mount::HiddenFolder(path) = mount {
+        if let Mount::HiddenFolder(path) | Mount::BlockedFolder(path) = mount {
             layout.extend(["--remount-ro".into(), path.clone().into_os_string()]);
         }
     }
@@ -683,7 +736,10 @@ fn protected_mounts(rules: &FileRules, path: &Path) -> Vec<Mount> {
         mounts.push(Mount::Undone(path.to_owned()));
     } else if fs::symlink_metadata(path).is_ok() && !is_left_stand_in(&rules.workspace, path) {
         mounts.push(Mount::Protected(path.to_owned()));
+    } else if *path == rules.workspace.join(".git") && fs::symlink_metadata(path).is_err() {
+        mounts.push(Mount::BlockedFolder(path.to_owned()));
     } else {
+        // An empty file that a running command keeps at `.git` is blocked again as it is.
         mounts.push(Mount::Blocked(path.to_owned()));
     }
     mounts

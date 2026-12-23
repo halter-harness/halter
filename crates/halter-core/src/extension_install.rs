@@ -37,3 +37,26 @@ impl ExtensionInstall {
         &self.pinned
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_program_and_all_it_may_read_are_pinned() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-extension-install-{}", std::process::id()));
+        fs::create_dir_all(folder.join("data")).unwrap();
+        // A Mac's temporary folder is reached through a link.
+        let folder = folder.canonicalize().unwrap();
+        for file in ["serve", "data/words"] {
+            fs::write(folder.join(file), file).unwrap();
+        }
+        let command = [folder.join("serve").display().to_string()];
+        let install = ExtensionInstall::read(&command, &[folder.join("data")], OsStr::new(""));
+        let pinned = pin_install(&[folder.join("serve"), folder.join("data")]);
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(install.unwrap().pinned(), &pinned.unwrap());
+    }
+}

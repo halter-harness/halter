@@ -7,7 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use halter_core::extension_install::ExtensionInstall;
 use halter_core::policy::{LocalServer, Policy, PolicyRule, ServerWorkspace, SourcedRule};
@@ -330,6 +330,99 @@ async fn a_server_that_may_write_the_workspace_cannot_write_what_runs_outside_th
 }
 
 #[tokio::test]
+async fn a_hidden_file_saved_as_a_new_file_or_made_later_is_told_of() {
+    let mut place = Place::new();
+    fs::write(place.path("work/.env"), SECRET).unwrap();
+    let later = place.path("work/later.env");
+    place.policy.hidden = vec![place.path("work/.env"), later.clone()];
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Read;
+    let sandbox = place.sandbox(&settings).unwrap();
+    let mut server = Server::start(&sandbox);
+    assert_eq!(server.does("true").await, "0");
+    assert_eq!(server.running.first_opened_path(), None);
+
+    // As many editors save.
+    fs::write(place.path("work/.env.new"), SECRET).unwrap();
+    fs::rename(place.path("work/.env.new"), place.path("work/.env")).unwrap();
+    assert_eq!(
+        server.running.first_opened_path(),
+        Some(place.path("work/.env").as_path())
+    );
+    server.end().await;
+
+    let mut server = Server::start(&sandbox);
+    let hidden = server.does("cat .env").await;
+    assert!(hidden.contains("Permission denied"), "{hidden}");
+    assert_eq!(server.running.first_opened_path(), None);
+    fs::write(&later, SECRET).unwrap();
+    assert_eq!(server.running.first_opened_path(), Some(later.as_path()));
+    server.end().await;
+}
+
+#[tokio::test]
+async fn a_protected_file_that_the_user_replaced_is_told_of() {
+    let mut place = Place::new();
+    place.policy.rules = vec![SourcedRule {
+        rule: PolicyRule::Frozen("notes.txt".into()),
+        from: place.path("home/.halter/policy.toml"),
+    }];
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Write;
+    let mut server = place.start(&settings);
+    let written = server.does("echo changed > notes.txt").await;
+    assert!(written.contains("Read-only file system"), "{written}");
+    assert_eq!(server.running.first_opened_path(), None);
+
+    fs::write(place.path("work/new"), "the user's\n").unwrap();
+    fs::rename(place.path("work/new"), place.path("work/notes.txt")).unwrap();
+    assert_eq!(
+        server.running.first_opened_path(),
+        Some(place.path("work/notes.txt").as_path())
+    );
+    server.end().await;
+}
+
+/// Runs the user's own Git in `folder`, outside any sandbox.
+fn users_git(folder: &Path, arguments: &[&str]) -> Output {
+    Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(arguments)
+        .output()
+        .expect("git starts")
+}
+
+#[tokio::test]
+async fn the_users_git_works_in_a_workspace_with_no_repository_while_a_server_may_write_there() {
+    let place = Place::new();
+    let git = place.path("work/.git");
+    fs::remove_dir_all(&git).unwrap();
+    // The workspace is a folder of a larger repository.
+    assert!(users_git(&place.path(""), &["init"]).status.success());
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Write;
+
+    let mut server = place.start(&settings);
+    let made = server.does("mkdir .git/hooks").await;
+    assert!(made.contains("Read-only file system"), "{made}");
+    let top = users_git(&place.paths.workspace, &["rev-parse", "--show-toplevel"]);
+    let top = String::from_utf8(top.stdout).unwrap();
+    assert_eq!(Path::new(top.trim()), place.path(""));
+    server.end().await;
+    assert!(!git.exists());
+
+    let mut server = place.start(&settings);
+    assert_eq!(server.does("true").await, "0");
+    let made = users_git(&place.paths.workspace, &["init"]);
+    assert!(made.status.success(), "{made:?}");
+    let written = server.does("echo x > .git/config").await;
+    assert!(written.contains("Read-only file system"), "{written}");
+    server.end().await;
+    assert!(git.join("HEAD").exists(), "the user's repository is kept");
+}
+
+#[tokio::test]
 async fn a_running_server_that_cannot_write_the_workspace_leaves_nothing_of_a_command_there() {
     let place = Place::new();
     let mut settings = place.settings();
@@ -344,6 +437,22 @@ async fn a_running_server_that_cannot_write_the_workspace_leaves_nothing_of_a_co
 }
 
 #[tokio::test]
+async fn a_command_that_ends_opens_nothing_to_a_server_that_may_write_the_workspace() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Write;
+    let mut server = place.start(&settings);
+    assert_eq!(server.does("true").await, "0");
+    // Both keep the folder from being made with the same empty file.
+    place.command("true").await;
+    assert_eq!(server.running.first_opened_path(), None);
+    let made = server.does("rm -f .halter; mkdir .halter").await;
+    assert!(made.contains("File exists"), "{made}");
+    server.end().await;
+    assert!(!place.path("work/.halter").exists());
+}
+
+#[tokio::test]
 async fn a_read_only_session_lets_no_server_write_the_workspace() {
     let mut place = Place::new();
     place.access = WorkspaceAccess::ReadOnly;
@@ -355,10 +464,9 @@ async fn a_read_only_session_lets_no_server_write_the_workspace() {
     server.end().await;
 }
 
-/// A line that asks for `url` through the proxy the server's variables name. The test's server
-/// listens on this machine, which the variables would leave the proxy out for.
+/// A line that asks for `url` as any program would, by the variables the server gets.
 fn fetch(url: &str) -> String {
-    format!("curl -sS --noproxy '' {url}")
+    format!("curl -sS {url}")
 }
 
 #[tokio::test]
@@ -560,7 +668,15 @@ async fn a_server_that_is_started_again_finds_nothing_of_the_first() {
     drop(first);
     let mut second = Server::start(&sandbox);
     assert_eq!(second.does("ls -A \"$TMPDIR\"").await, "0");
-    second.end().await;
+    // As Go leaves each folder it downloads, so nothing in it can be removed.
+    let left = "mkdir -p /tmp/a/b && echo left > /tmp/a/b/c && chmod 555 /tmp/a/b /tmp/a";
+    assert_eq!(second.does(left).await, "0");
+    drop(second);
+    let mut third = Server::start(&sandbox);
+    assert_eq!(third.does("ls -A \"$TMPDIR\"").await, "0");
+    assert_eq!(third.does(left).await, "0");
+    third.end().await;
+    assert!(!place.path("home/.halter/temp/s1.mcp-example").exists());
 }
 
 /// Names the folder of a test that plays a Halter with a running server, until it is killed.

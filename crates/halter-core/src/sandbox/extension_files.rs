@@ -28,6 +28,10 @@ const SYSTEM_FOLDERS: [&str; 8] = [
 /// that lead out of any sandbox.
 const FILLED_BY_THE_SANDBOX: [&str; 4] = ["/dev", "/proc", "/run", "/sys"];
 
+/// The most files, folders and links that are shown one by one. bubblewrap takes 9,000 arguments,
+/// at three for each.
+const MOST_PLACES: usize = 2_000;
+
 /// What a pinned path is called in an error.
 const EXTENSION_FILE: &str = "the extension's file or folder";
 
@@ -57,7 +61,8 @@ pub(crate) fn system_folders() -> impl Iterator<Item = &'static Path> {
 /// workspace's `.git` is closed to one that may write, not only the settings and hooks in it.
 ///
 /// Fails when a file of the install lies where a command can change it, since the program would
-/// then run what a command wrote, and when it lies in a place that is hidden from commands.
+/// then run what a command wrote, when it lies in a place that is hidden from commands, and when
+/// the files lie in more places than a sandbox can show.
 pub(crate) fn extension_files(
     session: &FileRules,
     install: &ExtensionInstall,
@@ -76,6 +81,7 @@ pub(crate) fn extension_files(
         seen.push(&session.workspace);
     }
     let links = links_outside(install, &seen);
+    refuse_too_many(shown.len() + links.len())?;
     let in_shown_workspace = |path: &Path| access.is_some() && path.starts_with(&session.workspace);
     // What commands may write is no part of what the user approved, wherever it lies.
     let written_by_commands = session
@@ -108,6 +114,13 @@ pub(crate) fn extension_files(
     })
 }
 
+fn refuse_too_many(places: usize) -> Result<(), FileRulesError> {
+    if places > MOST_PLACES {
+        return Err(FileRulesError::TooManyPlaces { most: MOST_PLACES });
+    }
+    Ok(())
+}
+
 /// What a program may do with the workspace, or none when it does not see it.
 fn workspace_access(session: &FileRules, workspace: ServerWorkspace) -> Option<WorkspaceAccess> {
     match workspace {
@@ -124,6 +137,7 @@ fn shown_paths(
     session: &FileRules,
     install: &ExtensionInstall,
 ) -> Result<Vec<PathBuf>, FileRulesError> {
+    let system: Vec<&Path> = system_folders().collect();
     let mut shown = Vec::new();
     for root in &install.roots {
         shown.push(checked(session, root)?);
@@ -134,8 +148,13 @@ fn shown_paths(
         };
         let target = Path::new(target);
         // One that leads nowhere has nothing to show.
-        if !is_inside(target, &shown) && target.exists() {
-            shown.push(checked(session, target)?);
+        if is_inside(target, &shown) || !target.exists() {
+            continue;
+        }
+        let real = checked(session, target)?;
+        if !is_inside(&real, &system) {
+            shown.push(real);
+            refuse_too_many(shown.len())?;
         }
     }
     let all = shown.clone();
@@ -143,7 +162,7 @@ fn shown_paths(
         let in_another = all
             .iter()
             .any(|other| other != path && path.starts_with(other));
-        !in_another && !system_folders().any(|folder| path.starts_with(folder))
+        !in_another && !is_inside(path, &system)
     });
     shown.sort();
     shown.dedup();
@@ -462,6 +481,30 @@ mod tests {
         );
         let shown = ["elsewhere/real", "versions/2/lib", "versions/2/serve"];
         assert_eq!(files.rules.readable, shown.map(|path| scratch.path(path)));
+    }
+
+    #[test]
+    fn files_in_more_places_than_a_sandbox_can_show_are_refused() {
+        let scratch = Scratch::new("places");
+        fs::create_dir_all(scratch.path("packages")).unwrap();
+        for number in 0..MOST_PLACES {
+            let file = scratch.path(&format!("packages/{number}"));
+            fs::write(&file, "").unwrap();
+            symlink(&file, scratch.path(&format!("install/{number}"))).unwrap();
+            // A link into the system's folders takes no place of its own.
+            symlink("/bin/sh", scratch.path(&format!("install/sh{number}"))).unwrap();
+        }
+        let shown = |read: &[&str]| scratch.files("install/serve", read, ServerWorkspace::None);
+        let refused = shown(&["install"]);
+        assert!(
+            matches!(refused, Err(FileRulesError::TooManyPlaces { .. })),
+            "{refused:?}"
+        );
+        // The way out that the refusal names.
+        assert!(shown(&["install", "packages"]).is_ok());
+        fs::remove_file(scratch.path("install/0")).unwrap();
+        fs::remove_file(scratch.path("install/1")).unwrap();
+        assert!(shown(&["install"]).is_ok());
     }
 
     #[test]

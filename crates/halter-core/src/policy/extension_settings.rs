@@ -61,7 +61,7 @@ pub struct ExtensionSettings {
 
 impl ExtensionSettings {
     /// Every variable that holds a credential of a server or of the search.
-    pub(crate) fn credentials(&self) -> impl Iterator<Item = &String> {
+    pub fn credentials(&self) -> impl Iterator<Item = &String> {
         let of_servers = self
             .servers
             .values()
@@ -487,9 +487,9 @@ fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<Str
     if name == "env" {
         return Some("env only starts another program; give the path of that one".to_owned());
     }
-    let first_word = arguments.iter().find(|word| !word.starts_with('-'));
     let runs_packages = PACKAGE_RUNNERS.contains(&name)
-        || (name == "bun" && first_word.is_some_and(|word| word == "x"));
+        || (name == "bun" && first_word_is(arguments, &["x"]))
+        || (name == "deno" && deno_downloads(arguments));
     runs_packages.then(|| {
         format!(
             "{name} finds or downloads the code it runs when it starts, so your yes to it would \
@@ -497,6 +497,28 @@ fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<Str
              of the installed file"
         )
     })
+}
+
+/// Whether Deno, started with `arguments`, downloads what it runs, or finds it in another file.
+fn deno_downloads(arguments: &[String]) -> bool {
+    // Only the first two words can be the mode and the script. One after them is the script's.
+    let mut words = arguments
+        .iter()
+        .filter(|word| !word.starts_with('-'))
+        .take(2);
+    let is_address = |word: &String| word.starts_with("https:") || word.starts_with("http:");
+    let is_package = |word: &String| word.starts_with("npm:") || word.starts_with("jsr:");
+    first_word_is(arguments, &["x", "task", "create"])
+        || arguments.iter().any(is_package)
+        || words.any(is_address)
+}
+
+/// Whether the first of `arguments` that is no flag is one of `words`.
+fn first_word_is(arguments: &[String], words: &[&str]) -> bool {
+    arguments
+        .iter()
+        .find(|word| !word.starts_with('-'))
+        .is_some_and(|first| words.contains(&first.as_str()))
 }
 
 fn time_limit(seconds: Option<u32>, default: u32) -> Result<Duration, BadValue> {

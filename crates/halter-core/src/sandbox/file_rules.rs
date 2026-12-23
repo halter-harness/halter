@@ -118,6 +118,16 @@ pub enum FileRulesError {
         /// The hidden path it lies in.
         hidden: PathBuf,
     },
+    /// The files of an extension lie in more separate places than a sandbox can show.
+    #[error(
+        "the extension's files lie in more than {most} separate places, the most a sandbox can \
+         show; install it with its files copied and not linked, or list the folder they lie in \
+         under read"
+    )]
+    TooManyPlaces {
+        /// How many a sandbox can show.
+        most: usize,
+    },
     /// A folder on the way to a protected path, or to a hidden one, or the path
     /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
     /// swap the link.

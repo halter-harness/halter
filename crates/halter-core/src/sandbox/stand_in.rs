@@ -1,11 +1,11 @@
-//! The empty files bubblewrap makes where a sandbox keeps a missing path from being made, and
+//! The empty files and folders made where a sandbox keeps a missing path from being made, and
 //! the lock that keeps one session from removing another's.
 //!
 //! bubblewrap binds over such a path, so it first makes an empty file there on the real disk.
 //! Removing that file also removes the bind from every sandbox that is still running, and with
 //! it the protection of the path. So every sandbox holds a lock on its workspace and lists its
 //! files there, and the last one to end removes them all. A Halter that was killed leaves its
-//! list for the next one.
+//! list for the next one. A folder is told from a file by the `/` at the end of its path.
 //!
 //! The lock goes with Halter, and the sandbox of a killed Halter ends a moment later. Another
 //! session that ends a command in that moment can still remove a file too early.
@@ -192,10 +192,22 @@ pub(crate) fn open_parent_to_owner(path: &Path) {
 /// locked around it is opened to its owner again.
 pub(crate) fn remove_stand_in(path: &Path) {
     open_parent_to_owner(path);
+    // One that cannot be removed stays, and its path still counts as missing.
     if is_stand_in(path) {
-        // One that cannot be removed stays, and its path still counts as missing.
         let _ = fs::remove_file(path);
+    } else if ends_as_folder(path) {
+        // This leaves a folder that holds anything alone.
+        let _ = fs::remove_dir(path);
     }
+}
+
+/// How the list names the empty folder at `path`.
+pub(crate) fn folder_stand_in(path: &Path) -> PathBuf {
+    path.join("")
+}
+
+fn ends_as_folder(path: &Path) -> bool {
+    path.as_os_str().as_bytes().ends_with(b"/")
 }
 
 /// Whether `path` is a stand-in at the workspace's own `.git` or `.halter`, where it counts as
@@ -210,6 +222,9 @@ pub(crate) fn is_left_stand_in(workspace: &Path, path: &Path) -> bool {
 /// Whether a stand-in may still be at `path`, which is so too when the path cannot be looked at.
 fn may_be_stand_in(path: &Path) -> bool {
     match fs::symlink_metadata(path) {
+        Ok(_) if ends_as_folder(path) => {
+            fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
+        }
         Ok(_) => is_stand_in(path),
         Err(error) => error.kind() != io::ErrorKind::NotFound,
     }
@@ -370,6 +385,33 @@ mod tests {
         let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_listed_folder_is_removed_only_while_it_is_empty() {
+        let scratch = Scratch::new("folder");
+        let lock = StandInLock::new(&scratch.halter_home(), &scratch.0);
+        let git = scratch.0.join(".git");
+        for has_file in [false, true] {
+            fs::create_dir(&git).unwrap();
+            let held = lock.hold().unwrap().list(&[folder_stand_in(&git)]);
+            if has_file {
+                fs::write(git.join("HEAD"), "ref: made-up\n").unwrap();
+            }
+            held.unwrap().remove();
+            assert_eq!(git.exists(), has_file);
+            assert_eq!(fs::read(&lock.0).unwrap(), b"", "it is no longer listed");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_could_not_be_removed_stays_listed() {
+        let scratch = Scratch::new("kept-folder");
+        let folder = scratch.0.join(".git");
+        fs::create_dir(&folder).unwrap();
+        assert!(may_be_stand_in(&folder_stand_in(&folder)));
+        assert!(!may_be_stand_in(&folder), "listed as a file");
+        assert!(!may_be_stand_in(&folder_stand_in(&scratch.0)));
     }
 
     #[test]
