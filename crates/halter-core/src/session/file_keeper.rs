@@ -1,0 +1,174 @@
+//! Saves the files that come with a message, and says what the model reads of them.
+
+use std::panic::resume_unwind;
+
+use crate::attached_files::{Attached, with_attached};
+use crate::called_skill::words_of_a_call;
+use crate::event::Entry;
+use crate::grant::Mask;
+use crate::message_file::{MessageFile, MessageFileKind};
+use crate::picked_file::PickedFile;
+use crate::picture_clearing::Held;
+use crate::sha256::sha256_hex;
+use crate::told_of_file::{for_the_model, told_of_file, why_no_picture};
+use crate::tool::output_file::{NotSaved, OUTPUTS_FOLDER, OutputFolder};
+use crate::view_input::ViewInput;
+use crate::viewed::{Made, PAGE_LINE, REGION_LINE, TOO_MANY_IN_MESSAGE, VIEW_LINE, Viewed};
+
+/// The largest file of which a copy is saved, in bytes.
+const LARGEST_ORIGINAL: u64 = 16 * 1024 * 1024;
+
+/// A message of the user as it goes into the record, with its files saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptMessage {
+    pub(super) text: String,
+    pub(super) attached: Vec<MessageFile>,
+}
+
+impl KeptMessage {
+    /// The line for a message that came while the prompt with this number ran.
+    pub(super) fn during(self, prompt: u32) -> Entry {
+        Entry::UserMessage {
+            prompt,
+            text: self.text,
+            attached: self.attached,
+        }
+    }
+}
+
+impl From<String> for KeptMessage {
+    fn from(text: String) -> KeptMessage {
+        KeptMessage {
+            text,
+            attached: Vec::new(),
+        }
+    }
+}
+
+/// Saves what comes with the messages of one session. A clone does the same.
+#[derive(Debug, Clone)]
+pub struct FileKeeper {
+    pub(super) outputs: OutputFolder,
+    pub(super) mask: Mask,
+    /// Whether the session's model reads pictures, or none when nobody said.
+    pub(super) reads_pictures: Option<bool>,
+    /// Whether the model has the tool that shows it a file.
+    pub(super) can_view: bool,
+}
+
+impl FileKeeper {
+    /// Saves `files`, and makes the message `text` with them, in their order.
+    ///
+    /// A file that can't be saved, or a picture for a model that reads none, is only named in the
+    /// message, with the reason. So are the pictures past what one message may bring. Keep one message
+    /// at a time, so that they go out in order.
+    ///
+    /// This waits for the disk, away from the session, which goes on. Dropping the future sends
+    /// nothing. What was saved by then stays, and is not saved twice when the file comes again.
+    ///
+    /// # Panics
+    ///
+    /// When called outside a Tokio runtime, or while one ends.
+    pub async fn keep(&self, text: String, files: Vec<PickedFile>) -> KeptMessage {
+        let keeper = self.clone();
+        match tokio::task::spawn_blocking(move || keeper.kept(&text, files)).await {
+            Ok(kept) => kept,
+            Err(error) => resume_unwind(error.into_panic()),
+        }
+    }
+
+    fn kept(&self, text: &str, files: Vec<PickedFile>) -> KeptMessage {
+        let mut held = Held::default();
+        let (told, attached): (Vec<Attached>, Vec<MessageFile>) = files
+            .into_iter()
+            .map(|file| self.keep_one(file, &mut held))
+            .unzip();
+        // The block of a skill that the user called comes last, so that it is known for one.
+        let words = words_of_a_call(text).unwrap_or(text);
+        let skill = &text[words.len()..];
+        KeptMessage {
+            text: format!("{}{skill}", with_attached(words, &told)),
+            attached,
+        }
+    }
+
+    /// Saves one file. `held` is the pictures that the message brings already, and gains this one.
+    fn keep_one(&self, file: PickedFile, held: &mut Held) -> (Attached, MessageFile) {
+        let PickedFile {
+            name,
+            place,
+            bytes,
+            made,
+        } = file;
+        let sha256 = sha256_hex(&bytes);
+        let size = bytes.len() as u64;
+        let (ending, pages) = match &made {
+            Made::Picture { .. } => ("picture", None),
+            Made::Text { text, .. } => ("pdf", Some(text.pages)),
+        };
+        let no_picture = why_no_picture(&made, self.reads_pictures, *held, TOO_MANY_IN_MESSAGE);
+        let viewed = Viewed {
+            asked: ViewInput::whole(&name),
+            source_sha256: sha256.clone(),
+            made,
+        };
+        let told = told_of_file(viewed, no_picture, &self.mask, |ending, bytes| {
+            self.save(ending, bytes)
+        });
+        if let Some(picture) = &told.picture {
+            *held = held.and_one_of(picture.bytes);
+        }
+        // Only a model that reads pictures and has the tool for them can look closer.
+        let can_look_closer = self.can_view
+            && self.reads_pictures == Some(true)
+            && (told.is_shown || no_picture.is_some());
+        let original = (can_look_closer && size <= LARGEST_ORIGINAL)
+            .then(|| self.save(ending, &bytes).ok())
+            .flatten();
+        let mut text = self.mask.text(&told.text);
+        if let Some(original) = &original {
+            let original = for_the_model(original);
+            text = match pages {
+                None => {
+                    let line = if told.is_shown {
+                        REGION_LINE
+                    } else {
+                        VIEW_LINE
+                    };
+                    format!("{text}\n{}", line.replace("{file}", &original))
+                }
+                // The text of a short PDF ends the rest, so this goes before it.
+                Some(_) => format!("{}\n{text}", PAGE_LINE.replace("{file}", &original)),
+            };
+        }
+        let attached = Attached {
+            name: name.clone(),
+            uri: place.to_string_lossy().into_owned(),
+            text: Some(text),
+        };
+        let file = MessageFile {
+            path: name,
+            bytes: size,
+            sha256,
+            original,
+            kind: match pages {
+                None => MessageFileKind::Picture {
+                    picture: told.picture,
+                },
+                Some(pages) => MessageFileKind::Pdf {
+                    pages,
+                    text_file: told.text_file,
+                },
+            },
+        };
+        (attached, file)
+    }
+
+    /// Saves `bytes` in a file that is named after them, so what comes twice is saved once. Returns
+    /// where it is, as a path inside the session folder.
+    fn save(&self, ending: &str, bytes: &[u8]) -> Result<String, NotSaved> {
+        let name = format!("attached-{}.{ending}", &sha256_hex(bytes)[..16]);
+        self.outputs.save_once(&name, bytes)?;
+        Ok(format!("{OUTPUTS_FOLDER}/{name}"))
+    }
+}

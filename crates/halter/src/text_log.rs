@@ -31,7 +31,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             skills_line(manifest),
             notes_line(manifest)
         ),
-        Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
+        Entry::PromptStarted { prompt, text, .. } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
         Entry::GuardMessage { guard, text, .. } => {
             format!("{}: {}\n", guard_name(*guard), shown(text))
@@ -83,6 +83,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         }
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
+        }
+        Entry::PicturesCleared { pictures, .. } => {
+            format!("old pictures cleared: {pictures}. The model can open each again\n")
         }
         Entry::PicturesMissing { files } => format!(
             "saved pictures gone or changed: {}. The model gets a line that says so in their \
@@ -855,6 +858,23 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_of_pictures_says_how_many() {
+        let line = Line {
+            seq: 9,
+            parent: Some(8),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::PicturesCleared {
+                through_seq: 5,
+                pictures: 11,
+            },
+        };
+        assert_eq!(
+            render(&line).as_deref(),
+            Some("old pictures cleared: 11. The model can open each again\n")
+        );
+    }
+
+    #[test]
     fn a_missing_picture_is_named_with_what_the_model_gets() {
         let line = Line {
             seq: 9,
@@ -882,6 +902,7 @@ mod tests {
             entry: Entry::UserMessage {
                 prompt: 1,
                 text: "also check leap years\u{1b}[2J".to_owned(),
+                attached: Vec::new(),
             },
         };
         assert_eq!(

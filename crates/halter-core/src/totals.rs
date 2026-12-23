@@ -147,6 +147,7 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }

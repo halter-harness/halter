@@ -1,6 +1,7 @@
 //! Writes a model request as the body of a Responses call.
 
 use halter_core::model::{Block, Message, ModelRequest, Provider, ProviderContent, ToolResult};
+use halter_core::picture::Picture;
 use halter_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
@@ -51,7 +52,7 @@ fn input(system: &str, messages: &[Message]) -> Vec<Value> {
     let mut written = vec![json!({"role": "developer", "content": system})];
     for message in messages {
         match message {
-            Message::User { text } => add_user(&mut written, text),
+            Message::User { text, pictures } => add_user(&mut written, text, pictures),
             Message::Assistant {
                 blocks,
                 provider_content,
@@ -73,33 +74,56 @@ fn input(system: &str, messages: &[Message]) -> Vec<Value> {
 }
 
 /// Adds a user message. Two in a row, such as when a prompt ended with no complete reply and
-/// the next one followed, become one, as in the other adapters.
-fn add_user(written: &mut Vec<Value>, text: &str) {
+/// the next one followed, become one, as in the other adapters. Its pictures come after its text.
+fn add_user(written: &mut Vec<Value>, text: &str, pictures: &[Picture]) {
     if let Some(last) = written.last_mut()
         && last["role"] == "user"
-        && let Some(Value::String(earlier)) = last.get_mut("content")
     {
-        earlier.push_str("\n\n");
-        earlier.push_str(text);
-        return;
+        let content = &mut last["content"];
+        match content {
+            Value::String(earlier) => {
+                earlier.push_str("\n\n");
+                earlier.push_str(text);
+                if !pictures.is_empty() {
+                    let earlier = std::mem::take(earlier);
+                    *content = text_and_pictures(&earlier, pictures).into();
+                }
+                return;
+            }
+            Value::Array(parts) => {
+                parts.extend(text_and_pictures(text, pictures));
+                return;
+            }
+            _ => {}
+        }
     }
-    written.push(json!({"role": "user", "content": text}));
+    let content = if pictures.is_empty() {
+        json!(text)
+    } else {
+        text_and_pictures(text, pictures).into()
+    };
+    written.push(json!({"role": "user", "content": content}));
+}
+
+fn text_and_pictures(text: &str, pictures: &[Picture]) -> Vec<Value> {
+    std::iter::once(json!({"type": "input_text", "text": text}))
+        .chain(
+            pictures
+                .iter()
+                .map(|picture| json!({"type": "input_image", "image_url": data_address(picture)})),
+        )
+        .collect()
 }
 
 /// One tool result, its pictures inside it. The format has no flag for a failed call, so the
 /// output text alone tells the model that the call failed.
 fn tool_result(result: &ToolResult) -> Value {
     let pictures = result.shown_pictures();
-    let output =
-        if pictures.is_empty() {
-            json!(result.shown())
-        } else {
-            std::iter::once(json!({"type": "input_text", "text": result.shown()}))
-                .chain(pictures.iter().map(
-                    |picture| json!({"type": "input_image", "image_url": data_address(picture)}),
-                ))
-                .collect()
-        };
+    let output = if pictures.is_empty() {
+        json!(result.shown())
+    } else {
+        text_and_pictures(result.shown(), pictures).into()
+    };
     json!({"type": "function_call_output", "call_id": result.call_id, "output": output})
 }
 
@@ -158,6 +182,7 @@ mod tests {
     fn ask(text: &str) -> Message {
         Message::User {
             text: text.to_owned(),
+            pictures: Vec::new(),
         }
     }
 
@@ -193,6 +218,32 @@ mod tests {
         assert_eq!(
             tool_result(&result)["output"],
             halter_core::model::CLEARED_LINE
+        );
+    }
+
+    #[test]
+    fn a_users_picture_follows_its_text_and_two_messages_in_a_row_stay_one() {
+        let with = |text: &str, byte: u8| Message::User {
+            text: text.to_owned(),
+            pictures: vec![made_up_picture(PictureFormat::Png, &[byte])],
+        };
+        let text = |text: &str| json!({"type": "input_text", "text": text});
+        let image = json!({"type": "input_image", "image_url": "data:image/png;base64,AQ=="});
+        let sent = |asked: Vec<Message>| input("Be brief.", &asked).split_off(1);
+        let user = |content: Value| [json!({"role": "user", "content": content})];
+
+        let one = with("What is wrong?", 1);
+        assert_eq!(
+            sent(vec![one.clone()]),
+            user(json!([text("What is wrong?"), image]))
+        );
+        assert_eq!(
+            sent(vec![one.clone(), ask("And here?")]),
+            user(json!([text("What is wrong?"), image, text("And here?")]))
+        );
+        assert_eq!(
+            sent(vec![ask("Hello."), one]),
+            user(json!([text("Hello.\n\nWhat is wrong?"), image]))
         );
     }
 

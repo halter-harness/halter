@@ -99,8 +99,8 @@ mod tests {
     use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{
-        CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
-        PICTURES_OF_CALL_LINE, UNREADABLE_PICTURE_LINE,
+        CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE,
+        MISSING_PICTURE_LINE, PICTURES_OF_CALL_LINE, UNREADABLE_PICTURE_LINE,
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
@@ -121,7 +121,10 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
-    use crate::viewed::{FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, READS_NO_PICTURES};
+    use crate::viewed::{
+        FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
+        TOO_MANY_IN_MESSAGE, TOO_MANY_IN_STEP, VIEW_LINE,
+    };
     use crate::web_tools::{
         REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SEARCH_KEPT_OFF, REFUSED_SESSION_LIMIT,
         WebTool,
@@ -232,6 +235,7 @@ mod tests {
     /// The lines about pictures.
     fn picture_lines() -> Vec<(&'static str, Vec<u8>)> {
         [
+            ("Line for a cleared picture", CLEARED_PICTURE_LINE),
             ("Line for a missing picture", MISSING_PICTURE_LINE),
             (
                 "Line for a picture the model can't read",
@@ -250,6 +254,14 @@ mod tests {
                 "Line for a region of a file that changed",
                 FILE_CHANGED_LINE,
             ),
+            ("Line under a picture that came with a message", REGION_LINE),
+            ("Line above a PDF that came with a message", PAGE_LINE),
+            ("Line for one picture too many in a step", TOO_MANY_IN_STEP),
+            (
+                "Line for one picture too many in a message",
+                TOO_MANY_IN_MESSAGE,
+            ),
+            ("Line for the file of that picture", VIEW_LINE),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()))
         .to_vec()

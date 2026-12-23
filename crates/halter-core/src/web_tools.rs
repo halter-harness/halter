@@ -343,6 +343,7 @@ mod tests {
         Entry::PromptStarted {
             prompt: 1,
             text: text.to_owned(),
+            attached: Vec::new(),
         }
     }
 
@@ -401,6 +402,7 @@ mod tests {
             Entry::UserMessage {
                 prompt: 1,
                 text: "and later.example/notes".to_owned(),
+                attached: Vec::new(),
             },
             found(
                 "https://found.example/a",

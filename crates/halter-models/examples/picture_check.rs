@@ -5,11 +5,12 @@
 //! `FORMAT` is `anthropic`, `responses`, `chat-in-result` or `chat-in-message`. The last two are
 //! the chat completions format with the pictures in the tool result and in a user message after
 //! it, so one run of each shows which of them a host takes. `KEY_VARIABLE` names the environment
-//! variable that holds the API key, which is never printed. A run makes three calls and costs a
+//! variable that holds the API key, which is never printed. A run makes four calls and costs a
 //! few cents at most.
 //!
 //! The picture shows a word and a number that stand nowhere in the request's text. The model is
-//! asked for them with one picture in the result, and again with 20.
+//! asked for them with one picture in the result, and again with 20. The last call goes on from the reply
+//! about 20: their result has a line in their place, as after a clear, and the user adds one picture.
 
 #![expect(
     clippy::print_stdout,
@@ -39,6 +40,12 @@ const TASK: &str = "Call the view tool once with the path sign.png. Then answer 
 
 /// Shows the text of `SHOWN`, black on white.
 const PICTURE: &[u8] = include_bytes!("picture_check/word.png");
+
+/// Shows the text of `OTHER_SHOWN`. The last call asks for it, since by then the model has written
+/// what the first picture shows.
+const OTHER_PICTURE: &[u8] = include_bytes!("picture_check/other_word.png");
+const OTHER_SHOWN: [&str; 2] = ["HERON", "3195"];
+
 const PICTURE_SIZE: PixelSize = PixelSize {
     width: 640,
     height: 200,
@@ -116,6 +123,7 @@ async fn run(model: &impl ModelClient) -> Result<bool, ModelFailure> {
         earlier_changed: false,
     });
     let mut all_seen = true;
+    let mut last = None;
     for count in PICTURES {
         let mut with_pictures = request.clone();
         with_pictures.messages.push(Message::ToolResults {
@@ -125,7 +133,7 @@ async fn run(model: &impl ModelClient) -> Result<bool, ModelFailure> {
                 is_error: false,
                 cleared: false,
                 cleared_line: None,
-                pictures: vec![picture(); count],
+                pictures: vec![picture(PICTURE); count],
             }],
         });
         let reply = ask(model, &with_pictures).await?;
@@ -139,8 +147,46 @@ async fn run(model: &impl ModelClient) -> Result<bool, ModelFailure> {
             usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
         );
         all_seen &= seen;
+        last = Some((with_pictures, reply));
+    }
+    if let Some((shown, reply)) = last {
+        all_seen &= goes_on_after_a_clear(model, shown, reply).await?;
     }
     Ok(all_seen)
+}
+
+/// Goes on from `reply` to the request `shown` with the pictures of the result cleared and one of the
+/// user's own. Returns whether the model named what that one shows.
+async fn goes_on_after_a_clear(
+    model: &impl ModelClient,
+    shown: ModelRequest,
+    reply: ModelReply,
+) -> Result<bool, ModelFailure> {
+    let mut request = shown;
+    if let Some(Message::ToolResults { results }) = request.messages.last_mut() {
+        for result in results {
+            result.pictures.clear();
+            result
+                .output
+                .push_str("\n[Old picture cleared to save context.]");
+        }
+    }
+    request.messages.push(Message::Assistant {
+        blocks: reply.blocks,
+        provider_content: Some(reply.provider_content),
+        earlier_changed: true,
+    });
+    request.messages.push(Message::User {
+        text: "Here is a sign of mine. Which word and which number does it show?".to_owned(),
+        pictures: vec![picture(OTHER_PICTURE)],
+    });
+    let text = text_of(&ask(model, &request).await?);
+    let seen = OTHER_SHOWN.iter().all(|part| text.contains(part));
+    println!(
+        "After a clear, one picture of the user: the model {} what it shows. It wrote {text:?}.",
+        if seen { "named" } else { "DID NOT name" }
+    );
+    Ok(seen)
 }
 
 fn request() -> ModelRequest {
@@ -157,23 +203,25 @@ fn request() -> ModelRequest {
         }],
         messages: vec![Message::User {
             text: TASK.to_owned(),
+            pictures: Vec::new(),
         }],
         max_output_tokens: 4000,
         effort: None,
     }
 }
 
-fn picture() -> Picture {
+/// The picture with these `bytes`.
+fn picture(bytes: &[u8]) -> Picture {
     Picture {
         saved: SavedPicture {
             file: "outputs/1-1.png".to_owned(),
-            sha256: sha256_hex(PICTURE),
-            bytes: PICTURE.len() as u64,
+            sha256: sha256_hex(bytes),
+            bytes: bytes.len() as u64,
             format: PictureFormat::Png,
             size: PICTURE_SIZE,
-            source_sha256: sha256_hex(PICTURE),
+            source_sha256: sha256_hex(bytes),
         },
-        bytes: PICTURE.to_vec().into(),
+        bytes: bytes.to_vec().into(),
     }
 }
 

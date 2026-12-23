@@ -4,8 +4,10 @@
 use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
 use halter_core::event::{Entry, Guard, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
+use halter_core::message_file::{MessageFile, MessageFileKind};
 use halter_core::model::{Block, ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::more_tools::MoreTools;
+use halter_core::picture::SavedPicture;
 use halter_core::profile::ContextSettings;
 use halter_core::receipt::RewindKind;
 use halter_core::tool::ToolSpec;
@@ -39,6 +41,7 @@ impl Record {
         record.push(Entry::PromptStarted {
             prompt: 1,
             text: "made-up task".to_owned(),
+            attached: Vec::new(),
         });
         record
     }
@@ -103,6 +106,17 @@ impl Record {
         })
     }
 
+    /// A result with no text and one picture. Returns its `seq`.
+    fn shown_picture(&mut self) -> u64 {
+        let seq = self.result(0);
+        if let Some(line) = self.lines.last_mut()
+            && let Entry::ToolCallFinished { pictures, .. } = &mut line.entry
+        {
+            pictures.push(picture());
+        }
+        seq
+    }
+
     fn too_long(&mut self, retry_in_ms: Option<u64>) {
         self.push(Entry::ModelCallFailed {
             turn: 1,
@@ -129,6 +143,118 @@ impl Record {
 
 // The model reads results in the request after them, so in these records results come before
 // the reply that reports the size of the request that carried them.
+
+/// A picture that a result shows. It counts as 1,600 tokens.
+fn picture() -> SavedPicture {
+    serde_json::from_value(json!({
+        "file": "outputs/1-1.png", "sha256": "a", "bytes": 9, "format": "png",
+        "size": {"width": 9, "height": 9}, "source_sha256": "a",
+    }))
+    .expect("the picture is one the record can hold")
+}
+
+#[test]
+fn a_new_picture_counts_and_a_cleared_one_no_longer_does() {
+    for (tokens, cleared, is_due) in [
+        (10_000 - 3_200, 0, true),
+        (10_000 - 3_201, 0, false),
+        (10_000 - 1_600, 1, true),
+        (10_000 - 1_601, 1, false),
+    ] {
+        let mut record = Record::new();
+        for _ in 0..4 {
+            record.result(4_000);
+        }
+        record.reply(Some(tokens));
+        let shown = record.shown_picture();
+        record.push(Entry::UserMessage {
+            prompt: 1,
+            text: String::new(),
+            attached: vec![MessageFile {
+                path: "a.png".to_owned(),
+                bytes: 9,
+                sha256: "a".to_owned(),
+                original: None,
+                kind: MessageFileKind::Picture {
+                    picture: Some(picture()),
+                },
+            }],
+        });
+        record.push(Entry::PicturesCleared {
+            through_seq: if cleared == 0 { 0 } else { shown },
+            pictures: cleared,
+        });
+        assert_eq!(record.before_turn().is_some(), is_due, "{tokens}");
+    }
+}
+
+#[test]
+fn a_picture_that_an_earlier_clear_took_with_its_result_is_not_taken_off_again() {
+    for (tokens, is_due) in [(9_999, false), (10_000, true)] {
+        let mut record = Record::new();
+        let shown = record.shown_picture();
+        record.reply(Some(5_000));
+        record.cleared(Batch {
+            through_seq: shown,
+            results: 1,
+            bytes: 0,
+        });
+        for _ in 0..4 {
+            record.result(4_000);
+        }
+        // This size has no picture in it any more.
+        record.reply(Some(tokens));
+        record.push(Entry::PicturesCleared {
+            through_seq: shown,
+            pictures: 1,
+        });
+        assert_eq!(record.before_turn().is_some(), is_due, "{tokens}");
+    }
+}
+
+#[test]
+fn a_clear_of_results_counts_their_pictures_as_freed() {
+    // One picture frees 1,600 tokens, and a batch has to free 1,000. The newest two results stay.
+    for (pictures, cleared_before, is_due) in
+        [(1, false, true), (0, false, false), (1, true, false)]
+    {
+        let mut record = Record::new();
+        let first = if pictures == 1 {
+            record.shown_picture()
+        } else {
+            record.result(0)
+        };
+        record.result(4);
+        record.result(4);
+        if cleared_before {
+            record.push(Entry::PicturesCleared {
+                through_seq: first,
+                pictures: 1,
+            });
+        }
+        record.reply(Some(12_000));
+        assert_eq!(record.before_turn().is_some(), is_due);
+    }
+}
+
+#[test]
+fn after_a_clear_of_results_their_pictures_are_off_the_estimate() {
+    for (tokens, is_due) in [(12_600, true), (12_599, false)] {
+        let mut record = Record::new();
+        let first = record.shown_picture();
+        for _ in 0..4 {
+            record.result(4_000);
+        }
+        record.reply(Some(tokens));
+        // It took the first result and the one after it: 1,600 and 1,000 tokens.
+        record.cleared(Batch {
+            through_seq: first + 1,
+            results: 2,
+            bytes: 4_000,
+        });
+        assert_eq!(record.before_turn().is_some(), is_due, "{tokens}");
+    }
+}
 
 #[test]
 fn nothing_is_cleared_under_the_threshold() {
