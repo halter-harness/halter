@@ -56,8 +56,8 @@ pub(crate) enum Unended {
 /// What a step that never ended shows for its result.
 pub(crate) const CUT_OFF: &str = "cut off";
 
-/// A shell command or a call to another tool: its text, then its newest output and how long it has run, or its
-/// output and how it ended. The full view shows all of the output, and the others fold it.
+/// A shell command or a call to another tool: its text, then its newest output and how long it
+/// has run, or its output and how it ended. The full view shows all of the output, and the others fold it.
 pub(crate) fn command_lines(
     command: &str,
     run: &Run<'_>,
@@ -94,7 +94,7 @@ pub(crate) fn command_lines(
                     }
                 }
             }
-            lines.push(rail_spans(command_result(end, theme), theme));
+            lines.extend(command_result(end, width, theme));
         }
     }
     lines
@@ -398,8 +398,8 @@ fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
 }
 
 /// How a command ended: finished or failed with its exit code, or the first line of its output
-/// when it did not exit on its own, and how long it ran.
-fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
+/// when it did not exit on its own, and how long it ran. A long reason goes on in the next rows.
+fn command_result(end: &StepEnd, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let (mark, words, colour) = match (end.status, end.exit_code) {
         _ if end.passed => (marks::PASSED, "finished".to_owned(), theme.green),
         (ToolStatus::Completed, Some(code)) => (
@@ -410,18 +410,36 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
         _ => (marks::FAILED, reason(&end.output), theme.red),
     };
     let took = took(end, &words);
-    vec![
-        Span::styled(format!("{mark} {words}"), Style::new().fg(colour)),
-        Span::styled(took, Style::new().fg(theme.faint)),
-    ]
+    let room = text_width(width).saturating_sub(2);
+    let mut rows = wrap(&words, room);
+    let last = rows.last().map_or(0, |row| display_width(row));
+    let took_fits = last + display_width(&took) <= room;
+    if !took_fits {
+        rows.push(String::new());
+    }
+    let count = rows.len();
+    let mut lines = Vec::with_capacity(count);
+    for (index, row) in rows.into_iter().enumerate() {
+        let side = if index == 0 { mark } else { " " };
+        let mut spans = vec![Span::styled(
+            format!("{side} {row}"),
+            Style::new().fg(colour),
+        )];
+        if index + 1 == count {
+            let took = if took_fits { &took } else { took.trim_start() };
+            spans.push(Span::styled(took.to_owned(), Style::new().fg(theme.faint)));
+        }
+        lines.push(rail_spans(spans, theme));
+    }
+    lines
 }
 
 /// Why a command did not exit on its own, from the first line of its `output`, with a time
-/// written as the rest of the screen writes one: `12s` for `12 s`. A line that only leads to the
-/// ones below it, as with an error that an MCP server answered, gives no reason of its own.
+/// written as the rest of the screen writes one: `12s` for `12 s`. When an MCP server answered with
+/// an error, the first line only says so and the ones below it give the reason.
 pub(crate) fn reason(output: &str) -> String {
     let line = plain(output.lines().next().unwrap_or_default());
-    if line.ends_with(':') {
+    if line.starts_with("The MCP server ") && line.ends_with(" answered:") {
         return "failed".to_owned();
     }
     let mut reason = String::with_capacity(line.len());
@@ -438,10 +456,11 @@ pub(crate) fn reason(output: &str) -> String {
 
 /// How long a step took, to follow the `words` on how it ended: ` in 0.8s` for one that
 /// passed and ` after 0.8s` for one that did not. Nothing when that is not known or the words
-/// say it themselves, as those of a time limit do.
+/// say it themselves, as those of a time limit do. After a whole sentence it is one too.
 pub(crate) fn took(end: &StepEnd, words: &str) -> String {
     match end.duration_ms.map(run_time) {
         Some(time) if end.passed => format!(" in {time}"),
+        Some(time) if words.ends_with('.') => format!(" It took {time}."),
         Some(time) if !words.contains(" after ") => format!(" after {time}"),
         Some(_) | None => String::new(),
     }
@@ -756,6 +775,42 @@ mod tests {
         );
         assert_eq!(reason("what s is"), "what s is");
         assert_eq!(reason("The MCP server wiki answered:\nno"), "failed");
+        let ended = "It ended. Its last words are \"Traceback:";
+        assert_eq!(reason(&format!("{ended}\nKeyError\".")), ended);
+    }
+
+    #[test]
+    fn a_long_reason_goes_on_in_the_next_rows_with_the_time_after_it() {
+        let run = Run {
+            mark: marks::TOOL,
+            started: Timestamp::UNIX_EPOCH,
+            live: "",
+            unended: Unended::CutOff,
+        };
+        let rows = |output: &str| {
+            let end = ended(ToolStatus::TimedOut, None, output);
+            shown_rows(&command_lines(
+                "wiki find {}",
+                &run,
+                Some(&end),
+                View::Folded,
+                40,
+                &crate::ui::theme::DARK,
+            ))
+        };
+        assert_eq!(
+            rows("wiki did not answer in time. The call may have been done."),
+            [
+                "   ◇  wiki find {}",
+                "   │  ✗ wiki did not answer in time.",
+                "   │    The call may have been done.",
+                "   │    It took 0.8s.",
+            ]
+        );
+        assert_eq!(
+            rows("wiki is gone.").last().unwrap(),
+            "   │  ✗ wiki is gone. It took 0.8s."
+        );
     }
 
     #[test]

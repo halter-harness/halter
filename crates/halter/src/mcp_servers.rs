@@ -53,6 +53,10 @@ enum LeftOut {
     Changed(PinChange),
     /// It runs on another machine.
     Hosted,
+    /// The policy lists none of its tools.
+    NoTools,
+    /// The user has not said yes to any tool that the policy lists.
+    NoToolApproved,
     /// One of its credentials can't be given to it.
     Credential(CredentialProblem),
 }
@@ -247,7 +251,7 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
     for name in &extensions.project_servers {
         let settings = extensions.servers.get(name);
         // One whose tools are all switched off needs neither a yes nor a credential.
-        let Some(settings) = settings.filter(|settings| has_a_tool(settings)) else {
+        let Some(settings) = settings.filter(|settings| !is_switched_off(settings)) else {
             continue;
         };
         match usable(settings, pins.servers.get(name)) {
@@ -267,9 +271,15 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
     Ok((servers, others))
 }
 
-/// Whether the model may be offered any tool of a server.
-fn has_a_tool(settings: &ServerSettings) -> bool {
-    settings.tools.values().any(|word| *word != ToolWord::Off)
+/// Whether the policy lists tools of a server and switches off each of them.
+fn is_switched_off(settings: &ServerSettings) -> bool {
+    !settings.tools.is_empty() && switched_on(settings).next().is_none()
+}
+
+/// The tools of a server that the policy lists and does not switch off.
+fn switched_on(settings: &ServerSettings) -> impl Iterator<Item = (&String, &ToolWord)> {
+    let tools = settings.tools.iter();
+    tools.filter(|(_, word)| **word != ToolWord::Off)
 }
 
 /// A server that may be started, or why it may not.
@@ -287,6 +297,12 @@ fn usable<'a>(
     };
     if let Some(change) = now.changes_since(&approved.pin).into_iter().next() {
         return Err(LeftOut::Changed(change));
+    }
+    if settings.tools.is_empty() {
+        return Err(LeftOut::NoTools);
+    }
+    if !switched_on(settings).any(|(tool, _)| approved.pin.tools.contains_key(tool)) {
+        return Err(LeftOut::NoToolApproved);
     }
     for name in &local.credentials {
         let value = std::env::var_os(name).unwrap_or_default();
@@ -322,6 +338,14 @@ fn left_out(server: &str, why: &LeftOut) -> String {
             "The MCP server {server} is off: this version of Halter does not use servers on \
              other machines yet."
         ),
+        LeftOut::NoTools => format!(
+            "The MCP server {server} is off: the policy file lists none of its tools. Add the ones \
+             you want to its tools there. `halter mcp review {server}` shows what it has."
+        ),
+        LeftOut::NoToolApproved => format!(
+            "The MCP server {server} is off: you have not approved any of the tools that the \
+             policy lists. {review}"
+        ),
         LeftOut::Credential(problem) => {
             format!("The MCP server {server} is off: {problem}.")
         }
@@ -330,7 +354,7 @@ fn left_out(server: &str, why: &LeftOut) -> String {
 
 impl Servers {
     /// Adds the server `name` with each of its tools that the policy lists, does not switch off and
-    /// the user approved.
+    /// the user approved, which is one at least.
     fn add(
         &mut self,
         name: &str,
@@ -338,19 +362,13 @@ impl Servers {
         approved: &ApprovedServer,
         starter: Box<dyn StartServer>,
     ) {
-        let (listed, unseen): (Vec<_>, Vec<_>) = settings
-            .tools
-            .iter()
-            .filter(|(_, word)| **word != ToolWord::Off)
-            .partition(|(tool, _)| approved.pin.tools.contains_key(*tool));
+        let (listed, unseen): (Vec<_>, Vec<_>) =
+            switched_on(settings).partition(|(tool, _)| approved.pin.tools.contains_key(*tool));
         for (tool, _) in unseen {
             self.notices.push(format!(
                 "The tool {tool} of the MCP server {name} is off: you have not approved it. Look \
                  at it with `halter mcp review {name}`."
             ));
-        }
-        if listed.is_empty() {
-            return;
         }
         let pinned = |tool: &String| (tool.clone(), approved.pin.tools[tool].clone());
         let life: Arc<dyn RunTool> = Arc::new(ServerLife::new(
@@ -523,20 +541,33 @@ mod tests {
     fn a_tool_that_is_switched_off_is_not_offered_and_nothing_is_said_of_it() {
         let mut settings = settings(ServerWorkspace::None, &[]);
         let approved = approved(&settings);
-        for (off, left) in [
-            ("change_it", vec!["tracker__read_it"]),
-            ("read_it", Vec::new()),
-        ] {
-            assert!(has_a_tool(&settings));
-            settings.tools.insert(off.to_owned(), ToolWord::Off);
-            let mut servers = Servers::default();
-            servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
-            let tools: Vec<_> = servers.tools.iter().map(|tool| &tool.spec.name).collect();
-            assert_eq!(tools, left);
-            assert_eq!(servers.offered.len(), left.len());
-            assert_eq!(servers.notices, [""; 0]);
-        }
-        assert!(!has_a_tool(&settings));
+        settings.tools.insert("change_it".to_owned(), ToolWord::Off);
+        let mut servers = Servers::default();
+        servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
+        let tools: Vec<_> = servers.tools.iter().map(|tool| &tool.spec.name).collect();
+        assert_eq!(tools, ["tracker__read_it"]);
+        assert_eq!(servers.notices, [""; 0]);
+
+        assert!(!is_switched_off(&settings));
+        settings.tools.insert("read_it".to_owned(), ToolWord::Off);
+        assert!(is_switched_off(&settings));
+        settings.tools.clear();
+        assert!(!is_switched_off(&settings));
+    }
+
+    #[test]
+    fn a_server_with_no_tool_to_offer_says_what_is_missing() {
+        let mut settings = settings(ServerWorkspace::None, &[]);
+        let mut approved = approved(&settings);
+        approved.pin.tools.clear();
+        assert_eq!(
+            usable(&settings, Some(&approved)).unwrap_err(),
+            LeftOut::NoToolApproved
+        );
+        settings.tools.clear();
+        let why = usable(&settings, Some(&approved)).unwrap_err();
+        assert_eq!(why, LeftOut::NoTools);
+        assert!(left_out("tracker", &why).contains("lists none of its tools"));
     }
 
     #[test]

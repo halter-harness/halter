@@ -217,10 +217,12 @@ impl RunningProgram {
     }
 
     /// The hosts the program reached through its proxy, and those it was refused, since the last
-    /// time this was asked.
+    /// time this was asked. A secret of the program's in a name is hidden.
     pub fn take_network_use(&self) -> NetworkUse {
         let proxy = self.proxy.as_ref();
-        proxy.map_or_else(NetworkUse::default, |proxy| proxy.take_network_use())
+        let mut used = proxy.map_or_else(NetworkUse::default, |proxy| proxy.take_network_use());
+        self.mask.network(&mut used);
+        used
     }
 
     /// `written`, which came from the program, with a name in place of each secret that Halter gave

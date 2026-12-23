@@ -120,14 +120,10 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
     } else if end.status == ToolStatus::Completed {
         (format!("{} failed", marks::FAILED), theme.red)
     } else {
-        (
-            format!(
-                "{} {}",
-                marks::FAILED,
-                cut(&reason(&end.output), REASON_WIDTH)
-            ),
-            theme.red,
-        )
+        let reason = reason(&end.output);
+        // The time goes on in the same row, so a whole sentence loses its full stop.
+        let reason = cut(reason.trim_end_matches('.'), REASON_WIDTH);
+        (format!("{} {reason}", marks::FAILED), theme.red)
     };
     let took = took(end, &words);
     vec![

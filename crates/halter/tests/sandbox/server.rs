@@ -597,6 +597,13 @@ async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
     }
     assert!(hidden.contains(&format!("[{TOKEN_NAME}]")), "{hidden}");
     assert!(hidden.contains("[proxy password]"), "{hidden}");
+    server.running.take_network_use();
+    server
+        .does(&fetch(&format!("http://{TOKEN}.example/")))
+        .await;
+    let used = server.running.take_network_use();
+    let refused: Vec<_> = used.refused.iter().map(|refused| &refused.host).collect();
+    assert_eq!(refused, [&format!("[{TOKEN_NAME}].example")]);
     server.end().await;
 }
 
