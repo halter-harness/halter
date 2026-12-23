@@ -48,7 +48,7 @@ impl Scratch {
     }
 
     fn pin(&self, inside: &str) -> Result<PinnedFiles, PinError> {
-        pin_install(&[self.path(inside)])
+        pin_install(&[self.path(inside)], &[])
     }
 }
 
@@ -173,7 +173,7 @@ fn a_file_in_two_roots_is_counted_and_pinned_once() {
     let scratch = Scratch::new();
     let path = scratch.write("install/a.js", "a");
     let roots = [path.clone(), scratch.path("install"), path.clone()];
-    assert_eq!(pin_install(&roots).unwrap().entries().len(), 1);
+    assert_eq!(pin_install(&roots, &[]).unwrap().entries().len(), 1);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn a_root_that_is_missing_or_relative_is_refused_by_name() {
     );
     let relative = PathBuf::from("src");
     assert!(matches!(
-        pin_install(std::slice::from_ref(&relative)),
+        pin_install(std::slice::from_ref(&relative), &[]),
         Err(PinError::NotAbsolute(path)) if path == relative
     ));
 }
