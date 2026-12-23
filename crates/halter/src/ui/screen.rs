@@ -2910,6 +2910,28 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
+        let mut state = on_the_settings_page("");
+        press(&mut state, &[ENTER, ENTER]);
+        drawn(&mut state, 100, 30, "00:50.000");
+        let yes = KeyEvent::from(KeyCode::Char('y'));
+        assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
+        assert_eq!(state.screen_action, None);
+        let leave = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        state.take_key_at(leave, at("00:50.010"));
+        assert_eq!(state.page, None);
+
+        let mut state = on_the_settings_page("");
+        press(&mut state, &[ENTER, ENTER]);
+        drawn(&mut state, 100, 30, "00:50.000");
+        state.take_key_at(yes, at("00:55.000"));
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(..)))
+        ));
+    }
+
+    #[test]
     fn a_policy_file_with_an_error_is_shown_with_its_line() {
         let mut state = on_the_settings_page("\n[network]\nalowed_hosts = []\n");
         assert_fixture("settings-broken", &drawn(&mut state, 100, 24, "00:50.000"));
@@ -2920,6 +2942,11 @@ mod tests {
         press(&mut state, &[DOWN; 4]);
         let below = text(&drawn(&mut state, 40, 12, "00:50.000"));
         assert!(below.contains("alowed_hosts"), "{below}");
+        press(&mut state, &[KeyCode::Up; 4]);
+        assert_fixture(
+            "settings-broken-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
     }
 
     #[test]
