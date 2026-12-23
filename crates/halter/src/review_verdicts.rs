@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::adapter::Adapter;
 use crate::exit::Outcome;
+use crate::model_catalog::Wanted;
 use crate::price_list;
 use crate::run::{profile, utc_day};
 
@@ -87,9 +88,14 @@ pub(crate) fn review_verdicts(
     form: RequestForm,
 ) -> Outcome {
     let now = SystemClock.now();
-    let (reviewer, _) = match profile(profile_path, None, None, &utc_day(now), |provider| {
-        price_list::newest_in_home(provider, now)
-    }) {
+    let (reviewer, _) = match profile(
+        profile_path,
+        None,
+        None,
+        &utc_day(now),
+        Wanted::PricesAndWindow,
+        |provider| price_list::newest_in_home(provider, now),
+    ) {
         Ok(read) => read,
         Err(outcome) => return outcome,
     };
