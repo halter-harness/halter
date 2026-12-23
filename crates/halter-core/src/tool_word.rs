@@ -1,4 +1,4 @@
-//! The user's word on a tool of an MCP server: whether a call to it runs or asks first.
+//! The user's word on a tool of an MCP server: whether a call to it runs, asks first or is refused.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,4 +15,6 @@ pub enum ToolWord {
     Ask,
     /// A call runs until the session has read outside text. From then on it stops for a decision.
     Free,
+    /// The model isn't offered the tool. Any review the user gave it still holds.
+    Off,
 }

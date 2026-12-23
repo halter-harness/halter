@@ -1,6 +1,5 @@
 
-   ◆ halter   ~/code/dates · main          deepseek-flash
-
+   ◆ halter   ~/code/dates  on branch main
 
       Notes on this project
 
@@ -9,9 +8,10 @@
 
 
 
+
       Type /remember and one line of text to add one.
 
-   esc closes   context ━━━━━━━━ 2%   cache 96%   $0.0041
+   esc close           context ━━━━━━━━ 2%   cost $0.0041
 --- fills
 
 

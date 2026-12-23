@@ -33,7 +33,7 @@ fn every_key_of_the_tables_is_read() {
         r#"
 [mcp.github]
 command = ["/usr/local/bin/github-mcp-server", "stdio", "~/github.json", "~"]
-tools = { get_issue = "read", create_issue = "ask", add_comment = "free" }
+tools = { get_issue = "read", create_issue = "ask", add_comment = "free", delete_repo = "off" }
 credentials = ["GITHUB_PERSONAL_ACCESS_TOKEN"]
 hosts = ["api.github.example", "*.pages.example:443"]
 workspace = "read"
@@ -61,7 +61,7 @@ timeout_s = 3600
 [[project]]
 path = "~/code/shop"
 mcp = ["issue-tracker_2", "github"]
-hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"] }]
+hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"], enabled = false }]
 "#,
     );
     let home = |path: &str| scratch.home().join(path).to_str().unwrap().to_owned();
@@ -89,6 +89,7 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
             ("get_issue".to_owned(), ToolWord::Read),
             ("create_issue".to_owned(), ToolWord::Ask),
             ("add_comment".to_owned(), ToolWord::Free),
+            ("delete_repo".to_owned(), ToolWord::Off),
         ]),
         time_limit: Duration::from_secs(90),
     };
@@ -116,15 +117,18 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
                 tools: words(&["shell", "github__create_issue"]),
                 command: vec![home("hooks/no-publish.sh"), "--strict".to_owned()],
                 time_limit: Duration::from_secs(3600),
+                enabled: true,
             },
             HookSettings {
                 when: HookTime::AfterCall,
                 tools: words(&["edit"]),
                 command: words(&["/opt/hooks/format.sh"]),
                 time_limit: Duration::from_secs(10),
+                enabled: false,
             },
         ],
         search: Some(SearchSettings {
+            enabled: true,
             provider: SearchService::Parallel,
             key: Some("PARALLEL_API_KEY".to_owned()),
         }),
@@ -201,6 +205,65 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/format"] }]
         .extensions;
     assert_eq!(there.project_servers, BTreeSet::from(["github".to_owned()]));
     assert_eq!(there.hooks.len(), 1);
+}
+
+#[test]
+fn the_deepest_folder_that_names_a_server_decides_whether_it_is_on() {
+    let scratch = Scratch::new();
+    let shop = scratch.workspace();
+    let servers_on = |tables: &[(&str, &str)]| {
+        let tables = tables
+            .iter()
+            .map(|(folder, lines)| format!("[[project]]\npath = \"{folder}\"\n{lines}\n"));
+        let servers = "[mcp.docs]\ncommand = [\"/opt/docs\"]\n\
+                       [mcp.github]\ncommand = [\"/opt/github\"]\n";
+        scratch.write_user(&(servers.to_owned() + &String::from_iter(tables)));
+        let policy = scratch.read_for(&shop).unwrap();
+        Vec::from_iter(policy.extensions.project_servers)
+    };
+    let both = r#"mcp = ["docs", "github"]"#;
+    let no_docs = r#"mcp_off = ["docs"]"#;
+
+    // The order of the tables in the file changes nothing.
+    for tables in [
+        [("~/code", both), ("~/code/shop", no_docs)],
+        [("~/code/shop", no_docs), ("~/code", both)],
+    ] {
+        assert_eq!(servers_on(&tables), ["github"]);
+    }
+    assert_eq!(
+        servers_on(&[("~/code", no_docs), ("~/code/shop", both)]),
+        ["docs", "github"]
+    );
+    let on_and_off = format!("{both}\n{no_docs}");
+    assert_eq!(servers_on(&[("~/code/shop", &on_and_off)]), ["github"]);
+    // A table for another project says nothing about this one.
+    assert_eq!(
+        servers_on(&[("~/code", both), ("~/code/shop2", no_docs)]),
+        ["docs", "github"]
+    );
+}
+
+#[test]
+fn the_search_is_on_or_off_only_when_the_file_has_its_table() {
+    let scratch = Scratch::new();
+    let search = |text: &str| {
+        scratch.write_user(text);
+        scratch.read().unwrap().extensions.search
+    };
+    let settings = |enabled| SearchSettings {
+        enabled,
+        provider: SearchService::Parallel,
+        key: None,
+    };
+
+    assert_eq!(search(""), None);
+    assert_eq!(
+        search("[search]\nprovider = \"parallel\"\n"),
+        Some(settings(true))
+    );
+    assert_eq!(search("[search]\nenabled = true\n"), Some(settings(true)));
+    assert_eq!(search("[search]\nenabled = false\n"), Some(settings(false)));
 }
 
 #[test]
@@ -429,6 +492,8 @@ fn a_project_table_that_does_not_apply_is_still_checked() {
     let project = "[[project]]\npath = \"~/elsewhere\"\n";
     let (key, _) = bad_value(&format!("{project}mcp = [\"github\"]\n"));
     assert_eq!(key, "project[0].mcp[0]");
+    let (key, _) = bad_value(&format!("{project}mcp_off = [\"github\"]\n"));
+    assert_eq!(key, "project[0].mcp_off[0]");
     let (key, _) = bad_value(&format!(
         "{project}hooks = [{{ when = \"after_call\", tools = [\"edit\"], command = [] }}]\n"
     ));

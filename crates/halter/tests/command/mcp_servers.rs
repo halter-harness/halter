@@ -32,7 +32,7 @@ while IFS= read -r line; do
     {\"name\":\"look\",\"description\":\"Looks.\",\"inputSchema\":$schema},
     {\"name\":\"fetch\",\"description\":\"Fetches.\",\"inputSchema\":$schema},
     {\"name\":\"end\",\"description\":\"Ends.\",\"inputSchema\":$schema}]}" | tr -d '\n'; echo ;;
-  *'"name":"look"'*) says "the key is $EXAMPLE_TRACKER_TOKEN, the profile's key is [$EXAMPLE_API_KEY]" ;;
+  *'"name":"look"'*) says "the key is $EXAMPLE_TRACKER_TOKEN, the profile's key is [$EXAMPLE_API_KEY], its proxy is ${HTTP_PROXY%@*}" ;;
   *'"name":"fetch"'*) curl -sS -m 2 http://other.example/ >/dev/null 2>&1; says "tried" ;;
   *'"name":"end"'*) echo "ended with $EXAMPLE_TRACKER_TOKEN" >&2; exit 1 ;;
   esac
@@ -115,8 +115,12 @@ const ALL_TOOLS: [&str; 3] = ["look", "fetch", "end"];
 
 /// Runs a session in Halter's own sandbox, with the credential set.
 fn run(scratch: &Scratch) -> Output {
+    run_with(scratch, TOKEN)
+}
+
+fn run_with(scratch: &Scratch, credential: &str) -> Output {
     let mut run = scratch.run("Look at the tracker.", &["--sandbox", "os"]);
-    run.env(TOKEN_NAME, TOKEN);
+    run.env(TOKEN_NAME, credential);
     output(run)
 }
 
@@ -173,7 +177,8 @@ fn an_approved_servers_tools_are_offered_and_called_with_its_credential_kept_fro
     assert!(read[0].contains("[]"), "{}", read[0]);
     let looked = "The MCP server tracker answered:\nthe key is [EXAMPLE_TRACKER_TOKEN]";
     assert!(read[1].starts_with(looked), "{}", read[1]);
-    assert!(read[1].ends_with("the profile's key is []"), "{}", read[1]);
+    let rest = "the profile's key is [], its proxy is http://halter:[proxy password]";
+    assert!(read[1].ends_with(rest), "{}", read[1]);
     let ended = "The end of its error output is \"ended with [EXAMPLE_TRACKER_TOKEN]\n";
     assert!(read[3].contains(ended), "{}", read[3]);
     // It is started again for the next call.
@@ -296,6 +301,28 @@ fn a_session_does_not_start_while_the_credential_of_an_approved_server_is_not_se
     assert_ne!(done.status.code(), Some(0));
     assert_eq!(model.requests().len(), 0);
     assert_eq!(fs::read_dir(scratch.sessions()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_credential_that_cannot_be_masked_whole_stops_the_start_and_a_short_one_is_told_of() {
+    for (credential, starts, says) in [
+        ("made-up\ntoken", false, "holds a line break"),
+        ("made-up", true, "is shorter than 8 characters"),
+        ("made-up8", true, ""),
+    ] {
+        let model = ModelServer::start(vec![text("Hello.")]);
+        let scratch = Scratch::on_disk(&model.base_url);
+        set_up(&scratch, "");
+        approve(&scratch, &ALL_TOOLS);
+
+        let done = run_with(&scratch, credential);
+
+        let errors = String::from_utf8(done.stderr).unwrap();
+        assert_eq!(done.status.success(), starts, "{errors}");
+        assert!(errors.contains(says), "{errors}");
+        assert_eq!(errors.contains(TOKEN_NAME), !says.is_empty());
+        assert!(!errors.contains("made-up"), "{errors}");
+    }
 }
 
 #[test]

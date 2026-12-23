@@ -17,6 +17,7 @@ use halter_core::policy::{
 };
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool::ToolSpec;
+use halter_core::tool_word::ToolWord;
 use halter_mcp::{ServerLife, StartServer};
 
 use crate::exit::Outcome;
@@ -98,8 +99,9 @@ pub(crate) fn servers_for_a_new_session(
     for (server, why) in &others {
         if let LeftOut::Credential(problem) = why {
             return Err(Outcome::CannotRun(format!(
-                "the MCP server {server} cannot get its credential: {problem}; set it, or take \
-                 {server} out of the project's mcp list in the policy"
+                "the MCP server {server} cannot get its credential: {problem}; set it to \
+                 the credential on one line, or take {server} out of the project's mcp list in \
+                 the policy"
             )));
         }
         servers.notices.push(left_out(server, why));
@@ -159,8 +161,8 @@ fn as_at_start(
                         kept.push(tool.name.as_str());
                     } else {
                         notices.push(format!(
-                            "The tool {} of the MCP server {name} is off: the policy does not \
-                             list it any more.",
+                            "The tool {} of the MCP server {name} is off: the policy switches \
+                             it off or does not list it any more.",
                             tool.tool
                         ));
                     }
@@ -243,7 +245,9 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
     let pins = Pins::read(&pins_path()?).map_err(|error| error.to_string())?;
     let shared_policy = Arc::new(policy.clone());
     for name in &extensions.project_servers {
-        let Some(settings) = extensions.servers.get(name) else {
+        let settings = extensions.servers.get(name);
+        // One whose tools are all switched off needs neither a yes nor a credential.
+        let Some(settings) = settings.filter(|settings| has_a_tool(settings)) else {
             continue;
         };
         match usable(settings, pins.servers.get(name)) {
@@ -261,6 +265,11 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
         }
     }
     Ok((servers, others))
+}
+
+/// Whether the model may be offered any tool of a server.
+fn has_a_tool(settings: &ServerSettings) -> bool {
+    settings.tools.values().any(|word| *word != ToolWord::Off)
 }
 
 /// A server that may be started, or why it may not.
@@ -320,7 +329,8 @@ fn left_out(server: &str, why: &LeftOut) -> String {
 }
 
 impl Servers {
-    /// Adds the server `name` with each of its tools that the policy lists and the user approved.
+    /// Adds the server `name` with each of its tools that the policy lists, does not switch off and
+    /// the user approved.
     fn add(
         &mut self,
         name: &str,
@@ -331,6 +341,7 @@ impl Servers {
         let (listed, unseen): (Vec<_>, Vec<_>) = settings
             .tools
             .iter()
+            .filter(|(_, word)| **word != ToolWord::Off)
             .partition(|(tool, _)| approved.pin.tools.contains_key(*tool));
         for (tool, _) in unseen {
             self.notices.push(format!(
@@ -426,7 +437,6 @@ fn check_sizes(tools: &[AddedTool]) -> Result<(), String> {
 mod tests {
     use super::*;
     use halter_core::pins::{Opening, PinnedTool};
-    use halter_core::tool_word::ToolWord;
     use halter_mcp::StartingServer;
     use serde_json::json;
     use std::time::Duration;
@@ -507,6 +517,26 @@ mod tests {
             assert_eq!(servers.offered[0].pin_sha256, approved.pin.sha256());
             assert_eq!(servers.notices, [""; 0]);
         }
+    }
+
+    #[test]
+    fn a_tool_that_is_switched_off_is_not_offered_and_nothing_is_said_of_it() {
+        let mut settings = settings(ServerWorkspace::None, &[]);
+        let approved = approved(&settings);
+        for (off, left) in [
+            ("change_it", vec!["tracker__read_it"]),
+            ("read_it", Vec::new()),
+        ] {
+            assert!(has_a_tool(&settings));
+            settings.tools.insert(off.to_owned(), ToolWord::Off);
+            let mut servers = Servers::default();
+            servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
+            let tools: Vec<_> = servers.tools.iter().map(|tool| &tool.spec.name).collect();
+            assert_eq!(tools, left);
+            assert_eq!(servers.offered.len(), left.len());
+            assert_eq!(servers.notices, [""; 0]);
+        }
+        assert!(!has_a_tool(&settings));
     }
 
     #[test]

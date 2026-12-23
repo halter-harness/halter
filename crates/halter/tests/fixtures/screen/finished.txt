@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
    ┃
    ┃  fix the failing date test                                                                   ⧉
@@ -8,7 +8,7 @@
    ●  The check let day 30 through in February. valid only compared the day with 31, so it now ⧉
    │  looks up the real length of the month, and the test passes.
    │
-   ╰─ done · 1 turn · 42 s · $0.0041
+   ╰─ Done. It took 42s and cost $0.0041.
 
 
 
@@ -32,10 +32,10 @@
 
 
    ┃
-   ┃    Say what you want done next
+   ┃    Type what you want done next
    ┃
 
-   return send · ⌃J new line · / commands · ? keys      context ━━━━━━━━ 2%   cache 96%   $0.0041
+   return send   ? all keys   / commands           context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

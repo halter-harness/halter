@@ -215,12 +215,11 @@ pub(crate) fn rewound_lines(
         .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
         .collect();
     if view == View::Full {
-        rows.extend(rewind_receipt::rows(
-            receipt,
-            Tense::Past,
-            text_width(width),
-            theme,
-        ));
+        let parts = rewind_receipt::rows(receipt, place, Tense::Past, text_width(width), theme);
+        if !parts.is_empty() {
+            rows.push(Vec::new());
+            rows.extend(parts);
+        }
     }
     header(marks::REWOUND, rows, theme)
 }
@@ -316,7 +315,7 @@ fn running_row(seconds: u64, theme: &Theme) -> Line<'static> {
         Span::raw("  "),
         Span::styled("running", Style::new().fg(theme.teal)),
         Span::styled(
-            format!(" · {}", duration(seconds)),
+            format!(" for {}", duration(seconds)),
             Style::new().fg(theme.faint),
         ),
     ])
@@ -398,42 +397,53 @@ fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
     )
 }
 
-/// How a command ended: ok or failed with its exit code, or the first line of its output when
-/// it did not exit on its own, then how long it ran.
+/// How a command ended: finished or failed with its exit code, or the first line of its output
+/// when it did not exit on its own, and how long it ran.
 fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
-    let (result, words, colour) = match (end.status, end.exit_code) {
-        _ if end.passed => (marks::PASSED, "ok".to_owned(), theme.green),
-        (ToolStatus::Completed, Some(_)) => (marks::FAILED, "failed".to_owned(), theme.red),
-        _ => (marks::FAILED, why_it_failed(end), theme.red),
+    let (mark, words, colour) = match (end.status, end.exit_code) {
+        _ if end.passed => (marks::PASSED, "finished".to_owned(), theme.green),
+        (ToolStatus::Completed, Some(code)) => (
+            marks::FAILED,
+            format!("failed with exit code {code}"),
+            theme.red,
+        ),
+        _ => (marks::FAILED, reason(&end.output), theme.red),
     };
-    let mut facts = Vec::new();
-    if let Some(code) = end.exit_code {
-        facts.push(format!("exit {code}"));
-    }
-    if let Some(milliseconds) = end.duration_ms {
-        facts.push(run_time(milliseconds));
-    }
-    let mut spans = vec![Span::styled(
-        format!("{result} {words}"),
-        Style::new().fg(colour),
-    )];
-    if !facts.is_empty() {
-        spans.push(Span::styled(
-            format!(" · {}", facts.join(" · ")),
-            Style::new().fg(theme.faint),
-        ));
-    }
-    spans
+    let took = took(end, &words);
+    vec![
+        Span::styled(format!("{mark} {words}"), Style::new().fg(colour)),
+        Span::styled(took, Style::new().fg(theme.faint)),
+    ]
 }
 
-/// Why a step that didn't exit on its own went wrong: the first line of its output. When that line
-/// only leads to the ones below it, as with an error that an MCP server answered, they say why.
-pub(crate) fn why_it_failed(end: &StepEnd) -> String {
-    let first = plain(end.output.lines().next().unwrap_or_default());
-    if first.ends_with(':') {
-        "failed".to_owned()
-    } else {
-        first
+/// Why a command did not exit on its own, from the first line of its `output`, with a time
+/// written as the rest of the screen writes one: `12s` for `12 s`. A line that only leads to the
+/// ones below it, as with an error that an MCP server answered, gives no reason of its own.
+pub(crate) fn reason(output: &str) -> String {
+    let line = plain(output.lines().next().unwrap_or_default());
+    if line.ends_with(':') {
+        return "failed".to_owned();
+    }
+    let mut reason = String::with_capacity(line.len());
+    let mut after_number = false;
+    for (index, word) in line.split(' ').enumerate() {
+        if index > 0 && !(after_number && word == "s") {
+            reason.push(' ');
+        }
+        reason.push_str(word);
+        after_number = word.parse::<f64>().is_ok();
+    }
+    reason
+}
+
+/// How long a step took, to follow the `words` on how it ended: ` in 0.8s` for one that
+/// passed and ` after 0.8s` for one that did not. Nothing when that is not known or the words
+/// say it themselves, as those of a time limit do.
+pub(crate) fn took(end: &StepEnd, words: &str) -> String {
+    match end.duration_ms.map(run_time) {
+        Some(time) if end.passed => format!(" in {time}"),
+        Some(time) if !words.contains(" after ") => format!(" after {time}"),
+        Some(_) | None => String::new(),
     }
 }
 
@@ -443,7 +453,7 @@ pub(crate) fn run_time(milliseconds: u64) -> String {
         // Exact for any value under ten seconds, so the cast loses nothing.
         #[expect(clippy::cast_precision_loss, reason = "the value is under 10,000")]
         let seconds = milliseconds as f64 / 1000.0;
-        format!("{seconds:.1} s")
+        format!("{seconds:.1}s")
     } else {
         duration(milliseconds / 1000)
     }
@@ -709,10 +719,10 @@ mod tests {
 
     #[test]
     fn run_times_read_in_tenths_under_ten_seconds() {
-        assert_eq!(run_time(800), "0.8 s");
-        assert_eq!(run_time(9_950), "9.9 s");
-        assert_eq!(run_time(10_000), "10 s");
-        assert_eq!(run_time(185_000), "3 min 5 s");
+        assert_eq!(run_time(800), "0.8s");
+        assert_eq!(run_time(9_950), "9.9s");
+        assert_eq!(run_time(10_000), "10s");
+        assert_eq!(run_time(185_000), "3m 5s");
     }
 
     #[test]
@@ -734,6 +744,18 @@ mod tests {
             output: output.to_owned(),
             passed: status == ToolStatus::Completed && exit_code == Some(0),
         }
+    }
+
+    #[test]
+    fn a_reason_loses_only_the_space_between_a_number_and_its_seconds() {
+        let not_started = "the command could not start: 3 folders are missing";
+        assert_eq!(reason(not_started), not_started);
+        assert_eq!(
+            reason("stopped after 12 s and so on"),
+            "stopped after 12s and so on"
+        );
+        assert_eq!(reason("what s is"), "what s is");
+        assert_eq!(reason("The MCP server wiki answered:\nno"), "failed");
     }
 
     #[test]
@@ -759,11 +781,14 @@ mod tests {
 
         let passed = rows(&ended(ToolStatus::Completed, Some(0), &output));
         assert_eq!(passed[1], "   │  line 1");
-        assert_eq!(passed.last().unwrap(), "   │  ✓ ok · exit 0 · 0.8 s");
+        assert_eq!(passed.last().unwrap(), "   │  ✓ finished in 0.8s");
 
         let failed = rows(&ended(ToolStatus::Completed, Some(2), &output));
         assert_eq!(failed[1], "   │  … 10 more lines");
-        assert_eq!(failed.last().unwrap(), "   │  ✗ failed · exit 2 · 0.8 s");
+        assert_eq!(
+            failed.last().unwrap(),
+            "   │  ✗ failed with exit code 2 after 0.8s"
+        );
 
         let timed_out = rows(&ended(
             ToolStatus::TimedOut,
@@ -773,7 +798,27 @@ mod tests {
         assert_eq!(timed_out[1], "   │  slow");
         assert_eq!(
             timed_out.last().unwrap(),
-            "   │  ✗ timed out after 30 s and was stopped · 0.8 s"
+            "   │  ✗ timed out after 30s and was stopped"
+        );
+
+        let out_of_time = rows(&ended(
+            ToolStatus::TimedOut,
+            None,
+            "stopped after 0.5 s because the prompt's time ran out\n(no output)",
+        ));
+        assert_eq!(
+            out_of_time.last().unwrap(),
+            "   │  ✗ stopped after 0.5s because the prompt's time ran out"
+        );
+
+        let killed = rows(&ended(
+            ToolStatus::Completed,
+            None,
+            "stopped by signal SIGKILL",
+        ));
+        assert_eq!(
+            killed.last().unwrap(),
+            "   │  ✗ stopped by signal SIGKILL after 0.8s"
         );
     }
 

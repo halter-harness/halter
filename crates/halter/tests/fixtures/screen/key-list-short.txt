@@ -1,27 +1,27 @@
 
-   ◆ halter   ~/code/dates · main                              deepseek-flash
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      ⌃O             change the view: outline, folded or full
+
+      ⌃O             show more or less of each step
       trackpad       scroll
-      fn↑ fn↓        scroll a page
-      fn→            back to the newest line
-      ⌃T             the conversation in your pager
+      fn↑ fn↓        scroll by a page
+      fn→            go to the newest line
+      ⌃T             open the conversation in your pager
       ⌃Y             copy the latest reply
-      drag           select text and copy it
-      ⧉              copy what is beside it
+      drag           select and copy text
+      ⧉              click it to copy the text beside it
       ⌃L             redraw the screen
-      ?              this list
+      ?              show this list
+
 
       Leaving
 
-      ⌃D             quit when nothing is typed
-      ⌃C ⌃C          quit when nothing runs or is typed
+      ⌃D             quit, if nothing is typed
+      ⌃C ⌃C          quit, if nothing runs or is typed
       /quit          quit
 
-      Keys are named for your keyboard. On Linux the same list reads enter, …
-
-   esc closes · ↑ ↓ fn↑ fn↓ scroll  context ━━━━━━━━ 2%   cache 96%   $0.0041
+   esc close   ↑ ↓ scroll      context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

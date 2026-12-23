@@ -1,28 +1,28 @@
 
-   sessions in ~/work/shop                                                               esc quit
+   Sessions in ~/work/shop
 
-     today 14:02    add retries to the uploader                    4 prompts    $0.21    cut off
-   ❯ today 09:40    why does test_dates fail on mac                2 prompts    <$0.01
-     18 Dec 22:15   make the failing test pass, then tidy the i…   1 prompt     $12.00   in use
-     18 Dec 2025    a \u{1b}[31mred\u{1b}[0m prompt                31 prompts
-
-
-
+     Last used      Latest prompt                                     Prompts     Cost   State
+     today 14:02    add retries to the uploader                             4    $0.21   cut off
+   ❯ today 09:40    why does test_dates fail on mac                         2   <$0.01
+     18 Dec 22:15   make the failing test pass, then tidy the impo…         1   $12.00   in use
+     18 Dec 2025    a \u{1b}[31mred\u{1b}[0m prompt                        31
 
 
 
 
 
-   2 more sessions can't be read by this Halter.
 
-   return open · ↑ ↓ move
+
+   This version of Halter can't read 2 more sessions.
+
+   return open   ↑ ↓ choose   esc quit
 --- fills
 
 
 
 
-   hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+   hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

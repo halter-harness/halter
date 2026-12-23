@@ -213,7 +213,7 @@ fn item_lines(
             end,
             totals,
             seconds,
-        } => vec![end_row(end, totals, *seconds, theme)],
+        } => end_rows(end, totals, *seconds, width, theme),
     }
 }
 
@@ -264,7 +264,13 @@ fn outline_line(item: &Item, unended: Unended, width: usize, theme: &Theme) -> L
             end,
             totals,
             seconds,
-        } => end_row(end, totals, *seconds, theme),
+        } => {
+            let words = end_words(end, totals, *seconds);
+            end_row(
+                cut(&words, width.saturating_sub(TEXT_START + MARGIN)),
+                theme,
+            )
+        }
     }
 }
 
@@ -348,18 +354,42 @@ fn rail_row(theme: &Theme) -> Line<'static> {
     ])
 }
 
-/// The rail's end: why the prompt ended and what it used.
-fn end_row(end: &EndReason, totals: &Totals, seconds: u64, theme: &Theme) -> Line<'static> {
-    let mut facts = vec![end_words(end), turns(totals.turns), duration(seconds)];
-    if let Some(cost) = totals.cost_usd {
-        facts.push(dollars(cost));
-    }
+/// The rail's end in as many rows as its words need: why the prompt ended, how long it took and
+/// what it cost when that is known.
+fn end_rows(
+    end: &EndReason,
+    totals: &Totals,
+    seconds: u64,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(TEXT_START + MARGIN).max(1);
+    let mut words = wrap(&end_words(end, totals, seconds), room).into_iter();
+    let mut lines = vec![end_row(words.next().unwrap_or_default(), theme)];
+    lines.extend(words.map(|row| {
+        Line::from(vec![
+            Span::raw(" ".repeat(TEXT_START)),
+            Span::styled(row, Style::new().fg(theme.quiet)),
+        ])
+    }));
+    lines
+}
+
+/// The rail's end with `words` beside it.
+fn end_row(words: String, theme: &Theme) -> Line<'static> {
     Line::from(vec![
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::END, Style::new().fg(theme.rail)),
         Span::raw(" "),
-        Span::styled(facts.join(" · "), Style::new().fg(theme.faint)),
+        Span::styled(words, Style::new().fg(theme.quiet)),
     ])
+}
+
+/// Why a prompt ended, how long it took and what it cost when that is known.
+fn end_words(end: &EndReason, totals: &Totals, seconds: u64) -> String {
+    let cost = totals.cost_usd.map(dollars);
+    let cost = cost.map_or_else(String::new, |cost| format!(" and cost {cost}"));
+    format!("{} It took {}{cost}.", why_it_ended(end), duration(seconds))
 }
 
 /// The end of the rail while the model has sent nothing back yet, with a counter of seconds.
@@ -370,42 +400,51 @@ fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
         Span::raw("  "),
         Span::styled("waiting for the model", Style::new().fg(theme.teal)),
         Span::styled(
-            format!(" · {}", duration(seconds)),
+            format!(", {}", duration(seconds)),
             Style::new().fg(theme.faint),
         ),
     ])
 }
 
-/// Why a prompt ended, in a few plain words.
-fn end_words(end: &EndReason) -> String {
+/// Why a prompt ended, in a sentence.
+fn why_it_ended(end: &EndReason) -> &'static str {
     match end {
-        EndReason::Completed => "done".to_owned(),
-        EndReason::TurnCap => "stopped at the turn cap".to_owned(),
-        EndReason::TimeCap => "stopped at the time cap".to_owned(),
-        EndReason::CostCap => "stopped at the cost cap".to_owned(),
-        EndReason::CostUnknown => "stopped: a reply's cost was not reported".to_owned(),
-        EndReason::Cancelled => "stopped".to_owned(),
-        EndReason::Refused => "the model declined".to_owned(),
-        EndReason::OutputLimit => "the reply was cut off at its length limit".to_owned(),
-        EndReason::ContextFull => "the context window is full".to_owned(),
-        EndReason::ModelError { .. } => "the model call failed".to_owned(),
+        EndReason::Completed => "Done.",
+        EndReason::TurnCap => "Halter stopped at the turn limit.",
+        EndReason::TimeCap => "Halter stopped at the time limit.",
+        EndReason::CostCap => "Halter stopped at the cost limit.",
+        EndReason::CostUnknown => "Halter stopped, because a reply came without its cost.",
+        EndReason::Cancelled => "Stopped.",
+        EndReason::Refused => "The model declined.",
+        EndReason::OutputLimit => "The reply was cut off at the output token limit.",
+        EndReason::ContextFull => "The context window is full.",
+        EndReason::ModelError { .. } => "The model call failed.",
     }
 }
 
-fn turns(count: u32) -> String {
-    if count == 1 {
-        "1 turn".to_owned()
-    } else {
-        format!("{count} turns")
+/// A count of tokens as the screen writes it, such as `850`, `42.1K` or `1.2M`.
+pub(crate) fn token_count(tokens: u64) -> String {
+    let in_tenths = |unit: u64, name: &str| {
+        let tenths = tokens.saturating_add(unit / 20) / (unit / 10);
+        match tenths % 10 {
+            0 => format!("{}{name}", tenths / 10),
+            tenth => format!("{}.{tenth}{name}", tenths / 10),
+        }
+    };
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        // A larger count would round to 1000K.
+        1_000..999_950 => in_tenths(1_000, "K"),
+        _ => in_tenths(1_000_000, "M"),
     }
 }
 
-/// A count of seconds as the screen writes it, such as `42 s` or `3 min 5 s`.
+/// A count of seconds as the screen writes it, such as `42s` or `3m 5s`.
 pub(crate) fn duration(seconds: u64) -> String {
     match (seconds / 60, seconds % 60) {
-        (0, seconds) => format!("{seconds} s"),
-        (minutes, 0) => format!("{minutes} min"),
-        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+        (0, seconds) => format!("{seconds}s"),
+        (minutes, 0) => format!("{minutes}m"),
+        (minutes, seconds) => format!("{minutes}m {seconds}s"),
     }
 }
 
@@ -508,6 +547,7 @@ pub(crate) fn display_width(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::DARK;
 
     #[test]
     fn text_wraps_at_spaces_and_keeps_its_own_breaks() {
@@ -558,16 +598,35 @@ mod tests {
     }
 
     #[test]
+    fn a_token_count_is_whole_below_a_thousand_and_has_one_digit_after_the_point_above() {
+        for (tokens, shown) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1K"),
+            (1_049, "1K"),
+            (1_050, "1.1K"),
+            (42_120, "42.1K"),
+            (128_000, "128K"),
+            (999_949, "999.9K"),
+            (999_950, "1M"),
+            (1_250_000, "1.3M"),
+        ] {
+            assert_eq!(token_count(tokens), shown);
+        }
+        assert!(token_count(u64::MAX).ends_with('M'));
+    }
+
+    #[test]
     fn durations_and_costs_read_as_the_screen_writes_them() {
-        assert_eq!(duration(42), "42 s");
-        assert_eq!(duration(120), "2 min");
-        assert_eq!(duration(185), "3 min 5 s");
+        assert_eq!(duration(42), "42s");
+        assert_eq!(duration(120), "2m");
+        assert_eq!(duration(185), "3m 5s");
         assert_eq!(dollars(0.004_12), "$0.0041");
     }
 
     #[test]
     fn a_prompt_as_wide_as_its_band_fits_on_one_outline_row() {
-        let theme = &crate::ui::theme::DARK;
+        let theme = &DARK;
         let layout = Layout {
             view: View::Outline,
             spacing: Spacing::Roomy,
@@ -593,5 +652,40 @@ mod tests {
 
         assert!(row(&fits).contains(&fits));
         assert!(row(&"w".repeat(89)).contains(marks::FOLDED));
+    }
+
+    #[test]
+    fn a_prompts_end_goes_on_in_the_next_row_with_its_whole_cost() {
+        let end = Item::End {
+            end: EndReason::CostUnknown,
+            totals: Totals {
+                turns: 1,
+                usage: halter_core::model::Usage::default(),
+                cost_usd: Some(0.0041),
+            },
+            seconds: 102,
+        };
+        let items = [end];
+        let rows = |view| {
+            let layout = Layout {
+                view,
+                spacing: Spacing::Compact,
+            };
+            let now = Timestamp::UNIX_EPOCH;
+            let drawn = conversation_lines(&items, Activity::Idle, now, 60, layout, &DARK);
+            let rows = drawn.lines.iter().map(ToString::to_string);
+            rows.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            rows(View::Folded),
+            [
+                "   ╰─ Halter stopped, because a reply came without its",
+                "      cost. It took 1m 42s and cost $0.0041.",
+            ]
+        );
+        assert_eq!(
+            rows(View::Outline),
+            ["   ╰─ Halter stopped, because a reply came without its c…"]
+        );
     }
 }
