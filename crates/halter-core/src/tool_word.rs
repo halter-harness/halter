@@ -13,7 +13,9 @@ pub enum ToolWord {
     Read,
     /// Every call stops for a decision first.
     Ask,
-    /// A call runs until the session has read outside text. From then on it stops for a decision.
+    /// A call runs until the session has read outside text, which is any result of the web tools
+    /// or of an MCP server. From then on it stops for a decision. What a command prints doesn't
+    /// count, whatever it downloaded.
     Free,
     /// The model isn't offered the tool. Any review the user gave it still holds.
     Off,

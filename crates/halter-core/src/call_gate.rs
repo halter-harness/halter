@@ -1,11 +1,11 @@
 //! What a session does with a shell call before it runs: the gate's verdict under the session's
-//! two settings, and the fixed texts a refused call's result gives the model.
+//! two settings. Also the fixed texts the result of a refused call of any tool gives the model.
 
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 
-use crate::approval::{Effect, Finding, ScriptFile, UnreadableReason};
+use crate::approval::{DecidedBy, Effect, Finding, ScriptFile, UnreadableReason};
 use crate::cut_off_commands::CutOffCommand;
 use crate::gate::{Verdict, read_command};
 use crate::gate_environment::GateEnvironment;
@@ -43,6 +43,21 @@ way to get it; tell the user what you need it for.";
 /// The result of a call whose question was open when the prompt was stopped.
 pub(crate) const REFUSED_BY_A_STOP: &str = "Halter did not run this command: the prompt was stopped while it waited for the user's answer.";
 
+/// The result of a call to another tool that the refuse setting answered. `{finding}` is filled
+/// in.
+pub(crate) const CALL_REFUSED_WITH_NOBODY_TO_ASK: &str = "Halter did not make this call. It \
+{finding}, and this run has nobody to approve it. Do not try another way to do the same thing; \
+tell the user what you wanted to do.";
+
+/// The result of a call to another tool that the person refused. `{finding}` is filled in.
+pub(crate) const CALL_REFUSED_BY_THE_USER: &str = "Halter did not make this call. It \
+{finding}, and the user refused it. Do not try another way to do the same thing; ask the user \
+how to go on.";
+
+/// The result of a call to another tool whose question was open when the prompt was stopped.
+pub(crate) const CALL_REFUSED_BY_A_STOP: &str = "Halter did not make this call: the prompt was \
+stopped while it waited for the user's answer.";
+
 /// The result of an allowed call whose script file changed before it started. `{path}`,
 /// `{before}` and `{after}` are filled in.
 pub(crate) const REFUSED_SCRIPT_CHANGED: &str = "Halter did not run this command. The script \
@@ -70,7 +85,7 @@ to bring them back. The question about it did not say so, and the answer does no
 the same command again if it is still needed: the user is then asked about that too.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
-pub(crate) const FINDING_PHRASES: [&str; 16] = [
+pub(crate) const FINDING_PHRASES: [&str; 19] = [
     "uses the credential {name}",
     "matches the user's rule to ask first (`{words}`)",
     "would tear down infrastructure (`{words}`)",
@@ -90,6 +105,11 @@ pub(crate) const FINDING_PHRASES: [&str; 16] = [
      and may already have run (`{words}`)",
     "would delete or overwrite files in the workspace, and no checkpoint could be taken to bring \
      them back (`{words}`)",
+    "goes to a tool that the user's policy marks `ask`",
+    "goes to a tool that the user's policy marks `free`, which asks first once the session has \
+     read text from a website or an MCP server, as this one has",
+    "is word for word a call that was sent at {time} and got no answer, so what it asks for may \
+     already have been done",
 ];
 
 /// The step a repeat of a cut-off command names for the reviewer. `{names}` and `{time}` are
@@ -247,8 +267,32 @@ pub(crate) fn scripts_changed(shown: &[ScriptFile], now: &[ScriptFile]) -> Optio
         .map(|new| REFUSED_SCRIPT_NOT_SHOWN.replace("{path}", &new.path))
 }
 
+/// The result of a shell call that `decided_by` refused for `findings`.
+pub(crate) fn refused_command(findings: &[Finding], decided_by: DecidedBy) -> String {
+    let template = match decided_by {
+        DecidedBy::Cancel => return REFUSED_BY_A_STOP.to_owned(),
+        DecidedBy::RefuseSetting => REFUSED_WITH_NOBODY_TO_ASK,
+        DecidedBy::Reviewer => REFUSED_BY_THE_REVIEWER,
+        DecidedBy::Person | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => REFUSED_BY_THE_USER,
+    };
+    refusal(template, findings)
+}
+
+/// The result of a call to another tool that `decided_by` refused for `findings`.
+pub(crate) fn refused_tool_call(findings: &[Finding], decided_by: DecidedBy) -> String {
+    let template = match decided_by {
+        DecidedBy::Cancel => return CALL_REFUSED_BY_A_STOP.to_owned(),
+        // The reviewer is never asked about one.
+        DecidedBy::RefuseSetting | DecidedBy::Reviewer => CALL_REFUSED_WITH_NOBODY_TO_ASK,
+        DecidedBy::Person | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
+            CALL_REFUSED_BY_THE_USER
+        }
+    };
+    refusal(template, findings)
+}
+
 /// The result of a call refused for `findings`, from a template with a `{finding}` part.
-pub(crate) fn refusal(template: &str, findings: &[Finding]) -> String {
+fn refusal(template: &str, findings: &[Finding]) -> String {
     template.replace("{finding}", &findings_text(findings))
 }
 
@@ -279,20 +323,29 @@ fn finding_phrase(finding: &Finding) -> String {
             return cut_off_text(FINDING_PHRASES[14], names, *started_at)
                 .replace("{words}", command);
         }
+        Finding::ToolAsks => return FINDING_PHRASES[16].to_owned(),
+        Finding::ToolAsksAfterOutsideText => return FINDING_PHRASES[17].to_owned(),
+        Finding::RepeatsUnanswered { started_at } => {
+            return FINDING_PHRASES[18].replace("{time}", &minute(*started_at));
+        }
     };
     FINDING_PHRASES[index].replace("{words}", &words.join(" "))
 }
 
 /// `text` with the credentials and the start of a cut-off command filled in.
 fn cut_off_text(text: &str, names: &[String], started_at: Timestamp) -> String {
-    let time = started_at.strftime("%Y-%m-%d %H:%M UTC").to_string();
     text.replace("{names}", &names.join(" and "))
-        .replace("{time}", &time)
+        .replace("{time}", &minute(started_at))
+}
+
+fn minute(time: Timestamp) -> String {
+    time.strftime("%Y-%m-%d %H:%M UTC").to_string()
 }
 
 /// The step one finding names, as the reviewer is told it: the matched words and what they
 /// match, the credential used, the whole command when it can't be read, or its second run. None
-/// for a finding that never stops a command by itself.
+/// for a finding that never stops a command by itself, and for one about a call to another tool,
+/// which the reviewer is never asked about.
 pub fn step_text(finding: &Finding) -> Option<String> {
     Some(match finding {
         Finding::Grant { name } => format!("the credential {name}, which the command uses"),
@@ -312,7 +365,10 @@ pub fn step_text(finding: &Finding) -> Option<String> {
         Finding::RepeatsCutOff { held, started_at } => {
             cut_off_text(SECOND_RUN_STEP, held, *started_at)
         }
-        Finding::SharesCutOffGrant { .. } => return None,
+        Finding::SharesCutOffGrant { .. }
+        | Finding::ToolAsks
+        | Finding::ToolAsksAfterOutsideText
+        | Finding::RepeatsUnanswered { .. } => return None,
     })
 }
 
@@ -721,6 +777,11 @@ mod tests {
         said.push(finding_phrase(&Finding::Listed {
             effect: Effect::WorkspaceLoss,
             words,
+        }));
+        said.push(finding_phrase(&Finding::ToolAsks));
+        said.push(finding_phrase(&Finding::ToolAsksAfterOutsideText));
+        said.push(finding_phrase(&Finding::RepeatsUnanswered {
+            started_at: Timestamp::constant(5_400, 0),
         }));
         let expected: Vec<String> = FINDING_PHRASES
             .iter()

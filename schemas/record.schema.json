@@ -560,7 +560,7 @@
           "type": "boolean"
         },
         "duration_ms": {
-          "description": "How long the tool ran.\n\nNone when it never started, or when a resume closed the call and could not time it.",
+          "description": "How long the tool ran.\n\nNone when it never started, as with a call that an MCP server was never sent, or when\na resume closed the call and could not time it.",
           "type": [
             "integer",
             "null"
@@ -833,6 +833,13 @@
         "limits": {
           "description": "The caps for this process.",
           "$ref": "#/$defs/Limits"
+        },
+        "servers": {
+          "description": "The MCP servers this process can use, each with the tools it can use and the user's\nwords on them now, when that differs from line 0. None when it is the same. The model\nis offered what line 0 has all the same.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OfferedServer"
+          }
         },
         "type": {
           "type": "string",
@@ -1344,6 +1351,26 @@
         "dirty"
       ]
     },
+    "CallOutcome": {
+      "description": "What came of a call to an MCP server's tool.",
+      "oneOf": [
+        {
+          "description": "The server did it.",
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "description": "The server said that it failed, or could not be reached.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "It was sent and got no answer, so nobody can tell whether it was done.",
+          "type": "string",
+          "const": "no_answer"
+        }
+      ]
+    },
     "CalledServer": {
       "description": "The MCP server a call goes to.",
       "type": "object",
@@ -1723,12 +1750,12 @@
       "description": "The answer to a question.",
       "oneOf": [
         {
-          "description": "Run the command once, or allow the hosts for the rest of the session.",
+          "description": "Run the command or make the call once, or allow the hosts for the rest of the session.",
           "type": "string",
           "const": "allowed"
         },
         {
-          "description": "Don't run the command, or keep refusing the hosts.",
+          "description": "Don't run the command or make the call, or keep refusing the hosts.",
           "type": "string",
           "const": "refused"
         }
@@ -1960,7 +1987,7 @@
       ]
     },
     "Finding": {
-      "description": "One thing the gate found in a command.",
+      "description": "One thing the gate found in a command or in a call to another tool.",
       "oneOf": [
         {
           "description": "The call asks for a granted credential whose use setting is `ask`.",
@@ -2107,6 +2134,51 @@
             "names",
             "started_at",
             "command"
+          ]
+        },
+        {
+          "description": "The user's word on the tool is `ask`.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "tool_asks"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
+          "description": "The user's word on the tool is `free`, and the session has read text from outside.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "tool_asks_after_outside_text"
+            }
+          },
+          "required": [
+            "finding"
+          ]
+        },
+        {
+          "description": "The call is word for word one that was sent and got no answer, so what it asks for may\nhave been done.",
+          "type": "object",
+          "properties": {
+            "finding": {
+              "type": "string",
+              "const": "repeats_unanswered"
+            },
+            "started_at": {
+              "description": "When the call with no answer started.",
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "finding",
+            "started_at"
           ]
         }
       ]
@@ -3047,6 +3119,36 @@
         "cut_off"
       ]
     },
+    "OutsideCall": {
+      "description": "A call to an MCP server's tool that may have changed something outside the workspace.",
+      "type": "object",
+      "properties": {
+        "allowed_when_asked": {
+          "description": "Whether the user was asked about it and it was allowed.",
+          "type": "boolean"
+        },
+        "call_seq": {
+          "description": "The `seq` of the call's `tool_call_started` line.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "outcome": {
+          "description": "What came of it.",
+          "$ref": "#/$defs/CallOutcome"
+        },
+        "server": {
+          "description": "The server and its own name for the tool.",
+          "$ref": "#/$defs/CalledServer"
+        }
+      },
+      "required": [
+        "call_seq",
+        "server",
+        "allowed_when_asked",
+        "outcome"
+      ]
+    },
     "PolicyFile": {
       "description": "A policy file that was read when the session started.",
       "type": "object",
@@ -3351,6 +3453,36 @@
             "kind",
             "hosts"
           ]
+        },
+        {
+          "description": "Whether to make a call to a tool beyond the shell and the edit tool. Asked before the\ncall starts.",
+          "type": "object",
+          "properties": {
+            "findings": {
+              "description": "Why the call needs an answer, at least one finding.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Finding"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "tool_call"
+            },
+            "name": {
+              "description": "The name the model calls the tool by.",
+              "type": "string"
+            },
+            "server": {
+              "description": "The MCP server the tool belongs to and its name there, or none for one of Halter's\nown.",
+              "$ref": "#/$defs/CalledServer"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "findings"
+          ]
         }
       ]
     },
@@ -3418,6 +3550,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/OutsideAction"
+          }
+        },
+        "outside_calls": {
+          "description": "The calls to MCP servers since the target that may have changed something, which are all but\nthose to a tool the user marks `read`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutsideCall"
           }
         },
         "repository": {
@@ -3820,7 +3959,7 @@
           "const": "ask"
         },
         {
-          "description": "A call runs until the session has read outside text. From then on it stops for a decision.",
+          "description": "A call runs until the session has read outside text, which is any result of the web tools\nor of an MCP server. From then on it stops for a decision. What a command prints doesn't\ncount, whatever it downloaded.",
           "type": "string",
           "const": "free"
         },

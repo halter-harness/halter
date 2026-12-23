@@ -13,11 +13,6 @@ use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
 use crate::web_tools::WebTool;
 
-/// The result of a call to a tool that needs the user's yes, which nothing asks for.
-pub(crate) const REFUSED_NEEDS_A_YES: &str = "Halter refused this call: the user has not marked \
-    this tool as one that runs without a question, and Halter can't ask about it. Nothing was \
-    done. Go on without it, or say what you need.";
-
 /// The result of a call to a tool the session started with and this process does not have.
 pub(crate) const REFUSED_NOT_SET_UP: &str = "Halter refused this call: this tool was there when \
     the session started and is not set up now. Nothing was done. Go on without it, or say what \

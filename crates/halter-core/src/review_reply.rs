@@ -193,7 +193,10 @@ fn rule_words_quoted(findings: &[Finding], quotes: &[CheckedQuote]) -> Option<bo
         | Finding::Listed { .. }
         | Finding::Unreadable { .. }
         | Finding::RepeatsCutOff { .. }
-        | Finding::SharesCutOffGrant { .. } => None,
+        | Finding::SharesCutOffGrant { .. }
+        | Finding::ToolAsks
+        | Finding::ToolAsksAfterOutsideText
+        | Finding::RepeatsUnanswered { .. } => None,
     });
     let first = rules.next()?;
     Some(std::iter::once(first).chain(rules).all(|words| {
