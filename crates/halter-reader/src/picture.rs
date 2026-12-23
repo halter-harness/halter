@@ -170,7 +170,7 @@ fn library_format(format: PictureFormat) -> ImageFormat {
 }
 
 /// The picture as a file, with one byte for each colour of a pixel.
-fn write(picture: &DynamicImage) -> Result<(PictureFormat, Vec<u8>), PictureError> {
+pub(crate) fn write(picture: &DynamicImage) -> Result<(PictureFormat, Vec<u8>), PictureError> {
     let mut png = Vec::new();
     let mut to = Cursor::new(&mut png);
     if picture.color().has_alpha() {

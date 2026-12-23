@@ -11,6 +11,9 @@ const SQUARE: u32 = 28;
 /// The most squares.
 const MOST_SQUARES: u32 = 1568;
 
+/// A side that is shrunk for sure, and long enough to give a shape exactly.
+const LARGE_SIDE: u32 = 1_000_000;
+
 /// The size at which a picture of `original` size is shown: the largest of its shape that no
 /// provider shrinks again. A picture that is small enough keeps its size.
 pub(crate) fn shown_size(original: PixelSize) -> PixelSize {
@@ -22,6 +25,30 @@ pub(crate) fn shown_size(original: PixelSize) -> PixelSize {
     let sides: Vec<u32> = (1..=longer.min(MOST_SIDE)).collect();
     let fitting = sides.partition_point(|&side| squares(with_longer_side(side)) <= MOST_SQUARES);
     with_longer_side(u32::try_from(fitting).unwrap_or(MOST_SIDE))
+}
+
+/// The largest size at which something of this shape is shown, when it can be drawn at any size.
+/// None when the shape has no area or no end.
+pub(crate) fn largest_shown(width: f64, height: f64) -> Option<PixelSize> {
+    let longer = width.max(height);
+    if !(width > 0.0 && height > 0.0 && longer.is_finite()) {
+        return None;
+    }
+    let side = |length: f64| whole_pixels((length / longer * f64::from(LARGE_SIDE)).round());
+    Some(shown_size(PixelSize {
+        width: side(width),
+        height: side(height),
+    }))
+}
+
+/// `length` without its fraction, and nothing when it is below zero.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a length out of range becomes the nearest one in it, as is wanted"
+)]
+pub(crate) fn whole_pixels(length: f64) -> u32 {
+    length as u32
 }
 
 fn squares(size: PixelSize) -> u32 {
@@ -90,6 +117,20 @@ mod tests {
         ] {
             assert_eq!(shown_size(original), shown, "{original}");
         }
+    }
+
+    #[test]
+    fn a_shape_with_no_area_or_no_end_is_not_shown() {
+        for (width, height) in [
+            (0.0, 5.0),
+            (5.0, 0.0),
+            (-5.0, 5.0),
+            (f64::INFINITY, 5.0),
+            (f64::NAN, 5.0),
+        ] {
+            assert_eq!(largest_shown(width, height), None, "{width} by {height}");
+        }
+        assert_eq!(largest_shown(0.2, 0.1), Some(size(1568, 784)));
     }
 
     #[test]
