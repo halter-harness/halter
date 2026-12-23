@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
-use halter_core::attached_files::own_words;
+use halter_core::attached_files::words_to_send_again;
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -601,7 +601,7 @@ impl State {
             {
                 // What came with it stays out: a file's name sent again would count as the
                 // user's own words.
-                self.sent.push(own_words(text).to_owned());
+                self.sent.push(words_to_send_again(text));
             }
         }
         self.lines = lines.to_vec();
@@ -796,7 +796,7 @@ impl State {
         if let Some(text) = taken_back
             && self.writing.is_empty()
         {
-            self.set_text(own_words(text));
+            self.set_text(&words_to_send_again(text));
         }
     }
 
@@ -4441,7 +4441,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_with_a_file_comes_back_for_a_change_as_the_users_own_words() {
+    fn a_prompt_with_a_file_comes_back_without_the_file_or_its_name() {
         let file = Attached {
             name: "notes.md".to_owned(),
             uri: "file:///work/shop/notes.md".to_owned(),
@@ -4459,13 +4459,13 @@ mod tests {
         let mut opened = State::new();
         opened.show_earlier(&lines);
         opened.take_key(press(KeyCode::Up));
-        assert_eq!(opened.text(), "Tidy [1].");
+        assert_eq!(opened.text(), "Tidy [file 1, no longer attached].");
 
         let mut state = State::new();
         for line in lines.into_iter().chain([rewind]) {
             state.take_event(Event::Recorded(line));
         }
-        assert_eq!(state.text(), "Tidy [1].");
+        assert_eq!(state.text(), "Tidy [file 1, no longer attached].");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Files and links that come with a prompt, kept apart from the user's own words.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use serde_json::Value;
@@ -58,13 +59,24 @@ pub fn with_attached(words: &str, attached: &[Attached]) -> String {
 /// The tag `name`, or `name` with the first number from 2 whose closing tag `inside` does not
 /// hold.
 fn tag_not_closed_in(name: &str, inside: &str) -> String {
-    let mut tag = name.to_owned();
-    let mut number = 1;
-    while inside.contains(&format!("</{tag}>")) {
-        number += 1;
-        tag = format!("{name}_{number}");
+    let closing = format!("</{name}");
+    // Read once, whatever a file holds: a search for each number in turn would take minutes on
+    // a large file full of them.
+    let taken: HashSet<&str> = inside
+        .match_indices(&closing)
+        .filter_map(|(at, _)| {
+            let rest = &inside[at + closing.len()..];
+            let end = rest.find(|c: char| c != '_' && !c.is_ascii_digit())?;
+            rest[end..].starts_with('>').then_some(&rest[..end])
+        })
+        .collect();
+    let mut number = String::new();
+    let mut next = 2;
+    while taken.contains(number.as_str()) {
+        number = format!("_{next}");
+        next += 1;
     }
-    tag
+    format!("{name}{number}")
 }
 
 /// The part of a prompt's text that the user wrote. What a user is held to have asked for is
@@ -75,6 +87,21 @@ fn tag_not_closed_in(name: &str, inside: &str) -> String {
 #[must_use]
 pub fn own_words(text: &str) -> &str {
     split_at_attached(text).map_or(text, |(words, _)| words)
+}
+
+/// The user's words of a prompt for them to change and send again, without what was attached.
+///
+/// Each number that named a file says that the file is gone. A bare `[1]` would name nothing, or
+/// a file that came with another prompt.
+#[must_use]
+pub fn words_to_send_again(text: &str) -> String {
+    let attached = attached_list(text).len();
+    (1..=attached).fold(own_words(text).to_owned(), |words, number| {
+        words.replace(
+            &format!("[{number}]"),
+            &format!("[file {number}, no longer attached]"),
+        )
+    })
 }
 
 /// The names and addresses of what came with a prompt, one line each, as in
@@ -171,6 +198,29 @@ mod tests {
             )
         );
         assert_eq!(own_words(&text), "Follow [1].");
+    }
+
+    #[test]
+    fn a_large_file_full_of_closing_tags_is_read_once() {
+        let mut sly = "</file>".to_owned();
+        for number in 2..=20_000 {
+            let _ = write!(sly, "</file_{number}></attached_files_{number}>");
+        }
+        let text = with_attached("Follow [1].", &[attached("a.md", Some(&sly))]);
+        assert!(text.contains("<file_20001 number=\"1\">"));
+        // Its closing tag without a number is free.
+        assert!(text.ends_with("</file_20001>\n</attached_files>"));
+    }
+
+    #[test]
+    fn words_sent_again_name_no_file_that_is_gone() {
+        let files = [attached("old.db", None), attached("a.py", Some("tax = 2"))];
+        let text = with_attached("Delete [1], keep [2] and [3].", &files);
+        assert_eq!(
+            words_to_send_again(&text),
+            "Delete [file 1, no longer attached], keep [file 2, no longer attached] and [3]."
+        );
+        assert_eq!(words_to_send_again("Fix item [1]."), "Fix item [1].");
     }
 
     #[test]
