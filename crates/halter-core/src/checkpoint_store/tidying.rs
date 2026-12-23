@@ -1,6 +1,6 @@
 //! Drops the snapshots of sessions that ended long ago, and packs the store.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::Stdio;
@@ -275,17 +275,46 @@ fn write_pack(git: &StoreGit) -> Result<Option<String>, CheckpointFailure> {
             command
         }),
     )?;
-    // The files that are in a pack now go here already. That is slow when they are many, and
+    let id = String::from_utf8_lossy(&written).trim().to_owned();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    // The files that are in the pack now go here already. That is slow when they are many, and
     // others would wait for it under the store's lock.
-    output_of(
+    remove_loose_copies(git, &id)?;
+    Ok(Some(format!("pack-{id}.pack")))
+}
+
+/// Removes the file of each object that is also in the pack `id`, and leaves its folder.
+///
+/// `git prune-packed` removes the folder too when it is empty. A snapshot runs beside this, and
+/// its git may be about to move a new file there. Git then loses the file, prints an error and
+/// still reports success.
+fn remove_loose_copies(git: &StoreGit, id: &str) -> Result<(), CheckpointFailure> {
+    let objects = git.store().join("objects");
+    let index = File::open(objects.join(format!("pack/pack-{id}.idx")));
+    let index = index.map_err(|error| cannot_pack(&error))?;
+    let listed = output_of(
         PACKING,
         git.command().map(|mut command| {
-            command.args(["prune-packed", "--quiet"]);
+            command.arg("show-index").stdin(index);
             command
         }),
     )?;
-    let id = String::from_utf8_lossy(&written).trim().to_owned();
-    Ok((!id.is_empty()).then(|| format!("pack-{id}.pack")))
+    // Each line holds a place in the pack, the object's id and a checksum.
+    let listed = String::from_utf8_lossy(&listed);
+    let ids = listed
+        .lines()
+        .filter_map(|line| line.split(' ').nth(1)?.split_at_checked(2));
+    for (folder, name) in ids {
+        match fs::remove_file(objects.join(folder).join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(cannot_pack(&error));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Removes everything that is in `pack` a second time and everything that nothing holds. What
