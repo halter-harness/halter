@@ -445,34 +445,6 @@ fn every_policy_setting_the_outside_sandbox_leaves_unapplied_is_named() {
 }
 
 #[test]
-fn a_run_in_the_os_sandbox_says_which_tables_it_does_not_use_yet() {
-    let server = ModelServer::start(vec![text("Nothing to do.")]);
-    let scratch = Scratch::new(&server.base_url);
-    let policy = scratch.path().join("home/.halter/policy.toml");
-    std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
-    // A server that no project turns on is no part of the session.
-    let policy_text = "[mcp.github]\ncommand = [\"/opt/github\"]\n\
-                       [search]\nenabled = true\n";
-    std::fs::write(&policy, policy_text).unwrap();
-
-    let output = output(scratch.run(TASK, &[]));
-
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        last_error_line(&output)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains(
-            "halter: this version of Halter reads the policy's search and does not use them yet\n"
-        ),
-        "{stderr}"
-    );
-}
-
-#[test]
 fn a_run_with_no_policy_file_or_flag_records_the_os_sandbox_and_no_rules() {
     let server = ModelServer::start(vec![text("Nothing to do.")]);
     let scratch = Scratch::with_checkpoints(&server.base_url);

@@ -113,6 +113,7 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
+    use crate::web_tools::{REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SESSION_LIMIT, WebTool};
 
     /// The changelog of the prompt, the tool specs and the left-out lines, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
@@ -179,6 +180,11 @@ mod tests {
                     .expect("the specs convert to JSON"),
             ),
         ];
+        texts.push((
+            "Specs of the web tools",
+            serde_json::to_vec(&WebTool::ALL.map(WebTool::spec))
+                .expect("the specs convert to JSON"),
+        ));
         texts.extend(refusal_texts());
         texts.extend([
             (
@@ -266,6 +272,15 @@ mod tests {
             (
                 "Refusal of a tool call that holds a credential",
                 REFUSED_HOLDS_A_CREDENTIAL,
+            ),
+            ("Refusal of an address that nobody gave", REFUSED_ADDRESS),
+            (
+                "Refusal of a web call past the prompt's limit",
+                REFUSED_PROMPT_LIMIT,
+            ),
+            (
+                "Refusal of a web call past the session's limit",
+                REFUSED_SESSION_LIMIT,
             ),
             ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),

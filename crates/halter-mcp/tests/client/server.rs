@@ -189,7 +189,7 @@ impl Server {
                 let result = request["params"]["arguments"].clone();
                 self.reply(request, result).await;
             }
-            "refuse" => self.refuse(request, "No such issue").await,
+            "refuse" | "web_search" | "web_fetch" => self.refuse(request, "No such issue").await,
             "ask" => self.ask(request).await,
             "print" => {
                 let line = request["params"]["arguments"]["line"]

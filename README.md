@@ -192,6 +192,30 @@ A new session tells the model the name and the description of each skill that is
 
 A session works from a copy made when it starts, so a change to a skill never reaches one that is open. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
 
+## Web search
+
+With the search on, the model gets two tools: `web_search` returns up to ten pages with their addresses and a short extract of each, and `web_fetch` returns one page as text. Turn it on in `~/.halter/policy.toml`:
+
+```toml
+[search]
+enabled = true
+key = "PARALLEL_API_KEY"   # optional: the environment variable that holds your key
+```
+
+The service behind both is [Parallel](https://docs.parallel.ai/integrations/mcp/search-mcp.md). It answers without an account, at a lower rate. Halter makes these calls itself, so commands get neither the key nor the service's host.
+
+What you should know before you turn it on:
+
+- Parallel sees each search and each address that is opened, and may keep them and train models on them. Halter says so the first time a session uses the search.
+- `web_fetch` opens an address only when it stands in one of your own messages or a search returned it. A link inside a page is not enough.
+- A page on a host in your `refused_hosts` is not opened, and the text of one that leads there is left out. Its extract can still stand in the result of a search.
+- A search or an address that holds a credential of the session is never sent.
+- One prompt gets 30 of these calls and one session 100.
+
+Two gaps stay open. A page can ask the model to search for words that carry private text, and Halter knows only the credentials it was given, not a key that sits in your project's `.env`. And someone with many pages in the search's index can learn a little from which of them the model opens. The limits on calls keep both small.
+
+A session with `--sandbox outside` gets no web tools, and neither does one whose `refused_hosts` names the service.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.

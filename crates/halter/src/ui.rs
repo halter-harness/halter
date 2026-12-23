@@ -31,7 +31,7 @@ mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
 #[cfg(test)]
-mod sample;
+pub(crate) mod sample;
 mod screen;
 #[cfg(test)]
 mod screen_fixture;
@@ -90,7 +90,7 @@ use crate::project_notes::ProjectNotes;
 use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::SandboxChoice;
-use crate::sandbox_choice::unapplied_settings_warnings;
+use crate::sandbox_choice::unapplied_settings_warning;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, skill_commands};
 use crate::ui::background::Shade;
@@ -438,7 +438,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         model,
         reviewer,
         no_checkpoints,
-        server_notices,
+        extension_notices,
     } = get_ready(
         &sessions_folder,
         session_id,
@@ -449,7 +449,8 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         &args.session.caps,
     )?;
     let manifest = stopped.manifest();
-    let mut start_notices = unapplied_settings_warnings(recorded_sandbox(manifest), &setup.policy);
+    let warning = unapplied_settings_warning(recorded_sandbox(manifest), &setup.policy);
+    let mut start_notices = Vec::from_iter(warning);
     start_notices.extend(reviewer_warnings(
         reviewer.as_ref(),
         &manifest.profile.model.id,
@@ -459,7 +460,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
     }
     start_notices.extend(no_checkpoints);
-    start_notices.extend(server_notices);
+    start_notices.extend(extension_notices);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),

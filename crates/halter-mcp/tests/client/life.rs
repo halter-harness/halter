@@ -195,7 +195,7 @@ impl Life {
         let server = ServerLife::new(
             "github".to_owned(),
             tools,
-            Opening::Initialize,
+            Some(Opening::Initialize),
             Box::new(starter.clone()),
             clock.clone(),
         );

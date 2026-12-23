@@ -8,6 +8,7 @@
 
 mod hooks_after;
 mod hooks_before;
+mod web_calls;
 
 use std::fs;
 use std::future::Future;
@@ -346,6 +347,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
             name: "github".to_owned(),
             tool: "get_issue".to_owned(),
         }),
+        web: None,
         word: ToolWord::Read,
         writes_workspace: false,
         limit: Duration::from_secs(60),

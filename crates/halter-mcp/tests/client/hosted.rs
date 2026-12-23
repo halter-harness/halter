@@ -428,7 +428,7 @@ impl Life {
         let server = ServerLife::new(
             "tracker".to_owned(),
             BTreeMap::from(tools),
-            Opening::Initialize,
+            Some(Opening::Initialize),
             Box::new(at(&front.url())),
             clock.clone(),
         );
