@@ -12,7 +12,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::hook::failure_after_a_call;
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
-use halter_core::session::Event;
+use halter_core::session::{Event, recorded_allowed_hosts};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
 use halter_core::when_asked::WhenAsked;
 use serde_json::Value;
@@ -119,6 +119,17 @@ impl EventUpdates {
         let mut shown = Vec::new();
         for line in active_path(lines) {
             shown.extend(self.earlier(line));
+        }
+        // What the user took back stays so on every branch of the record.
+        self.hosts_allowed = recorded_allowed_hosts(lines);
+        // The process that runs the session says in its own line what commands reach, and a
+        // rewind it finished first leaves that line behind on another branch.
+        let resumed = lines.iter().rev().find_map(|line| match &line.entry {
+            Entry::SessionResumed { boundary, .. } => Some(boundary.clone()),
+            _ => None,
+        });
+        if let Some(now) = resumed {
+            self.runs_under(now);
         }
         shown
     }
@@ -271,8 +282,7 @@ impl EventUpdates {
                 Vec::new()
             }
             Entry::SessionResumed { boundary, .. } => {
-                // A line without one says that it is the one the session began with.
-                self.boundary = boundary.or_else(|| self.boundary_at_start.clone());
+                self.runs_under(boundary);
                 Vec::new()
             }
             // The message carries on the work of the prompt that waits for this answer.
@@ -356,6 +366,12 @@ impl EventUpdates {
         let rest = words.strip_prefix(&shown).unwrap_or(&words);
         let rest = (!rest.is_empty()).then(|| self.message(rest.to_owned()));
         rest.into_iter().chain(calls).collect()
+    }
+
+    /// Takes in the boundary of the process that resumed the session. None says that it is the
+    /// one the session began with.
+    fn runs_under(&mut self, resumed: Option<Box<Boundary>>) {
+        self.boundary = resumed.or_else(|| self.boundary_at_start.clone());
     }
 
     /// Takes in a question the session asks now.
@@ -502,6 +518,7 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
     use halter_core::approval::Finding;
+    use halter_core::event::SessionChange;
     use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
@@ -852,7 +869,7 @@ mod tests {
         }
     }
 
-    fn resumed(boundary: Option<Box<Boundary>>) -> Event {
+    fn resumed(boundary: Option<Box<Boundary>>) -> Entry {
         let entry = json!({
             "type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
             "halter": {"version": "0.0.1", "commit": "2".repeat(40), "dirty": false},
@@ -866,7 +883,7 @@ mod tests {
         {
             *of_the_line = boundary;
         }
-        recorded(entry)
+        entry
     }
 
     #[test]
@@ -881,10 +898,34 @@ mod tests {
             (Some(boundary("now.example")), "now.example"),
             (None, "at-start.example"),
         ] {
-            updates.of(resumed(now));
+            updates.of(recorded(resumed(now)));
             let told = updates.of(recorded(requested("call_2", about_a_command())));
             assert_eq!(reached(&told), [policy, "metrics.example.org"]);
         }
+    }
+
+    #[test]
+    fn what_a_rewind_left_behind_still_says_what_commands_reach() {
+        let taken_back = Entry::SessionChanged(SessionChange {
+            hosts_taken_back: vec!["back.example".to_owned()],
+            ..SessionChange::default()
+        });
+        let hosts = vec!["back.example".to_owned(), "kept.example".to_owned()];
+        let lines = [
+            line(0, requested("call_1", Question::Hosts { hosts })),
+            line(1, decided(Decision::Allowed)),
+            line(2, taken_back),
+            line(3, resumed(Some(boundary("now.example")))),
+            Line {
+                parent: Some(1),
+                ..line(4, decided(Decision::Refused))
+            },
+        ];
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+        updates.catch_up(&lines);
+
+        let told = updates.of(recorded(requested("call_2", about_a_command())));
+        assert_eq!(reached(&told), ["now.example", "kept.example"]);
     }
 
     #[test]
