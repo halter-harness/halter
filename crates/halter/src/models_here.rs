@@ -231,6 +231,8 @@ mod tests {
     fn what_was_found_names_the_keys_the_servers_and_the_silent_ports() {
         let choices = made_up_choices_with_servers();
         let looked = looked(&providers(), &servers(), &choices, &[11434, 1234, 8000]);
+        assert_eq!(looked.providers, KNOWN_PROVIDERS.len());
+        assert_eq!(looked.machine, MACHINE);
         assert_eq!(looked.set, ["ANTHROPIC_API_KEY"]);
         assert_eq!(looked.stored, ["DeepSeek"]);
         assert_eq!(looked.silent, [1234]);
