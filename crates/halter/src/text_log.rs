@@ -21,19 +21,7 @@ use crate::mcp_pages::word;
 /// The text for one recorded line, ending in a newline, or none for a line with nothing to show.
 pub(crate) fn render(line: &Line) -> Option<String> {
     let text = match &line.entry {
-        Entry::SessionStarted(manifest) => format!(
-            "session {} started: {} through {}, working in {}\n{}{}{}",
-            manifest.session_id,
-            manifest.profile.model.id,
-            wire_name(&manifest.profile.model.provider),
-            manifest.workspace,
-            manifest
-                .project_instructions
-                .as_ref()
-                .map_or_else(String::new, instructions_line),
-            skills_line(manifest),
-            notes_line(manifest)
-        ),
+        Entry::SessionStarted(manifest) => session_started(manifest),
         Entry::PromptStarted { prompt, text, .. } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
         Entry::GuardMessage { guard, text, .. } => {
@@ -92,10 +80,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
              place\n",
             files.join(", ")
         ),
-        Entry::NotesWritten { model, failure, .. } => match failure {
-            None => format!("notes written by {}\n", shown(model)),
-            Some(failure) => format!("no notes: {}\n", no_notes(failure)),
-        },
+        Entry::NotesWritten { model, failure, .. } => notes_written(model, failure.as_ref()),
         Entry::Compacted {
             digest,
             calls,
@@ -147,15 +132,33 @@ fn ended(status: ToolStatus, exit_code: Option<i32>, output: &str) -> String {
     text
 }
 
-/// Why the model gave no notes.
-fn no_notes(failure: &NotesFailure) -> String {
-    match failure {
-        NotesFailure::ModelError { failure } => {
+fn session_started(manifest: &Manifest) -> String {
+    format!(
+        "session {} started: {} through {}, working in {}\n{}{}{}",
+        manifest.session_id,
+        manifest.profile.model.id,
+        wire_name(&manifest.profile.model.provider),
+        manifest.workspace,
+        manifest
+            .project_instructions
+            .as_ref()
+            .map_or_else(String::new, instructions_line),
+        skills_line(manifest),
+        notes_line(manifest)
+    )
+}
+
+/// Who wrote notes for the turns that leave the model's view, or why there are none.
+fn notes_written(model: &str, failure: Option<&NotesFailure>) -> String {
+    let why = match failure {
+        None => return format!("notes written by {}\n", shown(model)),
+        Some(NotesFailure::ModelError { failure }) => {
             format!("the model call failed: {}", shown(&failure.to_string()))
         }
-        NotesFailure::Stopped => "the model call was stopped".to_owned(),
-        NotesFailure::NoText => "the model wrote none".to_owned(),
-    }
+        Some(NotesFailure::Stopped) => "the model call was stopped".to_owned(),
+        Some(NotesFailure::NoText) => "the model wrote none".to_owned(),
+    };
+    format!("no notes: {why}\n")
 }
 
 fn session_changed(change: &SessionChange) -> String {

@@ -252,19 +252,7 @@ impl EventUpdates {
                     .collect()
             }
             Entry::ToolCallStarted { call_id, name, .. } => {
-                let first_web_call = WebTool::named(&name).is_some() && !self.used_the_web;
-                self.used_the_web |= first_web_call;
-                let update = started(&self.shown_id(&call_id));
-                self.running = Some(RunningCall {
-                    seq: line.seq,
-                    id: self.shown_id(&call_id),
-                    edit: name == "edit",
-                    output: String::new(),
-                    cut: false,
-                });
-                let notice = first_web_call.then(|| Told::Notice(WHAT_IS_SENT.to_owned()));
-                let update = Told::update(SessionUpdate::ToolCallUpdate(update));
-                notice.into_iter().chain([update]).collect()
+                self.call_started(line.seq, &call_id, &name)
             }
             Entry::ToolCallFinished {
                 call_id,
@@ -306,7 +294,8 @@ impl EventUpdates {
                 .into_iter()
                 .collect(),
             // The rest is what the editor sent, what shows in a call's own result, what only the
-            // terminal's settings change, or a checkpoint the user stopped with their prompt.
+            // terminal's settings or the next request change, what the prompt's end says, or a
+            // checkpoint the user stopped with their prompt.
             Entry::CheckpointFailed {
                 failure: CheckpointFailure::Stopped,
                 ..
@@ -329,6 +318,23 @@ impl EventUpdates {
                  {failure}."
             ))],
         }
+    }
+
+    /// The call that the line `seq` started, with word of what a web search sends before the first.
+    fn call_started(&mut self, seq: u64, call_id: &str, name: &str) -> Vec<Told> {
+        let first_web_call = WebTool::named(name).is_some() && !self.used_the_web;
+        self.used_the_web |= first_web_call;
+        let update = started(&self.shown_id(call_id));
+        self.running = Some(RunningCall {
+            seq,
+            id: self.shown_id(call_id),
+            edit: name == "edit",
+            output: String::new(),
+            cut: false,
+        });
+        let notice = first_web_call.then(|| Told::Notice(WHAT_IS_SENT.to_owned()));
+        let update = Told::update(SessionUpdate::ToolCallUpdate(update));
+        notice.into_iter().chain([update]).collect()
     }
 
     /// The reply's tool calls, after the part of its text that did not come as it was written.

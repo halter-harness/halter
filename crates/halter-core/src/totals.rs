@@ -1,7 +1,7 @@
 //! What replies cost, and what a prompt and its session have used, counted from the record.
 
 use crate::changed_profile::profile_now;
-use crate::event::{Entry, Line, Totals};
+use crate::event::{Entry, Line, NotesFailure, Totals};
 use crate::model::Usage;
 use crate::profile::Prices;
 
@@ -51,9 +51,9 @@ pub(crate) fn prompt_and_session_totals(lines: &[Line]) -> (Totals, Totals) {
 
 /// The cost of a session's calls up to some point.
 ///
-/// It is unknown from the first call on whose cost is: one to a model without prices, or a reply
-/// whose tokens went unreported. A failed or stopped call with no tokens adds nothing: it may have
-/// cost nothing, such as a refused request.
+/// It is unknown from the first call on whose cost is: one to a model without prices, or one that
+/// was answered and whose tokens went unreported. A failed or stopped call with no tokens adds
+/// nothing: it may have cost nothing, such as a refused request.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RunningCost {
     known_usd: f64,
@@ -73,7 +73,7 @@ impl RunningCost {
                 self.has_calls = true;
             }
             (Some(_), None) => self.is_unknown = true,
-            (None, _) => self.is_unknown |= call.is_reply,
+            (None, _) => self.is_unknown |= call.was_answered,
         }
     }
 
@@ -98,7 +98,7 @@ impl Counted {
         let Some(call) = call_ended_by(entry) else {
             return;
         };
-        self.turns = self.turns.saturating_add(u32::from(call.is_reply));
+        self.turns = self.turns.saturating_add(u32::from(call.is_turn));
         if let Some(usage) = call.usage {
             add(&mut self.usage, usage);
         }
@@ -115,29 +115,41 @@ impl Counted {
 
 /// What a line says about the model call that it ends.
 struct EndedCall<'a> {
-    is_reply: bool,
+    /// Whether it is one of the conversation's own turns.
+    is_turn: bool,
+    /// Whether the model answered, so that the call cost something.
+    was_answered: bool,
     usage: Option<&'a Usage>,
     cost_usd: Option<f64>,
 }
 
 fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
-    let (is_reply, usage, cost_usd) = match entry {
+    let (is_turn, was_answered, usage, cost_usd) = match entry {
         Entry::AssistantMessage {
             usage, cost_usd, ..
-        } => (true, usage.as_ref(), cost_usd),
+        } => (true, true, usage.as_ref(), cost_usd),
         Entry::ModelCallFailed {
             usage, cost_usd, ..
         }
         | Entry::ModelCallStopped {
             usage, cost_usd, ..
+        } => (false, false, usage.as_ref(), cost_usd),
+        Entry::NotesWritten {
+            usage,
+            cost_usd,
+            failure,
+            ..
+        } => {
+            let was_answered = match failure {
+                None | Some(NotesFailure::NoText) => true,
+                Some(NotesFailure::ModelError { .. } | NotesFailure::Stopped) => false,
+            };
+            (false, was_answered, usage.as_ref(), cost_usd)
         }
-        | Entry::NotesWritten {
-            usage, cost_usd, ..
-        } => (false, usage.as_ref(), cost_usd),
         // A review is a model call too, so it counts against the prompt's cost and the cap.
         Entry::ApprovalReviewed {
             usage, cost_usd, ..
-        } => (false, Some(usage), cost_usd),
+        } => (false, true, Some(usage), cost_usd),
         Entry::SessionStarted(_)
         | Entry::PromptStarted { .. }
         | Entry::UserMessage { .. }
@@ -162,7 +174,8 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         | Entry::PromptEnded { .. } => return None,
     };
     Some(EndedCall {
-        is_reply,
+        is_turn,
+        was_answered,
         usage,
         cost_usd: *cost_usd,
     })
@@ -185,6 +198,7 @@ fn add(sum: &mut Usage, usage: &Usage) {
 mod tests {
     use super::*;
     use crate::event::Totals;
+    use crate::model::ModelFailure;
 
     const BOUNDARY_RECORD: &str = include_str!("../tests/fixtures/boundary_record.jsonl");
 
@@ -239,6 +253,31 @@ mod tests {
         let difference = prompt.cost_usd.unwrap() - written.cost_usd.unwrap();
         assert!(difference.abs() < 1e-12, "{prompt:?}");
         assert_eq!(session.usage, prompt.usage);
+    }
+
+    #[test]
+    fn an_answered_call_for_notes_with_no_token_counts_makes_the_cost_unknown() {
+        for (failure, is_known) in [
+            (None, false),
+            (Some(NotesFailure::NoText), false),
+            (Some(NotesFailure::Stopped), true),
+            (
+                Some(NotesFailure::ModelError {
+                    failure: ModelFailure::Overloaded,
+                }),
+                true,
+            ),
+        ] {
+            let mut cost = RunningCost::default();
+            cost.take_in(&Entry::NotesWritten {
+                model: "example-model-1".to_owned(),
+                text: String::new(),
+                usage: None,
+                cost_usd: None,
+                failure: failure.clone(),
+            });
+            assert_eq!(cost.usd(true).is_some(), is_known, "{failure:?}");
+        }
     }
 
     #[test]

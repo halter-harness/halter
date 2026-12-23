@@ -1033,13 +1033,7 @@ impl State {
         }
         match &line.entry {
             Entry::SessionStarted(manifest) => self.session_started(manifest),
-            Entry::PromptStarted { text, .. } => {
-                self.message_became_a_prompt(text);
-                self.prompt_started = Some(line.ts);
-                self.activity = Activity::Working;
-                let text = without_called_skill(text).to_owned();
-                self.items.push(Item::Prompt { text });
-            }
+            Entry::PromptStarted { text, .. } => self.prompt_began(line.ts, text),
             Entry::TurnStarted { .. } => {
                 self.activity = Activity::Waiting(line.ts);
                 self.place_read_messages();
@@ -1050,14 +1044,8 @@ impl State {
                 failure,
                 retry_in_ms,
                 ..
-            } => {
-                self.drop_streamed_reply();
-                self.notice(failed_call_words(*attempt, failure, *retry_in_ms));
-            }
-            Entry::ModelCallStopped { .. } => {
-                self.drop_streamed_reply();
-                self.notice("The model call was stopped before the reply finished.".to_owned());
-            }
+            } => self.call_failed(*attempt, failure, *retry_in_ms),
+            Entry::ModelCallStopped { .. } => self.call_stopped(),
             Entry::ToolCallStarted {
                 call_id,
                 name,
@@ -1143,6 +1131,27 @@ impl State {
             | Entry::NotesWritten { .. }
             | Entry::CheckStarted { .. } => {}
         }
+    }
+
+    /// Shows the prompt `text`, which was sent at `at`, and that work on it has begun.
+    fn prompt_began(&mut self, at: Timestamp, text: &str) {
+        self.message_became_a_prompt(text);
+        self.prompt_started = Some(at);
+        self.activity = Activity::Working;
+        let text = without_called_skill(text).to_owned();
+        self.items.push(Item::Prompt { text });
+    }
+
+    /// Says that a try of a call to the model failed, and drops what it had sent.
+    fn call_failed(&mut self, attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) {
+        self.drop_streamed_reply();
+        self.notice(failed_call_words(attempt, failure, retry_in_ms));
+    }
+
+    /// Says that a call to the model was stopped, and drops what it had sent.
+    fn call_stopped(&mut self) {
+        self.drop_streamed_reply();
+        self.notice("The model call was stopped before the reply finished.".to_owned());
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of

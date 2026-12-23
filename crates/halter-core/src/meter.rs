@@ -145,30 +145,12 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         session_cost.take_in(&line.entry);
         let session_cost_usd = session_cost
             .usd(profile.is_some_and(|profile| profile.price_usd_per_million_tokens.is_some()));
-        if let Entry::ApprovalReviewed {
-            usage, cost_usd, ..
-        } = &line.entry
-        {
-            let at = (prompt, latest_turn);
-            rows.push(review_row(line.seq, at, usage, *cost_usd, session_cost_usd));
-        }
-        if let Entry::NotesWritten {
-            usage, cost_usd, ..
-        } = &line.entry
-        {
-            let request_tokens = usage.as_ref().map(tokens_in_request);
+        if let Some(row) = apart_row(line, profile) {
             rows.push(MeterRow {
-                seq: line.seq,
                 prompt,
                 turn: latest_turn,
-                outcome: CallOutcome::Notes,
-                usage: *usage,
-                request_tokens,
-                cache_read_share: usage.as_ref().and_then(cache_read_share),
-                cost_usd: *cost_usd,
                 session_cost_usd,
-                window_share: window_share(request_tokens, profile),
-                cold: None,
+                ..row
             });
         }
         let Some((turn, outcome, usage, cost_usd)) = call_ended(&line.entry) else {
@@ -298,28 +280,36 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
     }
 }
 
-/// The row of one review, in the turn whose call it answered about. It has no window share and
-/// no cache check, since its request is not the session's.
-fn review_row(
-    seq: u64,
-    (prompt, turn): (u32, u32),
-    usage: &Usage,
-    cost_usd: Option<f64>,
-    session_cost_usd: Option<f64>,
-) -> MeterRow {
-    MeterRow {
-        seq,
-        prompt,
-        turn,
-        outcome: CallOutcome::Review,
-        usage: Some(*usage),
-        request_tokens: Some(tokens_in_request(usage)),
-        cache_read_share: cache_read_share(usage),
+/// The row of a call that is not one of the conversation's own turns, or none for any other line:
+/// a review, or a call for notes. Where it stands and what the session has cost are for the caller
+/// to fill in.
+///
+/// It has no cache check. A review's request is not the session's, so it has no window share
+/// either.
+fn apart_row(line: &Line, profile: Option<&Profile>) -> Option<MeterRow> {
+    let (outcome, usage, cost_usd, profile) = match &line.entry {
+        Entry::ApprovalReviewed {
+            usage, cost_usd, ..
+        } => (CallOutcome::Review, Some(*usage), *cost_usd, None),
+        Entry::NotesWritten {
+            usage, cost_usd, ..
+        } => (CallOutcome::Notes, *usage, *cost_usd, profile),
+        _ => return None,
+    };
+    let request_tokens = usage.as_ref().map(tokens_in_request);
+    Some(MeterRow {
+        seq: line.seq,
+        prompt: 0,
+        turn: 0,
+        outcome,
+        usage,
+        request_tokens,
+        cache_read_share: usage.as_ref().and_then(cache_read_share),
         cost_usd,
-        session_cost_usd,
-        window_share: None,
+        session_cost_usd: None,
+        window_share: window_share(request_tokens, profile),
         cold: None,
-    }
+    })
 }
 
 /// Every input token of a request: those sent fresh, read from the cache and written to it.

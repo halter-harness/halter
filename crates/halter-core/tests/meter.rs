@@ -573,7 +573,7 @@ fn a_call_for_notes_gets_its_own_row_and_the_compaction_after_it_explains_a_cold
             (1, CallOutcome::Reply, Some(0.5), (Some(0.5), Some(0.5))),
             (1, CallOutcome::Notes, Some(0.75), (Some(0.975), Some(0.5))),
             (2, CallOutcome::Reply, Some(0.875), (Some(0.0), Some(0.125))),
-            (2, CallOutcome::Notes, Some(0.875), (None, None)),
+            (2, CallOutcome::Notes, None, (None, None)),
         ]
     );
     assert_eq!(rows[1].cost_usd, Some(0.25));
