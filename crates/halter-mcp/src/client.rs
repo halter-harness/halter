@@ -12,13 +12,17 @@ use rmcp::service::{
     ClientInitializeError, ClientLifecycleMode, RunningService, ServiceError,
     serve_client_with_lifecycle,
 };
+use rmcp::transport::Transport;
 use rmcp::{ClientCacheConfig, RoleClient};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::answer::Answer;
 use crate::fault::{Fault, ServerError};
-use crate::message_lines::{MessageLines, Watched};
+use crate::hosted_server::HostedServer;
+use crate::message_lines::MessageLines;
+use crate::posted_messages::PostedMessages;
+use crate::watched::Watched;
 
 /// The most pages read of one list of tools. Real servers send one or two, and a list without an
 /// end would fill Halter's memory.
@@ -64,7 +68,7 @@ impl ServerTool {
 pub enum CallEnd {
     /// The server answered, with a result or with an error.
     Answered(Answer),
-    /// The connection was already broken, so the server never saw the call.
+    /// There was no connection to send it over, so the server never saw the call.
     NeverSent(Fault),
     /// The call went out and no answer came. The server may have done what it asked.
     Unanswered(Fault),
@@ -103,7 +107,29 @@ impl Client {
     {
         let watched = Arc::new(Watched::default());
         let lines = MessageLines::new(reader, writer, Arc::clone(&watched));
-        let connection = serve_client_with_lifecycle(halter(), lines, lifecycle(known))
+        Self::open_over(lines, watched, known).await
+    }
+
+    /// Opens a connection to a hosted server, in the same way as [`Client::open`]. A server
+    /// that answers the question with an error is opened in the old way too.
+    ///
+    /// The server's words can repeat the key it was sent, so whoever shows an answer or an
+    /// error of this client hides the key in it.
+    pub async fn open_hosted(
+        server: &HostedServer,
+        known: Option<Opening>,
+    ) -> Result<Self, ServerError> {
+        let watched = Arc::new(Watched::default());
+        let posts = PostedMessages::new(server, Arc::clone(&watched));
+        Self::open_over(posts, watched, known).await
+    }
+
+    async fn open_over(
+        messages: impl Transport<RoleClient> + 'static,
+        watched: Arc<Watched>,
+        known: Option<Opening>,
+    ) -> Result<Self, ServerError> {
+        let connection = serve_client_with_lifecycle(halter(), messages, lifecycle(known))
             .await
             .map_err(|error| opening_error(error, watched.fault.get().copied()))?;
         // The library keeps lists of tools and gives an old one when the server is gone.
@@ -163,7 +189,11 @@ impl Client {
             // that it takes those.
             Ok(_) => CallEnd::Unanswered(self.break_off(Fault::NotTheProtocol)),
             Err(ServiceError::McpError(error)) => CallEnd::Answered(Answer::failed(error.message)),
-            Err(error) => CallEnd::Unanswered(self.broken_by(&error)),
+            Err(error) => match self.broken_by(&error) {
+                // No connection was made, so nothing was sent over one.
+                fault @ (Fault::Unreachable | Fault::AddressRefused) => CallEnd::NeverSent(fault),
+                fault => CallEnd::Unanswered(fault),
+            },
         }
     }
 

@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::answer::{Answer, AnswerPart};
 use crate::client::{CallEnd, Client, Opening, ServerTool};
-use crate::fault::Fault;
-use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
+use crate::fault::{Fault, ServerError};
+use crate::server_start::{Connection, NotStarted, ServerProgram, StartServer};
 
 /// How long a server gets from its start until it has listed its tools.
 const START_LIMIT: Duration = Duration::from_secs(30);
@@ -28,7 +28,8 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 const STILL_THERE_LIMIT: Duration = Duration::from_secs(5);
 
 /// How often a server may fail in a session, by not starting or by dying. It gets one more start
-/// after the first time and none after the second.
+/// after the first time and none after the second. A hosted server that can't be reached has not
+/// failed: the user's own network may be down for a moment.
 const MOST_FAILURES: u32 = 2;
 
 /// Carries out the calls to one MCP server's tools, and owns the server's program.
@@ -99,8 +100,8 @@ impl Patience<'_> {
 
 /// Why a server is not ready for a call.
 enum NotReady {
-    /// The call was cut short, as the sentence says. That says nothing about the server.
-    CutShort(String),
+    /// It could not be tried, as the sentence says. That says nothing about the server.
+    NotTried(String),
     /// It is not what the user approved.
     Changed(String),
     /// It did not start, for the reason in the sentence.
@@ -161,6 +162,11 @@ impl<C: Clock> ServerLife<C> {
             };
             let why = match sent {
                 Ok(CallEnd::Answered(answer)) => return self.read(answer),
+                Ok(CallEnd::NeverSent(fault @ Fault::Unreachable)) => {
+                    let why = self.end_broken(state, fault).await;
+                    let why = format!("{why} The call was never sent.");
+                    return (CallEnding::NotSent { why }, Vec::new());
+                }
                 // It died since the last call. Each time counts, so this comes to an end.
                 Ok(CallEnd::NeverSent(fault)) => {
                     let _ = self.give_up(state, fault).await;
@@ -195,7 +201,7 @@ impl<C: Clock> ServerLife<C> {
             Some(running) => running,
             None => match self.start(&mut state.network, patience).await {
                 Ok(running) => running,
-                Err(NotReady::CutShort(why)) => {
+                Err(NotReady::NotTried(why)) => {
                     return Err(format!("{why} The call was never sent."));
                 }
                 Err(NotReady::Changed(change)) => {
@@ -239,7 +245,7 @@ impl<C: Clock> ServerLife<C> {
         })?;
         let opened = tokio::select! {
             biased;
-            opened = self.open(started.output, started.input) => opened,
+            opened = self.open(started.connection) => opened,
             cut = patience.run_out() => Err(self.cut_short(cut)),
             () = &mut too_slow => Err(NotReady::Failed(self.not_started_in(START_LIMIT))),
         };
@@ -261,14 +267,14 @@ impl<C: Clock> ServerLife<C> {
                 let words = started.program.end().await;
                 Err(match problem {
                     NotReady::Failed(why) => NotReady::Failed(with_last_words(&why, &words)),
-                    NotReady::CutShort(_) | NotReady::Changed(_) => problem,
+                    NotReady::NotTried(_) | NotReady::Changed(_) => problem,
                 })
             }
         }
     }
 
     fn cut_short(&self, cut: Cut) -> NotReady {
-        NotReady::CutShort(match cut {
+        NotReady::NotTried(match cut {
             Cut::Stopped => format!("The call was stopped before {} was ready.", self.server),
             Cut::TimeUp(limit) => self.not_started_in(limit),
         })
@@ -283,19 +289,28 @@ impl<C: Clock> ServerLife<C> {
     }
 
     /// Opens the connection and compares the server's tools with those the user approved.
-    async fn open(
-        &self,
-        output: Box<dyn Output>,
-        input: Box<dyn Input>,
-    ) -> Result<Client, NotReady> {
-        let failed =
-            |error| NotReady::Failed(format!("{} could not be opened: {error}.", self.server));
+    async fn open(&self, connection: Connection) -> Result<Client, NotReady> {
+        let not_open = |error| {
+            let why = format!("{} could not be opened: {error}.", self.server);
+            match error {
+                ServerError::Fault(Fault::Unreachable) => NotReady::NotTried(why),
+                ServerError::Fault(_)
+                | ServerError::Refused(_)
+                | ServerError::NoSharedVersion(_)
+                | ServerError::TooManyPages(_) => NotReady::Failed(why),
+            }
+        };
+        let known = Some(self.opening);
         // Boxed as a plain type, since the compiler cannot see through the library's future that
         // it is `Send`.
-        let opening: Pin<Box<dyn Future<Output = _> + Send>> =
-            Box::pin(Client::open(output, input, Some(self.opening)));
-        let client = opening.await.map_err(failed)?;
-        let offered = client.tools().await.map_err(failed)?;
+        let opening: Pin<Box<dyn Future<Output = _> + Send>> = match connection {
+            Connection::Pipes { output, input } => Box::pin(Client::open(output, input, known)),
+            Connection::Hosted(server) => {
+                Box::pin(async move { Client::open_hosted(&server, known).await })
+            }
+        };
+        let client = opening.await.map_err(not_open)?;
+        let offered = client.tools().await.map_err(not_open)?;
         match self.first_change(&offered) {
             None => Ok(client),
             Some(change) => Err(NotReady::Changed(change.to_string())),
@@ -322,16 +337,21 @@ impl<C: Clock> ServerLife<C> {
         })
     }
 
-    /// Ends a server whose connection broke, and says so with its last words.
+    /// Ends a server whose connection broke, which counts as a failure, and says so with its
+    /// last words.
     async fn give_up(&self, state: &mut State, fault: Fault) -> String {
-        let server = &self.server;
+        let why = self.end_broken(state, fault).await;
+        self.count_a_failure(state);
+        why
+    }
+
+    /// Ends a server whose connection broke, and says so with its last words.
+    async fn end_broken(&self, state: &mut State, fault: Fault) -> String {
         let mut words = String::new();
         if let Some(running) = state.running.take() {
             words = end(running, &mut state.network).await;
         }
-        self.count_a_failure(state);
-        let why = format!("{server} was ended before it answered: {fault}.");
-        with_last_words(&why, &words)
+        with_last_words(&format!("{} did not answer: {fault}.", self.server), &words)
     }
 
     /// Ends a server that is stuck after a call was cut short, and leaves one that still answers
@@ -372,8 +392,8 @@ impl<C: Clock> ServerLife<C> {
         if state.failures >= MOST_FAILURES {
             let server = &self.server;
             state.left_out = Some(format!(
-                "{server} failed {MOST_FAILURES} times in this session, so Halter does not start \
-                 it again. The call was never sent."
+                "{server} failed {MOST_FAILURES} times in this session, so Halter does not use it \
+                 again. The call was never sent."
             ));
         }
     }

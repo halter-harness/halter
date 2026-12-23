@@ -101,6 +101,12 @@ impl HostRule {
         self.allowed_in_session.clear();
     }
 
+    /// Whether a refused host names `target` itself. The addresses a name leads to are not
+    /// looked up, which `check` does.
+    pub fn refuses(&self, target: &Target) -> bool {
+        self.refused.iter().any(|entry| entry.refuses(target))
+    }
+
     /// The addresses to connect to for `target`, or why the proxy refuses it.
     ///
     /// A refused host is checked first, then the allowed ones. A name must be on an allowed
@@ -124,7 +130,7 @@ impl HostRule {
         F: FnOnce(String, u16) -> Fut,
         Fut: Future<Output = io::Result<Vec<IpAddr>>>,
     {
-        if self.refused.iter().any(|entry| entry.refuses(target)) {
+        if self.refuses(target) {
             return Err(HostRefusal::Rule);
         }
         let named: Vec<&HostEntry> = self
