@@ -308,8 +308,10 @@ mod tests {
     async fn was_asked(name: &str, prepare: impl FnOnce(EntryProcess) -> EntryProcess) -> bool {
         let name = format!("halter-entry-{name}-{}", std::process::id());
         let asked: PathBuf = std::env::temp_dir().join(name);
+        // It never waits: macOS's bash can miss a signal that comes just before a `wait`, and then
+        // acts on it only once that wait is over.
         let script = format!(
-            "trap 'echo asked > {}; exit' TERM; echo ready; sleep 60 & wait",
+            "trap 'echo asked > {}; exit' TERM; echo ready; while :; do :; done",
             asked.display()
         );
         let mut mode = prepare(mode(&script));
