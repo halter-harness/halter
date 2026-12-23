@@ -250,7 +250,7 @@ mod tests {
         for (length, sent) in [(182, 14), (183, 13)] {
             let mut notes = vec![note(1, &"a".repeat(length), &[])];
             notes.extend((2..=14).map(|number| note(number, &long, &[])));
-            let chosen = kept(notes).chosen(&workspace.0, |_| false);
+            let chosen = kept(notes).to_send(&workspace.0, &GrantedValues::default());
             assert_eq!(chosen.notes.len(), sent, "{length}");
         }
     }
