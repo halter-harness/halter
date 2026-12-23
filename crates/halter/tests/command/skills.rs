@@ -2,6 +2,7 @@
 //! later change reaches.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use halter_core::event::Entry;
@@ -249,12 +250,20 @@ fn a_relative_sessions_folder_still_leads_commands_to_the_skills() {
 fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
     let server = ModelServer::start(vec![text("Hello.")]);
     let scratch = Scratch::new(&server.base_url);
-    let folder = put_pdf(&scratch, "workspace");
+    // The user's own folder may be a link, and the policy hides the file where it really is.
+    let folder = put_pdf(&scratch, "dotfiles");
     fs::write(folder.join(".env"), "TOKEN=made-up-token-02\n").unwrap();
-    let deploy = scratch.path().join("home/.agents/skills/deploy");
-    fs::create_dir_all(&deploy).unwrap();
-    let text = "---\nname: deploy\ndescription: Log in with made-up-token-01.\n---\n";
-    fs::write(deploy.join("SKILL.md"), text).unwrap();
+    let own = scratch.path().join("home/.agents");
+    symlink(scratch.path().join("dotfiles/.agents"), own).unwrap();
+    for (name, description) in [
+        ("deploy", "Log in with made-up-token-01."),
+        ("made-up-token-01", "Deploys."),
+    ] {
+        let folder = scratch.workspace().join(".agents/skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nname: {name}\ndescription: {description}\n---\n");
+        fs::write(folder.join("SKILL.md"), text).unwrap();
+    }
     approve_all(&scratch);
     let policy = scratch.path().join("home/.halter/policy.toml");
     let hide = format!(
@@ -269,16 +278,24 @@ fn a_skill_that_would_show_a_hidden_file_or_a_granted_credential_is_left_out() {
 
     assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
     let errors = String::from_utf8(run.stderr).unwrap();
-    for notice in [
-        "halter: Halter leaves out the skill deploy, because its description holds a credential \
-         this session was granted.\n",
-        "halter: Halter leaves out the skill pdf, because commands are not allowed to read its \
-         file .env.\n",
-    ] {
-        assert!(errors.contains(notice), "{errors}");
-    }
+    let said: Vec<&str> = errors
+        .lines()
+        .filter(|line| line.contains("leaves out"))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "halter: Halter leaves out the skill deploy, because its description holds a \
+             credential this session was granted.",
+            "halter: Halter leaves out a skill, because its name holds a credential this session \
+             was granted.",
+            "halter: Halter leaves out the skill pdf, because commands are not allowed to read \
+             its file .env.",
+        ]
+    );
     assert_eq!(user_texts(&server.requests()[0].body), ["Say hello."]);
     assert!(!scratch.record().contains("made-up-token-01"));
+    assert!(!errors.contains("made-up-token-01"), "{errors}");
 }
 
 #[test]

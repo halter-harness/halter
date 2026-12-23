@@ -146,3 +146,21 @@ pub struct SentNote {
     /// The note, one line.
     pub text: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_set_up_is_none_and_a_single_note_is_not() {
+        assert_eq!(Extensions::default().if_any(), None);
+        let one = Extensions {
+            notes: vec![SentNote {
+                date: "2027-01-10".to_owned(),
+                text: "Use tabs.".to_owned(),
+            }],
+            ..Extensions::default()
+        };
+        assert_eq!(one.clone().if_any(), Some(one));
+    }
+}

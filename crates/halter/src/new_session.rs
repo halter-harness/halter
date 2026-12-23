@@ -24,7 +24,7 @@ use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
-use crate::skills_setup::skills_setup;
+use crate::skills_setup::FoundAndApproved;
 use crate::when_asked_choice::{
     Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
 };
@@ -78,25 +78,19 @@ pub(crate) fn ready_to_start(
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
-    let skills = skills_setup(&workspace, sandbox);
-    let mut notices = skills.notices;
+    let skills = FoundAndApproved::in_workspace(&workspace);
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
         session_id: &session_id,
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
-        has_skills: !skills.chosen.is_empty(),
+        may_have_skills: skills.any_approved(),
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    notices.extend(credential_warning(
-        &credential_files,
-        &workspace,
-        &policy.hidden,
-        sandbox,
-    ));
+    let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
     notices.extend(unapplied_settings_warnings(sandbox, &policy));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
     if let Some(sandbox) = &os_sandbox {
@@ -111,7 +105,7 @@ pub(crate) fn ready_to_start(
     notices.extend(no_checkpoints);
     let (extensions, about_extensions) = extensions_setup(
         &workspace,
-        skills.chosen,
+        &skills,
         os_sandbox.as_ref(),
         &sessions_dir,
         &session_id,

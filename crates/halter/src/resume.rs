@@ -216,7 +216,7 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|boundary| boundary.read_only),
         ),
-        has_skills: manifest
+        may_have_skills: manifest
             .extensions
             .as_ref()
             .is_some_and(|extensions| !extensions.skills.is_empty()),

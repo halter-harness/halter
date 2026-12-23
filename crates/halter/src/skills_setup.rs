@@ -5,7 +5,6 @@ use std::path::Path;
 use halter_core::extensions::{OfferedSkill, SkillPlace};
 use halter_core::pins::{ApprovedPin, PinChange, Pins};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
-use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::skills::{
     FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, copy_skills,
     find_skills, split_at_limit, waiting_copy,
@@ -17,92 +16,116 @@ use crate::ui::gate_question::shown_in_order;
 /// The most names one sentence lists.
 const MOST_NAMES_SAID: usize = 5;
 
-/// The skills of a new session, and a sentence for each thing the user should know about them.
-#[derive(Debug, Default)]
-pub(crate) struct SkillsSetup {
-    /// The ones the model is told of, in that order.
-    pub(crate) chosen: Vec<Skill>,
-    /// What the user should know.
-    pub(crate) notices: Vec<String>,
+/// The skills there are for a new session, and what the user approved of them.
+#[derive(Debug)]
+pub(crate) struct FoundAndApproved {
+    found: FoundSkills,
+    pins: Result<Pins, String>,
 }
 
-/// The skills for a new session in `workspace`, whose links are followed already.
-///
-/// Only a skill whose files are byte for byte what the user approved is among them. A session with
-/// no sandbox of Halter's gets none, as it is offered no extension of any kind.
-pub(crate) fn skills_setup(workspace: &Path, sandbox: SandboxSetting) -> SkillsSetup {
-    let found = find_skills(workspace, home_folder().as_deref());
-    // With no home folder for Halter there is nowhere a yes could have been kept.
-    let pins = pins_path().map_or_else(
-        |_| Ok(Pins::default()),
-        |path| Pins::read(&path).map_err(|error| error.to_string()),
-    );
-    match pins {
-        Ok(pins) => choose(&found, &pins, sandbox),
-        Err(_) if found.skills.is_empty() => SkillsSetup::default(),
-        Err(error) => SkillsSetup {
-            chosen: Vec::new(),
-            notices: vec![format!("Halter leaves out every skill: {error}.")],
-        },
+impl FoundAndApproved {
+    /// Looks for the skills of a session in `workspace`, whose links are followed already.
+    pub(crate) fn in_workspace(workspace: &Path) -> FoundAndApproved {
+        // With no home folder for Halter there is nowhere a yes could have been kept.
+        let pins = pins_path().map_or_else(
+            |_| Ok(Pins::default()),
+            |path| Pins::read(&path).map_err(|error| error.to_string()),
+        );
+        FoundAndApproved {
+            found: find_skills(workspace, home_folder().as_deref()),
+            pins,
+        }
+    }
+
+    /// Whether the user approved any of them, so the session may get a copy. Which ones it gets
+    /// is known once its sandbox is.
+    pub(crate) fn any_approved(&self) -> bool {
+        let is_approved = |pins: &Pins| {
+            let mut skills = self.found.skills.iter();
+            skills.any(|skill| pins.skills.contains_key(&skill.approval_name()))
+        };
+        self.pins.as_ref().is_ok_and(is_approved)
     }
 }
 
-/// Writes the session's copy of `chosen` to where its record picks it up. Returns the skills as
-/// line 0 has them, and a sentence for each thing the user should know.
+/// Picks the skills that session `session_id` gets, and writes its copy of them to where its
+/// record picks it up. Returns them as line 0 has them, and a sentence for each thing the user
+/// should know.
 ///
-/// One that would show the model a credential the session was granted, or a file that `sandbox`
-/// hides from commands, is left out. When the copy could not be made, all of them are.
-pub(crate) fn copied(
-    chosen: Vec<Skill>,
+/// Only a skill whose files are byte for byte what the user approved is among them. A session
+/// with no sandbox of Halter's gets none, as it is offered no extension of any kind, and when the
+/// copy could not be made it gets none either.
+pub(crate) fn skills_setup(
+    skills: &FoundAndApproved,
     sandbox: Option<&SessionSandbox>,
     sessions_dir: &Path,
     session_id: &str,
 ) -> (Vec<OfferedSkill>, Vec<String>) {
-    let mut notices = Vec::new();
-    let mut safe = Vec::new();
-    for skill in chosen {
-        match sandbox.and_then(|sandbox| shows_too_much(&skill, sandbox)) {
-            Some(why) => notices.push(left_out(&[skill.name], &why)),
-            None => safe.push(skill),
-        }
-    }
-    if safe.is_empty() {
-        return (Vec::new(), notices);
-    }
-    match copy_skills(&safe, &waiting_copy(sessions_dir, session_id)) {
-        Ok(()) => (safe.iter().map(Skill::offered).collect(), notices),
+    let Some(sandbox) = sandbox else {
+        let off = "Your skills are off, because Halter adds no sandbox here.".to_owned();
+        let off = skills.any_approved().then_some(off);
+        return (Vec::new(), off.into_iter().collect());
+    };
+    let (chosen, mut notices) = match &skills.pins {
+        Ok(pins) => choose(&skills.found, pins, |skill| shows_too_much(skill, sandbox)),
+        Err(_) if skills.found.skills.is_empty() => return (Vec::new(), Vec::new()),
         Err(error) => {
-            notices.push(format!(
+            let why = format!("Halter leaves out every skill: {error}.");
+            return (Vec::new(), vec![why]);
+        }
+    };
+    let (offered, not_copied) = copied(&chosen, &waiting_copy(sessions_dir, session_id));
+    notices.extend(not_copied);
+    (offered, notices)
+}
+
+/// Writes the `copy` of the `chosen` skills. Returns them as line 0 has them, or none and a
+/// sentence on why.
+fn copied(chosen: &[Skill], copy: &Path) -> (Vec<OfferedSkill>, Option<String>) {
+    if chosen.is_empty() {
+        return (Vec::new(), None);
+    }
+    match copy_skills(chosen, copy) {
+        Ok(()) => (chosen.iter().map(Skill::offered).collect(), None),
+        Err(error) => {
+            let why = format!(
                 "Halter leaves out every skill, because it can't copy them for this session: \
                  {error}."
-            ));
-            (Vec::new(), notices)
+            );
+            (Vec::new(), Some(why))
         }
     }
 }
 
-/// What in `skill` a session in `sandbox` must not see, if anything.
+/// The sentence that leaves `skill` out because a session in `sandbox` must not see something in
+/// it, or none.
 fn shows_too_much(skill: &Skill, sandbox: &SessionSandbox) -> Option<String> {
     let granted = sandbox.granted_values();
-    if granted.are_in(&skill.name) || granted.are_in(&skill.description) {
-        return Some("its description holds a credential this session was granted".to_owned());
+    if granted.are_in(&skill.name) {
+        // The sentence must not say the name either.
+        return Some(
+            "Halter leaves out a skill, because its name holds a credential this session was \
+             granted."
+                .to_owned(),
+        );
     }
-    skill
-        .first_hidden(|path| sandbox.hides(path))
-        .map(|file| format!("commands are not allowed to read its file {file}"))
+    let name = std::slice::from_ref(&skill.name);
+    if granted.are_in(&skill.description) {
+        let why = "its description holds a credential this session was granted";
+        return Some(left_out(name, why));
+    }
+    let hidden = skill.first_hidden(|path| sandbox.hides(path))?;
+    let why = format!("commands are not allowed to read its file {hidden}");
+    Some(left_out(name, &why))
 }
 
-/// Of the skills that were `found`, those that `pins` approve and that fit in the list.
-fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSetup {
-    let is_approved = |skill: &FoundSkill| pins.skills.contains_key(&skill.approval_name());
-    if sandbox == SandboxSetting::Outside {
-        let off = "Your skills are off, because Halter adds no sandbox here.";
-        let approved = found.skills.iter().any(is_approved);
-        return SkillsSetup {
-            chosen: Vec::new(),
-            notices: approved.then(|| off.to_owned()).into_iter().collect(),
-        };
-    }
+/// Of the skills that were `found`, those that `pins` approve, that `refusal` has nothing against
+/// and that fit in the list, and a sentence for each thing the user should know.
+fn choose(
+    found: &FoundSkills,
+    pins: &Pins,
+    refusal: impl Fn(&Skill) -> Option<String>,
+) -> (Vec<Skill>, Vec<String>) {
     let mut notices: Vec<String> = found
         .unreadable
         .iter()
@@ -112,11 +135,11 @@ fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSe
         })
         .collect();
     let mut waiting = Vec::new();
-    let mut approved: Vec<Skill> = Vec::new();
+    let mut usable: Vec<Skill> = Vec::new();
     for skill in &found.skills {
         let yes = pins.skills.get(&skill.approval_name());
         // The project's comes first. One that can't be used leaves the user's own in place.
-        if approved.last().is_some_and(|used| used.name == skill.name) {
+        if usable.last().is_some_and(|used| used.name == skill.name) {
             if yes.is_some() {
                 notices.push(format!(
                     "Halter leaves out your own skill {0}, because this project has one named {0}.",
@@ -130,16 +153,19 @@ fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSe
             waiting.push(name_among(skill, found));
             continue;
         };
-        match usable(skill, yes) {
-            Ok(read) => approved.push(read),
+        match as_approved(skill, yes) {
             Err(why) => notices.push(left_out(&[name_among(skill, found)], &why)),
+            Ok(read) => match refusal(&read) {
+                Some(why) => notices.push(why),
+                None => usable.push(read),
+            },
         }
     }
     if !waiting.is_empty() {
         let them = if waiting.len() == 1 { "it" } else { "them" };
         notices.push(left_out(&waiting, &format!("you have not approved {them}")));
     }
-    let (chosen, past) = split_at_limit(approved);
+    let (chosen, past) = split_at_limit(usable);
     if !past.is_empty() {
         let names: Vec<String> = past.into_iter().map(|skill| skill.name).collect();
         let limit = format!(
@@ -148,11 +174,11 @@ fn choose(found: &FoundSkills, pins: &Pins, sandbox: SandboxSetting) -> SkillsSe
         );
         notices.push(left_out(&names, &limit));
     }
-    SkillsSetup { chosen, notices }
+    (chosen, notices)
 }
 
-/// The skill as it was approved, or why it can't be used.
-fn usable(skill: &FoundSkill, yes: &ApprovedPin) -> Result<Skill, String> {
+/// The skill, when its files are what the user said `yes` to, or why it can't be used.
+fn as_approved(skill: &FoundSkill, yes: &ApprovedPin) -> Result<Skill, String> {
     let read = Skill::read(skill).map_err(|error| error.to_string())?;
     match read.pin().changes_since(&yes.pin).as_slice() {
         [] => Ok(read),
@@ -220,15 +246,15 @@ mod tests {
             Scratch(path.canonicalize().unwrap())
         }
 
-        fn skill(&self, name: &str, description: &str) {
-            let folder = self.0.join("project/.agents/skills").join(name);
+        fn skill(&self, place: &str, name: &str, description: &str) {
+            let folder = self.0.join(place).join(".agents/skills").join(name);
             std::fs::create_dir_all(&folder).unwrap();
             let text = format!("---\nname: {name}\ndescription: {description}\n---\n");
             std::fs::write(folder.join("SKILL.md"), text).unwrap();
         }
 
         fn found(&self) -> FoundSkills {
-            find_skills(&self.0.join("project"), None)
+            find_skills(&self.0.join("project"), Some(&self.0.join("home")))
         }
     }
 
@@ -253,34 +279,73 @@ mod tests {
     }
 
     #[test]
-    fn skills_past_the_limit_are_named_and_not_chosen() {
+    fn skills_past_the_limit_are_named_and_a_refused_one_takes_no_place() {
         let scratch = Scratch::new("limit");
-        for number in 10..38 {
-            scratch.skill(&format!("skill-{number}"), "Any.");
+        for number in 10..39 {
+            scratch.skill("project", &format!("skill-{number}"), "Any.");
         }
         let found = scratch.found();
 
-        let setup = choose(&found, &yes_to_all(&found), SandboxSetting::Os);
+        let (chosen, notices) = choose(&found, &yes_to_all(&found), |skill| {
+            (skill.name == "skill-10").then(|| "The first is refused.".to_owned())
+        });
 
-        assert_eq!(setup.chosen.len(), MOST_SKILLS_LISTED);
+        assert_eq!(chosen.len(), MOST_SKILLS_LISTED);
+        assert_eq!(chosen[0].name, "skill-11");
         assert_eq!(
-            setup.notices,
+            notices,
             [
-                "Halter leaves out the skills skill-30, skill-31, skill-32, skill-33, skill-34 and \
+                "The first is refused.",
+                "Halter leaves out the skills skill-31, skill-32, skill-33, skill-34, skill-35 and \
                  3 more, because a session gets at most 20 skills and 8 KiB of their descriptions."
             ]
         );
     }
 
     #[test]
+    fn the_users_own_skill_stands_in_for_a_projects_one_that_can_not_be_used() {
+        let scratch = Scratch::new("stand-in");
+        scratch.skill("project", "pdf", "The project's.");
+        scratch.skill("home", "pdf", "The user's own.");
+        let found = scratch.found();
+        let pins = yes_to_all(&found);
+
+        let (refused, notices) = choose(&found, &pins, |skill| {
+            (skill.from == SkillPlace::Workspace).then(|| "The project's is refused.".to_owned())
+        });
+        assert_eq!(refused[0].description, "The user's own.");
+        assert_eq!(notices, ["The project's is refused."]);
+
+        scratch.skill("project", "pdf", "Changed.");
+        let (changed, notices) = choose(&found, &pins, |_| None);
+        assert_eq!(changed[0].description, "The user's own.");
+        assert_eq!(
+            notices,
+            [
+                "Halter leaves out the skill pdf (this project's), because it changed since you \
+                 approved it: the file SKILL.md has changed."
+            ]
+        );
+
+        scratch.skill("home", "pdf", "Changed too.");
+        let (none, notices) = choose(&found, &pins, |_| None);
+        assert_eq!(none, []);
+        assert_eq!(
+            notices[1],
+            "Halter leaves out the skill pdf (your own), because it changed since you approved \
+             it: the file SKILL.md has changed."
+        );
+    }
+
+    #[test]
     fn what_a_skill_calls_itself_cannot_write_to_the_terminal() {
         let scratch = Scratch::new("terminal");
-        scratch.skill("form\u{1b}[2J\ns\u{202e}", "Any.");
+        scratch.skill("project", "form\u{1b}[2J\ns\u{202e}", "Any.");
 
-        let setup = choose(&scratch.found(), &Pins::default(), SandboxSetting::Os);
+        let (_, notices) = choose(&scratch.found(), &Pins::default(), |_| None);
 
         assert_eq!(
-            setup.notices,
+            notices,
             [
                 "Halter leaves out the skill form\\u{1b}[2J s\\u{202e}, because you have not \
                  approved it."
@@ -291,19 +356,17 @@ mod tests {
     #[test]
     fn a_copy_that_cannot_be_made_leaves_every_skill_out() {
         let scratch = Scratch::new("copy");
-        scratch.skill("pdf", "Forms.");
+        scratch.skill("project", "pdf", "Forms.");
         let found = scratch.found();
-        let chosen = choose(&found, &yes_to_all(&found), SandboxSetting::Os).chosen;
+        let (chosen, _) = choose(&found, &yes_to_all(&found), |_| None);
         assert_eq!(chosen.len(), 1);
         let file = scratch.0.join("sessions");
         std::fs::write(&file, "").unwrap();
 
-        let (offered, why) = copied(chosen, None, &file, "example-session");
+        let (offered, why) = copied(&chosen, &waiting_copy(&file, "example-session"));
 
         assert_eq!(offered, []);
-        let [why] = why.as_slice() else {
-            panic!("{why:?}");
-        };
+        let why = why.unwrap();
         assert!(
             why.starts_with(
                 "Halter leaves out every skill, because it can't copy them for this session: "

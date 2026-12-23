@@ -4,24 +4,23 @@ use std::path::Path;
 
 use halter_core::extensions::Extensions;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
-use halter_core::skills::Skill;
 
 use crate::notes_setup::notes_setup;
-use crate::skills_setup::copied;
+use crate::skills_setup::{FoundAndApproved, skills_setup};
 
-/// The skills and notes of the new session `session_id` in `workspace`, or none when it has
-/// neither, and a sentence for each thing the user should know about them. The copy of the
-/// `chosen` skills is made here.
+/// What session `session_id` in `workspace` gets of the `skills` that were found and of the
+/// user's notes, or none when it gets neither, and a sentence for each thing the user should know.
+/// The session's copy of the skills is made here.
 pub(crate) fn extensions_setup(
     workspace: &Path,
-    chosen: Vec<Skill>,
+    skills: &FoundAndApproved,
     sandbox: Option<&SessionSandbox>,
     sessions_dir: &Path,
     session_id: &str,
 ) -> (Option<Extensions>, Vec<String>) {
-    let (notes, mut notices) = notes_setup(workspace, sandbox);
-    let (skills, about_skills) = copied(chosen, sandbox, sessions_dir, session_id);
-    notices.extend(about_skills);
+    let (skills, mut notices) = skills_setup(skills, sandbox, sessions_dir, session_id);
+    let (notes, about_notes) = notes_setup(workspace, sandbox);
+    notices.extend(about_notes);
     let extensions = Extensions {
         skills,
         notes,

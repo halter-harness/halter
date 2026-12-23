@@ -32,8 +32,8 @@ pub(crate) struct SandboxPlaces<'a> {
     /// Whether commands and edits may change the workspace, which only the `os` setting can
     /// keep them from.
     pub(crate) workspace_access: WorkspaceAccess,
-    /// Whether the session has a copy of the user's skills for commands to read.
-    pub(crate) has_skills: bool,
+    /// Whether the session may get a copy of the user's skills for commands to read.
+    pub(crate) may_have_skills: bool,
 }
 
 /// The checked sandbox for a session in `setting`, with the credentials named in `granted`,
@@ -185,7 +185,7 @@ fn session_sandbox(
         halter_home,
         outputs: session_folder.join(OUTPUTS_FOLDER),
         skills: places
-            .has_skills
+            .may_have_skills
             .then(|| session_folder.join(SKILLS_FOLDER)),
         sessions: places.sessions_dir.to_owned(),
         profile: places.profile.to_owned(),

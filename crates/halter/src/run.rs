@@ -31,7 +31,7 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
-use crate::skills_setup::skills_setup;
+use crate::skills_setup::FoundAndApproved;
 use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
@@ -71,15 +71,14 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     // A version 7 id starts with the time, so session folders list in the order they began.
     let session_id = Uuid::now_v7().to_string();
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
-    let skills = skills_setup(&workspace, sandbox);
-    warn_before_the_start(&skills.notices);
+    let skills = FoundAndApproved::in_workspace(&workspace);
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
         session_id: &session_id,
         profile: &args.profile,
         workspace_access: workspace_access(args.read_only),
-        has_skills: !skills.chosen.is_empty(),
+        may_have_skills: skills.any_approved(),
     };
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
@@ -97,7 +96,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     warn_of_no_checkpoints(no_checkpoints);
     let (extensions, about_extensions) = extensions_setup(
         &workspace,
-        skills.chosen,
+        &skills,
         os_sandbox.as_ref(),
         &sessions_dir,
         &session_id,

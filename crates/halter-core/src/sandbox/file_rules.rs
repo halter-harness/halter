@@ -291,10 +291,19 @@ impl FileRules {
         Ok(rules)
     }
 
-    /// Whether the user's policy or Halter hides `path` from commands. Its links are followed.
+    /// Whether commands are kept from reading `path`, whose links are followed: the deepest folder
+    /// around it that a rule names is a hidden one.
     pub fn hides(&self, path: &Path) -> bool {
         let path = resolved(path);
-        self.hidden.iter().any(|hidden| path.starts_with(hidden))
+        let depth = |rule: &Path| path.starts_with(rule).then(|| rule.components().count());
+        let open = self
+            .all_writable()
+            .chain(self.readable.iter().map(PathBuf::as_path))
+            .chain([self.workspace.as_path()])
+            .filter_map(depth)
+            .max();
+        let hidden = self.hidden.iter().filter_map(|rule| depth(rule)).max();
+        hidden.is_some_and(|hidden| Some(hidden) >= open)
     }
 
     /// Every writable folder: the workspace unless it is read-only, the temporary folder and
@@ -1050,5 +1059,28 @@ mod tests {
             rules().folders_between(Path::new("/elsewhere/x/y")),
             Vec::<PathBuf>::new()
         );
+    }
+
+    #[test]
+    fn a_path_is_hidden_when_the_deepest_rule_around_it_hides_it() {
+        let paths = session_paths();
+        let workspace = paths.workspace.clone();
+        let policy = PolicyPaths {
+            hidden: vec![
+                workspace.parent().unwrap().to_owned(),
+                workspace.join("skills/pdf/.env"),
+            ],
+            ..PolicyPaths::default()
+        };
+        for access in [WorkspaceAccess::Writable, WorkspaceAccess::ReadOnly] {
+            let rules = FileRules::for_session(&paths, &policy, access).unwrap();
+
+            assert!(!rules.hides(&workspace.join("skills/pdf/SKILL.md")));
+            assert!(rules.hides(&workspace.join("skills/pdf/.env")));
+            assert!(rules.hides(&workspace.with_file_name("beside")));
+            assert!(rules.hides(&paths.halter_home.join("policy.toml")));
+            assert!(!rules.hides(&paths.outputs.join("1.txt")));
+            assert!(!rules.hides(Path::new("/no-such-place/file")));
+        }
     }
 }
