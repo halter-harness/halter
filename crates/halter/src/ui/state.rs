@@ -32,7 +32,7 @@ use halter_core::session::{
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call, search_choice};
+use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -2587,6 +2587,11 @@ impl State {
     /// The meter's row for every model call so far.
     pub(crate) fn meter_rows(&self) -> Vec<MeterRow> {
         meter_rows(&self.lines)
+    }
+
+    /// How many calls to `tool` the session has made.
+    pub(crate) fn web_calls(&self, tool: WebTool) -> usize {
+        calls_to(tool, &self.lines)
     }
 
     /// Opens with the settings kept from earlier sessions, and says what was wrong with them.

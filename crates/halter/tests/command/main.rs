@@ -7,6 +7,8 @@
 )]
 
 mod acp;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod attacks;
 mod checkpoints_off;
 mod checkpoints_on;
 #[cfg(feature = "crash-points")]
