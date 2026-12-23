@@ -105,11 +105,15 @@ pub struct ProgramPipes {
 impl ProgramSandbox {
     /// Starts the program in a sandbox of its own, in an empty folder for its temporary files.
     /// It may be started again once [`RunningProgram::end`] has returned. Fails with the reason,
-    /// and with nothing left running, when the sandbox cannot be made. A program that cannot be started inside it ends
-    /// at once instead, and its last words say why.
+    /// and with nothing left running, when the sandbox cannot be made. A program that cannot be
+    /// started inside it ends at once instead, and its last words say why.
     ///
     /// The program ends when Halter does, however that comes. On Linux it also ends with the
     /// thread that calls this, so call it from one that lasts as long as the session.
+    ///
+    /// On macOS a program can get away on purpose: it can start a process in a session of its own
+    /// and then kill the mode that would end it. A command in its sandbox can do so too. That
+    /// process keeps to the same sandbox, and its proxy is gone.
     ///
     /// # Errors
     ///
@@ -217,9 +221,9 @@ impl RunningProgram {
         proxy.map_or_else(NetworkUse::default, |proxy| proxy.take_network_use())
     }
 
-    /// Ends the program and everything it started, and returns the last of what it wrote to its
-    /// error output, which may be empty. Drop its pipes first: a server ends when its input
-    /// closes, and one that has not within 2 seconds is made to.
+    /// Ends the program and everything it started, but for what `start` says of macOS, and returns
+    /// the last of what it wrote to its error output, which may be empty. Drop its pipes first: a
+    /// server ends when its input closes, and one that has not within 2 seconds is made to.
     ///
     /// The returned text is the program's own, with the names of its credentials in place of their
     /// values. It may hold anything that acts on a terminal.

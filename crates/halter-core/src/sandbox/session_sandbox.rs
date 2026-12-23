@@ -13,7 +13,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::extension_install::ExtensionInstall;
+use crate::extension_install::{CertificateCheck, ExtensionInstall};
 use crate::grant::{GrantError, GrantedValues, Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
@@ -368,8 +368,9 @@ impl SessionSandbox {
     /// system's own folders, the files of its install, and of the workspace what its settings
     /// say. It reaches only its own hosts, through a proxy that takes nobody else's requests,
     /// and gets only its own credentials, with their values from `current`, Halter's own
-    /// environment. A host the `policy` refuses stays refused. The program starts in its own
-    /// temporary folder. No variable but its credentials names a folder that commands may write.
+    /// environment. A host the `policy` refuses stays refused. On macOS a program with a host may
+    /// also ask the system to check a certificate, when `ExtensionInstall::certificate_check` says
+    /// that the system does so. The program starts in its own temporary folder. No variable but its credentials names a folder that commands may write.
     /// Nothing starts here but the proxy.
     ///
     /// Fails when a file of the install lies where a command can write or in a hidden place,
@@ -407,7 +408,12 @@ impl SessionSandbox {
             Some((rule, password.clone()))
         };
         let (launcher, proxy) = self
-            .server_launcher(&files, server.name, way_out)
+            .server_launcher(
+                &files,
+                server.name,
+                server.install.certificate_check(),
+                way_out,
+            )
             .map_err(ServerSandboxError::Proxy)?;
         let proxy = proxy.map(|(proxy, port)| {
             environment = environment
@@ -432,6 +438,7 @@ impl SessionSandbox {
         &self,
         files: &ExtensionFiles,
         name: &str,
+        certificate_check: CertificateCheck,
         way_out: Option<(HostRule, ProxyPassword)>,
     ) -> io::Result<(ProgramLauncher, Option<(RunningProxy, u16)>)> {
         match &self.launcher {
@@ -453,7 +460,7 @@ impl SessionSandbox {
                     .map(|(rule, password)| RunningProxy::on_port_with_password(rule, password))
                     .transpose()?;
                 let port = proxy.as_ref().map(|(_, port)| *port);
-                let seatbelt = seatbelt.for_extension(files, port);
+                let seatbelt = seatbelt.for_extension(files, port, certificate_check);
                 let rules = Box::new(files.rules.clone());
                 Ok((ProgramLauncher::Seatbelt(seatbelt, rules), proxy))
             }
