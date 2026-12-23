@@ -160,3 +160,113 @@ fn changed(changes: &[PinChange]) -> String {
         more => format!("it changed since you approved it: {first}, and {more} more"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use halter_core::pins::ApprovedPin;
+
+    use super::*;
+
+    /// A scratch folder with a project in it, removed when dropped.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let name = format!("halter-skills-setup-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            // Left over only if an earlier run was killed; a missing folder is fine.
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(path.join("project")).unwrap();
+            Scratch(path.canonicalize().unwrap())
+        }
+
+        fn skill(&self, name: &str, description: &str) {
+            let folder = self.0.join("project/.agents/skills").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = format!("---\nname: {name}\ndescription: {description}\n---\n");
+            std::fs::write(folder.join("SKILL.md"), text).unwrap();
+        }
+
+        fn found(&self) -> FoundSkills {
+            find_skills(&self.0.join("project"), None)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // A drop cannot report an error, and a folder left there harms nothing.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A yes to every skill in `found` as it is now.
+    fn yes_to_all(found: &FoundSkills) -> Pins {
+        let mut pins = Pins::default();
+        for skill in &found.skills {
+            let yes = ApprovedPin {
+                approved_at: "2027-01-10T09:00:00Z".parse().unwrap(),
+                pin: Skill::read(skill).unwrap().pin(),
+            };
+            pins.skills.insert(skill.approval_name(), yes);
+        }
+        pins
+    }
+
+    #[test]
+    fn skills_past_the_limit_are_named_and_not_chosen() {
+        let scratch = Scratch::new("limit");
+        for number in 10..38 {
+            scratch.skill(&format!("skill-{number}"), "Any.");
+        }
+        let found = scratch.found();
+
+        let setup = choose(&found, &yes_to_all(&found), SandboxSetting::Os);
+
+        assert_eq!(setup.chosen.len(), MOST_SKILLS_LISTED);
+        assert_eq!(
+            setup.notices,
+            [
+                "Halter leaves out the skills skill-30, skill-31, skill-32, skill-33, skill-34 and \
+                 3 more, because a session gets at most 20 skills and 8 KiB of their descriptions."
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_skill_calls_itself_cannot_write_to_the_terminal() {
+        let scratch = Scratch::new("terminal");
+        scratch.skill("form\u{1b}[2J\ns\u{202e}", "Any.");
+
+        let setup = choose(&scratch.found(), &Pins::default(), SandboxSetting::Os);
+
+        assert_eq!(
+            setup.notices,
+            [
+                "Halter leaves out the skill form\\u{1b}[2J s\\u{202e}, because you have not \
+                 approved it."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_made_leaves_every_skill_out() {
+        let scratch = Scratch::new("copy");
+        scratch.skill("pdf", "Forms.");
+        let found = scratch.found();
+        let chosen = choose(&found, &yes_to_all(&found), SandboxSetting::Os).chosen;
+        assert_eq!(chosen.len(), 1);
+        let file = scratch.0.join("sessions");
+        std::fs::write(&file, "").unwrap();
+
+        let (offered, why) = copied(&chosen, &file, "example-session");
+
+        assert_eq!(offered, []);
+        let why = why.unwrap();
+        assert!(
+            why.starts_with(
+                "Halter leaves out every skill, because it can't copy them for this session: "
+            ),
+            "{why}"
+        );
+    }
+}

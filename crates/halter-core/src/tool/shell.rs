@@ -1,6 +1,6 @@
 //! The shell tool: runs one command with bash, with a time limit, a capped output and a watchdog.
 
-mod bubblewrap_run;
+pub(crate) mod bubblewrap_run;
 pub(crate) mod entry_process;
 pub mod restoration;
 mod sandboxed_edit;
@@ -82,7 +82,7 @@ pub(crate) const DISK_NEARLY_FULL_REASON: &str = "the disk is nearly full";
 pub(crate) const DISK_TOO_SLOW_REASON: &str = "the disk could not keep up with the output";
 
 /// How long a stopped command gets to exit after the polite signal, before it is killed.
-const GRACE: Duration = Duration::from_secs(2);
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 /// How long the output is still read after bash exits. A child of the command can hold the pipe
 /// open, and its last lines may still be on the way.

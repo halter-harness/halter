@@ -347,22 +347,16 @@ fn a_change_to_any_file_changes_the_pin() {
     let scratch = Scratch::new();
     let script = scratch.write("project/.agents/skills/pdf/scripts/fill.py", "print(1)\n");
     let first = scratch.read("pdf", PDF).unwrap();
-    assert!(
-        scratch
-            .read("pdf", PDF)
-            .unwrap()
-            .pin()
-            .changes_since(&first.pin())
-            .is_empty()
-    );
+    let same = scratch.read("pdf", PDF).unwrap();
+    assert_eq!(same.pin().changes_since(&first.pin()), []);
 
     fs::write(&script, "print(2)\n").unwrap();
-    let changed = scratch.read("pdf", PDF).unwrap();
+    let after = scratch.read("pdf", PDF).unwrap();
 
-    let changes = changed.pin().changes_since(&first.pin());
+    let changes = after.pin().changes_since(&first.pin());
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0].name, "scripts/fill.py");
-    assert_ne!(changed.offered().pin_sha256, first.offered().pin_sha256);
+    assert_ne!(after.offered().pin_sha256, first.offered().pin_sha256);
 }
 
 /// A skill in memory, whose line in the list is `bytes` long.

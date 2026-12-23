@@ -272,10 +272,6 @@ pub fn waiting_copy(sessions_dir: &Path, session_id: &str) -> PathBuf {
 
 /// Writes `skills` into the new folder `copy`, each in a folder of its name, readable by the user
 /// alone. After a failure nothing of the copy is left, as far as the system lets it be removed.
-#[expect(
-    clippy::missing_panics_doc,
-    reason = "every path in a skill was found inside its folder, so it always has one above it"
-)]
 pub fn copy_skills(skills: &[Skill], copy: &Path) -> io::Result<()> {
     write_copy(skills, copy).inspect_err(|_| {
         // The first failure is the one to report.

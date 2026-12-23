@@ -11,6 +11,7 @@ repository.workspace = true
 crash-points = []
 
 [dependencies]
+base64.workspace = true
 brush-parser.workspace = true
 command-fds.workspace = true
 httparse.workspace = true

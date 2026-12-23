@@ -108,6 +108,39 @@ pub enum FileRulesError {
         /// The writable folder it lies in.
         writable: PathBuf,
     },
+    /// A file or folder that a sandbox is to show lies in a place it has to hide.
+    #[error(
+        "{what} {path} lies in {hidden}, which is hidden from commands and extensions; move it"
+    )]
+    InHiddenPath {
+        /// What the path is, such as "the extension's file".
+        what: &'static str,
+        /// The path.
+        path: PathBuf,
+        /// The hidden path it lies in.
+        hidden: PathBuf,
+    },
+    /// An extension may write a workspace where no repository of its own keeps Git from taking
+    /// the workspace itself for one, with settings the extension wrote.
+    #[error(
+        "{workspace} has no Git repository of its own, and a server that may write it could make \
+         files there that Git runs code from; run git init there or give the server \
+         workspace = \"read\""
+    )]
+    NoRepository {
+        /// The workspace.
+        workspace: PathBuf,
+    },
+    /// The files of an extension lie in more separate places than a sandbox can show.
+    #[error(
+        "the extension's files lie in more than {most} separate places, the most a sandbox can \
+         show; install it with its files copied and not linked, or list the folder they lie in \
+         under read"
+    )]
+    TooManyPlaces {
+        /// How many a sandbox can show.
+        most: usize,
+    },
     /// A folder on the way to a protected path, or to a hidden one, or the path
     /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
     /// swap the link.
@@ -269,6 +302,18 @@ impl FileRules {
             .into_iter()
             .chain([self.temp.as_path()])
             .chain(self.writable.iter().map(PathBuf::as_path))
+    }
+
+    /// Whether no command can change what is at `path`, or where it leads. A command of another
+    /// session can write a workspace that is read-only in this one.
+    pub(crate) fn is_out_of_commands_reach(&self, path: &Path) -> bool {
+        let is_written = |folder: &Path| {
+            self.all_writable()
+                .chain([self.workspace.as_path()])
+                .any(|writable| folder.starts_with(writable))
+        };
+        path.is_absolute()
+            && follow_links_outside(path, is_written).is_ok_and(|real| !is_written(&real))
     }
 
     /// The rules for the git that keeps the checkpoint store in the folder `store`, for a
@@ -838,6 +883,40 @@ mod tests {
         assert_eq!(of_a_worktree, [git.clone(), workspace.join(".halter")]);
         assert!(!of_a_stand_in.contains(&git));
         assert!(of_a_stand_in.contains(&git.join("hooks")));
+    }
+
+    #[test]
+    fn what_a_command_may_write_or_lead_elsewhere_is_in_its_reach() {
+        let home = std::env::temp_dir().join(format!("halter-rules-reach-{}", std::process::id()));
+        for folder in ["shop", "cache", "bin"] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        // A Mac's temporary folder is reached through a link.
+        let home = home.canonicalize().unwrap();
+        std::os::unix::fs::symlink(home.join("bin"), home.join("shop/link")).unwrap();
+        std::os::unix::fs::symlink(home.join("cache"), home.join("to-cache")).unwrap();
+        std::os::unix::fs::symlink(home.join("bin"), home.join("to-bin")).unwrap();
+        let rules = FileRules {
+            workspace: home.join("shop"),
+            // Another session may write it all the same.
+            workspace_access: WorkspaceAccess::ReadOnly,
+            writable: vec![home.join("cache")],
+            ..rules()
+        };
+        let is_out = |path: &str| rules.is_out_of_commands_reach(&home.join(path));
+        let in_reach = [
+            "shop/bin",
+            "shop/link",
+            "cache/x",
+            "to-cache/x",
+            "bin/../shop",
+        ];
+        let found = in_reach.map(is_out);
+        let out = ["bin", "to-bin", "missing"].map(is_out);
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(found, [false; 5], "{in_reach:?}");
+        assert_eq!(out, [true; 3]);
+        assert!(!rules.is_out_of_commands_reach(Path::new("bin")));
     }
 
     #[test]

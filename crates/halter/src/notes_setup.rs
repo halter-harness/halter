@@ -51,7 +51,8 @@ pub(crate) fn granted_values(sandbox: Option<&SessionSandbox>) -> GrantedValues 
     sandbox.map_or_else(GrantedValues::default, SessionSandbox::granted_values)
 }
 
-/// A sentence for each reason some notes are left out that the notes themselves don't show.
+/// A sentence for each reason notes are left out, apart from a missing file, which `/notes` alone
+/// shows.
 fn left_out_warnings(chosen: &NotesToSend) -> Vec<String> {
     let mut warnings = Vec::new();
     if chosen.with_credential > 0 {

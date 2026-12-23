@@ -57,12 +57,29 @@ pub(crate) fn checked_sandbox(
         SandboxSetting::Outside if granted.is_empty() => Ok(None),
         SandboxSetting::Outside => Err(Outcome::CannotRun(GRANT_OUTSIDE.to_owned())),
         SandboxSetting::Os => {
+            refuse_extension_credentials(granted, policy)?;
             let sandbox = session_sandbox(places, policy, hidden_env)?
                 .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
                 .map_err(|error| Outcome::CannotRun(error.to_string()))?;
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
+    }
+}
+
+/// Fails when `granted` names a credential of a server or the search. A command that has it could
+/// do what the server may do, with none of the questions about the server's tools.
+fn refuse_extension_credentials(granted: &[String], policy: &Policy) -> Result<(), Outcome> {
+    let of_an_extension = policy
+        .extensions
+        .credentials()
+        .find(|name| granted.contains(name));
+    match of_an_extension {
+        Some(name) => Err(Outcome::CannotRun(format!(
+            "--grant {name}: a server or the search uses it as a credential, and commands never \
+             get those; give commands one of their own, in another variable"
+        ))),
+        None => Ok(()),
     }
 }
 

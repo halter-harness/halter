@@ -5,6 +5,7 @@
 //! may run is a separate yes to its exact content.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,10 +36,13 @@ const NAME_SEPARATOR: &str = "__";
 const OWN_TOOLS: [&str; 5] = ["shell", "edit", "web_search", "web_fetch", "propose_note"];
 
 /// Programs that look up or download the code they run each time they start.
-const PACKAGE_RUNNERS: [&str; 12] = [
-    "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "uv", "uvx", "pipx",
+const PACKAGE_RUNNERS: [&str; 13] = [
+    "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "dx", "uv", "uvx", "pipx",
     "poetry",
 ];
+
+/// The endings of the scripts Deno runs.
+const SCRIPT_ENDINGS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// Programs that run the code in a container of their own.
 const CONTAINERS: [&str; 3] = ["docker", "podman", "nerdctl"];
@@ -61,7 +65,7 @@ pub struct ExtensionSettings {
 
 impl ExtensionSettings {
     /// Every variable that holds a credential of a server or of the search.
-    pub(crate) fn credentials(&self) -> impl Iterator<Item = &String> {
+    pub fn credentials(&self) -> impl Iterator<Item = &String> {
         let of_servers = self
             .servers
             .values()
@@ -487,9 +491,9 @@ fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<Str
     if name == "env" {
         return Some("env only starts another program; give the path of that one".to_owned());
     }
-    let first_word = arguments.iter().find(|word| !word.starts_with('-'));
     let runs_packages = PACKAGE_RUNNERS.contains(&name)
-        || (name == "bun" && first_word.is_some_and(|word| word == "x"));
+        || (name == "bun" && first_word_is(arguments, &["x"]))
+        || (name == "deno" && deno_downloads(arguments));
     runs_packages.then(|| {
         format!(
             "{name} finds or downloads the code it runs when it starts, so your yes to it would \
@@ -497,6 +501,36 @@ fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<Str
              of the installed file"
         )
     })
+}
+
+/// Whether Deno, started with `arguments`, downloads what it runs, or finds it in another file.
+fn deno_downloads(arguments: &[String]) -> bool {
+    let is_address = |word: &String| {
+        // As in `--import-map=https://...`.
+        let value = word.split_once('=').filter(|_| word.starts_with('-'));
+        let word = value.map_or(word.as_str(), |(_, value)| value);
+        word.starts_with("https:") || word.starts_with("http:")
+    };
+    // An address after the script is the script's own. A flag's value can stand before it.
+    let is_script = |word: &&String| {
+        let ending = Path::new(word).extension().and_then(OsStr::to_str);
+        !is_address(word) && ending.is_some_and(|ending| SCRIPT_ENDINGS.contains(&ending))
+    };
+    let is_package = |word: &String| word.starts_with("npm:") || word.starts_with("jsr:");
+    first_word_is(arguments, &["x", "task", "create"])
+        || arguments.iter().any(is_package)
+        || arguments
+            .iter()
+            .take_while(|word| !is_script(word))
+            .any(is_address)
+}
+
+/// Whether the first of `arguments` that is no flag is one of `words`.
+fn first_word_is(arguments: &[String], words: &[&str]) -> bool {
+    arguments
+        .iter()
+        .find(|word| !word.starts_with('-'))
+        .is_some_and(|first| words.contains(&first.as_str()))
 }
 
 fn time_limit(seconds: Option<u32>, default: u32) -> Result<Duration, BadValue> {

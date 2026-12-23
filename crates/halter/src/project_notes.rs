@@ -15,7 +15,8 @@ use crate::os_sandbox::project_name;
 pub(crate) struct ProjectNotes {
     file: NotesFile,
     workspace: PathBuf,
-    /// What no new note may hold.
+    /// The credentials the session was granted, or none outside one. No new note may hold one,
+    /// and a kept note that does is not sent.
     granted: GrantedValues,
 }
 
@@ -201,6 +202,22 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_note_with_a_credential_is_listed_as_one_this_session_does_not_get() {
+        let Scratch(notes, _) = &Scratch::new("holds");
+        // Kept by a session that was not granted the credential.
+        let note = NewNote {
+            text: NoteText::new("The door opens with 4711.").unwrap(),
+            writer: Writer::User,
+            about: Vec::new(),
+        };
+        notes.file.write(note, at()).unwrap();
+
+        let listed = notes.list().unwrap();
+
+        assert_eq!(listed[0].standing, Standing::Kept(Sending::HoldsCredential));
+    }
+
+    #[test]
     fn a_kept_note_past_the_limit_is_listed_as_one_no_session_gets() {
         let Scratch(notes, _) = &Scratch::new("limit");
         for number in 1..=41 {
@@ -268,6 +285,17 @@ mod tests {
 
         assert_eq!(notes.answer(note, NoteAnswer::Drop, at()), Ok(()));
         assert_eq!(notes.list(), Ok(Vec::new()));
+
+        let dropped = notes.answer(note, NoteAnswer::Drop, at()).unwrap_err();
+        assert!(
+            dropped.starts_with("The note was not discarded: "),
+            "{dropped}"
+        );
+        let deleted = notes.answer(note, NoteAnswer::Delete, at()).unwrap_err();
+        assert!(
+            deleted.starts_with("The note was not deleted: "),
+            "{deleted}"
+        );
     }
 
     #[test]
