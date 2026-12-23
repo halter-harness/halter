@@ -2,7 +2,7 @@
 //! in the protocol, approved as `halter mcp` will write it down.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Arc, OnceLock};
 
@@ -62,12 +62,18 @@ fn program(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/tracker/serve")
 }
 
-/// Another process writes the program, since the system starts none that is open for writing, and
-/// a child of a test beside this one can hold it open.
+/// Makes the server's program the executable `script`.
 pub(crate) fn write_program(scratch: &Scratch, script: &str) {
+    write_script(&program(scratch), script);
+}
+
+/// Makes the file `path` the executable `script`. Another process writes it, since the system
+/// starts no program that is open for writing, and a child of a test beside this one can hold it
+/// open.
+pub(crate) fn write_script(path: &Path, script: &str) {
     let written = Command::new("sh")
         .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(program(scratch))
+        .arg(path)
         .arg(script)
         .status();
     assert!(written.unwrap().success());
