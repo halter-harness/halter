@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use halter_core::extensions::{Extensions, HookTime, SetHook};
+use halter_core::extensions::{Extensions, SetHook};
 use halter_core::hook::Hook;
 use halter_core::pins::{ApprovedPin, Pin};
 use halter_core::policy::{HookSettings, Policy};
@@ -69,7 +69,6 @@ fn usable(
     policy: &Arc<Policy>,
     sandbox: &SessionSandbox,
 ) -> Result<Hook, String> {
-    not_in_this_version(settings)?;
     let ApprovedPin { pin, .. } = approved.ok_or("you have not approved it")?;
     let runner = SandboxedHook {
         settings: settings.clone(),
@@ -83,16 +82,6 @@ fn usable(
         limit: settings.time_limit,
         runner: Arc::new(runner),
     })
-}
-
-/// Fails for a hook that this version of Halter can't run.
-pub(crate) fn not_in_this_version(settings: &HookSettings) -> Result<(), String> {
-    match settings.when {
-        HookTime::BeforeCall => Ok(()),
-        HookTime::AfterCall => {
-            Err("this version of Halter does not run hooks after a call yet".to_owned())
-        }
-    }
 }
 
 fn set_hook(settings: &HookSettings, pin: &Pin) -> SetHook {
