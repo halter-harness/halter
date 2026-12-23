@@ -4,12 +4,12 @@
 use std::path::Path;
 
 use halter_core::extensions::HookTime;
-use halter_core::policy::PolicyChange;
+use halter_core::policy::{HookSettings, PolicyChange};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::unseen_characters::with_unseen_written_out;
 
 use super::servers::{here_and_in_new_sessions, on_or_off, saved_switch};
-use super::{InForce, OnReturn, Question, Row, Sheet, Table};
+use super::{InForce, OnReturn, Question, Removal, Row, Sheet, Table, ToReview};
 use crate::listed_hooks::{HookInFile, HookProblem, ListedHook, PinnedSettings, in_the_session};
 use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
 use crate::ui::step_lines::cut;
@@ -88,13 +88,20 @@ fn needs_review(in_file: &HookInFile) -> bool {
 
 /// A hook with its switch. Return turns it off where the open session has it on, or where new ones
 /// alone do and this one never can, and on everywhere else. One that new sessions could not run is
-/// turned on in this session alone.
+/// turned on in this session alone. One that the user has not approved, which this session was set
+/// up without, is reviewed instead, and `x` turns it off where new ones need it.
 fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
     let name = name(&hook.command);
     let in_session = in_session(hook, in_force);
     let in_file = hook.in_file.as_ref().is_some_and(|in_file| in_file.is_on);
     let turns_on = !in_session.unwrap_or(in_file);
-    let problem = why_not(hook, turns_on || in_file);
+    let to_review = hook.in_file.as_ref().filter(|in_file| {
+        in_session.is_none() && in_file.problem == Some(HookProblem::NotApproved)
+    });
+    let problem = match to_review {
+        Some(_) => Some(what_a_review_is_for(in_file)),
+        None => why_not(hook, turns_on || in_file),
+    };
     let blocked = turns_on && !in_file && problem.is_some();
     let switch = Switch {
         name: name.clone(),
@@ -106,7 +113,7 @@ fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
         settings_sha256: hook.settings_sha256.clone(),
         turns_on,
     };
-    let then = if blocked && in_session.is_none() {
+    let switches = if blocked && in_session.is_none() {
         OnReturn::Nothing
     } else if !turns_on && hook.when == HookTime::BeforeCall {
         OnReturn::Open(Sheet::Question(Question::HookOff(HookOff {
@@ -118,7 +125,19 @@ fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
     };
     let mut about = vec![what_it_does(hook, &name, in_force)];
     about.extend(problem);
-    if !matches!(then, OnReturn::Nothing) {
+    let (then, does, removes) = match to_review {
+        Some(in_file) => (
+            OnReturn::Review(ToReview::Hook(in_file.pinned.clone())),
+            format!("review {name}"),
+            in_file.is_on.then(|| Removal::Hook(Box::new(switches))),
+        ),
+        None => (
+            switches,
+            format!("turn {name} {}", on_or_off(turns_on)),
+            None,
+        ),
+    };
+    if !matches!(then, OnReturn::Nothing | OnReturn::Review(_)) {
         about.push(effect(turns_on, in_session.is_some(), in_force));
     }
     Row {
@@ -128,10 +147,10 @@ fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
             status(hook, in_session.unwrap_or(false)).to_owned(),
         ],
         about,
-        does: format!("turn {name} {}", on_or_off(turns_on)),
+        does,
         name,
         then,
-        removes: None,
+        removes,
     }
 }
 
@@ -203,6 +222,49 @@ fn what_it_does(hook: &ListedHook, name: &str, in_force: &InForce) -> String {
         Some(folders) => format!("It applies to projects in {}.", folders.join(" and ")),
     };
     format!("{does} {applies}")
+}
+
+/// Why a hook that the user has not approved, which is on or off in the policy file, waits for a
+/// review.
+fn what_a_review_is_for(is_on: bool) -> String {
+    let until_then = if is_on {
+        "so no new session starts in this project"
+    } else {
+        "so it can't be on"
+    };
+    format!(
+        "You have not approved it with these settings, {until_then}. A review shows you all of it \
+         first."
+    )
+}
+
+/// What a yes to the hook with these `settings`, which the user was just shown, means.
+pub(super) fn approve_words(settings: &HookSettings) -> String {
+    let calls = calls(&settings.tools);
+    let does = match settings.when {
+        HookTime::BeforeCall => format!(
+            "Halter will run it before {calls}, without asking you. It can read the workspace and \
+             block a call."
+        ),
+        HookTime::AfterCall => format!(
+            "Halter will run it after {calls}, without asking you. It can read and change files \
+             in the workspace, and the model reads what it prints."
+        ),
+    };
+    format!(
+        "{does} It runs in a sandbox with no network and no credentials. Your yes covers these \
+         settings and files as they were shown. When one of them changes, no new session starts \
+         until you approve it again."
+    )
+}
+
+/// What the page says of new sessions once a hook that the policy file has on is approved.
+pub(crate) const NEW_ONES_RUN_IT: &str = "New sessions run it, such as the one /new starts.";
+
+/// What the page says when the hook with these `settings` can't be shown for the reason `why`.
+pub(super) fn hook_not_shown(settings: &PinnedSettings, why: &str) -> String {
+    let why = with_unseen_written_out(why);
+    format!("{} can't be shown: {why}.", name(&command_of(settings)))
 }
 
 /// Why new sessions can't run the hook, where the user has them run it or is about to.
@@ -329,15 +391,22 @@ impl HookOff {
     }
 }
 
-/// What the page says once the policy file has the hook with these settings on or off, and the open
-/// session goes by `in_force`.
-pub(super) fn saved_hook(hook: &PinnedSettings, on: bool, in_force: &InForce) -> String {
-    let command = hook.get("command").and_then(|command| command.as_array());
+/// The program and arguments among these settings of a hook.
+fn command_of(settings: &PinnedSettings) -> Vec<String> {
+    let command = settings
+        .get("command")
+        .and_then(|command| command.as_array());
     let words = command
         .into_iter()
         .flatten()
         .filter_map(|word| word.as_str());
-    let words: Vec<String> = words.map(str::to_owned).collect();
+    words.map(str::to_owned).collect()
+}
+
+/// What the page says once the policy file has the hook with these settings on or off, and the open
+/// session goes by `in_force`.
+pub(super) fn saved_hook(hook: &PinnedSettings, on: bool, in_force: &InForce) -> String {
+    let words = command_of(hook);
     let has_it = in_the_session(&in_force.hooks, hook).is_some();
     let only_new = || format!("{} is on. {}", name(&words), new_sessions_only(in_force));
     saved_switch(&name(&words), on, has_it, only_new)
@@ -362,13 +431,17 @@ pub(crate) fn hook_switched_here(command: &[String], on: bool) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use halter_core::extensions::SetHook;
+    use halter_core::pins::Pin;
     use ratatui::crossterm::event::KeyCode;
 
-    use super::super::tests::{file, in_force, press, press_all, text};
-    use super::super::{Asked, PolicyFile, SettingsPage};
+    use super::super::tests::{LOOK, file, in_force, press, press_all, text};
+    use super::super::{Asked, PolicyFile, Reviewed, SettingsPage};
     use super::*;
+    use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
     use crate::session_hooks::pinned_key;
+    use crate::ui::key_hints::KeyHint;
+    use crate::ui::key_names::MAC;
 
     const RETURN: KeyCode = KeyCode::Enter;
 
@@ -435,9 +508,10 @@ pub(crate) mod tests {
     enum Switched {
         InTheFile(bool),
         HereAlone(bool),
+        IsReviewed,
         Nothing,
     }
-    use Switched::{HereAlone, InTheFile, Nothing};
+    use Switched::{HereAlone, InTheFile, IsReviewed, Nothing};
 
     /// What the page says of a switch that the open session follows.
     const NEXT_CALL: &str = "counts from the next call and costs nothing";
@@ -466,6 +540,10 @@ pub(crate) mod tests {
         let switched_now = match asked {
             Asked::Change(_, PolicyChange::Hook { on, .. }) => InTheFile(on),
             Asked::SwitchHook(_, on) => HereAlone(on),
+            Asked::Review(ToReview::Hook(settings)) => {
+                assert_eq!(Some(settings), guard(true).in_file.map(|hook| hook.pinned));
+                IsReviewed
+            }
             Asked::Nothing => Nothing,
             other => panic!("{other:?}"),
         };
@@ -538,8 +616,8 @@ pub(crate) mod tests {
                 problem(true, HookProblem::NotApproved),
                 in_force(),
                 "Needs review",
-                "so no session starts in this project",
-                InTheFile(false),
+                "so no new session starts in this project. A review shows you all of it first.",
+                IsReviewed,
             ),
             (
                 problem(true, HookProblem::NotApproved),
@@ -552,8 +630,8 @@ pub(crate) mod tests {
                 problem(false, HookProblem::NotApproved),
                 in_force(),
                 "Off",
-                "Set `enabled = true` in its table",
-                Nothing,
+                "so it can't be on. A review shows you all of it first.",
+                IsReviewed,
             ),
             (
                 problem(false, HookProblem::NotApproved),
@@ -592,6 +670,84 @@ pub(crate) mod tests {
             ),
         ] {
             assert_row(row);
+        }
+    }
+
+    #[test]
+    fn a_hook_that_keeps_new_sessions_from_starting_can_be_turned_off_unreviewed() {
+        let x = KeyCode::Char('x');
+        let waits = |hook| with(hook, |it| it.problem = Some(HookProblem::NotApproved));
+        let format = |is_on| hook("format.sh", HookTime::AfterCall, &["edit"], is_on);
+        let keys = |page: &SettingsPage| {
+            let keys = page.keys(&MAC, LOOK);
+            format!("{keys:?}")
+        };
+
+        let mut guarded = page(vec![waits(guard(true))], in_force());
+        assert!(
+            keys(&guarded).contains("turn guard.sh off"),
+            "{}",
+            keys(&guarded)
+        );
+        assert_eq!(press(&mut guarded, x), Asked::Nothing);
+        let asked = in_one_row(&text(&guarded));
+        assert!(
+            asked.contains("can run in new sessions of all projects."),
+            "{asked}"
+        );
+        assert!(matches!(
+            press(&mut guarded, KeyCode::Char('y')),
+            Asked::Change(_, PolicyChange::Hook { on: false, .. })
+        ));
+
+        let mut formats = page(vec![waits(format(true))], in_force());
+        assert!(matches!(
+            press(&mut formats, x),
+            Asked::Change(_, PolicyChange::Hook { on: false, .. })
+        ));
+        for other in [waits(format(false)), format(true)] {
+            let mut page = page(vec![other], in_force());
+            assert!(!keys(&page).contains("\"x\""), "{}", keys(&page));
+            assert_eq!(press(&mut page, x), Asked::Nothing);
+        }
+    }
+
+    #[test]
+    fn the_question_after_a_review_says_what_the_hook_can_do_and_turns_on_one_that_is_off() {
+        let settings = |when, enabled| HookSettings {
+            when,
+            enabled,
+            ..crate::hooks::tests::hook("/home/dev/hooks/guard.sh")
+        };
+        for (settings, does, yes) in [
+            (
+                settings(HookTime::BeforeCall, true),
+                "run it before shell commands, without asking you. It can read the workspace and \
+                 block a call.",
+                "approve it",
+            ),
+            (
+                settings(HookTime::AfterCall, false),
+                "run it after shell commands, without asking you. It can read and change files",
+                "approve it and turn it on",
+            ),
+        ] {
+            let read = Reviewed::Hook(Box::new(ReadHook {
+                settings,
+                pin: Pin::default(),
+            }));
+            let mut page = page(vec![guard(true)], in_force());
+            page.ask_about(read.clone());
+            let shown = in_one_row(&text(&page));
+            assert!(
+                shown.starts_with("Approve guard.sh? Halter will"),
+                "{shown}"
+            );
+            assert!(shown.contains(does), "{shown}");
+            let keys = page.keys(&MAC, LOOK);
+            assert_eq!(keys, [KeyHint::new("y", yes)]);
+            assert_eq!(page.escape(), "leave it as it is");
+            assert_eq!(press(&mut page, KeyCode::Char('y')), Asked::Approve(read));
         }
     }
 

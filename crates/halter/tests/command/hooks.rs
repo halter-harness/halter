@@ -92,7 +92,7 @@ fn list(scratch: &Scratch) -> (String, String) {
     (String::from_utf8(listed.stdout).unwrap(), last)
 }
 
-fn run(scratch: &Scratch) -> Output {
+pub(crate) fn run(scratch: &Scratch) -> Output {
     output(scratch.run("Deploy it.", &["--sandbox", "os"]))
 }
 
@@ -101,7 +101,7 @@ pub(crate) fn calls_shell(id: &str, command: &str) -> crate::model_server::Reply
 }
 
 /// Checks that no session starts, and returns why not.
-fn why_no_session_starts(scratch: &Scratch) -> String {
+pub(crate) fn why_no_session_starts(scratch: &Scratch) -> String {
     let ended = run(scratch);
     assert_eq!(ended.status.code(), Some(2), "{ended:?}");
     assert!(!scratch.sessions().exists() || fs::read_dir(scratch.sessions()).unwrap().count() == 0);

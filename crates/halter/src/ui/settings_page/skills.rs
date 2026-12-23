@@ -6,10 +6,9 @@ use halter_core::unseen_characters::with_unseen_written_out;
 
 use super::hooks::how_many;
 use super::servers::{here_and_in_new_sessions, on_or_off, saved_switch};
-use super::{InForce, OnReturn, Row, Sheet, Table};
+use super::{InForce, OnReturn, Row, Sheet, Table, ToReview};
 use crate::listed_skills::{ListedSkill, SkillProblem, is_the_same};
 use crate::skill_page::{in_one_row, place_words};
-use crate::skills_review::ReadSkill;
 use crate::ui::step_lines::cut;
 
 /// The most columns a skill's name takes.
@@ -81,7 +80,7 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
     let is_held_off = turns_on && skill.is_off_above;
     let is_reviewed = turns_on && !is_held_off && needs_review(skill);
     let then = if is_reviewed {
-        OnReturn::ReviewSkill(skill.found.clone())
+        OnReturn::Review(ToReview::Skill(skill.found.clone()))
     } else if is_held_off || (!here && skill.problem.is_some()) {
         OnReturn::Nothing
     } else if skill.is_on == turns_on {
@@ -102,7 +101,7 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
              take it out of that table."
         ));
     }
-    if !matches!(then, OnReturn::Nothing | OnReturn::ReviewSkill(_)) {
+    if !matches!(then, OnReturn::Nothing | OnReturn::Review(_)) {
         about.push(effect(&name, turns_on, here, in_force));
     }
     Row {
@@ -121,7 +120,7 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
 }
 
 /// A folder's name, which can be anything, as one short row.
-fn shown_name(name: &str) -> String {
+pub(super) fn shown_name(name: &str) -> String {
     cut(&in_one_row(name), LONGEST_NAME)
 }
 
@@ -161,27 +160,11 @@ fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
     })
 }
 
-/// The title of the question whether the user approves the skill they were just shown.
-pub(super) fn approve_title(skill: &ReadSkill) -> String {
-    format!("Approve {}?", shown_name(&skill.found.name))
-}
-
-/// What a yes to it means.
+/// What a yes to a skill that the user was just shown means.
 pub(super) const APPROVE_WORDS: &str = "The model will follow the text you were just shown, and \
     it can run the skill's files as commands in Halter's sandbox. Approve it only if you trust \
     all of it. Your yes covers these files as they were shown. When one of them changes, Halter \
     asks you again.";
-
-/// What the page says once the user approved the skill `name` and it was turned on, which came to
-/// `then`.
-pub(crate) fn skill_approved(name: &str, then: &str) -> String {
-    format!("{} is approved. {then}", shown_name(name))
-}
-
-/// What the page says when the yes to the skill `name` could not be kept for the reason `why`.
-pub(crate) fn skill_not_approved(name: &str, why: &str) -> String {
-    format!("Your yes to {} was not kept: {why}.", shown_name(name))
-}
 
 /// What the switch does in the open session, which has the skill on `here` or not.
 fn effect(name: &str, turns_on: bool, here: bool, in_force: &InForce) -> String {
@@ -266,8 +249,9 @@ pub(crate) mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::super::tests::{LOOK, file, in_force, press, press_all, text};
-    use super::super::{Asked, PolicyFile, SettingsPage};
+    use super::super::{Asked, PolicyFile, Reviewed, SettingsPage};
     use super::*;
+    use crate::skills_review::ReadSkill;
 
     const RETURN: KeyCode = KeyCode::Enter;
 
@@ -335,10 +319,10 @@ pub(crate) mod tests {
     enum Switched {
         InTheFile(bool),
         HereAlone(bool),
-        Reviewed,
+        IsReviewed,
         Nothing,
     }
-    use Switched::{HereAlone, InTheFile, Nothing, Reviewed};
+    use Switched::{HereAlone, InTheFile, IsReviewed, Nothing};
 
     /// Checks the row of `skill` in this session, and what Return on it comes to.
     fn assert_row(
@@ -352,7 +336,7 @@ pub(crate) mod tests {
         let switched_now = match press(&mut page, RETURN) {
             Asked::Change(_, PolicyChange::Skill { on, .. }) => InTheFile(on),
             Asked::SwitchSkill(_, on) => HereAlone(on),
-            Asked::ReviewSkill(found) if found == pdf(true).found => Reviewed,
+            Asked::Review(ToReview::Skill(found)) if found == pdf(true).found => IsReviewed,
             Asked::Nothing => Nothing,
             other => panic!("{other:?}"),
         };
@@ -447,14 +431,14 @@ pub(crate) mod tests {
                 in_force(),
                 "Needs review",
                 review,
-                Reviewed,
+                IsReviewed,
             ),
             (
                 with(SkillProblem::NotApproved, false),
                 in_force(),
                 "Off",
                 review,
-                Reviewed,
+                IsReviewed,
             ),
             (
                 off_above(with(SkillProblem::NotApproved, false)),
@@ -468,7 +452,7 @@ pub(crate) mod tests {
                 in_force(),
                 "Needs review",
                 "was added. A review shows you all of it as it is now.",
-                Reviewed,
+                IsReviewed,
             ),
             (
                 with(changed(), true),
@@ -572,10 +556,10 @@ pub(crate) mod tests {
     #[test]
     fn only_a_yes_to_the_question_after_a_review_approves_what_was_shown() {
         let new = with(SkillProblem::NotApproved, true);
-        let read = ReadSkill {
+        let read = Reviewed::Skill(Box::new(ReadSkill {
             found: new.found.clone(),
             pin: Pin::default(),
-        };
+        }));
         let mut page = page(vec![new], in_force());
         page.ask_about(read.clone());
         let shown = in_one_line(&text(&page));
@@ -590,7 +574,7 @@ pub(crate) mod tests {
         assert_eq!(press(&mut left, KeyCode::Esc), Asked::Nothing);
         assert!(text(&left).contains("Needs review"));
         let approved = press(&mut page, KeyCode::Char('y'));
-        assert_eq!(approved, Asked::ApproveSkill(Box::new(read)));
+        assert_eq!(approved, Asked::Approve(read));
         assert!(text(&page).contains("Needs review"));
     }
 

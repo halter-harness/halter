@@ -20,7 +20,7 @@ use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
-use halter_core::skills::{FoundSkill, Skill};
+use halter_core::skills::Skill;
 use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
@@ -42,7 +42,6 @@ use crate::project_notes::ProjectNotes;
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
-use crate::skills_review::ReadSkill;
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -54,9 +53,9 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, hook_stays_off, hook_switched_here,
-    new_sessions_only, proposals_switched_here, saved, search_switched_here, server_switched_here,
-    set_here, skill_approved, skill_not_approved, skill_not_shown, skill_not_switched,
+    BrokenFile, CHANGED_MEANWHILE, InForce, NEW_ONES_RUN_IT, PolicyFile, Reviewed, ToReview,
+    hook_stays_off, hook_switched_here, new_sessions_only, proposals_switched_here, saved,
+    search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
     skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
@@ -421,15 +420,15 @@ fn do_with_settings(
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
+    let (ask, approved) = once_approved(ask, settings, clock);
     let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
     let mut in_force = in_force_now(state, facts, handover);
-    let (ask, approved) = once_approved(ask, settings, clock);
     let mut changed = None;
     let mut policy = None;
     let mut asks_about = None;
     match ask {
         // A yes has become what is left to do after it.
-        SettingsAsk::Show | SettingsAsk::ApproveSkill(_) => {}
+        SettingsAsk::Show | SettingsAsk::Approve(_) => {}
         SettingsAsk::Change(shown, change) => {
             let answer = settings.change(&shown, &change, clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
@@ -471,12 +470,10 @@ fn do_with_settings(
             }
             Err(why) => said = Some(skill_not_shown(&found.name, &why.to_string())),
         },
-        SettingsAsk::ReviewSkill(found) => {
-            match shown_whole(screen, state, facts, handover, found)? {
-                Ok(read) => asks_about = read,
-                Err(why) => said = Some(why),
-            }
-        }
+        SettingsAsk::Review(it) => match shown_whole(screen, state, facts, handover, it)? {
+            Ok(reviewed) => asks_about = reviewed,
+            Err(why) => said = Some(why),
+        },
         SettingsAsk::SwitchHook(settings_sha256, on) => {
             if let Some(set) = set_with(&in_force.hooks, &settings_sha256) {
                 said = Some(hook_switched_here(&set.command, on));
@@ -509,83 +506,92 @@ fn do_with_settings(
         }
     }
     if let Some(approved) = approved {
-        said = Some(approved.said_with(said));
+        said = Some(approved.said_with(said.as_deref()));
     }
     let policy = policy.map_or_else(|| settings.read(), Ok);
     let file = page_file(policy, settings, facts, handover, &in_force);
     state.show_settings(file, in_force, said);
-    if let Some(read) = asks_about {
-        state.ask_about_a_skill(read);
+    if let Some(reviewed) = asks_about {
+        state.ask_about(reviewed);
     }
     Ok(changed)
 }
 
-/// Shows all of the skill that was `found` in the user's pager and returns it as it was shown, or
-/// none when the pager could not start. The inner failure says why the skill can't be shown.
+/// Shows all of `it` in the user's pager and returns it as it was shown, or none when the pager
+/// could not start. The inner failure says why it can't be shown.
 fn shown_whole(
     screen: &mut Screen,
     state: &mut State,
     facts: &Facts,
     handover: &Handover,
-    found: FoundSkill,
-) -> io::Result<Result<Option<ReadSkill>, String>> {
+    it: ToReview,
+) -> io::Result<Result<Option<Reviewed>, String>> {
     let width = usize::from(screen.size()?.width);
-    let name = found.name.clone();
-    let (read, page) = match ReadSkill::read(found, &facts.workspace, width) {
+    let (reviewed, page) = match it.read(&facts.workspace, width) {
         Ok(read) => read,
-        Err(why) => return Ok(Err(skill_not_shown(&name, &why))),
+        Err(why) => return Ok(Err(why)),
     };
     let was_shown = show_in_pager(screen, state, handover, &state.glyphs.text(page))?;
-    Ok(Ok(was_shown.then_some(read)))
+    Ok(Ok(was_shown.then_some(reviewed)))
 }
 
-/// What came of the user's yes to a skill.
+/// What came of the user's yes to what a review showed them.
 enum Approval {
-    /// The yes to the skill of this name is kept.
-    Kept(String),
+    /// The yes to this is kept.
+    Kept(Reviewed),
     /// It is not, as this sentence says.
     NotKept(String),
 }
 
 impl Approval {
-    /// What the page says of it, with what it `said` of turning the skill on.
-    fn said_with(self, said: Option<String>) -> String {
+    /// What the page says of it, with what it `said` of turning it on.
+    fn said_with(self, said: Option<&str>) -> String {
         match self {
-            Approval::Kept(name) => skill_approved(&name, &said.unwrap_or_default()),
+            Approval::Kept(reviewed) => reviewed.approved(said.unwrap_or(NEW_ONES_RUN_IT)),
             Approval::NotKept(why) => why,
         }
     }
 }
 
-/// `ask`, or where it is a yes to a skill, what is left to do once that is kept: to turn the skill
-/// on in the policy file or, where that has it on, in the open session.
+/// `ask`, or where it is a yes to what a review showed, what is left to do once that is kept: to
+/// turn it on in the policy file or, for a skill that the file has on, in the open session.
 fn once_approved(
     ask: SettingsAsk,
     settings: &PolicySettings,
     clock: &impl Clock,
 ) -> (SettingsAsk, Option<Approval>) {
-    let SettingsAsk::ApproveSkill(skill) = ask else {
+    let SettingsAsk::Approve(reviewed) = ask else {
         return (ask, None);
     };
-    let name = skill.found.name.clone();
-    if let Err(why) = skill.approve(clock) {
-        let why = skill_not_approved(&name, &why);
+    if let Err(why) = reviewed.approve(clock) {
+        let why = reviewed.not_approved(&why);
         return (SettingsAsk::Show, Some(Approval::NotKept(why)));
     }
-    let then = match settings.read() {
-        Ok(policy) if policy.extensions.skills_off.contains(&name) => {
-            let on = true;
-            let change = PolicyChange::Skill {
-                name: name.clone(),
-                on,
-            };
-            SettingsAsk::Change(Box::new(policy), change)
+    // The page says what is wrong with a file that can't be read.
+    let then = settings
+        .read()
+        .map_or(SettingsAsk::Show, |policy| turn_on(&reviewed, policy));
+    (then, Some(Approval::Kept(reviewed)))
+}
+
+/// What turns on something that the user approved, as `policy` has it.
+fn turn_on(reviewed: &Reviewed, policy: Policy) -> SettingsAsk {
+    let on = true;
+    let change = match reviewed {
+        Reviewed::Skill(skill) => {
+            let name = skill.found.name.clone();
+            if !policy.extensions.skills_off.contains(&name) {
+                return SettingsAsk::SwitchSkill(name, on);
+            }
+            PolicyChange::Skill { name, on }
         }
-        Ok(_) => SettingsAsk::SwitchSkill(name.clone(), true),
-        // The page says what is wrong with the file.
-        Err(_) => SettingsAsk::Show,
+        Reviewed::Hook(hook) if hook.settings.enabled => return SettingsAsk::Show,
+        Reviewed::Hook(hook) => PolicyChange::Hook {
+            hook: hook.settings.pinned(),
+            on,
+        },
     };
-    (then, Some(Approval::Kept(name)))
+    SettingsAsk::Change(Box::new(policy), change)
 }
 
 /// What became of a change to the policy file.
@@ -688,8 +694,8 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::SwitchServer(..)
         | SettingsAsk::SwitchSkill(..)
         | SettingsAsk::ShowSkill(_)
-        | SettingsAsk::ReviewSkill(_)
-        | SettingsAsk::ApproveSkill(_)
+        | SettingsAsk::Review(_)
+        | SettingsAsk::Approve(_)
         | SettingsAsk::SwitchHook(_, false)
         | SettingsAsk::ShowScript(_)
         | SettingsAsk::SetToolHere(..)

@@ -246,9 +246,9 @@ impl ReadSkill {
     }
 
     /// Keeps the user's yes to it, given at the time of `clock`.
-    pub(crate) fn approve(self, clock: &impl Clock) -> Result<(), String> {
-        let ReadSkill { found, pin } = self;
-        let kept = keep(Answer::Yes, &found, Some(pin), &pins_path()?, clock);
+    pub(crate) fn approve(&self, clock: &impl Clock) -> Result<(), String> {
+        let pin = Some(self.pin.clone());
+        let kept = keep(Answer::Yes, &self.found, pin, &pins_path()?, clock);
         kept.map_err(|error| error.to_string())
     }
 }

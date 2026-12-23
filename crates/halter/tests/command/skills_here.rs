@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::notes::user_texts;
+use crate::review_here::approve_on_the_page;
 use crate::scratch::{Scratch, last_error_line, output};
 use crate::screen::{
     CLEAR_SCREEN, Last, OnTerminal, PAGER_READY, PROMPT_END_MARK, start_with_saving_pager,
@@ -142,30 +143,6 @@ fn a_skill_turned_off_on_the_page_is_out_of_reach_until_it_is_on_again() {
     assert!(back.contains("Run scripts/fill.py twice."), "{back}");
     let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
     assert!(shown.contains("  | Run scripts/fill.py."), "{shown}");
-}
-
-/// Presses return on the skill `name`, reads on in the pager, and says yes to what it showed.
-/// What it does `meanwhile` comes while the pager is open.
-fn approve_on_the_page(
-    halter: &mut OnTerminal,
-    scratch: &Scratch,
-    name: &str,
-    meanwhile: impl FnOnce(),
-) {
-    halter.written.wait_for_a_row(&format!("review {name}"));
-    let before = halter.written.seen.len();
-    halter.press("\r");
-    halter.written.wait_for_after(PAGER_READY, before);
-    meanwhile();
-    halter.press("\r");
-    halter.written.wait_for_a_row(&format!("Approve {name}?"));
-    let approved = || fs::read(scratch.path().join("home/.halter/pins.json")).unwrap();
-    let before = approved();
-    // A yes counts only once the question has been in sight for a moment.
-    halter.press_until("y", || approved() != before);
-    halter
-        .written
-        .wait_for_a_row(&format!("{name} is approved."));
 }
 
 #[test]

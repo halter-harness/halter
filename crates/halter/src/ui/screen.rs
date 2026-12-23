@@ -3174,9 +3174,9 @@ mod tests {
 
         use crate::listed_skills::{ListedSkill, SkillProblem};
         use crate::skills_review::ReadSkill;
-        use crate::ui::settings_page::PolicyFile;
         use crate::ui::settings_page::skill_examples::{session_with, skill};
         use crate::ui::settings_page::tests::file;
+        use crate::ui::settings_page::{PolicyFile, Reviewed, ToReview};
 
         let mut state = finished();
         let skills = vec![
@@ -3220,13 +3220,13 @@ mod tests {
             &drawn(&mut state, 80, 24, "00:50.000"),
         );
         press(&mut state, &[ENTER]);
-        let Some(ScreenAction::Settings(SettingsAsk::ReviewSkill(found))) =
+        let Some(ScreenAction::Settings(SettingsAsk::Review(ToReview::Skill(found)))) =
             state.screen_action.take()
         else {
             panic!("return asks for the review");
         };
         let pin = Pin::default();
-        state.ask_about_a_skill(ReadSkill { found, pin });
+        state.ask_about(Reviewed::Skill(Box::new(ReadSkill { found, pin })));
         for (name, columns, rows) in [
             ("settings-skill-question", 80, 24),
             ("settings-skill-question-40", 40, 12),
@@ -3242,6 +3242,42 @@ mod tests {
                 PolicyChange::Skill { ref name, on: true }
             ))) if name == "release"
         ));
+    }
+
+    #[test]
+    fn a_hook_that_waits_for_a_review_says_what_it_holds_up_and_can_be_turned_off() {
+        use halter_core::extensions::HookTime;
+        use halter_core::pins::Pin;
+
+        use crate::hooks::ReadHook;
+        use crate::listed_hooks::HookProblem;
+        use crate::ui::settings_page::hook_examples::hook;
+        use crate::ui::settings_page::tests::{file, in_force};
+        use crate::ui::settings_page::{PolicyFile, Reviewed};
+
+        let mut state = finished();
+        let mut guard = hook("no-publish.sh", HookTime::BeforeCall, &["shell"], true);
+        guard.in_file.as_mut().unwrap().problem = Some(HookProblem::NotApproved);
+        let file = PolicyFile {
+            hooks: vec![guard],
+            ..file("")
+        };
+        state.show_settings(file, in_force(), None);
+        press(&mut state, &[DOWN, DOWN, ENTER]);
+        for (name, columns, rows) in [
+            ("settings-hook-to-review", 80, 24),
+            ("settings-hook-to-review-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        state.ask_about(Reviewed::Hook(Box::new(ReadHook {
+            settings: crate::hooks::tests::hook("/home/dev/hooks/no-publish.sh"),
+            pin: Pin::default(),
+        })));
+        assert_fixture(
+            "settings-hook-approval",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
     }
 
     #[test]

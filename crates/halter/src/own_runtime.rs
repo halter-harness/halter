@@ -1,4 +1,4 @@
-//! Runs async work from code that is not async, before a session's own runtime starts.
+//! Runs async work from code that is not async and outside a session's own runtime.
 
 /// Runs `work` to its end on a runtime of its own, on this thread, so that every sandbox it
 /// starts is tied to a thread that waits for it. What `work` left on the runtime's own threads, such
