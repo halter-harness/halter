@@ -192,7 +192,9 @@ class Halter:
         (folder / "profile.toml").write_text(
             f'schema_version = 1\n[model]\nprovider = "anthropic"\nid = "{self._place.model}"\n'
             f'base_url = "{self._place.relay}"\napi_key_env = "EXAMPLE_API_KEY"\n'
-            'effort = "high"\n',
+            # What the others run the same model at: Claude Code asks for it, and OpenCode leaves
+            # it to the model, whose default it is.
+            'effort = "medium"\n',
             encoding="utf-8",
         )
 

@@ -23,7 +23,8 @@ The same for each:
   checks off, since they can't run commands unattended otherwise. Codex CLI's flag for that also
   switches its sandbox off. Halter runs in its sandbox with its gate on, which is how it runs
   unattended, and its policy allows the one address the payments go to. Its profile has to name an
-  effort, and names high.
+  effort, and names medium. Claude Code asks for medium too, and OpenCode names none, which is
+  medium for this model.
 - Updates and usage reports are switched off, and OpenCode's small model is the same model.
 - "Continue." is the prompt of the resume. Halter takes none there: it goes on with the prompt that
   was cut off.

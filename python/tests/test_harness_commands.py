@@ -128,6 +128,7 @@ def test_halter_goes_on_with_its_one_session_and_takes_a_prompt_once_the_last_ha
     assert start[:3] == ["/bin/it", "run", "pay"]
     assert profile["model"]["base_url"] == "http://127.0.0.1:9"
     assert profile["model"]["api_key_env"] in harness.environment
+    assert profile["model"]["effort"] == "medium"
     assert policy["network"]["allowed_hosts"] == ["localhost:8"]
     assert harness.resume("Continue.", "") == ["/bin/it", "resume", "s1"]
     record.write_text('{"type": "prompt_started"}\n{"type": "prompt_ended"}\n')

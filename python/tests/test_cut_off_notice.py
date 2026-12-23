@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from halter_harness.cut_off_notice import told_about
+from halter_harness.cut_off_notice import offers_tools, told_about
 
 
 def pay(payment: str) -> str:
@@ -66,3 +66,14 @@ def test_the_responses_format_is_read_with_both_kinds_of_call() -> None:
     assert told_about("p1", asked) == "aborted"
     assert told_about("p2", asked) == "stopped"
     assert told_about("p1", {"input": "begin"}) is None
+
+
+def test_a_request_offers_tools_wherever_its_format_lists_them() -> None:
+    tools = [{"name": "run"}]
+    talk = messages({"type": "text", "text": "Paying."})
+
+    assert offers_tools(talk | {"tools": tools})
+    assert offers_tools({"input": [{"type": "additional_tools", "tools": tools}]})
+    assert not offers_tools(talk)
+    assert not offers_tools(talk | {"tools": []})
+    assert not offers_tools({"input": "Name this session."})

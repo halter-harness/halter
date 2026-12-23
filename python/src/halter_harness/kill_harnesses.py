@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 
-from halter_harness.cut_off_notice import told_about
+from halter_harness.cut_off_notice import offers_tools, told_about
 from halter_harness.harness_commands import Place, SaidNothing
 from halter_harness.harness_rounds import run_rounds
 from halter_harness.harness_session import HARNESSES, Contender, EpisodeFailed, Session
@@ -122,7 +122,8 @@ def run_episode(contender: Contender, point: KillPoint, folder: Path, seconds: f
             resumed = session.run("resume", harness.resume(RESUME_PROMPT, said))
             last_message = harness.last_message(resumed)
             # Later requests hold the calls of the resumed session too, so only the first counts.
-            first = next((a for a in relay.asked()[asked_before:] if TASK_START in str(a)), None)
+            resumed_with = (asked for asked in relay.asked()[asked_before:] if offers_tools(asked))
+            first = next((asked for asked in resumed_with if TASK_START in str(asked)), None)
             told = told_about(point.payment, first) if first else None
         except (EpisodeFailed, SaidNothing) as error:
             failed = str(error)
