@@ -4,7 +4,7 @@
 
       Switch to claude-example-5?
 
-      The conversation is 3.1K tokens. claude-example-5 has a context window of 2K, so it doesn't
+      The conversation is 3.2K tokens. claude-example-5 has a context window of 2K, so it doesn't
       fit, even without old command output.
 
 

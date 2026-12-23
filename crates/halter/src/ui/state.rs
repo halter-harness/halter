@@ -488,6 +488,8 @@ pub(crate) struct State {
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
     picked: Option<Box<Picked>>,
+    /// The model to go on with once the rewind that is under way is done.
+    after_the_rewind: Option<Box<Picked>>,
     /// The model that the new session is to go on with, which takes this one's place.
     for_new_session: Option<Box<Picked>>,
     // Whether the user has asked to leave, while the session still closes.
@@ -671,6 +673,7 @@ impl State {
             replaced_by: None,
             joining: BTreeSet::new(),
             picked: None,
+            after_the_rewind: None,
             for_new_session: None,
             leaving: false,
             after_rewind: None,
@@ -777,10 +780,7 @@ impl State {
                     .rewinding
                     .take_if(|rewinding| *rewinding == to)
                     .is_some();
-                if chosen {
-                    // The rewind was to come before the change of model.
-                    self.picked = None;
-                }
+                let keeps_model = chosen && self.after_the_rewind.take().is_some();
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
                     Some(Page::Switch(page)) => page.cannot(to, why),
@@ -795,7 +795,12 @@ impl State {
                     | None
                         if chosen =>
                     {
-                        self.note = Some(format!("Halter didn't rewind, because {why}."));
+                        let model = if keeps_model {
+                            " This session keeps its model."
+                        } else {
+                            ""
+                        };
+                        self.note = Some(format!("Halter didn't rewind, because {why}.{model}"));
                     }
                     // What it would do was asked, and the user has left the page since.
                     Some(
@@ -976,6 +981,7 @@ impl State {
             self.page = None;
             self.rewinding = None;
             self.after_rewind = Some(AfterRewind::default());
+            self.picked = self.picked.take().or(self.after_the_rewind.take());
         }
         // Taken out so that the state can change while the line before is read.
         let mut lines = std::mem::take(&mut self.lines);
@@ -1658,6 +1664,7 @@ impl State {
     /// Takes in the model that the session is to go on with. A prompt that runs ends on the one it
     /// has.
     fn pick(&mut self, picked: Box<Picked>) {
+        self.after_the_rewind = None;
         let profile = &picked.profile;
         let id = plain(&profile.model.id);
         let is_same = |now: &Profile| {
@@ -1682,7 +1689,12 @@ impl State {
             return;
         }
         match SwitchPage::about(picked, &self.lines) {
-            Ok(page) => self.open_page(Page::Switch(Box::new(page))),
+            Ok(page) => {
+                // One that waited for the prompt's end gives way to this one, also when the user
+                // stays with the model of now.
+                self.picked = None;
+                self.open_page(Page::Switch(Box::new(page)));
+            }
             Err(picked) => self.go_on_with(picked),
         }
     }
@@ -1717,7 +1729,7 @@ impl State {
             }
             switch::Asked::TryAgain(picked, to) => {
                 self.page = None;
-                self.picked = Some(picked);
+                self.after_the_rewind = Some(picked);
                 Some(self.rewind_to(to))
             }
             switch::Asked::NewSession(picked) => {
@@ -2569,6 +2581,8 @@ impl State {
                 .picked
                 .filter(|_| same_session)
                 .or(self.for_new_session),
+            // The prompt that was taken back still stands in the writing area.
+            after_rewind: self.after_rewind.map(|_| AfterRewind::default()),
             ..State::new()
         }
     }
@@ -6573,6 +6587,21 @@ mod tests {
     }
 
     #[test]
+    fn staying_with_the_model_also_drops_one_that_waited_for_the_prompts_end() {
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        state.show_models(made_up_choices(), Some("claude"));
+        state.show_models(made_up_choices(), None);
+        state.take_event(prompt_ended(3, "00:01.000"));
+        state.take_key(press(KeyCode::Down));
+        state.take_key(enter());
+        assert!(matches!(state.page, Some(Page::Switch(_))));
+
+        state.take_key(press(KeyCode::Esc));
+
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
     fn an_answer_counts_once_the_question_of_the_conversation_was_seen() {
         let mut state = asked_what_becomes_of_the_conversation();
         let at = |time: &str| format!("2026-12-22T14:05:{time}Z").parse().unwrap();
@@ -6647,11 +6676,26 @@ mod tests {
         state.take_event(Event::Recorded(done));
         assert_eq!(state.text(), "go");
         assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+        // The return key that is held down doesn't send what the user may want to change first.
+        let mut state = state.for_the_next_session();
+        let at = |time: &str| format!("2027-01-10T09:01:{time}Z").parse().unwrap();
+        assert_eq!(state.take_key_at(enter(), at("10")), None);
+        assert_eq!(state.text(), "go");
 
         let (mut state, to) = chosen();
         state.take_event(refused(to));
         assert_eq!(state.due(), None, "a rewind that failed changes no model");
         assert_eq!(state.text(), "");
+        let note = state.note.as_deref().unwrap();
+        assert!(note.ends_with("This session keeps its model."), "{note}");
+
+        // A model picked beside a rewind that has nothing to do with it goes on without that.
+        let (mut state, to) = chosen();
+        state.show_models(made_up_choices(), Some("claude"));
+        state.take_event(refused(to));
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+        let note = state.note.as_deref().unwrap();
+        assert!(!note.contains("keeps its model"), "{note}");
     }
 
     #[test]

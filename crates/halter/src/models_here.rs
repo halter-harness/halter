@@ -118,14 +118,12 @@ pub(crate) fn models_here(
     };
     let mut choices = model_choices(&sources, &today);
     choices.looked = looked(&providers, &servers, &choices, &ports);
-    choices = match profile {
-        Some(ProfilePlace::Flag(_)) => choices.with_nothing_saved(),
-        Some(ProfilePlace::Home(_)) | None => {
-            let model = of_new_sessions.map(|profile| profile.model);
-            choices.of_new_sessions = OfNewSessions::Saved(model);
-            choices
-        }
-    };
+    if let Some(flag) = profile.and_then(ProfilePlace::flag) {
+        choices = choices.with_nothing_saved(flag);
+    } else {
+        let model = of_new_sessions.map(|profile| profile.model);
+        choices.of_new_sessions = OfNewSessions::Saved(model);
+    }
     (choices, problem)
 }
 

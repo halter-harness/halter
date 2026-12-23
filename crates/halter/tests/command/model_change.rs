@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::Scratch;
-use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
+use crate::screen::{Last, OnTerminal, RETURN_PAUSE, wait_for_the_prompts_end};
 
 const OTHER_KEY: (&str, &str) = ("OTHER_API_KEY", "made-up-other-key");
 
@@ -265,8 +265,9 @@ fn the_last_prompt_is_taken_back_and_tried_again_on_the_picked_model() {
         .written
         .wait_for_a_row("You switched from example-model-1 to example-model-2.");
     assert!(!made.exists());
-    // The prompt is back in the writing area, so the send key alone sends it.
-    halter.press_until("\r", || {
+    // The prompt is back in the writing area, so the send key alone sends it. It counts once it
+    // was let go for a moment.
+    halter.press_every(RETURN_PAUSE, "\r", || {
         scratch.record().matches("prompt_ended").count() == 2
     });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -278,4 +279,41 @@ fn the_last_prompt_is_taken_back_and_tried_again_on_the_picked_model() {
     let messages = again["messages"].to_string();
     assert!(messages.contains("make a file"), "{messages}");
     assert!(!messages.contains("The file is made"), "{messages}");
+}
+
+#[test]
+fn a_new_session_that_changes_its_model_at_once_still_says_that_it_is_new() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+    save_another_model(&scratch, true);
+
+    halter.press("/model example-model-2\r");
+
+    halter.written.wait_for_a_row("│ example-model-2");
+    halter.written.wait_for_a_row("This is a new session.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_session_started_with_a_model_flag_keeps_the_profile_file_as_it_is() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::on_disk(&server.base_url);
+    let keys = [("ANTHROPIC_API_KEY", "made-up")];
+    let mut halter = start(&scratch, &["--model", "example-model-3"], &keys);
+    let before = fs::read_to_string(own_profile(&scratch)).unwrap();
+
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("started with --model");
+    halter.press("/claude-opus-5-5\r");
+    halter.written.wait_for_a_row("│ claude-opus-5-5");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(own_profile(&scratch)).unwrap(), before);
 }

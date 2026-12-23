@@ -84,8 +84,8 @@ pub(crate) enum OfNewSessions {
     /// The one in the user's profile file, or none where that can't be read. A change is saved
     /// there.
     Saved(Option<ModelSettings>),
-    /// The one that `--profile` names, so that a change holds in the open session only.
-    FromFlag,
+    /// The one that this flag decides, so that a change holds in the open session only.
+    FromFlag(&'static str),
 }
 
 impl Default for OfNewSessions {
@@ -128,8 +128,8 @@ pub(crate) struct WithKey {
 impl ModelChoices {
     /// The same choices where no file of the user's may change: a yes to a server is not
     /// remembered then, so it is asked for each time.
-    pub(crate) fn with_nothing_saved(mut self) -> ModelChoices {
-        self.of_new_sessions = OfNewSessions::FromFlag;
+    pub(crate) fn with_nothing_saved(mut self, flag: &'static str) -> ModelChoices {
+        self.of_new_sessions = OfNewSessions::FromFlag(flag);
         let listed = self.providers.iter_mut().flat_map(|it| &mut it.models);
         for choice in self.used.iter_mut().chain(listed) {
             if let Some(here) = &mut choice.on_this_machine
@@ -714,9 +714,12 @@ pub(crate) mod tests {
                 .count()
         };
         assert_ne!(asked_once(&choices), 0);
-        let choices = choices.with_nothing_saved();
+        let choices = choices.with_nothing_saved("--profile");
         assert_eq!(asked_once(&choices), 0);
-        assert_eq!(choices.of_new_sessions, OfNewSessions::FromFlag);
+        assert_eq!(
+            choices.of_new_sessions,
+            OfNewSessions::FromFlag("--profile")
+        );
         let ollama = choices.providers[2].models[0].on_this_machine.as_ref();
         assert_eq!(ollama.unwrap().asks, Asks::EachTime);
     }

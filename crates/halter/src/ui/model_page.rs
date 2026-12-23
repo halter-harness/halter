@@ -287,6 +287,7 @@ impl ModelPage {
                 .typed
                 .push_str(text.lines().next().unwrap_or("").trim());
             search.look();
+            search.in_list = false;
         }
     }
 
@@ -457,8 +458,8 @@ impl ModelPage {
                 format!("This session uses {now}. New ones use {}.", plain(&new.id))
             }
             OfNewSessions::Saved(None) => format!("This session uses {now}."),
-            OfNewSessions::FromFlag => format!(
-                "This session uses {now}. Halter was started with --profile, so a change holds in \
+            OfNewSessions::FromFlag(flag) => format!(
+                "This session uses {now}. Halter was started with {flag}, so a change holds in \
                  this session only."
             ),
         }
@@ -732,13 +733,17 @@ impl Drawn<'_> {
 
     /// The page's title with an empty row under it.
     fn title(&mut self, words: &str) {
+        self.bold(words);
+        self.gap(1);
+    }
+
+    fn bold(&mut self, words: &str) {
         for row in wrap(words, self.room()) {
             self.lines.push(Line::from(vec![
                 Span::raw(" ".repeat(TEXT_START)),
                 Span::styled(row, Style::new().add_modifier(Modifier::BOLD)),
             ]));
         }
-        self.gap(1);
     }
 
     fn sentence(&mut self, words: &str) {
@@ -1225,7 +1230,7 @@ mod tests {
 
     /// The page of a session that was started with `--profile`.
     fn page_from_a_flag() -> ModelPage {
-        let choices = made_up_choices().with_nothing_saved();
+        let choices = made_up_choices().with_nothing_saved("--profile");
         ModelPage::new(choices.used[0].profile.clone(), choices)
     }
 
@@ -1288,6 +1293,9 @@ mod tests {
             press(&mut page, &[Down, back]);
             assert_eq!(page.take_key(Char('s')), Asked::Nothing, "{back:?}");
         }
+        press(&mut page, &[Down]);
+        page.take_paste("eek");
+        assert_eq!(page.take_key(Char('s')), Asked::Nothing);
         // In the list the row of the search has no cursor.
         let has_cursor = |page: &ModelPage| {
             let now = "2026-12-22T14:05:00Z".parse().unwrap();
@@ -1318,6 +1326,6 @@ mod tests {
         choices.of_new_sessions = OfNewSessions::Saved(None);
         assert!(!page(&choices).contains("ew ones"));
         let says = "started with --profile, so a change holds in this session only.";
-        assert!(page(&choices.with_nothing_saved()).contains(says));
+        assert!(page(&choices.with_nothing_saved("--profile")).contains(says));
     }
 }

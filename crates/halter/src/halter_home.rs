@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use halter_core::policy::USER_POLICY_FILE;
 
+use crate::NewSessionArgs;
+
 /// The sessions folder for this command: the flag, else `sessions` in Halter's home folder.
 pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
     match flag {
@@ -17,37 +19,40 @@ pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
 
 /// The profile file that this command goes by.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProfilePlace {
-    /// The user's own, `profile.toml` in Halter's home folder.
-    Home(PathBuf),
-    /// The one that `--profile` names.
-    Flag(PathBuf),
+pub(crate) struct ProfilePlace {
+    path: PathBuf,
+    /// The flag that names the model of new sessions, or the file it stands in, when one does.
+    flag: Option<&'static str>,
 }
 
 impl ProfilePlace {
-    /// The place for this command: the flag, else Halter's home folder.
-    pub(crate) fn of(flag: Option<PathBuf>) -> Result<ProfilePlace, String> {
-        let is_given = flag.is_some();
-        let path = profile_path(flag)?;
-        Ok(if is_given {
-            ProfilePlace::Flag(path)
-        } else {
-            ProfilePlace::Home(path)
+    /// The place for a command with the flags `args`.
+    pub(crate) fn of(args: &NewSessionArgs) -> Result<ProfilePlace, String> {
+        let flags = [
+            ("--profile", args.profile.is_some()),
+            ("--model", args.model.is_some()),
+            ("--base-url", args.base_url.is_some()),
+        ];
+        Ok(ProfilePlace {
+            path: profile_path(args.profile.clone())?,
+            flag: flags
+                .into_iter()
+                .find_map(|(flag, is_given)| is_given.then_some(flag)),
         })
     }
 
     pub(crate) fn path(&self) -> &Path {
-        match self {
-            ProfilePlace::Home(path) | ProfilePlace::Flag(path) => path,
-        }
+        &self.path
     }
 
-    /// The file that a change of the model is saved to, or none where `--profile` holds.
+    /// The flag that decides the model of new sessions, whatever the file says.
+    pub(crate) fn flag(&self) -> Option<&'static str> {
+        self.flag
+    }
+
+    /// The file that a change of the model is saved to, or none where a flag decides it.
     pub(crate) fn saves_to(&self) -> Option<&Path> {
-        match self {
-            ProfilePlace::Home(path) => Some(path),
-            ProfilePlace::Flag(_) => None,
-        }
+        self.flag.is_none().then_some(self.path.as_path())
     }
 }
 

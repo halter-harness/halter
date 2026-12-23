@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::changed_profile::{ChangedProfile, profiles_so_far};
+use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
@@ -58,7 +59,6 @@ use crate::ui::item_lines::{conversation_lines, dollars, token_count};
 use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
-use crate::ui::model_page::switch::last_request_tokens;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
@@ -1026,9 +1026,9 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
 }
 
 /// What a model call costs more that reads the conversation without the cache, whose tokens each
-/// cost `price` more per million then, when that is known. None before the first call.
+/// cost `price` more per million then, when that is known. None before the first reply.
 fn uncached_once(state: &State, price: Option<f64>) -> Option<String> {
-    let tokens = last_request_tokens(state.lines())?;
+    let tokens = conversation_tokens(state.lines())?;
     let count = format!("{} tokens", token_count(tokens));
     Some(match price {
         Some(price) => format!("{count}, about {} more", dollars(cost_of(tokens, price))),
@@ -1315,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_without_the_cache_costs_what_the_last_reply_was_sent() {
+    fn a_read_without_the_cache_costs_the_last_request_and_its_reply() {
         let mut state = State::new();
         assert_eq!(uncached_once(&state, Some(0.14)), None);
         state.take_event(session_started());
@@ -1323,11 +1323,11 @@ mod tests {
         state.take_event(turn_started(2, "00:00.010"));
         state.take_event(reply(3, "00:01.000", "Hello.", 0));
 
-        let sent = state.meter_rows()[0].request_tokens.unwrap();
-        let count = format!("{} tokens", token_count(sent));
+        // 120 went to the model and 60 came back, which the next request carries too.
+        let count = "180 tokens".to_owned();
         assert_eq!(uncached_once(&state, None), Some(count.clone()));
         // At a million dollars per million tokens, the cost is the count.
-        let cost = format!("{count}, about ${sent}.0000 more");
+        let cost = format!("{count}, about $180.0000 more");
         assert_eq!(uncached_once(&state, Some(1_000_000.0)), Some(cost));
     }
 

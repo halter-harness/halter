@@ -5,9 +5,8 @@ use std::ops::Range;
 
 use halter_core::active_path::active_path;
 use halter_core::changed_profile::profile_now;
-use halter_core::clearing::batch_after_too_long;
+use halter_core::clearing::{batch_after_too_long, conversation_tokens};
 use halter_core::event::{Entry, Line as RecordLine};
-use halter_core::meter::{CallOutcome, meter_rows};
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use jiff::Timestamp;
@@ -96,7 +95,7 @@ impl SwitchPage {
         let (Some(last), Some(now)) = (last_prompt(lines), profile_now(lines)) else {
             return Err(picked);
         };
-        let tokens = last_request_tokens(lines);
+        let tokens = conversation_tokens(lines);
         let fits = tokens.is_none_or(|tokens| fits(tokens, &picked, lines));
         let choices = if fits {
             vec![Choice::Keep, Choice::TryAgain]
@@ -194,8 +193,73 @@ impl SwitchPage {
         }
     }
 
-    /// The page's lines for a window `width` columns wide, and which of them are the chosen one's.
-    pub(crate) fn lines(&self, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Range<usize>) {
+    /// The page's lines for a window `width` columns wide with few rows, in fewer words and without
+    /// empty rows. The rest as in `lines`.
+    pub(crate) fn tight_lines(
+        &self,
+        width: usize,
+        theme: &Theme,
+    ) -> (Vec<Line<'static>>, Range<usize>, usize) {
+        let mut page = Drawn {
+            lines: Vec::new(),
+            chosen: 0..0,
+            width,
+            theme,
+        };
+        page.bold(&format!("Switch to {}?", self.after()));
+        page.sentence(&self.short_length());
+        let first = page.lines.len();
+        for (index, choice) in self.choices.iter().enumerate() {
+            let is_chosen = index == self.chosen;
+            page.choice(choice.name(), is_chosen);
+            if is_chosen && *choice != Choice::Keep {
+                page.sentence(&self.explained(*choice));
+                page.chosen.end = page.lines.len();
+            }
+        }
+        (page.lines, page.chosen, first)
+    }
+
+    /// How long the conversation is and what the next request costs, in few words.
+    fn short_length(&self) -> String {
+        let count = self.tokens.map_or_else(
+            || "The conversation".to_owned(),
+            |tokens| format!("{} tokens", token_count(tokens)),
+        );
+        if self.choices == [Choice::NewSession] {
+            let window = self.picked.window_tokens.map(token_count);
+            return format!(
+                "{count} don't fit its {} context window.",
+                window.unwrap_or_default()
+            );
+        }
+        let next = match (self.price(), self.tokens) {
+            (Some(price), Some(tokens)) if price > 0.0 => {
+                let cost = dollars(cost_of(tokens, price));
+                format!(". The next request costs about {cost}")
+            }
+            (Some(price), None) if price > 0.0 => ". The next request costs more".to_owned(),
+            (Some(_), _) => String::new(),
+            (None, _) => ", and Halter doesn't know its prices".to_owned(),
+        };
+        let is = if self.tokens.is_some() { "," } else { " is" };
+        format!("{count}{is} not cached yet{next}.")
+    }
+
+    /// What it costs per million tokens to read what is in no cache yet.
+    fn price(&self) -> Option<f64> {
+        // A provider that charges nothing extra for a write may list no price for it.
+        let prices = self.picked.prices?;
+        Some(prices.input.max(prices.cache_write))
+    }
+
+    /// The page's lines for a window `width` columns wide, which of them are the chosen one's, and
+    /// where the choices begin.
+    pub(crate) fn lines(
+        &self,
+        width: usize,
+        theme: &Theme,
+    ) -> (Vec<Line<'static>>, Range<usize>, usize) {
         let mut page = Drawn {
             lines: Vec::new(),
             chosen: 0..0,
@@ -205,6 +269,7 @@ impl SwitchPage {
         page.title(&format!("Switch to {}?", self.after()));
         page.sentence(&self.length());
         page.gap(2);
+        let first = page.lines.len();
         for (index, choice) in self.choices.iter().enumerate() {
             if index > 0 {
                 page.gap(1);
@@ -223,7 +288,7 @@ impl SwitchPage {
                 self.before
             ));
         }
-        (page.lines, page.chosen)
+        (page.lines, page.chosen, first)
     }
 
     fn after(&self) -> String {
@@ -245,11 +310,7 @@ impl SwitchPage {
                 window.unwrap_or_default()
             );
         }
-        let price = self.picked.prices.map(|prices| {
-            // A provider that charges nothing extra for a write may list no price for it.
-            prices.input.max(prices.cache_write)
-        });
-        let next = match (price, self.tokens) {
+        let next = match (self.price(), self.tokens) {
             (Some(price), _) if price <= 0.0 => {
                 ", so the next request takes longer. It costs nothing".to_owned()
             }
@@ -404,15 +465,6 @@ fn last_prompt(lines: &[RecordLine]) -> Option<LastPrompt> {
     })
 }
 
-/// How many tokens the last request held that got a reply.
-pub(crate) fn last_request_tokens(lines: &[RecordLine]) -> Option<u64> {
-    let rows = meter_rows(lines);
-    let mut calls = rows.iter().rev();
-    calls
-        .find(|row| row.outcome == CallOutcome::Reply)?
-        .request_tokens
-}
-
 /// Whether a conversation of `tokens` in `lines` has room in the window of `picked` beside its
 /// longest reply, once Halter has cleared the old output it can.
 fn fits(tokens: u64, picked: &Picked, lines: &[RecordLine]) -> bool {
@@ -439,7 +491,7 @@ mod tests {
     use crate::ui::sample::turn_started;
     use crate::ui::sample::{changed_to, prompt_ended, prompt_started, reply, session_started};
 
-    /// The lines of a session with one prompt, whose last request held `tokens` and 120 more.
+    /// The lines of a session with one prompt, whose last call held and gave `tokens` and 180 more.
     fn record(tokens: u64) -> Vec<RecordLine> {
         let model = &made_up_choices().used[0].profile;
         [
@@ -473,6 +525,51 @@ mod tests {
     }
 
     #[test]
+    fn a_small_window_gets_the_same_facts_in_fewer_words() {
+        let mut picked = picked();
+        for (input, says) in [
+            (
+                Some(1.0),
+                "10K tokens, not cached yet. The next request costs about $0.0100.",
+            ),
+            (Some(0.0), "10K tokens, not cached yet."),
+            (
+                None,
+                "10K tokens, not cached yet, and Halter doesn't know its prices.",
+            ),
+        ] {
+            picked.prices = input.map(|input| Prices {
+                input,
+                output: 9.0,
+                cache_read: 0.1,
+                cache_write: 0.0,
+            });
+            assert_eq!(page(picked.clone(), &record(9_820)).short_length(), says);
+        }
+        for (input, says) in [
+            (
+                1.0,
+                "The conversation is not cached yet. The next request costs more.",
+            ),
+            (0.0, "The conversation is not cached yet."),
+        ] {
+            picked
+                .prices
+                .get_or_insert(Prices {
+                    input,
+                    output: 9.0,
+                    cache_read: 0.1,
+                    cache_write: 0.0,
+                })
+                .input = input;
+            assert_eq!(page(picked.clone(), &record(0)[..3]).short_length(), says);
+        }
+        picked.window_tokens = Some(2_000);
+        let words = page(picked, &record(9_820)).short_length();
+        assert_eq!(words, "10K tokens don't fit its 2K context window.");
+    }
+
+    #[test]
     fn a_session_with_no_prompt_has_nothing_to_ask_about() {
         assert_eq!(SwitchPage::about(picked(), &record(0)[..2]), Err(picked()));
     }
@@ -486,14 +583,14 @@ mod tests {
             (11_000, vec![Choice::Keep, Choice::TryAgain]),
         ] {
             picked.window_tokens = Some(window);
-            let page = page(picked.clone(), &record(9_880));
+            let page = page(picked.clone(), &record(9_820));
             assert_eq!(page.choices, choices, "{window}");
         }
         // A reply is held to a quarter of the window.
         picked.profile.model.max_output_tokens = 1_000_000;
         for (window, choices) in [(13_332, 1), (13_334, 2)] {
             picked.window_tokens = Some(window);
-            let page = page(picked.clone(), &record(9_880));
+            let page = page(picked.clone(), &record(9_820));
             assert_eq!(page.choices.len(), choices, "{window}");
         }
     }
@@ -516,7 +613,7 @@ mod tests {
             (None, "and Halter doesn't know its prices."),
         ] {
             picked.prices = known;
-            let words = page(picked.clone(), &record(9_880)).length();
+            let words = page(picked.clone(), &record(9_820)).length();
             assert!(
                 words.starts_with("The conversation is 10K tokens. None"),
                 "{words}"

@@ -32,6 +32,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
@@ -297,6 +298,20 @@ fn foot_keys(keys: &[KeyHint], area: Rect, theme: &Theme) -> Vec<Vec<Span<'stati
     }
 }
 
+/// What the question about the conversation shows in `area`, as `SwitchPage::lines` gives it.
+fn switch_lines(
+    page: &SwitchPage,
+    area: Rect,
+    look: &Look,
+) -> (Vec<Line<'static>>, Range<usize>, usize) {
+    let width = usize::from(area.width);
+    if area.height < ROOM_FOR_SENTENCES.1 {
+        page.tight_lines(width, &look.theme)
+    } else {
+        page.lines(width, &look.theme)
+    }
+}
+
 /// The columns a page's text can take.
 fn page_text_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(TEXT_START + MARGIN)
@@ -391,8 +406,8 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Switch(page)) => {
-            let (lines, chosen) = page.lines(width, &look.theme);
-            in_sight = Some((chosen.clone(), chosen.start));
+            let (lines, chosen, heading) = switch_lines(page, area, look);
+            in_sight = Some((chosen, heading));
             let keys = page.keys(look.keys.send);
             (lines.into(), foot_keys(&keys, area, &look.theme))
         }

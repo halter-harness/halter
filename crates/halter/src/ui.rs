@@ -210,6 +210,9 @@ impl Opening {
                     .start_notices
                     .retain(|warning| !shown.warned.contains(warning));
                 shown.warned.extend_from_slice(&begins.start_notices);
+                if matches!(begins.before, Before::Nothing) {
+                    shown.began_with.clone_from(&begins.in_place_of);
+                }
                 Ok(Started {
                     handle,
                     shown,
@@ -274,6 +277,8 @@ struct Shown {
     read_only: bool,
     /// The warnings it was shown with, which are not given again when it is given more.
     warned: Vec<String>,
+    /// What a new session said first, which it says again when it opens again before a prompt.
+    began_with: Vec<String>,
     /// The model it goes by.
     model: ModelSettings,
 }
@@ -591,6 +596,7 @@ fn ready_again(
             session_dir: args.session.session_dir.clone(),
             read_only,
             warned: Vec::new(),
+            began_with: Vec::new(),
             model: settings,
         },
         begins: Begins {
@@ -748,6 +754,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             session_dir,
             read_only: args.session.read_only,
             warned: Vec::new(),
+            began_with: Vec::new(),
             model: settings,
         },
         begins: Begins {
@@ -846,7 +853,7 @@ fn another_model_for(
                     Outcome::CannotRun(format!("your yes could not be saved, since {why}"))
                 })?;
         }
-        let place = ProfilePlace::of(args.session.profile.clone());
+        let place = ProfilePlace::of(&args.session);
         let mut other = OtherModel {
             change,
             model_from: "Chosen with /model.".to_owned(),
@@ -1067,7 +1074,14 @@ async fn started_again(
     let mut switched = switched_since_opened(&lines);
     let tools = &opening.shown.facts.in_force.tools;
     switched.tools.retain(|name, _| tools.contains_key(name));
-    opening.shown.warned.clone_from(&shown.warned);
+    opening.shown.began_with.clone_from(&shown.began_with);
+    if last_prompt(&lines).is_some() {
+        opening.shown.warned.clone_from(&shown.warned);
+    } else {
+        // The screen that showed them is gone, and nobody has gone on from there yet.
+        let new = std::mem::replace(&mut opening.begins.in_place_of, shown.began_with.clone());
+        opening.begins.in_place_of.extend(new);
+    }
     opening.begins.before = Before::Same(lines);
     let started = opening.start()?;
     if switched != SessionChange::default() {
@@ -1382,7 +1396,7 @@ fn show_session(
         }),
         notes: begins.notes,
         runtime: Handle::current(),
-        profile: ProfilePlace::of(args.session.profile.clone()),
+        profile: ProfilePlace::of(&args.session),
         policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
         public_hosts: begins.public_hosts,
         skills: begins.skills,

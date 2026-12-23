@@ -4,8 +4,8 @@
 
       Switch to claude-example-5?
 
-      The conversation is 3.1K tokens. None of it is in claude-example-5's
-      prompt cache yet, so the next request costs about $0.0125. Later
+      The conversation is 3.2K tokens. None of it is in claude-example-5's
+      prompt cache yet, so the next request costs about $0.0127. Later
       requests hit the cache again.
 
 

@@ -69,7 +69,7 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Return goes on with the one you are on, in this session and in new ones, and `s` in this session only. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has.
 
-New sessions start with the model in `~/.halter/profile.toml`, which `e` opens. Return changes only the model, its prices and the context limits there, and keeps your comments. A session started with `--profile` saves nothing.
+New sessions start with the model in `~/.halter/profile.toml`, which `e` opens. Return changes only the model, its prices and the context limits there, and keeps your comments. A session started with `--profile`, `--model` or `--base-url` saves nothing.
 
 When the session has a conversation, Halter asks what becomes of it. You can keep it: the new model reads all of it, which none of its prompt cache holds yet, so the first call costs more, and the page says about how much. Or you can rewind the last prompt and try it again: its turns and its changes to files are undone, and the prompt goes back in the writing area. That usually works better when the old model got stuck. A conversation that doesn't fit the new model's context window needs a new session. A model picked while a prompt runs keeps the conversation.
 

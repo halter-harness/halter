@@ -1,12 +1,12 @@
 
    ◆ halter   ~/code/dates  on branch ma
 
-      hit the cache again.
-
-
+      Switch to claude-example-5?
+      3.2K tokens, not cached yet.
+      The next request costs about
+      $0.0127.
    ❯  Keep the conversation
-      claude-example-5 continues from
-      here with the full context.
+      Rewind the last prompt and try
       return do this   ↑ ↓ choose
 
    esc stay with deepseek-flash
@@ -17,8 +17,8 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 
