@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::Clock;
 use halter_core::pins::{Opening, Pin, PinnedTool};
-use halter_core::policy::ServerWorkspace;
+use halter_core::policy::{ServerWorkspace, is_tool_name};
 use halter_core::tool_word::ToolWord;
 use halter_mcp::Offer;
 
@@ -51,6 +51,9 @@ pub(crate) struct OfferingServer {
     pub(crate) lacks_credentials: bool,
     /// The tools that the policy file named when it was read, whether or not the server has them.
     pub(crate) named: BTreeSet<String>,
+    /// Whether the file named none. `named` and `tools` hold each tool that the server has and a
+    /// model can be offered then, and the file has to get them before the user can choose.
+    pub(crate) names_none: bool,
     opening: Opening,
 }
 
@@ -102,7 +105,7 @@ impl ReadServer {
     }
 
     async fn started(self, with_credentials: bool, width: usize) -> Result<Started, Outcome> {
-        let server = Reviewed::read(&self.name, Some(&self.workspace)).await?;
+        let mut server = Reviewed::read(&self.name, Some(&self.workspace)).await?;
         if pin_of(&server) != self.pin {
             return Err(Outcome::CannotRun(format!(
                 "{}. Review it again",
@@ -112,7 +115,15 @@ impl ReadServer {
         let has_more = !with_credentials && !server.kept_credentials().is_empty();
         Ok(match server.start(with_credentials).await? {
             Ok(offer) => {
-                Started::Offers(Box::new(offering(self, &server, &offer, has_more, width)))
+                let names_none = server.settings.tools.is_empty();
+                if names_none {
+                    server.settings.tools = each_off(&self.name, &offer);
+                }
+                let offering = offering(self, &server, &offer, has_more, width);
+                Started::Offers(Box::new(OfferingServer {
+                    names_none,
+                    ..offering
+                }))
             }
             Err(why) if has_more => {
                 let short = server.about_short_credentials();
@@ -366,9 +377,17 @@ fn offering(
         notes,
         lacks_credentials,
         named: server.settings.tools.keys().cloned().collect(),
+        names_none: false,
         opening: offer.opening,
         read,
     }
+}
+
+/// Each tool of the server `name` that a model can be offered, off.
+fn each_off(name: &str, offer: &Offer) -> BTreeMap<String, ToolWord> {
+    let names = offer.tools.iter().map(|tool| &tool.name);
+    let offered = names.filter(|tool| is_tool_name(name, tool));
+    offered.map(|tool| (tool.clone(), ToolWord::Off)).collect()
 }
 
 fn more_tools(count: usize) -> String {
@@ -444,6 +463,7 @@ pub(crate) mod tests {
             tools,
             notes: Vec::new(),
             in_full: "all of its tools".to_owned(),
+            names_none: false,
             lacks_credentials: false,
             opening: Opening::Initialize,
         }

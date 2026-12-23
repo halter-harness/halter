@@ -5,8 +5,8 @@
       …
 
       Programs and services that give
-      the model more tools, over the
       ↑ ↓ choose a row
+      return open the MCP servers
       e open policy.toml in your editor
 
    esc close             cost $0.0041

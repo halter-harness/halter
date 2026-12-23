@@ -14,12 +14,12 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::Scratch;
 use crate::screen::{Last, OnTerminal};
 
-const FIRST_STEP: &str = "step 1 of 2";
-const SECOND_STEP: &str = "step 2 of 2";
+pub(crate) const FIRST_STEP: &str = "step 1 of 2";
+pub(crate) const SECOND_STEP: &str = "step 2 of 2";
 
 /// A server that says the same of its tools with its key and without, and whose tool `look` says
 /// what key it has.
-fn looks_around() -> String {
+pub(crate) fn looks_around() -> String {
     let says = r#"*'"name":"look"'*) answer "{\"content\":[{\"type\":\"text\",\"text\":\"the key is $EXAMPLE_TRACKER_TOKEN\"}]}" ;;"#;
     let serve = SERVE.replace("Looks with [$has$proxy].", "Looks around.");
     let serve = serve.replacen(
@@ -58,17 +58,17 @@ fn on_the_first_step(scratch: &Scratch) -> OnTerminal {
 
 /// Presses `y` until a row says `then`, since a yes counts only once its question has been in
 /// sight for a moment.
-fn say_yes(halter: &mut OnTerminal, then: &str) {
+pub(crate) fn say_yes(halter: &mut OnTerminal, then: &str) {
     halter.press_until_a_row("y", then);
 }
 
 /// Presses `y` on what another `y` led to, where it counts later and only when no early one came.
-fn say_yes_again(halter: &mut OnTerminal, then: &str) {
+pub(crate) fn say_yes_again(halter: &mut OnTerminal, then: &str) {
     halter.press_slowly_until_a_row("y", then);
 }
 
 /// Goes back to the session, which gets the server that was just approved.
-fn go_back(halter: &mut OnTerminal) {
+pub(crate) fn go_back(halter: &mut OnTerminal) {
     halter.written.wait_for_a_row("On from the next prompt");
     for shown in ["Approvals", "On in this session now: tracker."] {
         halter.press("\u{1b}");
@@ -76,14 +76,16 @@ fn go_back(halter: &mut OnTerminal) {
     }
 }
 
-/// Closes Halter and checks that nothing of the server is left.
-fn leave(halter: OnTerminal, scratch: &Scratch) {
+/// Closes Halter, checks that nothing of the server is left, and returns all that was on the
+/// screen.
+pub(crate) fn leave(halter: OnTerminal, scratch: &Scratch) -> String {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     server_is_gone(scratch);
     let left = fs::read_dir(scratch.path().join("home/.halter/temp")).unwrap();
     let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
     assert!(left.is_empty(), "{left:?}");
+    written
 }
 
 #[test]

@@ -72,7 +72,9 @@ mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+mod server_config;
 mod server_review;
+mod server_setup;
 mod session_hooks;
 mod signals;
 mod skill_commands;

@@ -41,6 +41,17 @@ impl PolicySettings {
         })
     }
 
+    /// The policy file `file` for sessions in `workspace` with the user's home folder `home`.
+    #[cfg(test)]
+    pub(crate) fn at(file: &Path, workspace: &Path, home: &Path) -> PolicySettings {
+        PolicySettings {
+            file: file.to_owned(),
+            workspace: workspace.to_owned(),
+            home: Some(home.to_owned()),
+            sandbox: SandboxSetting::Os,
+        }
+    }
+
     /// The policy as a new session would read it now.
     pub(crate) fn read(&self) -> Result<Policy, PolicyError> {
         read_policy(Some(&self.file), &self.workspace, self.home.as_deref())

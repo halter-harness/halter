@@ -1,6 +1,7 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
+use halter_core::key_store::KeyStore;
 use halter_core::meter::CallOutcome;
 use halter_core::notes::NoteAnswer;
 use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
@@ -36,6 +38,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
 use crate::credentials::stored_credentials;
+use crate::halter_home::home_folder;
 use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
@@ -43,7 +46,9 @@ use crate::listed_skills::listed_skills;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
+use crate::server_config::ServerConfig;
 use crate::server_review::{ReadServer, Started};
+use crate::server_setup::{Added, Found, NewServer, find};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
@@ -65,7 +70,7 @@ use crate::ui::settings_page::{
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
-use crate::ui::{editor, pager, settings};
+use crate::ui::{editor, pager, settings, with_home_as_tilde};
 use crate::web_search_setup::search_problem;
 
 /// What the screen hands the terminal to while it is away, and the file it keeps the user's
@@ -436,8 +441,10 @@ fn do_with_settings(
         SettingsAsk::Show | SettingsAsk::Approve(_) | SettingsAsk::ApproveServer(_) => {}
         ask @ (SettingsAsk::Review(_)
         | SettingsAsk::ReadServer(_)
-        | SettingsAsk::StartServer(..)) => {
-            match step_of_a_review(screen, state, facts, handover, clock, ask)? {
+        | SettingsAsk::StartServer(..)
+        | SettingsAsk::FindServer(_)
+        | SettingsAsk::AddServer(..)) => {
+            match step_of_a_review(screen, state, facts, handover, settings, clock, ask)? {
                 Ok(step) => next = step,
                 Err(why) => said = Some(why),
             }
@@ -519,6 +526,8 @@ fn do_with_settings(
             Step::Question(reviewed) => page.ask_about(reviewed),
             Step::First(server) => page.show_server(server),
             Step::Second(started) => page.show_started(started),
+            Step::Found(config, found) => page.show_found(*config, found),
+            Step::Replace(server, names) => page.ask_to_replace(*server, names),
         }
     }
     Ok(changed)
@@ -556,6 +565,10 @@ enum Step {
     First(ReadServer),
     /// What came of starting it.
     Second(Started),
+    /// What came of looking for the server of this config, which is being added.
+    Found(Box<ServerConfig>, Found),
+    /// The question whether keys of this server, which is being added, take the place of others.
+    Replace(Box<NewServer>, Vec<String>),
 }
 
 /// Does what `ask` is for in a review, and returns what comes next, or none when the user stopped
@@ -565,6 +578,7 @@ fn step_of_a_review(
     state: &mut State,
     facts: &Facts,
     handover: &Handover,
+    settings: &PolicySettings,
     clock: &impl Clock,
     ask: SettingsAsk,
 ) -> io::Result<Result<Option<Step>, String>> {
@@ -587,12 +601,102 @@ fn step_of_a_review(
                 *server,
                 with_credentials,
             )? {
-                Some(started) => started.map(|started| Some(Step::Second(started))),
+                Some(started) => started
+                    .and_then(|started| with_its_tools(started, state, settings, clock))
+                    .map(|started| Some(Step::Second(started))),
                 None => Err(stopped),
             }
         }
+        SettingsAsk::FindServer(config) => {
+            let home = home_folder();
+            let stored = stored_credentials();
+            match find(&config, &facts.workspace, home.as_deref(), stored.as_ref()) {
+                Ok(Found::Server(server)) if !server.lacks_something() => {
+                    let added = added(
+                        server,
+                        &BTreeSet::new(),
+                        state,
+                        facts,
+                        settings,
+                        clock,
+                        width,
+                    );
+                    added.map(Some)
+                }
+                found => found.map(|found| Some(Step::Found(config, found))),
+            }
+        }
+        SettingsAsk::AddServer(server, replace) => {
+            added(*server, &replace, state, facts, settings, clock, width).map(Some)
+        }
         _ => Ok(None),
     })
+}
+
+/// Adds `server` to the policy file, with the keys of `replace` in the place of other ones, and
+/// returns the first step of its review in a window of `width` columns, or the question about one
+/// more such key. Fails with a sentence on what is in the way.
+fn added(
+    server: NewServer,
+    replace: &BTreeSet<String>,
+    state: &mut State,
+    facts: &Facts,
+    settings: &PolicySettings,
+    clock: &impl Clock,
+    width: usize,
+) -> Result<Step, String> {
+    let stored = stored_credentials();
+    match server.add(settings, &facts.workspace, stored.as_ref(), replace, clock)? {
+        Added::OtherKeyStored(name) => {
+            let names = replace.iter().cloned().chain([name]).collect();
+            Ok(Step::Replace(Box::new(server), names))
+        }
+        Added::Yes => {
+            state.settings_changed = true;
+            let name = &server.name;
+            ReadServer::read(name, &facts.workspace, width)
+                .map(Step::First)
+                .map_err(|why| format!("{name} is in policy.toml now. {why}"))
+        }
+    }
+}
+
+/// What came of starting a server, once the policy file has its tools, each of them off, where it
+/// named none. Fails with a sentence when they can't be written there.
+fn with_its_tools(
+    started: Started,
+    state: &mut State,
+    settings: &PolicySettings,
+    clock: &impl Clock,
+) -> Result<Started, String> {
+    let Started::Offers(server) = &started else {
+        return Ok(started);
+    };
+    if !server.names_none || server.named.is_empty() {
+        return Ok(started);
+    }
+    let name = &server.read.name;
+    let not_listed =
+        |why: String| format!("Halter can't list the tools of {name} in policy.toml: {why}.");
+    let change = PolicyChange::ToolsOff {
+        server: name.clone(),
+        tools: server.named.clone(),
+    };
+    let shown = settings
+        .read()
+        .map_err(|error| not_listed(error.to_string()))?;
+    match settings
+        .change(&shown, &change, clock)
+        .map_err(not_listed)?
+    {
+        ChangeOutcome::Written(_) => {
+            state.settings_changed = true;
+            Ok(started)
+        }
+        ChangeOutcome::NotWritten(_) => Err(format!(
+            "policy.toml was changed while {name} started. Review {name} again."
+        )),
+    }
 }
 
 /// Starts the server for its review while the page says so, with its credentials or without. When
@@ -902,6 +1006,8 @@ fn unless_the_hook_cannot_start(ask: SettingsAsk, hooks: &[Hook]) -> (SettingsAs
         | SettingsAsk::Approve(_)
         | SettingsAsk::ReadServer(_)
         | SettingsAsk::StartServer(..)
+        | SettingsAsk::FindServer(_)
+        | SettingsAsk::AddServer(..)
         | SettingsAsk::ApproveServer(_)
         | SettingsAsk::ShowInFull(_)
         | SettingsAsk::SwitchHook(_, false)
@@ -956,6 +1062,19 @@ fn page_file(
             )
         }),
         leads_to: settings.leads_to(),
+        keys_go_to: stored.as_ref().map_or_else(String::new, where_keys_go),
+    }
+}
+
+/// Where `stored` keeps keys, in words that follow "goes into".
+fn where_keys_go(stored: &KeyStore) -> String {
+    let place = stored.place_name();
+    let path = Path::new(&place);
+    if path.is_absolute() {
+        let file = with_home_as_tilde(path, home_folder().as_deref());
+        format!("{file}, which only you can read")
+    } else {
+        place
     }
 }
 
@@ -1015,6 +1134,8 @@ fn switch_here(
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
+        | PolicyChange::NewServer { .. }
+        | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. } => SwitchedHere::Not,
     }
 }
@@ -1110,6 +1231,8 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
+        | PolicyChange::NewServer { .. }
+        | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. } => None,
     }
 }
