@@ -818,12 +818,9 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
             let Then::Run(run) = choice.then else {
                 return None;
             };
-            let holds = match &run {
-                SlashCommand::Theme(theme) => *theme == look.theme,
-                SlashCommand::Spacing(spacing) => Some(*spacing) == look.spacing,
-                SlashCommand::View(view) => *view == look.view,
-                _ => false,
-            };
+            let holds = run == SlashCommand::Theme(look.theme)
+                || run == SlashCommand::View(look.view)
+                || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
                 name: capitalized(choice.label),
                 value: capitalized(choice.about),
@@ -1173,6 +1170,83 @@ pub(crate) mod tests {
                 .any(|line| line.split_once("   ").is_some() && line.trim_end().ends_with(words));
             assert!(is_there, "{words:?} is not in:\n{shown}");
         }
+    }
+
+    #[test]
+    fn the_status_of_checkpoints_says_what_new_sessions_do_where_that_differs() {
+        for (text_of, reason, words) in [
+            ("", CheckpointsOff::Policy, "Off. New sessions take them."),
+            ("", CheckpointsOff::GitMissing, "Off"),
+            (
+                "[checkpoints]\nenabled = false\n",
+                CheckpointsOff::Policy,
+                "Off",
+            ),
+        ] {
+            let here = InForce {
+                checkpoints_off: Some(reason),
+                ..in_force()
+            };
+            let mut page = SettingsPage::new(file(text_of), here);
+            press(&mut page, RETURN);
+            let shown = text(&page);
+            let status = shown.lines().find(|line| line.contains("Status "));
+            let status = status.unwrap_or_else(|| panic!("no status in:\n{shown}"));
+            assert!(
+                status.trim_end().ends_with(&format!("  {words}")),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_look_that_holds_is_marked_in_each_list_and_return_on_it_changes_nothing() {
+        let compact = Appearance {
+            spacing: Some(Spacing::Compact),
+            view: View::Full,
+            ..LOOK
+        };
+        // Each list opens on the choice that holds, and the one above it can be asked for.
+        for (row, above) in [
+            (0, SlashCommand::Theme(ThemeName::Auto)),
+            (1, SlashCommand::Spacing(Spacing::Roomy)),
+            (2, SlashCommand::View(View::Folded)),
+        ] {
+            let mut page = SettingsPage::new(file(""), in_force());
+            let mut press = |code| page.take_key(code, compact);
+            for code in [DOWN, DOWN, RETURN] {
+                press(code);
+            }
+            for _ in 0..row {
+                press(DOWN);
+            }
+            press(RETURN);
+            assert_eq!(press(RETURN), Asked::Nothing, "{above:?}");
+            press(KeyCode::Up);
+            assert_eq!(press(RETURN), Asked::Look(above));
+        }
+    }
+
+    #[test]
+    fn e_opens_the_file_whether_or_not_the_editor_takes_a_line() {
+        let mut page = SettingsPage::new(file(""), in_force());
+        let asked = press(&mut page, KeyCode::Char('e'));
+        assert_eq!(asked, Asked::OpenFile(None));
+
+        let mut broken = file("wrong\n").policy.unwrap_err();
+        broken.opens_at_line = false;
+        let policy = Err(broken);
+        let page = SettingsPage::new(
+            PolicyFile {
+                policy,
+                leads_to: None,
+            },
+            in_force(),
+        );
+        assert_eq!(
+            page.keys(&MAC, LOOK),
+            [KeyHint::new("e", "open policy.toml in your editor")]
+        );
     }
 
     #[test]

@@ -473,7 +473,9 @@ mod tests {
         let pty = openpty(None, None).expect("the machine has pseudo-terminals");
         drop(pty.master);
 
-        let waited = wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO);
+        // A program another test starts holds a copy of the closed end until it exits, so the
+        // terminal may hang up a moment later. The limit only stops a wait that would never end.
+        let waited = wait_for_the_terminal(pty.slave.as_fd(), Duration::from_secs(20));
 
         assert_eq!(
             waited.map_err(|error| error.kind()),

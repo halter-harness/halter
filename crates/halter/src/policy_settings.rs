@@ -108,4 +108,27 @@ mod tests {
             "{changed:?}"
         );
     }
+
+    #[test]
+    fn a_policy_file_that_is_a_link_names_the_file_it_leads_to() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-policy-link-{}", std::process::id()));
+        fs::create_dir_all(folder.join("dotfiles")).unwrap();
+        // The temporary folder may itself be a link.
+        let home = fs::canonicalize(&folder).unwrap();
+        let settings = PolicySettings {
+            file: home.join("policy.toml"),
+            workspace: home.join("project"),
+            home: Some(home.clone()),
+        };
+        fs::write(&settings.file, "").unwrap();
+        let of_a_file = settings.leads_to();
+        fs::rename(&settings.file, home.join("dotfiles/halter.toml")).unwrap();
+        std::os::unix::fs::symlink("dotfiles/halter.toml", &settings.file).unwrap();
+        let of_a_link = settings.leads_to();
+
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(of_a_file, None);
+        assert_eq!(of_a_link.as_deref(), Some("~/dotfiles/halter.toml"));
+    }
 }
