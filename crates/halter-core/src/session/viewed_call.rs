@@ -1,67 +1,38 @@
-//! Saves what a call that opened a file made of it, and says what the model reads.
+//! Saves what a call that opened a file made of it, and gives the call's answer.
 
 use super::Session;
 use super::added_call::SavedAnswer;
 use crate::active_path::active_path;
-use crate::changed_profile::profile_now;
 use crate::clock::Clock;
 use crate::event::{Entry, Line, ToolStatus};
-use crate::file_reader::request::{PictureFormat, WrittenPicture};
+use crate::message_file::sent_as_pictures;
 use crate::model::ModelClient;
-use crate::picture::SavedPicture;
-use crate::sha256::sha256_hex;
+use crate::told_of_file::told_of_file;
 use crate::tool::shell::KeptAnswer;
 use crate::view_input::{VIEW, ViewInput};
-use crate::viewed::{
-    FILE_CHANGED_LINE, LONGEST_SHOWN_TEXT, MAY_READ_NO_PICTURES, Made, READS_NO_PICTURES, Viewed,
-    pdf_words, picture_words,
-};
-
-/// What the model reads of one viewed file, and the picture that goes with it.
-struct Told {
-    status: ToolStatus,
-    text: String,
-    /// The saved text of a PDF, as a path inside the session folder.
-    text_file: Option<String>,
-    picture: Option<SavedPicture>,
-}
+use crate::viewed::{FILE_CHANGED_LINE, Viewed};
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
     /// Saves what `viewed` holds under the record number `seq` of the call's `tool_call_started`
-    /// line, and gives the call's answer. One that couldn't be saved is not shown, since the next
-    /// request is built from what is saved.
+    /// line, and gives the call's answer.
     pub(super) fn keep_viewed(&mut self, viewed: Viewed, seq: u64) -> SavedAnswer {
-        let Viewed {
-            asked,
-            source_sha256,
-            made,
-        } = viewed;
-        let told = match made {
-            Made::Picture { picture, bytes } => {
-                self.tell_of_picture(&asked, picture, &bytes, source_sha256, seq)
-            }
-            Made::Text { text, words } => {
-                let words = self.mask.text(&words);
-                match self.place_of(&words, seq) {
-                    Ok((place, text_file)) => {
-                        let mut told = pdf_words(&asked, &text, &place);
-                        if words.len() <= LONGEST_SHOWN_TEXT {
-                            told.push_str("\n\n");
-                            told.push_str(&words);
-                        }
-                        Told {
-                            status: ToolStatus::Completed,
-                            text: told,
-                            text_file,
-                            picture: None,
-                        }
-                    }
-                    Err(problem) => not_saved(&asked, "text", &problem),
-                }
-            }
-        };
+        let reads_pictures = self.files.reads_pictures;
+        let has_changed = viewed.asked.region.is_some()
+            && shown_before(&viewed.asked, &self.log.lines)
+                .is_some_and(|before| before != viewed.source_sha256);
+        let mut told = told_of_file(viewed, reads_pictures, &self.mask, |ending, bytes| {
+            self.shell.keep_file(&format!("{seq}-1.{ending}"), bytes)
+        });
+        if told.is_shown && has_changed {
+            told.text.push('\n');
+            told.text.push_str(FILE_CHANGED_LINE);
+        }
         SavedAnswer {
-            status: told.status,
+            status: if told.is_shown {
+                ToolStatus::Completed
+            } else {
+                ToolStatus::Failed
+            },
             was_sent: true,
             kept: KeptAnswer {
                 text: self.mask.text(&told.text),
@@ -73,100 +44,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             addresses: Vec::new(),
             pictures: told.picture.into_iter().collect(),
         }
-    }
-
-    fn tell_of_picture(
-        &mut self,
-        asked: &ViewInput,
-        picture: WrittenPicture,
-        bytes: &[u8],
-        source_sha256: String,
-        seq: u64,
-    ) -> Told {
-        let instead = match self.reads_pictures() {
-            Some(true) => None,
-            Some(false) => Some(READS_NO_PICTURES),
-            None => Some(MAY_READ_NO_PICTURES),
-        };
-        if let Some(instead) = instead {
-            let what = match asked.page {
-                Some(_) => "a page is shown as a picture".to_owned(),
-                None => format!("picture, {}", picture.original),
-            };
-            return Told {
-                status: ToolStatus::Failed,
-                text: format!("{}: {what}. {instead}", asked.named()),
-                text_file: None,
-                picture: None,
-            };
-        }
-        let ending = match picture.format {
-            PictureFormat::Png => "png",
-            PictureFormat::Jpeg => "jpg",
-            PictureFormat::Gif => "gif",
-            PictureFormat::WebP => "webp",
-        };
-        let file = match self.shell.keep_file(&format!("{seq}-1.{ending}"), bytes) {
-            Ok(file) => file,
-            Err(problem) => return not_saved(asked, "picture", problem.reason()),
-        };
-        let mut text = picture_words(asked, &picture);
-        if asked.region.is_some()
-            && shown_before(asked, &self.log.lines).is_some_and(|before| before != source_sha256)
-        {
-            text.push('\n');
-            text.push_str(FILE_CHANGED_LINE);
-        }
-        Told {
-            status: ToolStatus::Completed,
-            text,
-            text_file: None,
-            picture: Some(SavedPicture {
-                file,
-                sha256: sha256_hex(bytes),
-                bytes: bytes.len() as u64,
-                format: picture.format,
-                size: picture.size,
-                source_sha256,
-            }),
-        }
-    }
-
-    /// Whether the model in force reads pictures, or none when nobody said.
-    fn reads_pictures(&self) -> Option<bool> {
-        profile_now(&self.log.lines)?.model.reads_pictures
-    }
-
-    /// Saves the text `words` when it is too long to be shown. Says where the model finds it, with
-    /// the saved file as a path inside the session folder.
-    fn place_of(&mut self, words: &str, seq: u64) -> Result<(String, Option<String>), String> {
-        const STARTS: &str = "Each page starts with a line such as === page 7 ===.";
-        if words.len() <= LONGEST_SHOWN_TEXT {
-            let below = format!("The text of every page is below. {STARTS}");
-            return Ok((below, None));
-        }
-        let name = format!("{seq}-1.txt");
-        let file = self
-            .shell
-            .keep_file(&name, words.as_bytes())
-            .map_err(|problem| problem.reason().to_owned())?;
-        let there = format!(
-            "The text of every page is in $HALTER_OUTPUTS/{name}, {} lines. {STARTS}",
-            words.lines().count()
-        );
-        Ok((there, Some(file)))
-    }
-}
-
-fn not_saved(asked: &ViewInput, what: &str, problem: &str) -> Told {
-    Told {
-        status: ToolStatus::Failed,
-        text: format!(
-            "{}: the {what} can't be shown, since it was not saved: {problem}.",
-            asked.named()
-        ),
-        text_file: None,
-        picture: None,
     }
 }
 
@@ -193,6 +70,16 @@ fn shown_before(asked: &ViewInput, lines: &[Line]) -> Option<String> {
                 if is_whole {
                     last_whole = shown.or(last_whole);
                 }
+            }
+            Entry::PromptStarted { attached, .. } | Entry::UserMessage { attached, .. }
+                if asked.page.is_none() =>
+            {
+                // A picture that came with a message was shown whole.
+                let shown = sent_as_pictures(attached)
+                    .filter(|(file, _)| file.path == asked.path)
+                    .map(|(_, picture)| &picture.source_sha256)
+                    .last();
+                last_whole = shown.or(last_whole);
             }
             Entry::SessionStarted(_)
             | Entry::PromptStarted { .. }

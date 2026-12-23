@@ -2581,7 +2581,8 @@ async fn the_finish_check_is_asked_once_and_the_next_request_holds_it() {
     assert_eq!(
         requests[2].messages.last(),
         Some(&Message::User {
-            text: texts[0].clone()
+            text: texts[0].clone(),
+            pictures: Vec::new(),
         })
     );
     assert_eq!(turns_of(&ended), 3);

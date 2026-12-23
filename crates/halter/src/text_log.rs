@@ -31,7 +31,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             skills_line(manifest),
             notes_line(manifest)
         ),
-        Entry::PromptStarted { prompt, text } => format!("prompt {prompt}: {}\n", shown(text)),
+        Entry::PromptStarted { prompt, text, .. } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
         Entry::GuardMessage { guard, text, .. } => {
             format!("{}: {}\n", guard_name(*guard), shown(text))
@@ -882,6 +882,7 @@ mod tests {
             entry: Entry::UserMessage {
                 prompt: 1,
                 text: "also check leap years\u{1b}[2J".to_owned(),
+                attached: Vec::new(),
             },
         };
         assert_eq!(
