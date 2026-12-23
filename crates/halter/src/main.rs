@@ -28,7 +28,6 @@ mod policy_file;
 mod policy_settings;
 mod price_list;
 mod private_process;
-#[cfg(target_os = "linux")]
 mod program_entry;
 mod project_notes;
 mod prompt_text;
@@ -196,9 +195,7 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
-    /// Run the program of a server inside a Linux sandbox. bubblewrap starts this; a person never
-    /// does.
-    #[cfg(target_os = "linux")]
+    /// Run the program of a server inside its sandbox. Halter starts this; a person never does.
     #[command(hide = true)]
     ProgramEntry(program_entry::ProgramEntryArgs),
     /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
@@ -441,7 +438,6 @@ fn main() -> ExitCode {
         return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
     }
     // This mode's standard error is the program's, read for why it ended.
-    #[cfg(target_os = "linux")]
     if let Some(Command::ProgramEntry(args)) = &cli.command {
         return program_entry::program_entry(args);
     }
@@ -489,7 +485,6 @@ fn main() -> ExitCode {
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())
             }
-            #[cfg(target_os = "linux")]
             Some(Command::ProgramEntry(_)) => {
                 Outcome::Bug("the program mode is handled before this".to_owned())
             }
