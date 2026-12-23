@@ -2,6 +2,7 @@
 //! in the session, their totals, and whether the cache held.
 
 use halter_core::meter::{CallOutcome, MeterRow};
+use halter_core::web_tools::MOST_CALLS_IN_A_SESSION;
 use std::ops::Range;
 
 use ratatui::style::{Modifier, Style};
@@ -40,6 +41,10 @@ pub(crate) struct Session<'a> {
     pub(crate) clicks: bool,
     /// Whether the profile gives prices, without which no call has a cost.
     pub(crate) prices_known: bool,
+    /// The searches the model made on the web.
+    pub(crate) searches: usize,
+    /// The times the model opened a web page.
+    pub(crate) pages_opened: usize,
     /// What there is to say about the session's checkpoints, a paragraph each.
     pub(crate) checkpoints: &'a [String],
 }
@@ -91,20 +96,18 @@ pub(crate) fn status_page_lines(
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
     if !session.prices_known {
-        lines.push(Line::default());
         let text = "No cost is shown, because the profile has no prices. Add a \
                     [price_usd_per_million_tokens] table to it for the next session.";
-        for piece in wrap(text, words) {
-            lines.push(indented(vec![Span::styled(piece, faint)]));
-        }
+        lines.push(Line::default());
+        lines.extend(paragraph(text, words, faint));
+    }
+    if let Some(text) = web_calls(session) {
+        lines.push(Line::default());
+        lines.extend(paragraph(&text, words, faint));
     }
     lines.push(Line::default());
-    for text in session
-        .checkpoints
-        .iter()
-        .flat_map(|told| wrap(told, words))
-    {
-        lines.push(indented(vec![Span::styled(text, faint)]));
+    for told in session.checkpoints {
+        lines.extend(paragraph(told, words, faint));
     }
     lines.push(Line::default());
     lines.push(Line::default());
@@ -149,6 +152,39 @@ pub(crate) fn status_page_lines(
     how.push(Span::styled(" to copy it.", faint));
     lines.push(indented(how));
     (lines, command_start..command_end)
+}
+
+/// `text` in lines of at most `words` columns.
+fn paragraph(text: &str, words: usize, style: Style) -> impl Iterator<Item = Line<'static>> {
+    let pieces = wrap(text, words).into_iter();
+    pieces.map(move |piece| indented(vec![Span::styled(piece, style)]))
+}
+
+/// What to say about the calls to the web, which are in no row of the table. None when there were
+/// none.
+fn web_calls(session: &Session) -> Option<String> {
+    let (searches, pages_opened) = (session.searches, session.pages_opened);
+    let looked_up = format!(
+        "made {}",
+        counted_as(searches, "web search", "web searches")
+    );
+    let opened = format!("opened {}", counted(pages_opened, "web page"));
+    let did = match (searches, pages_opened) {
+        (0, 0) => return None,
+        (_, 0) => looked_up,
+        (0, _) => opened,
+        (_, _) => format!("{looked_up} and {opened}"),
+    };
+    let calls = searches + pages_opened;
+    let cost = if session.prices_known {
+        " The cost shown is the model's alone."
+    } else {
+        ""
+    };
+    Some(format!(
+        "The model {did} so far, {calls} of the {MOST_CALLS_IN_A_SESSION} web calls a session can \
+         make.{cost}"
+    ))
 }
 
 /// The table of the calls in `rows`, whose turns have these `numbers`, with its first `shown`
@@ -336,10 +372,15 @@ fn indented(spans: Vec<Span<'static>>) -> Line<'static> {
 
 /// A count with its noun, such as `1 prompt` or `3 turns`.
 fn counted(count: usize, noun: &str) -> String {
+    counted_as(count, noun, &format!("{noun}s"))
+}
+
+/// A count with the noun for `one` or for `many`.
+fn counted_as(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
-        format!("1 {noun}")
+        format!("1 {one}")
     } else {
-        format!("{count} {noun}s")
+        format!("{count} {many}")
     }
 }
 
@@ -360,6 +401,8 @@ mod tests {
         copy_key: "⌃Y",
         clicks: true,
         prices_known: true,
+        searches: 0,
+        pages_opened: 0,
         checkpoints: &[],
     };
 
@@ -677,5 +720,36 @@ mod tests {
                     .contains("No cost is shown, because the profile has no prices. Add a")),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn the_calls_to_the_web_are_counted_only_when_there_are_some() {
+        let shown = |searches, pages_opened, prices_known| {
+            let session = Session {
+                prices_known,
+                searches,
+                pages_opened,
+                ..SESSION
+            };
+            let lines = text(&status_page_lines(&session, &session_rows(), 200, &DARK).0);
+            lines.into_iter().find(|line| line.contains("web"))
+        };
+        let told =
+            |did: &str| format!("      The model {did} of the 100 web calls a session can make.");
+
+        assert_eq!(shown(0, 0, true), None);
+        assert_eq!(
+            shown(1, 0, false),
+            Some(told("made 1 web search so far, 1"))
+        );
+        for (searches, pages_opened, did) in [
+            (0, 1, "opened 1 web page so far, 1"),
+            (3, 2, "made 3 web searches and opened 2 web pages so far, 5"),
+        ] {
+            assert_eq!(
+                shown(searches, pages_opened, true),
+                Some(told(did) + " The cost shown is the model's alone.")
+            );
+        }
     }
 }

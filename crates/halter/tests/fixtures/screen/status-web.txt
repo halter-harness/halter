@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Session 6b7c8d90
+
+      2 prompts and 1 turn so far. A turn is one reply from the model with its tool calls.
+
+      Turn    Input tokens   Cache hits   Output tokens       Cost   Context
+      1               3.1K          96%              60    $0.0041        2%
+
+      Total           3.1K                           60    $0.0041
+
+
+      ● The prompt cache is working, so repeated input tokens cost less.
+
+      The model made 1 web search and opened 1 web page so far, 2 of the 100 web calls a session
+      can make. The cost shown is the model's alone.
+
+      Checkpoints are on and cover 1,240 files. All checkpoints of this project take 7.0 MB on
+      disk. The oldest is from 2 days ago.
+      They don't cover node_modules/.
+
+
+      To see this table again once the session is closed, run:
+      halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉
+
+      Click ⧉ or press ⌃Y to copy it.
+
+   esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

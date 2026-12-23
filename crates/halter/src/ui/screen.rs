@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
+use halter_core::web_tools::WebTool;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::Frame;
@@ -314,6 +315,8 @@ fn status_rows(
         copy_key: look.keys.copy,
         clicks: state.clicks,
         prices_known: facts.prices_known,
+        searches: state.web_calls(WebTool::Search),
+        pages_opened: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
     };
     let rows = state.meter_rows();
@@ -1425,8 +1428,9 @@ mod tests {
     use crate::ui::key_names::MAC;
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
-        reply, reply_with_calls, session_started, session_started_in, turn_started,
+        call_finished, command_started, delta, edit_started, line, own_call_started, prompt_ended,
+        prompt_started, reply, reply_with_calls, search_started, session_started,
+        session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -2951,6 +2955,24 @@ mod tests {
         state.take_key(KeyEvent::from(KeyCode::Enter));
 
         assert_fixture("status-page", &drawn(&mut state, 100, 30, "01:10.000"));
+    }
+
+    #[test]
+    fn the_status_page_counts_the_calls_to_the_web() {
+        let mut state = finished();
+        state.take_event(prompt_started(5, "01:00.000", "and the leap years?"));
+        state.take_event(turn_started(6, "01:00.010"));
+        state.take_event(search_started(7, "01:01.000", "call_9", "leap year rules"));
+        let page = serde_json::json!({"address": "https://docs.example/leap"});
+        let opened = own_call_started(8, "01:02.000", "call_10", ("web_fetch", &page));
+        state.take_event(opened);
+        state.take_event(prompt_ended(9, "01:04.000"));
+        state.take_event(store_known());
+        typed(&mut state, "/status");
+        press(&mut state, &[ENTER]);
+
+        assert_fixture("status-web", &drawn(&mut state, 100, 30, "01:10.000"));
+        assert_fixture("status-web-40", &drawn(&mut state, 40, 40, "01:10.000"));
     }
 
     #[test]
