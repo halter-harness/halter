@@ -3,6 +3,7 @@
 
 use halter_core::attached_files::own_words;
 use halter_core::called_skill::with_skill;
+use halter_core::file_reader::request::PdfText;
 use halter_core::message_file::{MessageFile, MessageFileKind};
 use halter_core::model::{ModelFailure, ModelReply, ModelRequest};
 use halter_core::picked_file::{FilePicker, NotPicked, Picked, PickedFile};
@@ -24,7 +25,7 @@ fn session_folder(scratch: &Scratch) -> PathBuf {
 }
 
 async fn pick(scratch: &Scratch, name: &str) -> Result<PickedFile, NotPicked> {
-    within_3_seconds(picker(scratch).pick(name)).await
+    within_3_seconds(picker(scratch).pick(name, Path::new(name))).await
 }
 
 fn setup(scratch: &Scratch, reads_pictures: Option<bool>) -> SessionSetup<ManualClock> {
@@ -421,11 +422,31 @@ async fn a_model_without_the_view_tool_is_told_of_no_file_to_view() {
 }
 
 #[tokio::test]
-async fn a_pdf_of_more_than_a_megabyte_is_kept_whole() {
-    let source = pdf(&json!({}), &"x".repeat(1024 * 1024 + 1024));
-    let scratch = with_files(&[("large.pdf", source)]);
-    let (lines, _) = sent(&scratch, Some(true), &[("Read it.", &["large.pdf"])]).await;
-    assert!(prompts(&lines)[0].1[0].original.is_some());
+async fn a_file_is_kept_whole_up_to_16_mb() {
+    let scratch = Scratch::new();
+    let session = open(setup(&scratch, Some(true)), model(Vec::new()), None).unwrap();
+    let text = PdfText {
+        pages: 1,
+        cut_at_page: None,
+        pages_to_open: Vec::new(),
+        unseen: Vec::new(),
+        no_shape: Vec::new(),
+        unchecked_from: None,
+    };
+    let of_megabytes = |count: usize| {
+        let bytes = vec![b'x'; count * 1024 * 1024];
+        PickedFile::pdf("a.pdf", Path::new("/a.pdf"), bytes, text.clone(), "Due")
+    };
+    for (megabytes, is_kept) in [(2, true), (17, false)] {
+        let files = vec![of_megabytes(megabytes)];
+        let kept = session.files.keep("Read it.".to_owned(), files).await;
+        let line = "To see a page of this PDF, view $HALTER_OUTPUTS/";
+        assert_eq!(
+            format!("{kept:?}").contains(line),
+            is_kept,
+            "{megabytes} MB"
+        );
+    }
 }
 
 #[tokio::test]

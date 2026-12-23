@@ -32,7 +32,7 @@
    │  included. All 6 tests pass.
 
    ┃
-   ┃    Type what you want done next
+   ┃    Type what you want done next, or @ to add a file
    ┃
 
    fn→ go to the newest line                       context ━━━━━━━━ 2%   cache 96%   cost $0.0164
