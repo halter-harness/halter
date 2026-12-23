@@ -41,9 +41,9 @@ const OBEYS: &str = "#!/bin/bash\n\
 
 /// What a program says of a file that its sandbox does not show it.
 #[cfg(target_os = "linux")]
-const NOT_SEEN: &str = "No such file or directory";
+pub(crate) const NOT_SEEN: &str = "No such file or directory";
 #[cfg(target_os = "macos")]
-const NOT_SEEN: &str = "Operation not permitted";
+pub(crate) const NOT_SEEN: &str = "Operation not permitted";
 
 /// What it says of a hidden file in a folder that it sees.
 #[cfg(target_os = "linux")]
@@ -53,26 +53,26 @@ const HIDDEN: &str = NOT_SEEN;
 
 /// What it says when it writes where it may not.
 #[cfg(target_os = "linux")]
-const NOT_WRITTEN: &str = "Read-only file system";
+pub(crate) const NOT_WRITTEN: &str = "Read-only file system";
 #[cfg(target_os = "macos")]
-const NOT_WRITTEN: &str = NOT_SEEN;
+pub(crate) const NOT_WRITTEN: &str = NOT_SEEN;
 
 /// The made-up credential the server is given.
 const TOKEN_NAME: &str = "EXAMPLE_SERVER_TOKEN";
 const TOKEN: &str = "made-up-server-token";
 
 /// The folders of a session with a server whose program lies in the user's home folder.
-struct Place {
+pub(crate) struct Place {
     scratch: Scratch,
     /// The server's name.
     name: String,
-    paths: SessionPaths,
-    policy: Policy,
+    pub(crate) paths: SessionPaths,
+    pub(crate) policy: Policy,
     access: WorkspaceAccess,
 }
 
 impl Place {
-    fn new() -> Place {
+    pub(crate) fn new() -> Place {
         let scratch = Scratch::new();
         for folder in [
             "work/.git/objects",
@@ -111,7 +111,7 @@ impl Place {
         }
     }
 
-    fn path(&self, inside: &str) -> PathBuf {
+    pub(crate) fn path(&self, inside: &str) -> PathBuf {
         self.scratch.path(inside)
     }
 
@@ -126,8 +126,9 @@ impl Place {
         }
     }
 
-    fn sandbox(&self, settings: &LocalServer) -> Result<ProgramSandbox, ServerSandboxError> {
-        let session = SessionSandbox::new(
+    /// The session's own sandbox.
+    pub(crate) fn session(&self) -> SessionSandbox {
+        SessionSandbox::new(
             program(),
             &self.paths,
             &self.policy,
@@ -135,22 +136,32 @@ impl Place {
             std::env::vars_os(),
             self.access,
         )
-        .expect("the session's sandbox can be made");
+        .expect("the session's sandbox can be made")
+    }
+
+    /// Halter's own environment.
+    pub(crate) fn environment(&self) -> Vec<(OsString, OsString)> {
         let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
         // As with a project's environment switched on.
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
         let search_path = std::env::join_paths(folders).expect("no folder has a colon");
-        let install_path = session.server_search_path(&search_path, &self.policy, &self.name);
-        let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
-            .expect("the install can be read");
-        let current: Vec<(OsString, OsString)> = vec![
+        vec![
             ("PATH".into(), search_path),
             ("HOME".into(), self.paths.home.clone().into()),
             ("GOPATH".into(), self.path("work/go").into()),
             (TOKEN_NAME.into(), TOKEN.into()),
             ("EXAMPLE_OTHER_TOKEN".into(), "another-made-up-token".into()),
-        ];
+        ]
+    }
+
+    fn sandbox(&self, settings: &LocalServer) -> Result<ProgramSandbox, ServerSandboxError> {
+        let session = self.session();
+        let current = self.environment();
+        let search_path = &current[0].1;
+        let install_path = session.server_search_path(search_path, &self.policy, &self.name);
+        let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
+            .expect("the install can be read");
         session.for_server(
             ServerProgram {
                 name: &self.name,
@@ -208,7 +219,7 @@ impl Place {
 
 /// A line of bash that starts `program` in a session of its own, where no signal to the server's
 /// process group reaches it.
-fn in_its_own_session(program: &str) -> String {
+pub(crate) fn in_its_own_session(program: &str) -> String {
     format!("perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' {program}")
 }
 

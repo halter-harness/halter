@@ -32,6 +32,7 @@ pub mod gate_environment;
 pub mod grant;
 pub mod grant_use;
 pub mod guards;
+pub mod hook;
 pub mod host_rule;
 mod http_delete;
 pub mod install_files;
