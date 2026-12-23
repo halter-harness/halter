@@ -187,7 +187,7 @@ A session works from a copy made when it starts, so a change to a skill never re
 
 With the search on, the model gets two tools: `web_search` returns up to ten pages with their addresses and a short extract of each, and `web_fetch` returns one page as text.
 
-The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. To choose before it asks, in a headless run too, or to use your own key, write it there yourself:
+The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. `/settings` turns it on or off at any time, in the open session at once. To choose for a headless run, or to use your own key, write it in the file yourself:
 
 ```toml
 [search]

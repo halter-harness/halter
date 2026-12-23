@@ -19,7 +19,7 @@ use crate::skills::{LIST, PDF, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::event::{EndReason, Entry, SessionChange};
+use halter_core::event::{EndReason, Entry, Line, SessionChange};
 use halter_core::notes::Note;
 use halter_core::tool_word::ToolWord;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -1415,8 +1415,7 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
-    let started =
-        |line: &&halter_core::event::Line| matches!(line.entry, Entry::PromptStarted { .. });
+    let started = |line: &&Line| matches!(line.entry, Entry::PromptStarted { .. });
     assert_eq!(scratch.lines().iter().filter(started).count(), 1);
 }
 
@@ -1672,6 +1671,85 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
+}
+
+#[test]
+fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_question() {
+    let server = ModelServer::start(vec![
+        tool_call(
+            "c1",
+            "web_search",
+            &json!({"query": "rust 1.100 release notes"}),
+        ),
+        text("I can't look it up."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    let open_the_search = |halter: &mut OnTerminal| {
+        halter.press("/settings\r");
+        halter.written.wait_for_a_row("Approvals");
+        halter.press("\u{1b}[B\u{1b}[B");
+        halter.written.wait_for_a_row("Gives the model web_search");
+    };
+    let close = |halter: &mut OnTerminal| {
+        halter.press("\u{1b}");
+        halter.written.wait_for_a_row("Type what you want done");
+    };
+    open_the_search(&mut halter);
+    halter.written.wait_for_a_row("Asks first");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("The web search is on in this session");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("The web search is off in this session");
+    let written_off = fs::read_to_string(&policy).unwrap();
+    close(&mut halter);
+    halter.press("When was it released?\r");
+    halter.written.wait_for_a_row("I can't look it up.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    // Another Halter turns it on for new sessions, and this one keeps it off until it is told.
+    set_policy(&scratch, "[search]\nenabled = true");
+    open_the_search(&mut halter);
+    halter
+        .written
+        .wait_for_a_row("Off here. On in new sessions.");
+    halter.press("\r");
+    halter.written.wait_for_a_row("on in this session now");
+    close(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        written_off.contains("[search]\nenabled = false"),
+        "{written_off}"
+    );
+    let requests = server.requests();
+    let read = results(&requests[1].body);
+    let refused = "the user switched the tool web_search off";
+    assert!(read[0].contains(refused), "{}", read[0]);
+    let lines = scratch.lines();
+    let asked = |line: &Line| matches!(line.entry, Entry::ApprovalRequested { .. });
+    assert!(!lines.iter().any(asked));
+    let given: Vec<_> = lines
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => Some(change.tools),
+            _ => None,
+        })
+        .collect();
+    let both = |word| {
+        let names = ["web_search", "web_fetch"].map(str::to_owned);
+        BTreeMap::from(names.map(|name| (name, word)))
+    };
+    let (on, off) = (both(ToolWord::Read), both(ToolWord::Off));
+    assert_eq!(given, [on.clone(), off, on]);
 }
 
 #[test]
