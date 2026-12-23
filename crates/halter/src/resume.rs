@@ -52,19 +52,22 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
     let ReadyToResume {
         stopped,
-        mut setup,
+        setup,
         model,
         reviewer,
         no_checkpoints,
         extension_notices,
     } = get_ready(
         &sessions_dir,
-        &args.session_id,
-        &args.grant,
-        args.when_asked,
-        Answering::Later,
-        args.no_checkpoints,
-        &args.common.caps,
+        AskedOfAResume {
+            session_id: &args.session_id,
+            granted: &args.grant,
+            when_asked: args.when_asked,
+            answering: Answering::Later,
+            decision: resume_decision(args.allow, args.refuse),
+            no_checkpoints: args.no_checkpoints,
+            caps: &args.common.caps,
+        },
     )?;
     let sandbox = recorded_sandbox(stopped.manifest());
     warn_of_allow(setup.when_asked, sandbox);
@@ -76,7 +79,6 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
     warn_of_no_checkpoints(no_checkpoints);
     warn_before_the_start(&extension_notices);
     warn_about_reviewer(reviewer.as_ref(), &stopped.manifest().profile.model.id);
-    setup.decision = resume_decision(args.allow, args.refuse);
     let earlier = stopped.lines().to_vec();
     let session_id = args.session_id;
     let outcome = run_session(
@@ -92,7 +94,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
 pub(crate) struct ReadyToResume {
     /// The session, its record open and locked.
     pub(crate) stopped: StoppedSession,
-    /// The setup it carries on with, which holds no decision yet.
+    /// The setup it carries on with.
     pub(crate) setup: ResumeSetup<SystemClock>,
     /// The model its record names.
     pub(crate) model: Adapter,
@@ -104,21 +106,42 @@ pub(crate) struct ReadyToResume {
     pub(crate) extension_notices: Vec<String>,
 }
 
+/// What the user asks of the process that takes a session over.
+pub(crate) struct AskedOfAResume<'a> {
+    /// The session.
+    pub(crate) session_id: &'a str,
+    /// The names of the credentials its commands may use, each of which it began with.
+    pub(crate) granted: &'a [String],
+    /// The flag `--when-asked`.
+    pub(crate) when_asked: Option<WhenAskedChoice>,
+    /// Whether somebody answers questions while it runs.
+    pub(crate) answering: Answering,
+    /// The answer to the question the session waits on, if one was given.
+    pub(crate) decision: Option<ResumeDecision>,
+    /// The flag `--no-checkpoints`.
+    pub(crate) no_checkpoints: bool,
+    /// The flags that set its caps.
+    pub(crate) caps: &'a CapArgs,
+}
+
 /// Opens the session and checks all it needs to carry on from here: the policy read again, the
-/// sandbox its first line names, credentials it started with and who answers. `no_checkpoints` is
-/// the flag of that name.
+/// sandbox its first line names, credentials it started with and who answers.
 ///
 /// Everything that can be refused is refused before the record is opened when it can be, since
 /// opening cuts a torn last line and a resume refused after that leaves no line that says so.
 pub(crate) fn get_ready(
     sessions_dir: &Path,
-    session_id: &str,
-    granted: &[String],
-    when_asked: Option<WhenAskedChoice>,
-    answering: Answering,
-    no_checkpoints: bool,
-    caps: &CapArgs,
+    asked: AskedOfAResume,
 ) -> Result<ReadyToResume, Outcome> {
+    let AskedOfAResume {
+        session_id,
+        granted,
+        when_asked,
+        answering,
+        decision,
+        no_checkpoints,
+        caps,
+    } = asked;
     let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy| {
@@ -162,11 +185,12 @@ pub(crate) fn get_ready(
     let web = web_tools_for_a_resume(
         &policy,
         os_sandbox.as_ref(),
-        stopped.manifest(),
+        &stopped,
         AskingAboutSearch::in_a_session(
             when_asked,
             reviewer.as_ref().map(|reviewer| reviewer.fallback),
         ),
+        decision.as_ref(),
     );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
@@ -179,7 +203,7 @@ pub(crate) fn get_ready(
         os_sandbox,
         // As the session itself takes it, so that a screen says the same.
         checkpoints: checkpoints.for_a_record_of(stopped.manifest().schema_version),
-        decision: None,
+        decision,
         added_tools: [servers.tools, web.tools].concat(),
     };
     Ok(ReadyToResume {

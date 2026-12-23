@@ -1028,8 +1028,8 @@ impl State {
         }
     }
 
-    /// Adds a line of Halter's own to the conversation.
-    fn notice(&mut self, text: String) {
+    /// Adds a line of Halter's own to the conversation, where it stays.
+    pub(crate) fn notice(&mut self, text: String) {
         self.items.push(Item::Notice { text });
     }
 

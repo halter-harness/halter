@@ -88,7 +88,7 @@ use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
-use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
+use crate::resume::{AskedOfAResume, ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::SandboxChoice;
 use crate::sandbox_choice::unapplied_settings_warnings;
@@ -442,12 +442,15 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         extension_notices,
     } = get_ready(
         &sessions_folder,
-        session_id,
-        granted,
-        args.when_asked,
-        Answering::AtTheTerminal,
-        args.session.no_checkpoints,
-        &args.session.caps,
+        AskedOfAResume {
+            session_id,
+            granted,
+            when_asked: args.when_asked,
+            answering: Answering::AtTheTerminal,
+            decision: None,
+            no_checkpoints: args.session.no_checkpoints,
+            caps: &args.session.caps,
+        },
     )?;
     let manifest = stopped.manifest();
     let mut start_notices = unapplied_settings_warnings(recorded_sandbox(manifest), &setup.policy);

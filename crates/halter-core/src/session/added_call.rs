@@ -21,7 +21,7 @@ use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
-use crate::web_tools::REFUSED_ADDRESS;
+use crate::web_tools::{REFUSED_ADDRESS, the_user_answered_last};
 use crate::when_asked::WhenAsked;
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
@@ -51,7 +51,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         // A person can judge one address, and a setting that answers every question can't. A no
         // to a question about the search as well would not say what it is a no to.
         let can_ask = self.a_person_is_there() && findings.len() == 1;
-        if findings.contains(&Finding::AddressNotGiven) && !can_ask {
+        let said_yes = allowed && the_user_answered_last(&self.log.lines);
+        if findings.contains(&Finding::AddressNotGiven) && !can_ask && !said_yes {
             let text = REFUSED_ADDRESS.to_owned();
             self.write(finished(call_id, ToolStatus::RefusedByBoundary, text))
                 .await?;
@@ -234,7 +235,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if tool.word == ToolWord::Off {
             return refused(REFUSED_NOT_SET_UP);
         }
-        match tool.web.and_then(|web| web.refusal(input, &self.log.lines)) {
+        match tool
+            .web
+            .and_then(|web| web.refusal(tool.word, input, &self.log.lines))
+        {
             Some(refusal) => Err(refusal),
             None => Ok(tool.clone()),
         }

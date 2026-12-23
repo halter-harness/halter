@@ -8,12 +8,12 @@ use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
-use halter_core::manifest::Manifest;
 use halter_core::policy::{Policy, PolicyRule, SearchSettings};
+use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
-use halter_core::web_tools::WebTool;
+use halter_core::web_tools::{WebTool, search_was_turned_on};
 use halter_core::when_asked::WhenAsked;
 use halter_mcp::{HostedServerError, WebSearch, search_server};
 
@@ -107,21 +107,27 @@ pub(crate) fn web_tools_for_a_new_session(
     }
 }
 
-/// The web tools that a session which started as `line_0` says can still use. One that started
-/// without them gets none, since the model was never told of them.
+/// The web tools that the session `stopped` can still use, now that `decision` is given to the
+/// question it waits on. One that started without them gets none, since the model was never told
+/// of them. The user's yes in the session itself holds in it, though nobody can be asked now.
 pub(crate) fn web_tools_for_a_resume(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
-    line_0: &Manifest,
+    stopped: &StoppedSession,
     asking: AskingAboutSearch,
+    decision: Option<&ResumeDecision>,
 ) -> WebTools {
-    let extensions = line_0.extensions.as_ref();
+    let extensions = stopped.manifest().extensions.as_ref();
     let had_them = extensions.is_some_and(|extensions| extensions.search.is_some());
     if sandbox.is_none() || !had_them {
         return WebTools::default();
     }
+    let not_chosen = policy.extensions.search.is_none();
     let tools = match choice(policy, asking) {
         Choice::On(settings) => web_tools(settings, policy),
+        Choice::Off if not_chosen && search_was_turned_on(stopped.lines(), decision) => {
+            asking_first(policy)
+        }
         Choice::Off => return none_used("the policy file doesn't turn it on"),
         Choice::AskFirst => asking_first(policy),
     };

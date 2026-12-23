@@ -1676,12 +1676,12 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     halter
         .written
         .wait_for_a_row("Halter wants to search the web for:");
-    // An answer counts only once the question has been in sight for half a second. A second key
-    // after it would take the note away.
+    // An answer counts only once the question has been in sight for half a second, and a second
+    // key would be written as text.
     halter.press_every(700, "n", || scratch.record().contains("approval_decided"));
     halter
         .written
-        .wait_for_row(STATUS_ROW, "Your answer is saved to policy.toml.");
+        .wait_for_a_row("Your answer is saved to policy.toml");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
@@ -1699,6 +1699,37 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
+}
+
+#[test]
+fn a_yes_to_the_search_can_be_given_to_a_resume_that_asks_nobody() {
+    let query = json!({"query": "rust 1.100 release notes"});
+    let server = ModelServer::start(vec![
+        tool_call("c1", "web_search", &query),
+        text("I can't look it up."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("When was it released?\r");
+    halter
+        .written
+        .wait_for_a_row("Halter wants to search the web for:");
+    halter.child.kill().unwrap();
+    halter.child.wait().unwrap();
+
+    // Halter gets as far as looking for the service, and the refused host keeps the test off it.
+    set_policy(&scratch, "[rules]\nrefused_hosts = [\"*.parallel.ai\"]");
+    let resumed = output(scratch.resume(&["--allow", "c1"]));
+
+    let said = String::from_utf8_lossy(&resumed.stderr);
+    assert_eq!(resumed.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("The web search is off in this session: "),
+        "{said}"
+    );
+    assert!(said.contains("parallel.ai"), "{said}");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! Halter's own web tools in a session, with a stand-in for the search service.
 
 use halter_core::approval::{Decision, Finding, Question};
+use halter_core::resume::ResumeDecision;
 use halter_core::reviewer::Fallback;
 use halter_core::web_tools::WebTool;
 
@@ -240,4 +241,56 @@ async fn an_address_that_nobody_gave_never_shares_a_question_with_the_search() {
     let (lines, _) = run(setup, calls).await;
 
     assert_eq!(steps(&lines), ["RefusedByBoundary"]);
+}
+
+/// The bytes of a record that ends with an open question about opening an address nobody gave.
+async fn record_waiting_on_an_address(scratch: &Scratch) -> Vec<u8> {
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Ask,
+        ..scratch.setup(web_tools(&StandIn::answering([])))
+    };
+    let model = model(vec![vec![fetch("call_1", "https://linked.example/")]]);
+    let mut handle = start(setup, "read it".to_owned(), model, None).unwrap();
+    question(&mut handle).await;
+    let record = std::fs::read(scratch.record()).unwrap();
+    handle
+        .commands
+        .send(decide("call_1", Decision::Refused))
+        .await
+        .unwrap();
+    end(handle).await;
+    record
+}
+
+#[tokio::test]
+async fn an_address_the_user_allows_on_a_resume_is_opened_and_a_setting_opens_none() {
+    let scratch = Scratch::new();
+    let waiting = record_waiting_on_an_address(&scratch).await;
+    for (when_asked, decision, expected) in [
+        (
+            WhenAsked::Wait,
+            Some(Decision::Allowed),
+            &["asked", "Allowed by ResumeFlag", "started", "Completed"][..],
+        ),
+        (
+            WhenAsked::Allow,
+            None,
+            &["asked", "Allowed by AllowSetting", "RefusedByBoundary"],
+        ),
+    ] {
+        std::fs::write(scratch.record(), &waiting).unwrap();
+        let runner = StandIn::answering([text("The page")]);
+        let setup = ResumeSetup {
+            when_asked,
+            decision: decision.map(|decision| ResumeDecision {
+                call_id: "call_1".to_owned(),
+                decision,
+            }),
+            ..scratch.resume_setup(web_tools(&runner))
+        };
+        let stopped = scratch.stopped();
+        end(resume(stopped, setup, None, model(Vec::new()), None).unwrap()).await;
+
+        assert_eq!(steps(scratch.stopped().lines()), expected);
+    }
 }

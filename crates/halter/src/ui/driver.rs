@@ -240,7 +240,7 @@ fn do_screen_action(
             },
         },
         ScreenAction::KeepAnswer(choice) => {
-            state.note = Some(kept(handover.policy.as_ref(), &choice, clock));
+            state.notice(kept(handover.policy.as_ref(), &choice, clock));
         }
         ScreenAction::Settings(ask) => match &handover.policy {
             Some(policy) => do_with_settings(screen, state, facts, handover, policy, clock, ask)?,
@@ -430,7 +430,7 @@ fn kept(settings: Option<&PolicySettings>, choice: &PolicyChange, clock: &impl C
     match written {
         // A file that has it already, such as from another Halter, is as good.
         Ok(ChangeOutcome::Written(_) | ChangeOutcome::NotWritten(_)) => {
-            "Your answer is saved to policy.toml.".to_owned()
+            "Your answer is saved to policy.toml, so new sessions don't ask.".to_owned()
         }
         Err(why) => format!("Your answer holds in this session only. It was not saved: {why}."),
     }
