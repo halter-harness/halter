@@ -17,6 +17,7 @@ use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
+use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -443,7 +444,15 @@ fn do_with_settings(
                 said = Some(CHANGED_MEANWHILE.to_owned());
                 policy = Some(new);
             }
-            Err(why) => said = Some(format!("Nothing was saved: {why}.")),
+            Err(why) => {
+                changed = off_here_all_the_same(&change, state, &in_force);
+                in_force = in_force_now(state, facts, handover);
+                said = Some(if changed.is_some() {
+                    format!("Off in this session only. Nothing was saved: {why}.")
+                } else {
+                    format!("Nothing was saved: {why}.")
+                });
+            }
         },
         SettingsAsk::TakeBack(host) => {
             if let Some(hosts) = &handover.public_hosts {
@@ -512,6 +521,36 @@ fn kept(settings: Option<&PolicySettings>, choice: &PolicyChange, clock: &impl C
             "Your answer is saved to policy.toml, so new sessions don't ask.".to_owned()
         }
         Err(why) => format!("Your answer holds in this session only. It was not saved: {why}."),
+    }
+}
+
+/// Switches off in the open session what `change` could not switch off in the policy file, and
+/// returns what tells the session. None where the change does something else.
+fn off_here_all_the_same(
+    change: &PolicyChange,
+    state: &mut State,
+    in_force: &InForce,
+) -> Option<Action> {
+    match change {
+        PolicyChange::Server { name, on: false } if in_force.servers.contains(name) => {
+            Some(state.switch_server(name, false))
+        }
+        PolicyChange::Tool {
+            server,
+            tool,
+            word: ToolWord::Off,
+        } => {
+            let name = offered_tool_name(server, tool);
+            let is_here = in_force.tools.contains_key(&name);
+            is_here.then(|| state.give_word(&name, ToolWord::Off))
+        }
+        PolicyChange::Server { .. }
+        | PolicyChange::WhenAsked(_)
+        | PolicyChange::Checkpoints(_)
+        | PolicyChange::CheckpointDays(_)
+        | PolicyChange::Search(_)
+        | PolicyChange::Tool { .. }
+        | PolicyChange::Host { .. } => None,
     }
 }
 
