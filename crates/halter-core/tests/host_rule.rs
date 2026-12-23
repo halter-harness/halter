@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 
-use halter_core::host_rule::{BadHost, HostRule};
+use halter_core::host_rule::{BadHost, HostProblem, HostReach, HostRule};
 use halter_core::network_use::HostRefusal;
 use halter_core::public_address::{is_on_a_private_network, is_public};
 use halter_core::request_target::{
@@ -588,4 +588,83 @@ async fn every_name_under_a_domain_is_never_allowed_later() {
 
     let (result, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
     assert_eq!(result, Err(HostRefusal::NotAllowed));
+}
+
+#[test]
+fn a_typed_host_comes_back_in_its_one_form_or_with_what_is_wrong() {
+    let refused = [
+        "uploads.example",
+        "*.ads.example",
+        "ports.example:8080",
+        "9.9.9.9",
+    ];
+    let rule = rule(&[], &refused);
+    for (text, read) in [
+        ("PyPI.org", Ok("pypi.org")),
+        ("pypi.org.:8443", Ok("pypi.org:8443")),
+        ("bücher.example", Ok("xn--bcher-kva.example")),
+        (PUBLIC, Ok(PUBLIC)),
+        ("[2606:4700:0::1111]:8443", Ok("[2606:4700::1111]:8443")),
+        ("ads.example", Ok("ads.example")),
+        ("ports.example", Ok("ports.example")),
+        ("ports.example:9090", Ok("ports.example:9090")),
+        ("", Err(HostProblem::NotAHost)),
+        ("https://pypi.org", Err(HostProblem::NotAHost)),
+        ("pypi.org:0", Err(HostProblem::NotAHost)),
+        ("*.pypi.org", Err(HostProblem::EveryNameUnder)),
+        ("%2A.pypi.org", Err(HostProblem::NotAHost)),
+        ("%2A.pypi.org:8443", Err(HostProblem::NotAHost)),
+        ("\u{ff0a}.pypi.org", Err(HostProblem::NotAHost)),
+        ("*\u{3002}pypi.org", Err(HostProblem::NotAHost)),
+        ("192.168.1.4", Err(HostProblem::PrivateAddress)),
+        ("127.0.0.1:8080", Err(HostProblem::PrivateAddress)),
+        ("uploads.example", Err(HostProblem::Refused)),
+        ("uploads.example:8443", Err(HostProblem::Refused)),
+        ("a.ads.example", Err(HostProblem::Refused)),
+        ("ports.example:8080", Err(HostProblem::Refused)),
+        ("[64:ff9b::909:909]", Err(HostProblem::Refused)),
+    ] {
+        let read = read.map(str::to_owned);
+        assert_eq!(rule.read_new_host(text), read, "{text:?}");
+        if let Ok(host) = read {
+            assert_eq!(rule.read_new_host(&host), Ok(host.clone()), "read again");
+        }
+    }
+}
+
+#[test]
+fn what_a_rule_lets_through_of_a_host_counts_every_entry_that_covers_it() {
+    let mut rule = rule(
+        &["*.cdn.example", "tls.example:443", "PyPI.org"],
+        &[
+            "bad.cdn.example",
+            "*.dark.cdn.example",
+            "*.part.cdn.example:80",
+            "pypi.org:80",
+        ],
+    )
+    .with_public_hosts(&["api.example:8443".to_owned()])
+    .unwrap();
+    rule.allow("asked.example").unwrap();
+    for (host, reach) in [
+        ("a.cdn.example", HostReach::Whole),
+        ("*.cdn.example", HostReach::Whole),
+        ("*.eu.cdn.example", HostReach::Whole),
+        ("cdn.example", HostReach::Nothing),
+        ("a.cdn.example:8443", HostReach::Nothing),
+        ("bad.cdn.example", HostReach::Nothing),
+        ("*.dark.cdn.example", HostReach::Nothing),
+        ("*.part.cdn.example:80", HostReach::Nothing),
+        ("*.part.cdn.example:443", HostReach::Whole),
+        ("tls.example", HostReach::SomePorts),
+        ("tls.example:443", HostReach::Whole),
+        ("*.tls.example", HostReach::Nothing),
+        ("pypi.org", HostReach::SomePorts),
+        ("api.example:8443", HostReach::Whole),
+        ("api.example", HostReach::Nothing),
+        ("asked.example", HostReach::Whole),
+        ("https://pypi.org", HostReach::Nothing),
+    ] {
+        assert_eq!(rule.reach_of(host), reach, "{host}");
+    }
 }

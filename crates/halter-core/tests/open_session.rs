@@ -144,6 +144,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
         asks_about_hosts: true,
     }
 }
@@ -1043,6 +1044,7 @@ fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
         skills: None,
         decision: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     }
 }
 

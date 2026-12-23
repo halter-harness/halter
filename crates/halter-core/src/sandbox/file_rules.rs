@@ -168,6 +168,18 @@ pub enum FileRulesError {
         /// The place on the way that commands can write.
         place: PathBuf,
     },
+    /// A Python that would see the workspace loads modules from a folder that commands can write.
+    #[error(
+        "its Python also loads modules from {folder}, as {named_by} says, and a command could \
+         write one there; run it with a Python that has no package installed from that folder, \
+         such as one of a virtual environment"
+    )]
+    PythonLoadsFromWritable {
+        /// The folder.
+        folder: PathBuf,
+        /// The file that names it.
+        named_by: PathBuf,
+    },
     /// A folder on the way to a protected path, or to a hidden one, or the path
     /// itself, is a link that lies in the workspace or another writable folder. The sandbox would close what the link points at, and a command could
     /// swap the link.

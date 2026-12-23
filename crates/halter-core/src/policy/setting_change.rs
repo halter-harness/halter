@@ -48,6 +48,14 @@ pub enum PolicyChange {
         /// The word it gets.
         word: ToolWord,
     },
+    /// Whether commands in this workspace may reach a host, as an entry of `public_hosts`. Other
+    /// projects keep what they have.
+    Host {
+        /// The host, written as the file has it or will have it.
+        host: String,
+        /// Whether the entry is there.
+        allowed: bool,
+    },
 }
 
 impl PolicyChange {
@@ -78,6 +86,10 @@ impl PolicyChange {
                     word,
                 })
             }
+            PolicyChange::Host { host, .. } => Some(PolicyChange::Host {
+                host: host.clone(),
+                allowed: policy.own_public_hosts.contains(host),
+            }),
         }
     }
 }
@@ -132,8 +144,8 @@ pub enum ChangeError {
 /// the shown one.
 ///
 /// - Every other setting, comment and blank line stays as it was, and the result has passed the
-///   checks a new session makes. A server is switched in the table of this exact workspace,
-///   which is added when missing.
+///   checks a new session makes. A server is switched, and a host allowed, in the table of this
+///   exact workspace, which is added when missing.
 /// - One Halter at a time changes the file. This waits up to 2 seconds on `clock` for another.
 /// - The file is replaced whole, so after a failure, a kill or a full disk it is the old one or
 ///   the new one. Where `user_file` is a link, the file it leads to is replaced and the link

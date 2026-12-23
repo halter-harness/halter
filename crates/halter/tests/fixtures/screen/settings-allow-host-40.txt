@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Allow this host in every session?
+
+      Commands in ~/code/dates can
+      then send data to
+      api.frankfurter.dev without
+      asking.
+      y allow it for this project
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

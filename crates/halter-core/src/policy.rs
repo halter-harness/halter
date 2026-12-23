@@ -29,7 +29,7 @@ mod changed_text;
 mod extension_settings;
 mod file_swap;
 mod name_list;
-mod project_servers;
+mod project_extensions;
 mod setting_change;
 
 use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
@@ -38,7 +38,7 @@ pub use extension_settings::{
     ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
     ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
 };
-pub use project_servers::ProjectServers;
+pub use project_extensions::ProjectExtensions;
 pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};
 
 /// The user's policy file, in Halter's home folder.
@@ -85,6 +85,11 @@ pub struct Policy {
     /// More hosts commands may reach, as written in the project tables that apply. A name
     /// here never leads to this machine or a private network, unless an allowed host names it too.
     pub public_hosts: Vec<String>,
+    /// Those of `allowed_hosts` that stand in no project table, so they hold in every project.
+    pub hosts_everywhere: Vec<String>,
+    /// Those of `public_hosts` that stand in a table of exactly this workspace, which are the
+    /// ones a changed setting can take away.
+    pub own_public_hosts: Vec<String>,
     /// The environment variables passed to every command beyond Halter's own list.
     pub pass: Vec<String>,
     /// The paths hidden from commands beyond Halter's own list: the file's own with `~`
@@ -561,6 +566,9 @@ fn apply_user_file(
         checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")
         .map_err(|(key, problem)| bad(&key, problem))?;
+    policy
+        .hosts_everywhere
+        .clone_from(&file.network.allowed_hosts);
     policy.allowed_hosts = file.network.allowed_hosts;
     for (index, name) in file.environment.pass.iter().enumerate() {
         let key = format!("environment.pass[{index}]");
@@ -667,15 +675,20 @@ fn apply_project_table(
     extension_settings::check_project_servers("mcp", &project.mcp, servers)?;
     extension_settings::check_project_servers("mcp_off", &project.mcp_off, servers)?;
     let hooks = extension_settings::hooks(project.hooks, servers, home)?;
-    policy.extensions.projects.push(ProjectServers {
+    policy.extensions.projects.push(ProjectExtensions {
         folder: folder.clone(),
         on: project.mcp.clone(),
         off: project.mcp_off.clone(),
+        hooks: hooks.clone(),
         writable: writable.clone(),
     });
     if let Some(folder) = applied_folder(&folder, workspace) {
         policy.writable.append(&mut writable);
         policy.allowed_hosts.extend(project.allowed_hosts);
+        if folder == workspace {
+            let own = project.public_hosts.iter().cloned();
+            policy.own_public_hosts.extend(own);
+        }
         policy.public_hosts.extend(project.public_hosts);
         policy.loopback |= project.loopback == Loopback::Open;
         policy

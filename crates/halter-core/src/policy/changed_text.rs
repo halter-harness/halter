@@ -11,7 +11,7 @@ use crate::policy::setting_change::PolicyChange;
 use crate::policy::{PolicyError, expand, name_list};
 use crate::tool_word::ToolWord;
 
-/// The project a server is switched in.
+/// The project a server is switched in or a host is allowed in.
 #[derive(Clone, Copy)]
 pub(super) struct ProjectFolder<'a> {
     /// The project's folder, with its links followed.
@@ -56,11 +56,21 @@ fn edited(
         }
         PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
         PolicyChange::Server { name, on: false } => with_name(text, project, "mcp_off", name),
-        PolicyChange::Server { name, on: true } => match without_name(text, project, name) {
-            // The table of a folder above may have it off, or none may have it on.
-            Some(text) if !is_made(&text)? => with_name(&text, project, "mcp", name),
-            text => text,
-        },
+        PolicyChange::Server { name, on: true } => {
+            match without_name(text, project, "mcp_off", name) {
+                // The table of a folder above may have it off, or none may have it on.
+                Some(text) if !is_made(&text)? => with_name(&text, project, "mcp", name),
+                text => text,
+            }
+        }
+        PolicyChange::Host {
+            host,
+            allowed: true,
+        } => with_name(text, project, "public_hosts", host),
+        PolicyChange::Host {
+            host,
+            allowed: false,
+        } => without_name(text, project, "public_hosts", host),
         PolicyChange::Tool { server, tool, word } => with_tool_word(text, server, tool, *word),
     })
 }
@@ -119,11 +129,11 @@ fn with_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) -> 
     Some(document.to_string())
 }
 
-/// `text` with `name` taken off the list of servers that are off in the project's own tables.
-fn without_name(text: &str, project: ProjectFolder<'_>, name: &str) -> Option<String> {
+/// `text` with `name` taken off a list in the project's own tables.
+fn without_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) -> Option<String> {
     let mut document = document(text)?;
     for table in own_tables(&mut document, project) {
-        if let Some(names) = table.get_mut("mcp_off").and_then(Item::as_array_mut) {
+        if let Some(names) = table.get_mut(list).and_then(Item::as_array_mut) {
             name_list::remove(names, name);
         }
     }

@@ -138,6 +138,7 @@ async fn rewound(
         skills: None,
         decision: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
     };
     let to = RewindTo {
         target: 0,
