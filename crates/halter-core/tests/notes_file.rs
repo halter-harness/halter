@@ -153,20 +153,23 @@ fn an_answer_moves_a_note_and_the_kept_ones_stay_in_the_order_they_were_written(
         file.write(from_model(text), at()).unwrap();
     }
     file.write(from_user("Fourth."), at()).unwrap();
+    file.write(from_model("Fifth."), at()).unwrap();
 
     file.answer(&seen(&file, 3), NoteAnswer::Keep, at())
         .unwrap();
     file.answer(&seen(&file, 1), NoteAnswer::Keep, at())
         .unwrap();
+    file.answer(&seen(&file, 5), NoteAnswer::Keep, at())
+        .unwrap();
     file.answer(&seen(&file, 2), NoteAnswer::Drop, at())
         .unwrap();
-    assert_eq!(numbers(&file.read().unwrap()), (vec![], vec![1, 3, 4]));
+    assert_eq!(numbers(&file.read().unwrap()), (vec![], vec![1, 3, 4, 5]));
 
     file.answer(&seen(&file, 3), NoteAnswer::Delete, at())
         .unwrap();
-    assert_eq!(numbers(&file.read().unwrap()), (vec![], vec![1, 4]));
+    assert_eq!(numbers(&file.read().unwrap()), (vec![], vec![1, 4, 5]));
     // The number of a note that is gone is not given again.
-    assert_eq!(file.write(from_user("Fifth."), at()).unwrap(), 5);
+    assert_eq!(file.write(from_user("Sixth."), at()).unwrap(), 6);
 }
 
 #[test]
