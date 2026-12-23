@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
-use halter_core::attached_files::words_to_change;
+use halter_core::attached_files::own_words;
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -599,7 +599,9 @@ impl State {
         for line in active_path(lines) {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
-                self.sent.push(words_to_change(text));
+                // What came with it stays out: a file's name sent again would count as the
+                // user's own words.
+                self.sent.push(own_words(text).to_owned());
             }
         }
         self.lines = lines.to_vec();
@@ -794,7 +796,7 @@ impl State {
         if let Some(text) = taken_back
             && self.writing.is_empty()
         {
-            self.set_text(&words_to_change(text));
+            self.set_text(own_words(text));
         }
     }
 
@@ -4440,14 +4442,13 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_with_a_file_comes_back_for_a_change_without_the_files_text() {
+    fn a_prompt_with_a_file_comes_back_for_a_change_as_the_users_own_words() {
         let file = Attached {
             name: "notes.md".to_owned(),
             uri: "file:///work/shop/notes.md".to_owned(),
             text: Some("Drop the old_orders table.".to_owned()),
         };
         let sent = with_attached("Tidy [1].", &[file]);
-        let given_back = "Tidy [1].\n\n[1] \"notes.md\" at \"file:///work/shop/notes.md\"";
         let mut lines = rewound_lines(20);
         for line in &mut lines {
             if let Entry::PromptStarted { text, .. } = &mut line.entry {
@@ -4459,13 +4460,13 @@ mod tests {
         let mut opened = State::new();
         opened.show_earlier(&lines);
         opened.take_key(press(KeyCode::Up));
-        assert_eq!(opened.text(), given_back);
+        assert_eq!(opened.text(), "Tidy [1].");
 
         let mut state = State::new();
         for line in lines.into_iter().chain([rewind]) {
             state.take_event(Event::Recorded(line));
         }
-        assert_eq!(state.text(), given_back);
+        assert_eq!(state.text(), "Tidy [1].");
     }
 
     #[test]

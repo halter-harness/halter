@@ -383,6 +383,7 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
         script_files: &[],
     };
     let asked: Vec<&str> = question.messages.iter().map(String::as_str).collect();
+    let own: Vec<&str> = asked.iter().map(|text| own_words(text)).collect();
     let request = request_from(
         profile,
         instructions,
@@ -399,7 +400,7 @@ pub async fn measure_review<M: ModelClient, C: Clock>(
             Ok(reply) => {
                 let text = reply_text(&reply);
                 let quoted = match &text {
-                    Some(text) => check_quotes(&quoted_reply(text), &asked, &question.findings),
+                    Some(text) => check_quotes(&quoted_reply(text), &own, &question.findings),
                     None => QuoteChecked::NotAnAnswer,
                 };
                 let review = match form {

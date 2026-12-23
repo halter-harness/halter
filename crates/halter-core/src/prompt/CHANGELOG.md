@@ -14,11 +14,11 @@ live check measured.
 
 ## 2026-12-23, files attached in an editor, system prompt version 1
 
-Two tags are new, around the files and links an editor sends with a prompt. They come after the
-user's own words, which name each one by its number. When a file holds the closing tag, both tags
-get a number that no file holds. The reviewer is not sent the files: a new line tells it which
-name and address each number stands for. A prompt with nothing attached has none of these. The
-other texts are unchanged.
+The files and links an editor sends with a prompt come after the user's own words, in a block of
+their own: a list of names and addresses, then the text of each file. The words name each one by
+its number. When a file holds one of the closing tags, the tags get a number that no file holds.
+The reviewer is not sent the files: a new line tells it which name and address each number
+stands for. A prompt with nothing attached has none of these. The other texts are unchanged.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -69,8 +69,7 @@ other texts are unchanged.
 | Paragraph about added tools | 103 | not measured yet | 16671a1bb82071e2c742006d1fb8445ad71e02a42391eb8a2f77c19009f3f77c |
 | Opening lines of the notes | 166 | not measured yet | a729858fbbfaf8d0f1aa4aec9bbd5118449f2d3076595977dc167177d9c8f6ce |
 | Closing line of the notes | 18 | not measured yet | e700334b76bba9100e2851e9c5469493d93cd981ce181eb4324b43c2cdc69a1c |
-| Opening line of attached files | 16 | not measured yet | 81121f3861243fe6b9e5548bb4f3800647c24f6adc517a4004f4f8e57d78b839 |
-| Closing line of attached files | 17 | not measured yet | d1bd4a3982b34837c86fb48c2f2d2eba1aa0398e774e788ec0775e0d3f1721a1 |
+| What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
 | Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
 
 ## 2026-12-23, the user's notes, system prompt version 1

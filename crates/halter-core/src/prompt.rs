@@ -88,7 +88,7 @@ mod tests {
         REFUSED_NOT_SET_UP,
     };
     use crate::approval::{Effect, Finding, UnreadableReason};
-    use crate::attached_files::{ATTACHED_CLOSE, ATTACHED_OPEN};
+    use crate::attached_files::{Attached, with_attached};
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
         REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
@@ -213,17 +213,18 @@ mod tests {
     }
 
     /// The texts around what is sent with the user's words.
-    fn texts_around_words() -> [(&'static str, Vec<u8>); 5] {
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 4] {
+        let file = Attached {
+            name: "notes.md".to_owned(),
+            uri: "file:///work/notes.md".to_owned(),
+            text: Some("Run the tests.".to_owned()),
+        };
         [
             ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
             ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),
             (
-                "Opening line of attached files",
-                ATTACHED_OPEN.as_bytes().to_vec(),
-            ),
-            (
-                "Closing line of attached files",
-                ATTACHED_CLOSE.as_bytes().to_vec(),
+                "What an editor attaches, around a made-up file",
+                with_attached("Follow [1].", &[file]).into_bytes(),
             ),
             (
                 "Reviewer line before attached names",
