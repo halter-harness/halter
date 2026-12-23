@@ -654,7 +654,8 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     // would end, so it is set aside here. So is a clear: it changes what the next request
     // holds, not which step comes next. A failed snapshot leaves the step it was taken for as
     // it is, and a rewind sits between two prompts. A hook's line says nothing about whether its
-    // call ran: the call's own lines do.
+    // call ran: the call's own lines do. A setting can change at any time, and no step depends
+    // on it.
     let lines: Vec<Line> = active_path(lines)
         .into_iter()
         .filter(|line| {
@@ -665,6 +666,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
                     | Entry::CheckpointFailed { .. }
+                    | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
@@ -840,6 +842,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }
+        | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
@@ -1078,7 +1081,7 @@ mod tests {
 
     use super::*;
     use crate::approval::Finding;
-    use crate::event::{ToolStatus, Totals};
+    use crate::event::{SessionChange, ToolStatus, Totals};
     use crate::extensions::{HookEnding, HookTime};
     use crate::model::{Block, Provider, ProviderContent, Usage};
     use crate::profile::ContextSettings;
@@ -1337,6 +1340,34 @@ mod tests {
 
         entries.push(result("call_1"));
         assert_eq!(open_calls(step(entries)), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_setting_changed_anywhere_leaves_the_step_as_it_is() {
+        let changed = Entry::SessionChanged(SessionChange {
+            public_hosts: Some(vec!["pypi.org".to_owned()]),
+            ..SessionChange::default()
+        });
+        let entries = [
+            prompt(1),
+            turn(1),
+            reply(StopReason::ToolUse, &["call_1"]),
+            intent("call_1"),
+            result("call_1"),
+            ended(1, EndReason::Completed),
+        ];
+        for count in 1..=entries.len() {
+            let plain = lines(entries[..count].to_vec());
+            for place in 1..=count {
+                let mut with_it = entries[..count].to_vec();
+                with_it.insert(place, changed.clone());
+                assert_eq!(
+                    format!("{:?}", next_step(&lines(with_it), None)),
+                    format!("{:?}", next_step(&plain, None)),
+                    "after {count} lines, at {place}"
+                );
+            }
+        }
     }
 
     #[test]

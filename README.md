@@ -261,7 +261,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's allowed hosts, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's allowed hosts, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

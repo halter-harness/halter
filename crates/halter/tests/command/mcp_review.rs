@@ -441,7 +441,9 @@ fn a_python_that_loads_modules_from_a_project_serves_only_without_the_workspace(
     let file = scratch.path().join("home/.halter/policy.toml");
     fs::write(file, policy("none")).unwrap();
     let mut dialog = review(&scratch);
-    assert!(dialog.page().contains("python3.13"));
+    // The page breaks a path that is longer than its rows, wherever that falls.
+    let page: String = dialog.page().split_whitespace().collect();
+    assert!(page.contains("/bin/python3.13"), "{page}");
     stop(dialog);
 }
 

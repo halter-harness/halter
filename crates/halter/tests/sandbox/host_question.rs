@@ -12,7 +12,7 @@ use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
-use halter_core::event::{EndReason, Entry, Line};
+use halter_core::event::{EndReason, Entry, Line, SessionChange};
 use halter_core::gate_environment::GateEnvironment;
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
@@ -22,6 +22,7 @@ use halter_core::model::{
 use halter_core::network_use::HostRefusal;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
+use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::reviewer::{Fallback, Reviewer};
@@ -30,7 +31,9 @@ use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open};
+use halter_core::session::{
+    Command, Event, OpenSessionHandle, SessionSetup, open, recorded_allowed_hosts,
+};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use halter_core::when_asked::WhenAsked;
@@ -435,6 +438,164 @@ async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_com
 }
 
 #[tokio::test]
+async fn a_host_taken_back_is_asked_about_again_and_no_resume_allows_it() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let host = format!("localhost:{port}");
+        let model = ScriptedModel::new(vec![
+            fetch("call_1", port),
+            done(),
+            fetch("call_2", port),
+            gated("call_3"),
+            done(),
+        ]);
+        let (mut session, public_hosts, reviewer_model) = reviewed(&scratch, model);
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        decide_hosts(&mut session, Decision::Allowed).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        assert_eq!(public_hosts.allowed_in_session().join(" "), host);
+
+        public_hosts.take_back(&host);
+        let taken_back = Command::Change(SessionChange {
+            hosts_taken_back: vec![host.clone()],
+            ..SessionChange::default()
+        });
+        send(&session, taken_back).await;
+        send(&session, Command::Message("fetch it again".to_owned())).await;
+        decide_hosts(&mut session, Decision::Refused).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let asked = format!("{:?}", reviewer_model.requests());
+        assert!(
+            asked.contains("It runs in a sandbox that reaches no host."),
+            "{asked}"
+        );
+        let refused = resume_fetching(&scratch, port, Policy::default()).await;
+        assert_eq!(refused, Some(HostRefusal::NotAllowed));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_host_taken_back_while_a_rewind_runs_stays_taken_back() {
+    within_3_seconds(async {
+        let again = Command::Message("fetch it again".to_owned());
+        rewind_after_a_host_was_taken_back(|taken_back| [taken_back, again.clone()]).await;
+        rewind_after_a_host_was_taken_back(|taken_back| [again.clone(), taken_back]).await;
+    })
+    .await;
+}
+
+/// Takes a host back at once, while the session hears of it only after a rewind, in the commands
+/// that `later` makes of it. The next command that wants the host has to ask.
+async fn rewind_after_a_host_was_taken_back(later: impl FnOnce(Command) -> [Command; 2]) {
+    let scratch = Scratch::new();
+    let port = port();
+    let host = format!("localhost:{port}");
+    let model = ScriptedModel::new(vec![
+        fetch("call_1", port),
+        done(),
+        done(),
+        fetch("call_2", port),
+        done(),
+    ]);
+    let (mut session, public_hosts, _) = reviewed(&scratch, model);
+    send(&session, Command::Message("fetch the page".to_owned())).await;
+    decide_hosts(&mut session, Decision::Allowed).await;
+    assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+    let target = scratch.lines().last().expect("the prompt has lines").seq;
+    send(&session, Command::Message("go on".to_owned())).await;
+    assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+
+    public_hosts.take_back(&host);
+    let rewind = Command::Rewind(RewindTo {
+        target,
+        kind: RewindKind::Conversation,
+        include_interrupted: false,
+    });
+    send(&session, rewind).await;
+    let taken_back = Command::Change(SessionChange {
+        hosts_taken_back: vec![host],
+        ..SessionChange::default()
+    });
+    for command in later(taken_back) {
+        send(&session, command).await;
+    }
+    decide_hosts(&mut session, Decision::Refused).await;
+    assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+
+    let lines = scratch.lines();
+    let rewinds = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::Rewound { .. }));
+    assert_eq!(rewinds.count(), 1);
+}
+
+/// The `public_hosts` in each line about changed hosts, with the kind of line it follows.
+fn host_changes(lines: &[Line]) -> Vec<(&'static str, Vec<String>)> {
+    lines
+        .windows(2)
+        .filter_map(|pair| match &pair[1].entry {
+            Entry::SessionChanged(change) => {
+                let after = match &pair[0].entry {
+                    Entry::ApprovalRequested { .. } => "the question",
+                    Entry::PromptEnded { .. } => "the prompt",
+                    _ => "another line",
+                };
+                Some((after, change.public_hosts.clone().unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn hosts_the_person_changes_are_recorded_at_once_even_with_a_question_open() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let changed = |host: &str| {
+            Command::Change(SessionChange {
+                public_hosts: Some(vec![host.to_owned()]),
+                ..SessionChange::default()
+            })
+        };
+        let model = ScriptedModel::new(vec![fetch("call_1", port), done()]);
+        let mut session =
+            open(scratch.setup(Policy::default()), model, None).expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+        let (call_id, _) = next_host_question(&mut session.events).await;
+        send(&session, changed("one.example")).await;
+        let decision = Decision::Allowed;
+        send(&session, Command::Decide { call_id, decision }).await;
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+        send(&session, changed("two.example")).await;
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        let lines = scratch.lines();
+        assert_eq!(
+            host_changes(&lines),
+            [
+                ("the question", vec!["one.example".to_owned()]),
+                ("the prompt", vec!["two.example".to_owned()]),
+            ]
+        );
+        // The answer still counts for the question the first line came after.
+        assert_eq!(
+            recorded_allowed_hosts(&lines),
+            [format!("localhost:{port}")]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
     within_3_seconds(async {
         let scratch = Scratch::new();
@@ -759,7 +920,10 @@ pub(crate) fn allowing_reviewer(scratch: &Scratch) -> (Reviewer<ScriptedModel>, 
 
 /// A session at the terminal with a reviewer, which allows a call [`gated`] when it is asked.
 /// Returns what records what the reviewer is asked too.
-fn reviewed(scratch: &Scratch, model: ScriptedModel) -> (OpenSessionHandle, ScriptedModel) {
+fn reviewed(
+    scratch: &Scratch,
+    model: ScriptedModel,
+) -> (OpenSessionHandle, PublicHosts, ScriptedModel) {
     let policy = Policy {
         rules: vec![SourcedRule {
             rule: PolicyRule::Ask(vec!["echo".to_owned(), "gated".to_owned()]),
@@ -769,9 +933,11 @@ fn reviewed(scratch: &Scratch, model: ScriptedModel) -> (OpenSessionHandle, Scri
     };
     let mut setup = scratch.setup(policy);
     setup.when_asked = WhenAsked::Review;
+    let sandbox = setup.os_sandbox.as_ref();
+    let public_hosts = sandbox.expect("the session has a sandbox").public_hosts();
     let (reviewer, reviewer_model) = allowing_reviewer(scratch);
     let session = open(setup, model, Some(reviewer)).expect("the session opens");
-    (session, reviewer_model)
+    (session, public_hosts, reviewer_model)
 }
 
 /// Answers the next question about hosts.
@@ -786,7 +952,7 @@ async fn a_reviewer_is_told_a_host_the_person_allowed() {
         let scratch = Scratch::new();
         let port = port();
         let model = ScriptedModel::new(vec![fetch("call_1", port), gated("call_2"), done()]);
-        let (mut session, reviewer_model) = reviewed(&scratch, model);
+        let (mut session, _, reviewer_model) = reviewed(&scratch, model);
         send(&session, Command::Message("fetch the page".to_owned())).await;
         decide_hosts(&mut session, Decision::Allowed).await;
 
@@ -816,7 +982,7 @@ async fn a_host_allowed_in_what_a_rewind_leaves_is_asked_about_again() {
             gated("call_3"),
             done(),
         ]);
-        let (mut session, reviewer_model) = reviewed(&scratch, model);
+        let (mut session, _, reviewer_model) = reviewed(&scratch, model);
         send(&session, Command::Message("fetch the page".to_owned())).await;
         decide_hosts(&mut session, Decision::Allowed).await;
         assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);

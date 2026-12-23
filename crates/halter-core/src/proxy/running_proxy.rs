@@ -280,12 +280,14 @@ impl RunningProxy {
         PublicHosts::of(Arc::clone(&self.rule))
     }
 
-    /// Takes back every host that `allow_host` let through. A request already under way goes on.
-    pub fn forget_allowed_hosts(&self) {
+    /// Lets later requests through to the hosts in `recorded` and to no other that `allow_host`
+    /// let through. A host that the user took back stays refused. A request already under way
+    /// goes on.
+    pub fn allow_only_hosts(&self, recorded: &[String]) {
         self.rule
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .forget_allowed();
+            .allow_only(recorded);
     }
 }
 
