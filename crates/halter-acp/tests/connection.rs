@@ -128,6 +128,7 @@ fn setup(scratch: &Scratch, id: &str, workspace: PathBuf) -> SessionSetup<Manual
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        hooks: Vec::new(),
         asks_about_hosts: false,
     }
 }

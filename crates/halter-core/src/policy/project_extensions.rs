@@ -1,20 +1,23 @@
-//! Which project tables turn an MCP server on, and what commands may write in the sessions that
-//! have it.
+//! What the project tables say about extensions, and what commands may write in the sessions that
+//! have one.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::policy::extension_settings::{ExtensionSettings, ServerSwitches};
+use crate::policy::extension_settings::{ExtensionSettings, HookSettings, ServerSwitches};
 
-/// What one project table says that bears on servers.
+/// What one project table says that bears on extensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectServers {
+pub struct ProjectExtensions {
     /// The project's folder, with `~` expanded.
     pub folder: PathBuf,
     /// The names of the servers it turns on.
     pub on: Vec<String>,
     /// The names of the servers it turns off.
     pub off: Vec<String>,
+    /// The hooks it adds.
+    pub hooks: Vec<HookSettings>,
     /// The folders outside the workspace that its commands may write.
     pub writable: Vec<PathBuf>,
 }
@@ -33,7 +36,7 @@ impl ExtensionSettings {
     /// that does not exist is left out, since nothing lies in it.
     pub fn written_beside(&self, server: &str) -> Vec<PathBuf> {
         let tables = self.projects.iter();
-        let tables: Vec<(PathBuf, &ProjectServers)> = tables
+        let tables: Vec<(PathBuf, &ProjectExtensions)> = tables
             .filter_map(|table| Some((fs::canonicalize(&table.folder).ok()?, table)))
             .collect();
         let mut written = Vec::new();
@@ -53,5 +56,18 @@ impl ExtensionSettings {
         written.sort();
         written.dedup();
         written
+    }
+
+    /// The real paths of the folders that commands may write in the session of any project table.
+    /// The hooks of the file itself run in all of them.
+    pub fn written_beside_hooks(&self) -> Vec<PathBuf> {
+        let folders = self
+            .projects
+            .iter()
+            .flat_map(|table| table.writable.iter().chain([&table.folder]));
+        let written: BTreeSet<PathBuf> = folders
+            .filter_map(|folder| fs::canonicalize(folder).ok())
+            .collect();
+        written.into_iter().collect()
     }
 }

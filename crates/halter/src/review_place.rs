@@ -1,12 +1,13 @@
-//! An empty workspace with a sandbox, for looking at an MCP server outside any session.
+//! An empty workspace with a sandbox, for looking at an MCP server or a hook outside any session.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use halter_core::extension_install::ExtensionInstall;
-use halter_core::policy::{LocalServer, Policy};
-use halter_core::sandbox::file_rules::WorkspaceAccess;
+use halter_core::policy::{HookSettings, LocalServer, Policy, ServerWorkspace};
+use halter_core::sandbox::file_rules::{FileRulesError, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox::stand_in::StandInLock;
 use uuid::Uuid;
@@ -18,8 +19,9 @@ use crate::os_sandbox::{
 };
 use crate::own_runtime::aside;
 use crate::policy_file::check_policy;
+use crate::sandboxed_hook::can_be_started;
 
-/// A place outside any project to look at the servers of the user's policy file from. Dropping it
+/// A place outside any project to look at the servers and hooks of the user's policy file from. Dropping it
 /// removes its folders.
 pub(crate) struct ReviewPlace {
     /// The policy as it holds outside every project.
@@ -88,14 +90,46 @@ impl ReviewPlace {
     ) -> Result<ExtensionInstall, String> {
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let search_path = sandbox.server_search_path(&search_path, &self.policy, name);
-        let (command, read) = (server.command.clone(), server.read.clone());
-        // An install can hold up to 1 GiB.
-        let reading = aside(move || ExtensionInstall::read(&command, &read, &search_path));
-        let install = reading.await?.map_err(|error| error.to_string())?;
         let written = sandbox.written_beside(&self.policy, name);
-        changeable(&install, &written).map_or(Ok(()), Err)?;
+        let install = read_install(&server.command, &server.read, search_path, &written).await?;
+        if server.workspace != ServerWorkspace::None {
+            loads_from(&install, &written).map_or(Ok(()), Err)?;
+        }
         Ok(install)
     }
+
+    /// Reads the files of a hook in the same way.
+    pub(crate) async fn hook_install(
+        &self,
+        sandbox: &SessionSandbox,
+        hook: &HookSettings,
+    ) -> Result<ExtensionInstall, String> {
+        can_be_started(hook)?;
+        let search_path = std::env::var_os("PATH").unwrap_or_default();
+        let search_path = sandbox.hook_search_path(&search_path, &self.policy);
+        let written = sandbox.written_beside_hooks(&self.policy);
+        let install = read_install(&hook.command, &hook.read, search_path, &written).await?;
+        loads_from(&install, &written).map_or(Ok(()), Err)?;
+        // A session makes the same sandbox, which some files can't be part of.
+        sandbox
+            .for_hook(hook, &install, &self.policy, std::env::vars_os())
+            .map_err(|error| error.to_string())?;
+        Ok(install)
+    }
+}
+
+async fn read_install(
+    command: &[String],
+    read: &[PathBuf],
+    search_path: OsString,
+    written: &[PathBuf],
+) -> Result<ExtensionInstall, String> {
+    let (command, read) = (command.to_owned(), read.to_owned());
+    // An install can hold up to 1 GiB.
+    let reading = aside(move || ExtensionInstall::read(&command, &read, &search_path));
+    let install = reading.await?.map_err(|error| error.to_string())?;
+    changeable(&install, written).map_or(Ok(()), Err)?;
+    Ok(install)
 }
 
 /// Why an install can't be used when a file of it lies in one of the folders `written` by commands,
@@ -104,12 +138,28 @@ fn changeable(install: &ExtensionInstall, written: &[PathBuf]) -> Option<String>
     install.pinned().paths().find_map(|path| {
         let folder = written.iter().find(|folder| path.starts_with(folder))?;
         Some(format!(
-            "{} lies in {}, where the commands of a session could change it. Install the server \
-             outside your projects and change its command",
+            "{} lies in {}, where the commands of a session could change it. Move it outside your \
+             projects and change the command in the policy file",
             path.display(),
             folder.display()
         ))
     })
+}
+
+/// Why an install can't be used when its Python loads modules from one of the folders `written` by
+/// commands, or nothing when it does not. A program that sees no workspace does without them.
+fn loads_from(install: &ExtensionInstall, written: &[PathBuf]) -> Option<String> {
+    let mut added = install.added_folders().iter();
+    let (folder, named_by) = added.find(|(folder, _)| {
+        let real = folder.canonicalize();
+        let real = real.as_ref().unwrap_or(folder);
+        written.iter().any(|written| real.starts_with(written))
+    })?;
+    let why = FileRulesError::PythonLoadsFromWritable {
+        folder: folder.clone(),
+        named_by: named_by.clone(),
+    };
+    Some(why.to_string())
 }
 
 impl Drop for Folders {

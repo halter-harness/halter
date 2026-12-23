@@ -16,15 +16,15 @@ use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, Wor
 use halter_core::sandbox::running_program::{
     END_TIME_LIMIT, ProgramPipes, ProgramSandbox, RunningProgram,
 };
-use halter_core::sandbox::session_sandbox::{ServerProgram, ServerSandboxError, SessionSandbox};
+use halter_core::sandbox::session_sandbox::{
+    SandboxProgram, ServerProgram, ServerSandboxError, SessionSandbox,
+};
 use halter_core::tool::shell::Shell;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
 #[cfg(target_os = "linux")]
-use halter_core::sandbox::{
-    bubblewrap::Bubblewrap, session_sandbox::SandboxProgram, stand_in::StandInLock,
-};
+use halter_core::sandbox::{bubblewrap::Bubblewrap, stand_in::StandInLock};
 
 use crate::host_question::program;
 use crate::local_server::{SERVED, local_server};
@@ -41,9 +41,9 @@ const OBEYS: &str = "#!/bin/bash\n\
 
 /// What a program says of a file that its sandbox does not show it.
 #[cfg(target_os = "linux")]
-const NOT_SEEN: &str = "No such file or directory";
+pub(crate) const NOT_SEEN: &str = "No such file or directory";
 #[cfg(target_os = "macos")]
-const NOT_SEEN: &str = "Operation not permitted";
+pub(crate) const NOT_SEEN: &str = "Operation not permitted";
 
 /// What it says of a hidden file in a folder that it sees.
 #[cfg(target_os = "linux")]
@@ -53,26 +53,28 @@ const HIDDEN: &str = NOT_SEEN;
 
 /// What it says when it writes where it may not.
 #[cfg(target_os = "linux")]
-const NOT_WRITTEN: &str = "Read-only file system";
+pub(crate) const NOT_WRITTEN: &str = "Read-only file system";
 #[cfg(target_os = "macos")]
-const NOT_WRITTEN: &str = NOT_SEEN;
+pub(crate) const NOT_WRITTEN: &str = NOT_SEEN;
 
 /// The made-up credential the server is given.
 const TOKEN_NAME: &str = "EXAMPLE_SERVER_TOKEN";
 const TOKEN: &str = "made-up-server-token";
 
 /// The folders of a session with a server whose program lies in the user's home folder.
-struct Place {
-    scratch: Scratch,
+pub(crate) struct Place {
+    pub(crate) scratch: Scratch,
     /// The server's name.
     name: String,
-    paths: SessionPaths,
-    policy: Policy,
+    pub(crate) paths: SessionPaths,
+    pub(crate) policy: Policy,
     access: WorkspaceAccess,
+    /// What makes the sandboxes.
+    pub(crate) program: SandboxProgram,
 }
 
 impl Place {
-    fn new() -> Place {
+    pub(crate) fn new() -> Place {
         let scratch = Scratch::new();
         for folder in [
             "work/.git/objects",
@@ -109,10 +111,11 @@ impl Place {
             paths,
             policy: Policy::default(),
             access: WorkspaceAccess::Writable,
+            program: program(),
         }
     }
 
-    fn path(&self, inside: &str) -> PathBuf {
+    pub(crate) fn path(&self, inside: &str) -> PathBuf {
         self.scratch.path(inside)
     }
 
@@ -128,9 +131,9 @@ impl Place {
     }
 
     /// The sandbox of a session that finds its programs by `search_path`.
-    fn session(&self, search_path: &OsStr) -> SessionSandbox {
+    pub(crate) fn session(&self, search_path: &OsStr) -> SessionSandbox {
         SessionSandbox::new(
-            program(),
+            self.program.clone(),
             &self.paths,
             &self.policy,
             &[],
@@ -141,11 +144,22 @@ impl Place {
     }
 
     /// The `PATH` of these tests with a project's environment switched on.
-    fn search_path(&self) -> OsString {
+    pub(crate) fn search_path(&self) -> OsString {
         let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
         std::env::join_paths(folders).expect("no folder has a colon")
+    }
+
+    /// Halter's own environment.
+    pub(crate) fn environment(&self) -> Vec<(OsString, OsString)> {
+        vec![
+            ("PATH".into(), self.search_path()),
+            ("HOME".into(), self.paths.home.clone().into()),
+            ("GOPATH".into(), self.path("work/go").into()),
+            (TOKEN_NAME.into(), TOKEN.into()),
+            ("EXAMPLE_OTHER_TOKEN".into(), "another-made-up-token".into()),
+        ]
     }
 
     fn sandbox(&self, settings: &LocalServer) -> Result<ProgramSandbox, ServerSandboxError> {
@@ -154,13 +168,6 @@ impl Place {
         let install_path = session.server_search_path(&search_path, &self.policy, &self.name);
         let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
             .expect("the install can be read");
-        let current: Vec<(OsString, OsString)> = vec![
-            ("PATH".into(), search_path),
-            ("HOME".into(), self.paths.home.clone().into()),
-            ("GOPATH".into(), self.path("work/go").into()),
-            (TOKEN_NAME.into(), TOKEN.into()),
-            ("EXAMPLE_OTHER_TOKEN".into(), "another-made-up-token".into()),
-        ];
         session.for_server(
             ServerProgram {
                 name: &self.name,
@@ -169,7 +176,7 @@ impl Place {
                 password: ProxyPassword::new([7; 16]),
             },
             &self.policy,
-            current,
+            self.environment(),
         )
     }
 
@@ -218,7 +225,7 @@ impl Place {
 
 /// A line of bash that starts `program` in a session of its own, where no signal to the server's
 /// process group reaches it.
-fn in_its_own_session(program: &str) -> String {
+pub(crate) fn in_its_own_session(program: &str) -> String {
     format!("perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' {program}")
 }
 
