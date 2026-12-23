@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
+use crate::mcp_servers;
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, output};
@@ -1804,6 +1805,45 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     halter.end_with(Last::Keys("\u{4}"));
     let sent = user_texts(&server.requests()[1].body);
     assert_eq!(sent.last(), Some(&with_skill("/pdf again", "pdf", PDF)));
+}
+
+#[test]
+fn a_servers_tool_marked_ask_runs_once_the_user_says_yes_and_not_after_a_no() {
+    let call = |id| tool_call(id, "tracker__look", &json!({"a": "the dates"}));
+    let server = ModelServer::start(vec![call("c1"), call("c2"), text("I looked.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    mcp_servers::set_up(&scratch, "");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let marked = fs::read_to_string(&policy).unwrap();
+    let marked = marked.replace("look = \"read\"", "look = \"ask\"");
+    fs::write(&policy, marked).unwrap();
+    mcp_servers::approve(&scratch, &["look", "fetch", "end"]);
+    let profile = scratch.path().join("profile.toml");
+    let mut halter = OnTerminal::start_with_env(
+        &scratch,
+        &["--profile", profile.to_str().unwrap()],
+        &[(mcp_servers::TOKEN_NAME, mcp_servers::TOKEN)],
+    );
+    halter.written.wait_for("Type what you want done");
+    halter.press("look at the dates\r");
+
+    for (answers, key) in ["y", "n"].into_iter().enumerate() {
+        halter.written.wait_for_a_row("tracker wants to run look:");
+        halter.press_every(700, key, || {
+            scratch.record().matches("approval_decided").count() == answers + 1
+        });
+    }
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let result = |request: usize| {
+        let messages = requests[request].body["messages"].as_array().unwrap();
+        messages.last().unwrap()["content"].to_string()
+    };
+    assert!(result(1).contains("the key is "), "{}", result(1));
+    assert!(result(2).contains("refused"), "{}", result(2));
 }
 
 #[test]
