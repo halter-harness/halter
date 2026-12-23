@@ -628,7 +628,7 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     for said in &state.start_says {
         lines.push(Line::default());
         lines.extend(
-            wrap(said, table.right.saturating_sub(TABLE_LEFT))
+            wrap(&plain(said), table.right.saturating_sub(TABLE_LEFT))
                 .into_iter()
                 .map(|row| {
                     Line::from(vec![
