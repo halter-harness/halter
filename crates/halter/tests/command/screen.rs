@@ -1409,7 +1409,7 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     assert!(written.contains("1 approved, 0 left out."), "{written}");
 
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("/pd");
     halter.written.wait_for("skill: Fills in PDF forms.");
     halter.press("\t");
