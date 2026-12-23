@@ -26,6 +26,28 @@ fn bad_value(text: &str) -> (String, String) {
     }
 }
 
+/// The hooks of the file in `every_key_of_the_tables_is_read`, the first of which starts `guard`.
+fn the_two_hooks(guard: String) -> Vec<HookSettings> {
+    vec![
+        HookSettings {
+            when: HookTime::BeforeCall,
+            tools: words(&["shell", "github__create_issue"]),
+            command: vec![guard, "--strict".to_owned()],
+            read: Vec::new(),
+            time_limit: Duration::from_secs(3600),
+            enabled: true,
+        },
+        HookSettings {
+            when: HookTime::AfterCall,
+            tools: words(&["edit"]),
+            command: words(&["/opt/hooks/format.sh"]),
+            read: vec![PathBuf::from("/opt/formatter")],
+            time_limit: Duration::from_secs(10),
+            enabled: false,
+        },
+    ]
+}
+
 #[test]
 fn every_key_of_the_tables_is_read() {
     let scratch = Scratch::new();
@@ -113,24 +135,7 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
         project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
         // Another test says what is in these.
         projects: read.projects.clone(),
-        hooks: vec![
-            HookSettings {
-                when: HookTime::BeforeCall,
-                tools: words(&["shell", "github__create_issue"]),
-                command: vec![home("hooks/no-publish.sh"), "--strict".to_owned()],
-                read: Vec::new(),
-                time_limit: Duration::from_secs(3600),
-                enabled: true,
-            },
-            HookSettings {
-                when: HookTime::AfterCall,
-                tools: words(&["edit"]),
-                command: words(&["/opt/hooks/format.sh"]),
-                read: vec![PathBuf::from("/opt/formatter")],
-                time_limit: Duration::from_secs(10),
-                enabled: false,
-            },
-        ],
+        hooks: the_two_hooks(home("hooks/no-publish.sh")),
         search: Some(SearchSettings {
             enabled: true,
             provider: SearchService::Parallel,

@@ -130,3 +130,97 @@ fn add_script(page: &mut Lines, script: &Script) {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn page(text: ScriptText) -> HookPage {
+        HookPage {
+            standing: Standing::New,
+            settings: HookSettings {
+                when: HookTime::BeforeCall,
+                tools: vec!["shell".to_owned(), "github__create_issue".to_owned()],
+                command: vec!["/home/kim/hooks/guard".to_owned(), "a b".to_owned()],
+                read: Vec::new(),
+                time_limit: Duration::from_secs(10),
+                enabled: true,
+            },
+            projects: Vec::new(),
+            files: InstallFacts {
+                places: vec!["/home/kim/hooks/guard".to_owned()],
+                files: 1,
+                bytes: 812,
+            },
+            scripts: vec![Script {
+                path: "/home/kim/hooks/guard".to_owned(),
+                text,
+            }],
+        }
+    }
+
+    #[test]
+    fn the_page_shows_all_that_a_yes_covers() {
+        let text = ScriptText::Whole("#!/bin/bash\n\n\texit 2 \u{1b}[2K\ny   approve\n".to_owned());
+        assert_eq!(
+            page(text).text(80),
+            "/home/kim/hooks/guard is a hook that you have not approved with these settings.\n\
+             \n\
+             When          before a call\n\
+             Tools         shell\n              \
+                           github__create_issue\n\
+             Projects      all\n\
+             Command       /home/kim/hooks/guard 'a b'\n\
+             Files         1 file, 812 bytes\n              \
+                           /home/kim/hooks/guard\n\
+             Time limit    10 s\n\
+             Workspace     read\n\
+             Network       none\n\
+             \n\
+             /home/kim/hooks/guard\n\
+             \n  \
+               #!/bin/bash\n\
+             \n      \
+                   exit 2 \\u{1b}[2K\n  \
+               y   approve\n\
+             \n\
+             It runs before each call to these tools and reads the call on its input. Exit\n\
+             status 0 lets the call go on, and 2 refuses it. If the hook breaks or takes too\n\
+             long, Halter refuses the call.\n\n"
+        );
+    }
+
+    #[test]
+    fn a_script_that_cannot_be_shown_is_said_to_be_so() {
+        let long = page(ScriptText::TooLong(40_000)).text(100);
+        assert!(
+            long.contains("has 40,000 bytes, too many to show here."),
+            "{long}"
+        );
+        let compiled = page(ScriptText::NotText).text(100);
+        assert!(
+            compiled.contains("guard is a compiled program"),
+            "{compiled}"
+        );
+    }
+
+    #[test]
+    fn a_hook_that_changed_is_shown_with_what_did_and_where_it_runs() {
+        let page = HookPage {
+            standing: Standing::Approved {
+                day: "20 Dec 2026".to_owned(),
+                changes: vec!["the file /home/kim/hooks/guard has changed".to_owned()],
+            },
+            projects: vec!["/home/kim/shop".to_owned(), "/home/kim/blog".to_owned()],
+            ..page(ScriptText::Whole("true".to_owned()))
+        };
+        let text = page.text(100);
+        let start = "The hook /home/kim/hooks/guard has changed since you approved it on 20 Dec \
+                     2026.\n\n- the file /home/kim/hooks/guard has changed\n\n";
+        assert!(text.starts_with(start), "{text}");
+        let projects = "Projects      /home/kim/shop\n              /home/kim/blog\n";
+        assert!(text.contains(projects), "{text}");
+    }
+}

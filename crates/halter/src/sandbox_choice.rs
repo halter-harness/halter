@@ -105,7 +105,7 @@ pub(crate) fn unapplied_settings_warnings(setting: SandboxSetting, policy: &Poli
     }
     // TODO: each name goes once sessions use its table.
     let unused: Vec<_> = extension_tables(policy)
-        .filter(|table| *table != "mcp")
+        .filter(|table| !["mcp", "hooks"].contains(table))
         .collect();
     if setting == SandboxSetting::Os && !unused.is_empty() {
         lines.push(format!(
