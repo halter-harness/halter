@@ -589,15 +589,13 @@ impl ModelPage {
         } else {
             "It found no model that can be used yet, and a server's list says why."
         };
-        match self.can_add_a_key() {
-            true => format!(
-                "{looked} {found} Add an API key, or start a model server and look \
-                 again."
-            ),
-            false => format!(
-                "{looked} {found} Set an environment variable such as OPENAI_API_KEY \
-                 and start Halter again, or start a model server and look again."
-            ),
+        if self.can_add_a_key() {
+            format!("{looked} {found} Add an API key, or start a model server and look again.")
+        } else {
+            format!(
+                "{looked} {found} Set an environment variable such as OPENAI_API_KEY and start \
+                 Halter again, or start a model server and look again."
+            )
         }
     }
 

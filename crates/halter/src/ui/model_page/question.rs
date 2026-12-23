@@ -45,7 +45,10 @@ impl Question {
     }
 
     pub(super) fn drawn_at(&mut self, now: Timestamp, whole_in_sight: bool) {
-        self.shown_at.get_or_insert(now);
+        // The user's time to read it starts once all of it can be read.
+        if !(whole_in_sight && self.whole_in_sight) {
+            self.shown_at = Some(now);
+        }
         self.whole_in_sight = whole_in_sight;
     }
 
