@@ -70,6 +70,16 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
+## Notes
+
+A note is one line about a project, such as "Tests need `docker compose up db` first, or they hang." Each new session in that project's folder gets your kept notes with its first message, after its `AGENTS.md`: the newest first, at most 40 of them and 8 KiB. A session that is already open, or that you resume, keeps the notes it began with.
+
+In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` shows them all. A note that Halter did not get from you waits there for your answer, and no session is sent it before you say yes. `y` keeps the note you are on, `n` discards it, `e` opens it in your editor and keeps what you write, and `x` deletes a kept one. A note that names a file which no longer exists is left out, and the page says so.
+
+`halter notes` prints the same list for the current folder, or for the one `--workspace` names.
+
+A note can have 300 characters. One with a character that would not show on your screen is refused, and so is one that holds a credential the session was granted. Notes live in `~/.halter/notes`, which commands in Halter's sandbox can't see. A session with `--sandbox outside` is sent none.
+
 ## The boundary
 
 Every command the model writes runs in the operating system's sandbox: bubblewrap on Linux, Seatbelt on macOS. That is the `os` setting, and it is the default. A command can write only in the workspace, the session's temporary folder and a cache folder for the project. It can't read credential folders and files such as `~/.ssh`, `~/.aws` and `~/.netrc`, shell history, browser profiles or Halter's own home. `.git/hooks`, `.git/config` and `.halter/` stay read-only. It gets a clean environment with no keys in it, and it reaches the network only through a proxy inside Halter that lets through the hosts you allowed and no other. The edit tool works inside the same sandbox. With `--read-only`, nothing in the workspace can be written either.

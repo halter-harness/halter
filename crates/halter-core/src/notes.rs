@@ -6,7 +6,7 @@ use std::path::Path;
 use jiff::Timestamp;
 
 use crate::extensions::SentNote;
-use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::grant::GrantedValues;
 use crate::workspace_path::WorkspacePath;
 
 mod note_text;
@@ -67,41 +67,82 @@ pub struct NotesToSend {
     pub past_limit: usize,
 }
 
-impl Notes {
-    /// The kept notes for a session in `workspace` whose commands run in `sandbox`.
-    ///
-    /// The newest go first, until the next one would pass [`MOST_NOTES_SENT`] or
-    /// [`MOST_NOTE_BYTES_SENT`]. One that holds a granted credential, or is about something that is
-    /// no longer in the workspace, takes no place among them.
-    pub fn to_send(&self, workspace: &Path, sandbox: &SessionSandbox) -> NotesToSend {
-        self.chosen(workspace, |text| sandbox.holds_credential(text))
+impl Note {
+    /// The first path the note is about that is no longer in `workspace`, which makes the note out
+    /// of date.
+    pub fn gone(&self, workspace: &Path) -> Option<&WorkspacePath> {
+        self.about.iter().find(|path| is_gone(workspace, path))
     }
+}
 
-    fn chosen(&self, workspace: &Path, holds_credential: impl Fn(&str) -> bool) -> NotesToSend {
+/// Whether a session is sent a kept note, and if not, why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sending {
+    /// It is sent.
+    Sent,
+    /// It holds a credential that the session was granted.
+    HoldsCredential,
+    /// It is about this path, which is no longer in the workspace.
+    OutOfDate(WorkspacePath),
+    /// The newer notes take all the room.
+    PastLimit,
+}
+
+impl Notes {
+    /// The kept notes for a session in `workspace` that was granted the credentials `granted`,
+    /// chosen as [`Notes::kept_and_whether_sent`] says.
+    pub fn to_send(&self, workspace: &Path, granted: &GrantedValues) -> NotesToSend {
         let mut chosen = NotesToSend::default();
-        let mut bytes = 0;
-        for note in self.kept.iter().rev() {
-            let text = note.text.as_str();
-            if holds_credential(text) {
-                chosen.with_credential += 1;
-            } else if note.about.iter().any(|path| is_gone(workspace, path)) {
-                chosen.out_of_date += 1;
-            } else if chosen.past_limit > 0 {
-                chosen.past_limit += 1;
-            } else {
-                let sent = SentNote {
-                    date: note.at.strftime("%Y-%m-%d").to_string(),
-                    text: text.to_owned(),
-                };
-                bytes += note_line(&sent).len();
-                if chosen.notes.len() == MOST_NOTES_SENT || bytes > MOST_NOTE_BYTES_SENT {
-                    chosen.past_limit = 1;
-                } else {
-                    chosen.notes.push(sent);
-                }
+        for (note, sending) in self.kept_and_whether_sent(workspace, granted) {
+            match sending {
+                Sending::Sent => chosen.notes.push(as_sent(note)),
+                Sending::HoldsCredential => chosen.with_credential += 1,
+                Sending::OutOfDate(_) => chosen.out_of_date += 1,
+                Sending::PastLimit => chosen.past_limit += 1,
             }
         }
         chosen
+    }
+
+    /// Each kept note, the newest first, with whether a session in `workspace` that was granted
+    /// the credentials `granted` is sent it.
+    ///
+    /// Notes are sent until the next one would pass [`MOST_NOTES_SENT`] or
+    /// [`MOST_NOTE_BYTES_SENT`]. One that holds a granted credential, or is about something that is
+    /// no longer in the workspace, takes no place among them.
+    pub fn kept_and_whether_sent(
+        &self,
+        workspace: &Path,
+        granted: &GrantedValues,
+    ) -> Vec<(&Note, Sending)> {
+        let mut count = 0;
+        let mut bytes = 0;
+        let mut sending = |note: &Note| {
+            if granted.are_in(note.text.as_str()) {
+                return Sending::HoldsCredential;
+            }
+            if let Some(path) = note.gone(workspace) {
+                return Sending::OutOfDate(path.clone());
+            }
+            count += 1;
+            bytes += note_line(&as_sent(note)).len();
+            // Both only grow, so every note after the first that is left out is left out too.
+            if count > MOST_NOTES_SENT || bytes > MOST_NOTE_BYTES_SENT {
+                Sending::PastLimit
+            } else {
+                Sending::Sent
+            }
+        };
+        let newest_first = self.kept.iter().rev();
+        newest_first.map(|note| (note, sending(note))).collect()
+    }
+}
+
+/// The note as a session is sent it.
+fn as_sent(note: &Note) -> SentNote {
+    SentNote {
+        date: note.at.strftime("%Y-%m-%d").to_string(),
+        text: note.text.as_str().to_owned(),
     }
 }
 
@@ -129,6 +170,7 @@ fn note_line(note: &SentNote) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::fs;
     use std::path::PathBuf;
 
@@ -185,7 +227,7 @@ mod tests {
         let workspace = Workspace::new("order");
         let notes = kept(vec![note(1, "Older.", &[]), note(2, "Newer.", &[])]);
 
-        let chosen = notes.chosen(&workspace.0, |_| false);
+        let chosen = notes.to_send(&workspace.0, &GrantedValues::default());
 
         assert_eq!(
             block(&chosen.notes).unwrap(),
@@ -207,13 +249,18 @@ mod tests {
             note(2, "One is gone.", &["here.py", "gone.py"]),
             note(3, "Its folder is a file now.", &["here.py/inside.py"]),
             note(4, "Log in with made-up-token.", &[]),
+            note(5, "The door opens with 4711.", &[]),
         ]);
+        let current = [("CI_TOKEN", "made-up-token"), ("PIN", "4711")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let names = ["CI_TOKEN", "PIN"].map(str::to_owned);
+        let granted = GrantedValues::new(&names, &current);
 
-        let chosen = notes.chosen(&workspace.0, |text| text.contains("made-up-token"));
+        let chosen = notes.to_send(&workspace.0, &granted);
 
         assert_eq!(texts(&chosen), ["Both are there."]);
         assert_eq!(chosen.out_of_date, 2);
-        assert_eq!(chosen.with_credential, 1);
+        assert_eq!(chosen.with_credential, 2);
         assert_eq!(chosen.past_limit, 0);
     }
 
@@ -222,7 +269,7 @@ mod tests {
         let workspace = Workspace::new("count");
         let text = |number: u64| format!("Note {number}.");
         let all = (1..=43).map(|number| note(number, &text(number), &[]));
-        let chosen = kept(all.collect()).chosen(&workspace.0, |_| false);
+        let chosen = kept(all.collect()).to_send(&workspace.0, &GrantedValues::default());
         assert_eq!(chosen.notes.len(), 40);
         assert_eq!(chosen.notes[39].text, "Note 4.");
         assert_eq!(chosen.past_limit, 3);
@@ -236,7 +283,7 @@ mod tests {
         for (length, sent) in [(182, 14), (183, 13)] {
             let mut notes = vec![note(1, &"a".repeat(length), &[])];
             notes.extend((2..=14).map(|number| note(number, &long, &[])));
-            let chosen = kept(notes).chosen(&workspace.0, |_| false);
+            let chosen = kept(notes).to_send(&workspace.0, &GrantedValues::default());
             assert_eq!(chosen.notes.len(), sent, "{length}");
         }
     }
@@ -250,7 +297,7 @@ mod tests {
         let mut notes = vec![note(1, "Short.", &[])];
         notes.extend((2..=20).map(|number| note(number, &long, &[])));
 
-        let chosen = kept(notes).chosen(&workspace.0, |_| false);
+        let chosen = kept(notes).to_send(&workspace.0, &GrantedValues::default());
 
         assert_eq!(chosen.notes.len(), fits);
         assert!(texts(&chosen).iter().all(|text| *text == long));

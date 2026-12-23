@@ -422,6 +422,19 @@ mod tests {
     }
 
     #[test]
+    fn a_column_is_as_wide_as_its_heading_where_no_place_undoes_a_rewind() {
+        let mut menu = menu();
+        menu.places.retain(|place| place.since != Since::Rewind);
+        menu.places.truncate(1);
+        menu.chosen = 0;
+        let rows = rows(&menu, 100);
+        let headings = rows.iter().find(|row| row.contains("Done since"));
+        let headings = headings.expect("the headings are shown");
+        assert!(display_width(headings) <= 100 - MARGIN, "{headings}");
+        assert!(headings.contains("   Done since"), "{headings}");
+    }
+
+    #[test]
     fn the_chosen_row_stays_within_the_list_and_is_filled_to_the_edge() {
         let mut menu = menu();
         let chosen = |menu: &RewindMenu| {

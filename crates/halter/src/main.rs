@@ -16,6 +16,7 @@ mod inherited_files;
 mod meter;
 mod meter_line;
 mod model_catalog;
+mod notes;
 mod notes_setup;
 mod os_sandbox;
 mod output;
@@ -23,6 +24,9 @@ mod own_runtime;
 mod policy_file;
 mod price_list;
 mod private_process;
+#[cfg(target_os = "linux")]
+mod program_entry;
+mod project_notes;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
@@ -141,6 +145,9 @@ enum Command {
     Rewind(RewindArgs),
     /// Show what each model call of a session used and cost, and whether the cache held.
     Meter(MeterArgs),
+    /// List your notes about a project: the ones that wait for your yes and the kept ones, which
+    /// new sessions in it are sent.
+    Notes(NotesArgs),
     /// Print the gate's verdict on each command read from standard input, one JSON string per
     /// line. For measuring the gate.
     #[command(hide = true)]
@@ -164,6 +171,11 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
+    /// Run the program of a server inside a Linux sandbox. bubblewrap starts this; a person never
+    /// does.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    ProgramEntry(program_entry::ProgramEntryArgs),
     /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
     /// never does.
     #[cfg(target_os = "macos")]
@@ -234,6 +246,14 @@ struct MeterArgs {
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
     session_dir: Option<PathBuf>,
+}
+
+/// What `halter notes` takes.
+#[derive(Args)]
+struct NotesArgs {
+    /// The project's folder.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    workspace: PathBuf,
 }
 
 /// What `halter rewind` takes.
@@ -395,6 +415,11 @@ fn main() -> ExitCode {
         };
         return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
     }
+    // This mode's standard error is the program's, read for why it ended.
+    #[cfg(target_os = "linux")]
+    if let Some(Command::ProgramEntry(args)) = &cli.command {
+        return program_entry::program_entry(args);
+    }
     // The edit mode's output is its reply, read by Halter, so it skips that last line too.
     if let Some(Command::EditEntry) = &cli.command {
         return edit_entry::edit_entry();
@@ -422,6 +447,7 @@ fn main() -> ExitCode {
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Rewind(args)) => rewind::rewind(&args),
             Some(Command::Meter(args)) => meter::meter(args),
+            Some(Command::Notes(args)) => notes::notes(&args.workspace),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(
                 &args.profile,
@@ -436,6 +462,10 @@ fn main() -> ExitCode {
             }
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())
+            }
+            #[cfg(target_os = "linux")]
+            Some(Command::ProgramEntry(_)) => {
+                Outcome::Bug("the program mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {

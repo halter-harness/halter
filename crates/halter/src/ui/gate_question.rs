@@ -301,7 +301,7 @@ fn hides_or_reorders(c: char) -> bool {
 
 /// `text` as `shown` gives it, with the characters that hide text or change its order also
 /// escaped, so the command read is the command that runs.
-fn shown_in_order(text: &str) -> String {
+pub(crate) fn shown_in_order(text: &str) -> String {
     shown(text)
         .chars()
         .map(|c| {

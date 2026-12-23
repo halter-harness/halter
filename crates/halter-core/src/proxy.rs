@@ -19,10 +19,12 @@ use crate::host_rule::HostRule;
 use crate::network_log::NetworkLog;
 use crate::network_use::HostRefusal;
 use crate::proxy::listener::ProxyListener;
+use crate::proxy::password::ProxyPassword;
 use crate::proxy::request_head::{RequestHead, RequestKind, read_head};
 use crate::request_target::{Target, TargetHost, connect_target, plain_target};
 
 pub mod listener;
+pub mod password;
 mod request_head;
 pub mod running_proxy;
 
@@ -52,6 +54,7 @@ pub struct Proxy<C, L> {
     lookup: L,
     room: Arc<Semaphore>,
     log: Arc<NetworkLog>,
+    password: Option<ProxyPassword>,
 }
 
 /// Looks `name` up with the system's resolver, as the proxy does in a real session.
@@ -86,7 +89,16 @@ where
             lookup,
             room: Arc::new(Semaphore::new(most_connections)),
             log,
+            password: None,
         }
+    }
+
+    /// This proxy for the clients that know `password`. A request without it is answered with a
+    /// 407 and no word on the host, and the log does not count it.
+    #[must_use]
+    pub fn asking_for(mut self, password: ProxyPassword) -> Proxy<C, L> {
+        self.password = Some(password);
+        self
     }
 
     /// The proxy's rule, which a host allowed during the session is added to. A request
@@ -148,6 +160,14 @@ where
                 return;
             }
         };
+        if let Some(password) = &self.password
+            && !head
+                .password_header()
+                .is_some_and(|header| password.is_given_by(header))
+        {
+            reply(&mut client, Reply::NoPassword).await;
+            return;
+        }
         let target = match head.kind {
             RequestKind::Tunnel => connect_target(&head.target),
             RequestKind::Plain => plain_target(&head.target),
@@ -238,6 +258,7 @@ const UNREADABLE_TARGET: &str =
 enum Reply {
     Unreadable(String),
     TooSlow,
+    NoPassword,
     Refused { host: String, refusal: HostRefusal },
     LookupTooSlow(String),
     Unreachable(String),
@@ -250,6 +271,11 @@ async fn reply(client: &mut (impl AsyncWrite + Unpin), answer: Reply) {
         Reply::TooSlow => (
             "408 Request Timeout",
             "the request's first lines did not arrive in time".to_owned(),
+        ),
+        // The line on what to send makes a client that first asks without a password try again.
+        Reply::NoPassword => (
+            "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"halter\"",
+            "Halter's proxy for a server takes requests from that server only".to_owned(),
         ),
         Reply::Refused { host, refusal } => (
             "403 Forbidden",

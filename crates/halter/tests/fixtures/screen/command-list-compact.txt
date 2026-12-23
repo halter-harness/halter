@@ -7,15 +7,15 @@
    ╰─ Done. It took 42 s and cost $0.0041.
 
 
-
-
-      /view      choose how much of each step to show
-      /spacing   choose how much empty space there is
-      /theme     choose the colours
-      /status    see the tokens, cache and cost of every turn
-      /rewind    go back to an earlier prompt, with its files
-      /help      see every key
-      /quit      leave Halter
+      /view       choose how much of each step to show
+      /spacing    choose how much empty space there is
+      /theme      choose the colours
+      /status     see the tokens, cache and cost of every turn
+      /rewind     go back to an earlier prompt, with its files
+      /notes      read, answer and change your notes about this project
+      /remember   add a note about this project that new sessions get
+      /help       see every key
+      /quit       leave Halter
    ┃  /
    ↑ ↓ choose   return run   esc close             context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
@@ -28,9 +28,9 @@
 
 
 
-
-
    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
    wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww

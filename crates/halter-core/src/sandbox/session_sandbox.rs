@@ -2,7 +2,7 @@
 //! the clean environment, made once when the session starts.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -13,20 +13,25 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::grant::{GrantError, Grants, Mask, mask_for};
+use crate::extension_install::ExtensionInstall;
+use crate::grant::{GrantError, GrantedValues, Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
-use crate::policy::{Policy, PolicyRule};
+use crate::policy::{LocalServer, Policy, PolicyRule};
+use crate::proxy::password::ProxyPassword;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
-use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment};
+use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
+use crate::sandbox::extension_files::extension_files;
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess,
 };
+use crate::sandbox::running_program::ProgramSandbox;
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
+use crate::sha256::sha256_hex;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
@@ -72,7 +77,7 @@ pub struct SessionSandbox {
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
     grants: Grants,
-    mask: Mask,
+    granted: GrantedValues,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -87,6 +92,39 @@ pub enum SessionSandboxError {
     /// The proxy could not start.
     #[error("cannot start the proxy: {0}")]
     Proxy(io::Error),
+}
+
+/// A server on this machine whose sandbox is to be made.
+#[derive(Debug)]
+pub struct ServerProgram<'a> {
+    /// Its name in the policy file, which no other server of the session has.
+    pub name: &'a str,
+    /// What the policy file says about it.
+    pub settings: &'a LocalServer,
+    /// The files it is made of, as the user approved them.
+    pub install: &'a ExtensionInstall,
+    /// A new password for its proxy.
+    pub password: ProxyPassword,
+}
+
+/// Why a server's sandbox cannot be made.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerSandboxError {
+    /// A file the server needs is in the wrong place.
+    #[error(transparent)]
+    Files(#[from] FileRulesError),
+    /// One of its hosts cannot be read.
+    #[error(transparent)]
+    Hosts(#[from] BadHost),
+    /// A credential its settings list is missing in Halter's environment, or empty.
+    #[error("the variable {0} is not set, and the server's settings list it under credentials")]
+    NoCredential(String),
+    /// Its proxy could not start.
+    #[error("cannot start the server's proxy: {0}")]
+    Proxy(io::Error),
+    /// Halter has no sandbox for a server on this system.
+    #[error("a server runs only on Linux for now")]
+    NotOnThisSystem,
 }
 
 impl SessionSandbox {
@@ -140,8 +178,9 @@ impl SessionSandbox {
                 let entry = rules.outside_writable("the halter binary", &entry)?;
                 let socket =
                     rules.outside_writable("the proxy's socket", &proxy_socket(&rules.temp))?;
-                let running = RunningProxy::at_socket(host_rule(policy)?, &socket)
-                    .map_err(SessionSandboxError::Proxy)?;
+                let running =
+                    RunningProxy::at_socket(host_rule(&policy.allowed_hosts, policy)?, &socket)
+                        .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(BRIDGE_PORT);
                 proxy = Arc::new(running);
                 let bubblewrap = Bubblewrap::new(program, entry, &rules)
@@ -157,8 +196,9 @@ impl SessionSandbox {
             }
             SandboxProgram::Seatbelt { entry } => {
                 let entry = rules.outside_writable("the halter binary", &entry)?;
-                let (running, port) = RunningProxy::on_port(host_rule(policy)?)
-                    .map_err(SessionSandboxError::Proxy)?;
+                let (running, port) =
+                    RunningProxy::on_port(host_rule(&policy.allowed_hosts, policy)?)
+                        .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(port);
                 let network = Network {
                     proxy_port: Some(port),
@@ -186,7 +226,7 @@ impl SessionSandbox {
             loopback,
             proxy,
             grants: Grants::default(),
-            mask: Mask::default(),
+            granted: GrantedValues::default(),
         })
     }
 
@@ -204,7 +244,7 @@ impl SessionSandbox {
         hidden_env: &[String],
     ) -> Result<SessionSandbox, GrantError> {
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        self.mask = mask_for(names, &current);
+        self.granted = GrantedValues::new(names, &current);
         self.grants = Grants::new(names, current, uses, hidden_env, &self.environment.passed)?;
         self.environment
             .held_back
@@ -223,13 +263,13 @@ impl SessionSandbox {
         current: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> SessionSandbox {
         let current: Vec<(OsString, OsString)> = current.into_iter().collect();
-        self.mask = mask_for(names, &current);
+        self.granted = GrantedValues::new(names, &current);
         self
     }
 
     /// The mask for the credentials the session was granted at its start.
     pub(crate) fn mask(&self) -> &Mask {
-        &self.mask
+        self.granted.mask()
     }
 
     /// The credentials granted to the session.
@@ -237,10 +277,9 @@ impl SessionSandbox {
         &self.grants
     }
 
-    /// Whether `text` holds the value of a credential the session was granted, now or at its
-    /// start, even one too short for the mask.
-    pub(crate) fn holds_credential(&self, text: &str) -> bool {
-        self.mask.text(text) != text || self.grants.is_any_in(text)
+    /// The values of the credentials the session was granted, now or at its start.
+    pub fn granted_values(&self) -> GrantedValues {
+        self.granted.clone()
     }
 
     /// What the session's prompt says about the grants and the workspace, with no word on added
@@ -287,7 +326,7 @@ impl SessionSandbox {
         };
         shell
             .keeping_open(Arc::clone(&self.proxy))
-            .masking(self.mask.clone())
+            .masking(self.mask().clone())
             .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
     }
 
@@ -317,6 +356,73 @@ impl SessionSandbox {
             WorkspacePath::new(inside.as_os_str().as_bytes())
         });
         Ok(StoreJobs::new(place, paths).hiding(hidden.collect()))
+    }
+
+    /// The `PATH` a server gets when Halter's own is `search_path`: without the folders that
+    /// commands may write, where one could put a program that the server then starts. Read the
+    /// server's install with this one.
+    pub fn server_search_path(&self, search_path: &OsStr) -> OsString {
+        paths_that(search_path, |path| {
+            self.rules.is_out_of_commands_reach(path)
+        })
+    }
+
+    /// A sandbox for the program of `server`, which stays up for many calls. The program sees the
+    /// system's own folders, the files of its install, and of the workspace what its settings
+    /// say. It reaches only its own hosts, through a proxy that takes nobody else's requests,
+    /// and gets only its own credentials, with their values from `current`, Halter's own
+    /// environment. A host the `policy` refuses stays refused. The program starts in its own
+    /// temporary folder. No variable but its credentials names a folder that commands may write.
+    /// Nothing starts here but the proxy.
+    ///
+    /// Fails when a file of the install lies where a command can write or in a hidden place,
+    /// when the server may write a workspace with no repository of its own, when a credential is
+    /// not set, and when the proxy cannot start.
+    pub fn for_server(
+        &self,
+        server: ServerProgram<'_>,
+        policy: &Policy,
+        current: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<ProgramSandbox, ServerSandboxError> {
+        let Launcher::Bubblewrap(bubblewrap) = &self.launcher else {
+            return Err(ServerSandboxError::NotOnThisSystem);
+        };
+        let settings = server.settings;
+        let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
+        let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
+        let mut environment =
+            clean_environment(current, &settings.credentials, &temp.join("cache"), &temp)
+                .with_paths_that(
+                    |path| self.rules.is_out_of_commands_reach(path),
+                    &settings.credentials,
+                );
+        for name in &settings.credentials {
+            let is_set =
+                |(set, value): &(OsString, OsString)| set == name.as_str() && !value.is_empty();
+            if !environment.passed.iter().any(is_set) {
+                return Err(ServerSandboxError::NoCredential(name.clone()));
+            }
+        }
+        let mut bubblewrap = bubblewrap.for_extension(&files);
+        let mut proxy = None;
+        if !settings.hosts.is_empty() {
+            let rule = host_rule(&settings.hosts, policy)?;
+            let socket = server_proxy_socket(&self.rules.temp, server.name);
+            environment =
+                environment.through_own_proxy(BRIDGE_PORT, &server.password, &settings.hosts);
+            proxy = Some(Arc::new(
+                RunningProxy::at_socket_with_password(rule, server.password, &socket)
+                    .map_err(ServerSandboxError::Proxy)?,
+            ));
+            bubblewrap = bubblewrap.through_proxy(socket);
+        }
+        Ok(ProgramSandbox {
+            bubblewrap,
+            command: settings.command.clone(),
+            environment: environment.passed,
+            temp,
+            proxy,
+        })
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -373,8 +479,8 @@ impl fmt::Debug for SessionSandbox {
     }
 }
 
-/// The proxy's rule from the policy's allowed hosts and its refused-host rules.
-fn host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
+/// A proxy's rule from the hosts it is to allow and the refused-host rules of `policy`.
+fn host_rule(allowed: &[String], policy: &Policy) -> Result<HostRule, BadHost> {
     let refused: Vec<String> = policy
         .rules
         .iter()
@@ -383,14 +489,26 @@ fn host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
             PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
         })
         .collect();
-    HostRule::new(&policy.allowed_hosts, &refused)
+    HostRule::new(allowed, &refused)
 }
 
-/// Where a Linux session's proxy listens: beside the session's temporary folder `temp`, with
-/// its name, so each session has its own and none is inside a folder commands can write.
+/// Where the session's proxy listens on Linux: beside its temporary folder `temp`, so each
+/// session has its own, and none is inside a folder commands can write.
 fn proxy_socket(temp: &Path) -> PathBuf {
-    let mut name = temp.as_os_str().to_owned();
-    name.push(".proxy");
+    beside(temp, ".proxy")
+}
+
+/// Where the proxy of the server `name` listens in the session with the temporary folder `temp`.
+/// A socket's path may have about 100 bytes, so the name, which can be long, is not in it.
+fn server_proxy_socket(temp: &Path, name: &str) -> PathBuf {
+    let hash = sha256_hex(name.as_bytes());
+    beside(temp, &format!(".mcp-{}.proxy", &hash[..8]))
+}
+
+/// The path beside `folder` whose name is the folder's with `ending` after it.
+fn beside(folder: &Path, ending: &str) -> PathBuf {
+    let mut name = folder.as_os_str().to_owned();
+    name.push(ending);
     PathBuf::from(name)
 }
 
@@ -434,6 +552,21 @@ mod tests {
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+
+    #[test]
+    fn a_server_finds_no_program_in_a_folder_that_commands_may_write() {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        let policy = Policy::default();
+        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap();
+        let path = OsStr::new("/no-such-root/work/bin:/usr/bin:/no-such-root/tools");
+        assert_eq!(
+            sandbox.server_search_path(path),
+            "/usr/bin:/no-such-root/tools"
+        );
     }
 
     #[test]

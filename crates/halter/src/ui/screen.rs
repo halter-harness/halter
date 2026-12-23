@@ -8,6 +8,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -27,7 +28,9 @@ use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_
 use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
+use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
+use crate::ui::rewind_page::RewindPage;
 use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
@@ -83,6 +86,8 @@ pub(crate) struct Facts {
     pub(crate) prices_known: bool,
     /// Why the session takes no checkpoints, when it does not.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
+    /// The user's time zone.
+    pub(crate) time_zone: TimeZone,
 }
 
 /// What is known of the session's checkpoints.
@@ -253,8 +258,44 @@ fn note_drawn(state: &mut State, bar_seen_since: Option<Timestamp>, now: Timesta
 /// headings of its columns.
 const PAGE_HEADING: usize = 3;
 
+/// The rows of keys at the foot of the rewind page.
+fn rewind_keys(page: &RewindPage, area: Rect, look: &Look) -> Vec<Vec<Span<'static>>> {
+    let explained = area.width >= ROOM_FOR_SENTENCES.0 && area.height >= ROOM_FOR_SENTENCES.1;
+    let keys = if explained {
+        page.keys(&look.keys)
+    } else {
+        page.short_keys(&look.keys)
+    };
+    if area.height >= ROOM_FOR_KEY_ROWS {
+        one_to_a_row(&keys, &look.theme)
+    } else {
+        side_by_side(&keys, page_text_width(area), &look.theme)
+    }
+}
+
+/// The rows of keys at the foot of the notes page, or how to add a note when there is none.
+fn notes_keys(page: &NotesPage, area: Rect, theme: &Theme) -> Vec<Vec<Span<'static>>> {
+    let keys = page.keys();
+    let room = page_text_width(area);
+    if keys.is_empty() {
+        let quiet = Style::new().fg(theme.quiet);
+        let rows = wrap(HOW_TO_ADD_A_NOTE, room).into_iter();
+        return rows.map(|row| vec![Span::styled(row, quiet)]).collect();
+    }
+    if area.height < ROOM_FOR_SENTENCES.1 {
+        side_by_side(&keys, room, theme)
+    } else {
+        one_to_a_row(&keys, theme)
+    }
+}
+
+/// The columns a page's text can take.
+fn page_text_width(area: Rect) -> usize {
+    usize::from(area.width).saturating_sub(TEXT_START + MARGIN)
+}
+
 /// A page in place of the conversation and the writing area, scrolled where it is too long
-/// for the window. The rewind page has the keys it takes at its foot.
+/// for the window. The rewind and notes pages have the keys they take at their foot.
 fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp, look: &Look) {
     let area = frame.area();
     let width = usize::from(area.width);
@@ -272,23 +313,13 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             } else {
                 page.lines(now, width, &look.theme)
             };
-            in_sight = chosen;
-            let keys = if low || area.width < ROOM_FOR_SENTENCES.0 {
-                page.short_keys(&look.keys)
-            } else {
-                page.keys(&look.keys)
-            };
-            let rows = if area.height >= ROOM_FOR_KEY_ROWS {
-                one_to_a_row(&keys, &look.theme)
-            } else {
-                let room = width.saturating_sub(TEXT_START + MARGIN);
-                side_by_side(&keys, room, &look.theme)
-            };
-            let foot = rows.into_iter().map(|mut row| {
-                row.insert(0, Span::raw(" ".repeat(TEXT_START)));
-                Line::from(row)
-            });
-            (lines, foot.collect())
+            in_sight = chosen.map(|line| (line..line + 1, PAGE_HEADING));
+            (lines, rewind_keys(page, area, look))
+        }
+        Some(Page::Notes(page)) => {
+            let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
+            in_sight = Some((chosen, heading));
+            (lines, notes_keys(page, area, &look.theme))
         }
         Some(Page::Status) => {
             let session = status_page::Session {
@@ -319,13 +350,21 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         bottom.saturating_sub(HEADER_ROWS + 2 * gap),
     );
     let rows = usize::from(shown.height);
-    if let Some(line) = in_sight {
-        // The heading comes back into sight with the first row.
-        let first = if line <= PAGE_HEADING { 0 } else { line };
+    if let Some((chosen, heading)) = in_sight {
+        // The heading comes back into sight with the first row, where both fit.
+        let first = if chosen.start <= heading && chosen.end <= rows {
+            0
+        } else {
+            chosen.start
+        };
         state.page_top = state
             .page_top
-            .max((line + 1).saturating_sub(rows))
+            .max(chosen.end.saturating_sub(rows))
             .min(first);
+        if let Some(Page::Notes(page)) = &mut state.page {
+            let drawn = state.page_top..state.page_top + rows;
+            page.drawn_at(now, drawn.start <= chosen.start && chosen.end <= drawn.end);
+        }
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
@@ -341,15 +380,16 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         })
         .collect();
     state.set_copy_rows(copy_rows);
-    for (row, line) in (bottom..status_row).zip(&foot) {
-        put(buffer, area, row, line);
+    for (row, mut spans) in (bottom..status_row).zip(foot) {
+        spans.insert(0, Span::raw(" ".repeat(TEXT_START)));
+        put(buffer, area, row, &Line::from(spans));
     }
     let status = status_line(state, facts, width, look);
     put(buffer, area, status_row, &status);
 }
 
 /// The columns a command list row gives its label.
-const LABEL_WIDTH: usize = 11;
+const LABEL_WIDTH: usize = 12;
 
 /// Draws the command list above the writing area, when the text being written has choices,
 /// and says the row the list starts at, or `writing_top` when nothing is listed. The list
@@ -449,13 +489,16 @@ fn header(facts: &Facts, width: usize, theme: &Theme) -> Line<'static> {
         spans.push(Span::styled(shown(branch), quiet));
     }
     let model = shown(&facts.model);
-    let label = "model ";
-    let model_width = display_width(label) + display_width(&model);
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + MARGIN);
-    // The model goes when the window is too narrow for it and a gap of two.
-    if model_width + 2 <= room {
-        spans.push(Span::raw(" ".repeat(room - model_width)));
+    // A gap of two goes before the model. Where the window is too narrow, its label goes first
+    // and then its name.
+    let wide = |label: &str| display_width(label) + display_width(&model);
+    if let Some(label) = ["model ", ""]
+        .into_iter()
+        .find(|label| wide(label) + 2 <= room)
+    {
+        spans.push(Span::raw(" ".repeat(room - wide(label))));
         spans.push(Span::styled(label, faint));
         spans.push(Span::styled(model, quiet));
     }
@@ -986,7 +1029,7 @@ enum StatusWords {
 fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
-        Page::Rewind(_) => ("close", false),
+        Page::Rewind(_) | Page::Notes(_) => ("close", false),
         Page::Keys | Page::Status => ("close", true),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
@@ -1074,11 +1117,14 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
 fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
-    let meter = meter_spans(state.meter.as_ref(), facts, theme);
-    let meter_width: usize = meter.iter().map(Span::width).sum();
-    // The columns beside the meter and a gap of two, or the whole line where it has no room.
-    let beside = width.saturating_sub(2 * MARGIN + 2 + meter_width);
-    let meter_fits = 2 * MARGIN + meter_width <= width;
+    let mut parts = meter_parts(state.meter.as_ref(), facts, theme);
+    // The columns beside the meter and a gap of two.
+    let beside = |parts: &[Vec<Span>]| {
+        let spans = parts.join(&Span::raw(METER_GAP));
+        let meter: usize = spans.iter().map(Span::width).sum();
+        let gap = if parts.is_empty() { 0 } else { 2 };
+        width.saturating_sub(2 * MARGIN + gap + meter)
+    };
     let mut spans = vec![margin()];
     match status_words(state, &look.keys) {
         StatusWords::Said(said) => {
@@ -1090,7 +1136,7 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
                 Style::new().fg(theme.quiet)
             };
             let said = Span::styled(said, style);
-            let fits = said.width() <= beside;
+            let fits = said.width() <= beside(&parts);
             spans.push(said);
             // Nothing else says this, so the meter gives way to it.
             if !fits {
@@ -1098,26 +1144,29 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             }
         }
         StatusWords::Keys(keys) => {
-            let room = if meter_fits {
-                beside
-            } else {
-                width.saturating_sub(2 * MARGIN)
-            };
-            spans.extend(first_that_fit(&keys, room, theme));
+            // The first key is the way out of what is on the screen, so the meter gives way to
+            // it too, a part at a time and the cost last.
+            while !parts.is_empty() && first_that_fit(&keys, beside(&parts), theme).is_empty() {
+                parts.remove(usize::from(parts.len() == 3));
+            }
+            spans.extend(first_that_fit(&keys, beside(&parts), theme));
         }
     }
-    if meter_fits {
-        let used: usize = spans.iter().map(Span::width).sum();
-        spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
-        spans.extend(meter);
-    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    let meter: Vec<Span> = parts.join(&Span::raw(METER_GAP));
+    let meter_width: usize = meter.iter().map(Span::width).sum();
+    spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
+    spans.extend(meter);
     Line::from(spans)
 }
 
-/// The meter: the share of the window in use as a bar and a number, the cache share of the
+/// What stands between two parts of the meter.
+const METER_GAP: &str = "   ";
+
+/// The parts of the meter: the share of the window in use as a bar and a number, the cache share of the
 /// latest call, and the session's cost. A part that is not known is left out. Before the first
 /// call, the share and the cost show as nothing used yet.
-fn meter_spans(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Span<'static>> {
+fn meter_parts(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Vec<Span<'static>>> {
     let faint = Style::new().fg(theme.faint);
     let quiet = Style::new().fg(theme.quiet);
     let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
@@ -1156,14 +1205,7 @@ fn meter_spans(row: Option<&MeterRow>, facts: &Facts, theme: &Theme) -> Vec<Span
             Span::styled(dollars(cost), quiet),
         ]);
     }
-    let mut spans = Vec::new();
-    for (index, part) in parts.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::raw("   "));
-        }
-        spans.extend(part);
-    }
-    spans
+    parts
 }
 
 /// The cache share of the latest call: green when it held, red with the reason when it went
@@ -1237,17 +1279,19 @@ mod tests {
     use super::*;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
+    use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
         call_finished, command_started, delta, edit_started, line, prompt_ended, prompt_started,
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
-    use crate::ui::state::{Action, ScreenAction};
+    use crate::ui::state::{Action, NotesAsk, ScreenAction};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
+    use halter_core::notes::NoteAnswer;
     use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
@@ -1267,6 +1311,7 @@ mod tests {
             window_known: true,
             prices_known: true,
             checkpoints_off: None,
+            time_zone: TimeZone::UTC,
         }
     }
 
@@ -1620,15 +1665,21 @@ mod tests {
     }
 
     #[test]
-    fn the_header_drops_the_model_when_it_does_not_fit_with_a_gap_of_two() {
+    fn the_header_drops_the_models_label_and_then_its_name_when_they_do_not_fit() {
         let left = "   ◆ halter   ~/code/dates  on branch main";
         let fits = display_width(left) + 2 + display_width("model deepseek-flash") + MARGIN;
         let width_of = |line: &Line| line.spans.iter().map(Span::width).sum::<usize>();
         let wide = header(&facts(), fits, &DARK);
         assert_eq!(width_of(&wide), fits - MARGIN);
         assert!(wide.to_string().ends_with("  model deepseek-flash"));
-        let narrow = header(&facts(), fits - 1, &DARK);
-        assert_eq!(narrow.to_string(), left);
+        let without_its_label = header(&facts(), fits - 1, &DARK).to_string();
+        assert!(!without_its_label.contains("model"));
+        assert!(without_its_label.ends_with("  deepseek-flash"));
+        let label = display_width("model ");
+        let narrowest = header(&facts(), fits - label, &DARK).to_string();
+        assert_eq!(narrowest, format!("{left}  deepseek-flash"));
+        let narrower = header(&facts(), fits - label - 1, &DARK).to_string();
+        assert_eq!(narrower, left);
     }
 
     #[test]
@@ -1704,21 +1755,45 @@ mod tests {
     }
 
     #[test]
+    fn only_the_sentence_that_asks_for_a_second_press_to_stop_stands_out() {
+        let style = |change: fn(&mut State)| {
+            let mut state = finished();
+            change(&mut state);
+            status_line(&state, &facts(), 100, &LOOK).spans[1].style
+        };
+        let quiet = Style::new().fg(DARK.quiet);
+        let amber = Style::new().fg(DARK.amber).add_modifier(Modifier::BOLD);
+        assert_eq!(style(|state| state.stop_armed = true), amber);
+        assert_eq!(style(|state| state.quit_armed = true), quiet);
+        assert_eq!(style(|state| state.note = Some("Copied.".into())), quiet);
+    }
+
+    #[test]
     fn the_status_line_keeps_the_meter_and_as_many_keys_as_fit_beside_it() {
         let state = finished();
         let meter = "context ━━━━━━━━ 2%   cache 96%   cost $0.0041";
         let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
         let mut hints = vec!["return send", "? all keys", "/ commands", "⌃J new line"];
-        while !hints.is_empty() {
+        while hints.len() > 1 {
             let left = format!("   {}", hints.join("   "));
             let both = display_width(&left) + 2 + display_width(meter) + MARGIN;
             assert_eq!(line(both), format!("{left}  {meter}"));
             assert_eq!(display_width(&line(both - 1)), both - 1 - MARGIN);
             assert!(!line(both - 1).contains(hints.pop().unwrap()));
         }
-        let alone = MARGIN + display_width(meter) + MARGIN;
-        assert_eq!(line(alone).trim_start(), meter);
-        assert_eq!(line(alone - 1), "   return send   ? all keys   / commands");
+        // The meter gives way to the last key, a part at a time.
+        for (meter, less) in [
+            (meter, "context ━━━━━━━━ 2%   cost $0.0041"),
+            ("context ━━━━━━━━ 2%   cost $0.0041", "cost $0.0041"),
+        ] {
+            let both = display_width("   return send  ") + display_width(meter) + MARGIN;
+            assert_eq!(line(both), format!("   return send  {meter}"));
+            let narrower = line(both - 1);
+            assert!(narrower.starts_with("   return send  "), "{narrower}");
+            assert!(narrower.ends_with(&format!("  {less}")), "{narrower}");
+            assert_eq!(display_width(&narrower), both - 1 - MARGIN);
+        }
+        assert_eq!(line(30), "   return send   ? all keys");
     }
 
     #[test]
@@ -1733,7 +1808,7 @@ mod tests {
 
     #[test]
     fn the_meter_starts_with_its_first_part() {
-        let spans = meter_spans(None, &facts(), &DARK);
+        let spans = meter_parts(None, &facts(), &DARK).concat();
         assert_eq!(spans[0].content, "context ");
     }
 
@@ -1753,7 +1828,7 @@ mod tests {
                 window_share: Some(share),
                 cold: None,
             };
-            let spans = meter_spans(Some(&row), &facts(), &DARK);
+            let spans = meter_parts(Some(&row), &facts(), &DARK).concat();
             let lit: String = spans[1..3]
                 .iter()
                 .map(|span| span.content.as_ref())
@@ -2694,6 +2769,79 @@ mod tests {
         state.take_key(KeyEvent::from(KeyCode::Enter));
 
         assert_fixture("status-page", &drawn(&mut state, 100, 30, "01:10.000"));
+    }
+
+    /// The notes page of the made-up notes, opened with /notes.
+    fn on_the_notes_page() -> State {
+        let mut state = finished();
+        typed(&mut state, "/notes");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Notes(NotesAsk::Show))
+        );
+        state.show_notes(made_up_notes());
+        state
+    }
+
+    #[test]
+    fn the_notes_page_shows_what_waits_and_what_is_kept() {
+        let mut state = on_the_notes_page();
+        assert_fixture("notes", &drawn(&mut state, 100, 24, "00:50.000"));
+        for _ in 0..3 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        assert_fixture("notes-60", &drawn(&mut state, 60, 18, "00:50.000"));
+        for _ in 0..3 {
+            state.take_key(KeyEvent::from(KeyCode::Up));
+        }
+        let back = text(&drawn(&mut state, 60, 18, "00:50.000"));
+        assert!(back.contains("Notes on this project"), "{back}");
+        state.show_notes(Vec::new());
+        assert_fixture("notes-none", &drawn(&mut state, 60, 14, "00:50.000"));
+    }
+
+    #[test]
+    fn the_first_note_brings_the_title_back_however_narrow_the_window_is() {
+        for (width, height) in [(80, 18), (45, 22), (SMALLEST.0, 22)] {
+            let mut state = on_the_notes_page();
+            for _ in 0..3 {
+                state.take_key(KeyEvent::from(KeyCode::Down));
+            }
+            let end = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(!end.contains("Notes on this project"), "{end}");
+            for _ in 0..3 {
+                state.take_key(KeyEvent::from(KeyCode::Up));
+            }
+            let start = text(&drawn(&mut state, width, height, "00:50.000"));
+            assert!(start.contains("Notes on this project"), "{start}");
+        }
+    }
+
+    #[test]
+    fn a_note_too_long_for_the_window_is_kept_only_in_a_bigger_one() {
+        let mut state = on_the_notes_page();
+        state.take_key(KeyEvent::from(KeyCode::Down));
+        let y = KeyEvent::from(KeyCode::Char('y'));
+        let screen = text(&drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000"));
+        assert!(screen.contains("Dates are stored"), "{screen}");
+        state.take_key(y);
+        assert_eq!(state.screen_action, None);
+        let screen = text(&drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000"));
+        assert!(screen.contains("Make the window bigger"), "{screen}");
+
+        drawn(&mut state, 60, 18, "00:50.000");
+        state.take_key(y);
+
+        let second = made_up_notes().swap_remove(1).note;
+        assert_eq!(
+            state.screen_action,
+            Some(ScreenAction::Notes(NotesAsk::Answer(
+                second,
+                NoteAnswer::Keep
+            )))
+        );
+        assert_eq!(state.note, None);
     }
 
     #[test]

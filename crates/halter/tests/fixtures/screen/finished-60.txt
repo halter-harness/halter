@@ -35,7 +35,7 @@
    ┃    Type what you want done next
    ┃
 
-           context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+   return send         context ━━━━━━━━ 2%   cost $0.0041
 --- fills
 
 

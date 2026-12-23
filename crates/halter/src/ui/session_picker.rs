@@ -402,9 +402,9 @@ fn right(words: &str, width: usize) -> String {
     format!("{}{words}", " ".repeat(gap))
 }
 
-/// When a session was last used, as seen from `now` in the user's time zone: `today 14:02`,
+/// A time as a list shows it, as seen from `now` in the user's time zone: `today 14:02`,
 /// `18 Dec 22:15`, or `18 Dec 2025` in another year.
-fn time_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
+pub(crate) fn time_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
     let then = then.to_zoned_datetime(time_zone.clone());
     let now = now.to_zoned_datetime(time_zone.clone());
     if then.date() == now.date() {
