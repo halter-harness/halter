@@ -853,10 +853,13 @@ fn with_no_mouse_the_mouse_stays_with_the_terminal() {
     );
 
     halter.written.wait_for("Type what you want done");
+    halter.press("/status\r");
+    halter.written.wait_for("to copy it.");
     let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert!(!written.contains(TAKE_MOUSE), "{written:?}");
+    assert!(!written.contains("Click "), "{written:?}");
     assert!(written.contains(LEAVE_ALTERNATE_SCREEN), "{written:?}");
 }
 
