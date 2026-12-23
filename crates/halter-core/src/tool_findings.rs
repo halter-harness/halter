@@ -42,23 +42,39 @@ fn has_outside_text(lines: &[Line]) -> bool {
     })
 }
 
+/// Whether a call to an MCP server that ended with `status` after `duration_ms` never left
+/// Halter, such as when the server could not be started.
+pub(crate) fn never_sent(status: ToolStatus, duration_ms: Option<u64>) -> bool {
+    matches!(status, ToolStatus::Failed | ToolStatus::Cancelled) && duration_ms.is_none()
+}
+
 /// When the last call to `name` with the same `input` started, if it was sent and got no answer.
-/// One that was made again since then settles it, since the user was asked before that.
+/// One that was sent again since then settles it, since the user was asked before that.
 fn unanswered_since(name: &str, input: &Value, lines: &[Line]) -> Option<Timestamp> {
-    let is_same = |line: &&Line| {
-        matches!(&line.entry, Entry::ToolCallStarted { name: called, input: given, .. }
-            if called == name && **given == *input)
-    };
-    let last = lines.iter().rfind(is_same)?;
-    // Calls run one at a time, so the next result is this call's.
-    let ended = lines
-        .iter()
-        .skip_while(|line| line.seq <= last.seq)
-        .find_map(|line| match &line.entry {
-            Entry::ToolCallFinished { status, .. } => Some(*status),
-            _ => None,
-        });
-    (ended == Some(ToolStatus::Unknown)).then_some(last.ts)
+    let mut last = None;
+    // Calls run one at a time, so a result is that of the call started last.
+    let mut running = None;
+    for line in lines {
+        match &line.entry {
+            Entry::ToolCallStarted {
+                name: called,
+                input: given,
+                ..
+            } => running = (called == name && **given == *input).then_some(line.ts),
+            Entry::ToolCallFinished {
+                status,
+                duration_ms,
+                ..
+            } => {
+                let sent = running
+                    .take()
+                    .filter(|_| !never_sent(*status, *duration_ms));
+                last = sent.map(|at| (at, *status)).or(last);
+            }
+            _ => {}
+        }
+    }
+    last.and_then(|(started_at, status)| (status == ToolStatus::Unknown).then_some(started_at))
 }
 
 #[cfg(test)]
@@ -173,6 +189,23 @@ mod tests {
             unknown(),
             started(&issue()),
             finished(ToolStatus::Completed),
+        ]));
+        // A second one that never left Halter settles nothing.
+        assert!(repeats(vec![
+            started(&issue()),
+            unknown(),
+            started(&issue()),
+            finished(ToolStatus::Failed),
+        ]));
+        let mut answered = finished(ToolStatus::Failed);
+        if let Entry::ToolCallFinished { duration_ms, .. } = &mut answered {
+            *duration_ms = Some(40);
+        }
+        assert!(!repeats(vec![
+            started(&issue()),
+            unknown(),
+            started(&issue()),
+            answered,
         ]));
         assert!(!repeats(vec![started(&issue())]));
     }

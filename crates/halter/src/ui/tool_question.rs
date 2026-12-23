@@ -18,7 +18,7 @@ const GAP: usize = 3;
 
 /// What a yes lets the server do.
 const REACH: &str = "The server does this with the credentials, hosts and files that your policy \
-    gives it. A rewind can't take it back.";
+    gives it. A rewind can't take back what it changes outside this project.";
 
 /// The question about the call `call_id` to the tool `name`, which belongs to `server` and is
 /// asked about for `findings`. `input` is what the model gives it, as JSON.

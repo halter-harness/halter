@@ -4,13 +4,14 @@ use std::path::Path;
 
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
-use crate::event::{Entry, Line, ToolStatus};
+use crate::event::{CalledServer, Entry, Line, ToolStatus};
 use crate::extensions::OfferedServer;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool_call::{Checked, check};
+use crate::tool_findings::never_sent;
 use crate::tool_word::ToolWord;
 
 /// What a session did after one of its lines that reaches further than its workspace's files.
@@ -108,26 +109,21 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 if let Some(server) = server
                     && word_on(servers, name) != Some(ToolWord::Read)
                 {
-                    let call = OutsideCall {
-                        call_seq: line.seq,
-                        server: server.clone(),
-                        allowed_when_asked,
-                        outcome: CallOutcome::NoAnswer,
-                    };
-                    calling = Some((call_id, call));
+                    calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
             }
             Entry::ToolCallFinished {
                 call_id,
                 status,
+                duration_ms,
                 network,
                 ..
             } => {
                 // A call that was allowed can still end before it starts.
                 allowed = None;
                 if let Some((_, call)) = calling.take_if(|(id, _)| id == call_id) {
-                    let outcome = outcome(*status);
-                    let named = outcome.map(|outcome| OutsideCall { outcome, ..call });
+                    let named = outcome(*status, *duration_ms)
+                        .map(|outcome| OutsideCall { outcome, ..call });
                     reach.outside_calls.extend(named);
                 }
                 if let Some((_, action)) = running.take_if(|(id, _)| id == call_id) {
@@ -162,6 +158,16 @@ fn started(
     }
 }
 
+/// A call to `server` that the line `call_seq` started, with nothing known yet of its answer.
+fn sent(call_seq: u64, server: &CalledServer, allowed_when_asked: bool) -> OutsideCall {
+    OutsideCall {
+        call_seq,
+        server: server.clone(),
+        allowed_when_asked,
+        outcome: CallOutcome::NoAnswer,
+    }
+}
+
 /// `action` with what the line that ends its call says.
 fn finished(
     mut action: OutsideAction,
@@ -187,7 +193,10 @@ fn word_on(servers: &[OfferedServer], name: &str) -> Option<ToolWord> {
 }
 
 /// What came of a call that ended with `status`, or none when it was never sent.
-fn outcome(status: ToolStatus) -> Option<CallOutcome> {
+fn outcome(status: ToolStatus, duration_ms: Option<u64>) -> Option<CallOutcome> {
+    if never_sent(status, duration_ms) {
+        return None;
+    }
     match status {
         ToolStatus::Completed => Some(CallOutcome::Done),
         ToolStatus::Failed => Some(CallOutcome::Failed),
@@ -414,6 +423,8 @@ mod tests {
             "findings": [{"finding": "tool_asks"}]});
         let mut last = called("c6", "add_comment", "completed");
         last.as_array_mut().unwrap().pop();
+        let mut not_sent = called("c7", "add_comment", "failed");
+        not_sent[1]["duration_ms"] = Value::Null;
         let mut lines = record(vec![
             called("c1", "get_issue", "completed"),
             decided("c2", &question, "allowed"),
@@ -421,6 +432,7 @@ mod tests {
             called("c3", "add_comment", "failed"),
             called("c4", "add_comment", "unknown"),
             called("c5", "add_comment", "cancelled"),
+            not_sent,
             last,
         ]);
         let mut first = first_line();
@@ -439,10 +451,10 @@ mod tests {
                 allowed,
                 outside_call(7, "add_comment", CallOutcome::Failed),
                 outside_call(9, "add_comment", CallOutcome::NoAnswer),
-                outside_call(13, "add_comment", CallOutcome::NoAnswer),
+                outside_call(15, "add_comment", CallOutcome::NoAnswer),
             ]
         );
-        assert_eq!((reach.calls, reach.commands), (6, 0));
+        assert_eq!((reach.calls, reach.commands), (7, 0));
         assert_eq!(reach.actions, []);
     }
 

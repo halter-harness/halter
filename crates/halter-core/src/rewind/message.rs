@@ -341,7 +341,7 @@ The git repository was not taken back: it was on branch "main" at 1111 and is on
 
 These commands ran after this point, and what they did outside the workspace is still done: "pip install x" (reached pypi.org, files.example, sent up to 4 requests to hosts that aren't named here), "./deploy" (was cut off, so the hosts it reached aren't known), "npm publish"
 
-These calls went to MCP servers after this point, and what they did is still done: "create_issue on github", "add_comment on github" (got no answer, so it may or may not have been done), "close_issue on github" (failed)
+These calls went to MCP servers after this point, and what they did outside the workspace is still done: "create_issue on github", "add_comment on github" (got no answer, so it may or may not have been done), "close_issue on github" (failed)
 
 1 command ran after this point with no sandbox, so what was done outside the workspace isn't known.
 

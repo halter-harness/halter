@@ -155,6 +155,37 @@ fn tool_call(name: &str, input: &Value) -> String {
     }
 }
 
+/// The call to an MCP server's tool that `line` asks about, with its whole input, where `lines`
+/// ends with it. The model's reply does not show a call, and one that waits has not begun.
+pub(crate) fn asked_call(lines: &[Line], line: &Line) -> Option<String> {
+    let Entry::ApprovalRequested {
+        question: Question::ToolCall { .. },
+        ..
+    } = &line.entry
+    else {
+        return None;
+    };
+    let replied = lines
+        .iter()
+        .rposition(|line| matches!(line.entry, Entry::AssistantMessage { .. }))?;
+    let (reply, after) = lines[replied..].split_first()?;
+    let Entry::AssistantMessage { blocks, .. } = &reply.entry else {
+        return None;
+    };
+    // Calls run in their order, and a provider can give two of them one id.
+    let ended = after
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::ToolCallFinished { .. }))
+        .count();
+    let mut calls = blocks
+        .iter()
+        .filter(|block| !matches!(block, Block::Text { .. }));
+    match calls.nth(ended)? {
+        Block::ToolCall { name, input, .. } => Some(tool_call(name, input)),
+        Block::Text { .. } | Block::MalformedToolCall { .. } => None,
+    }
+}
+
 /// The line that says a call waits for a decision, and why.
 fn approval_requested(question: &Question) -> String {
     match question {

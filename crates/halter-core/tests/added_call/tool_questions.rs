@@ -2,7 +2,7 @@
 //! a resume does with it.
 
 use halter_core::approval::{Decision, Finding, Question};
-use halter_core::resume::ResumeDecision;
+use halter_core::resume::{ResumeDecision, reopen};
 use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::session::SessionError;
 
@@ -182,14 +182,8 @@ async fn the_reviewer_is_never_asked_about_a_call_and_its_fallback_answers() {
         let scratch = Scratch::new();
         let runner = StandIn::answering([text("open")]);
         let setup = asking(&scratch, ToolWord::Ask, WhenAsked::Review, &runner);
-        let reviewer_model = ScriptedModel::new(Vec::new());
-        let reviewer = Reviewer {
-            model: reviewer_model.clone(),
-            profile_path: "/home/example/.halter/reviewer.toml".to_owned(),
-            profile: Profile::from_toml(PROFILE).unwrap(),
-            fallback,
-            send_files: true,
-        };
+        let reviewer = reviewer(fallback);
+        let reviewer_model = reviewer.model.clone();
         let model = model(vec![vec![issue("call_1")]]);
         let prompt = "read issue 413".to_owned();
         let mut handle = start(setup, prompt, model, Some(reviewer)).unwrap();
@@ -247,6 +241,144 @@ async fn a_question_that_waits_is_answered_on_the_resume() {
             assert!(text.starts_with("Halter did not make this call"), "{text}");
         }
     }
+}
+
+fn reviewer(fallback: Fallback) -> Reviewer<ScriptedModel> {
+    Reviewer {
+        model: ScriptedModel::new(Vec::new()),
+        profile_path: "/home/example/.halter/reviewer.toml".to_owned(),
+        profile: Profile::from_toml(PROFILE).unwrap(),
+        fallback,
+        send_files: true,
+    }
+}
+
+#[tokio::test]
+async fn a_question_left_open_is_refused_on_a_resume_when_the_fallback_refuses() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("open")]);
+    stop_at_a_question(&scratch, &runner).await;
+
+    let setup = ResumeSetup {
+        when_asked: WhenAsked::Review,
+        ..scratch.resume_setup(vec![marked(ToolWord::Ask, &runner)])
+    };
+    let reviewer = Some(reviewer(Fallback::Refuse));
+    end(resume(scratch.stopped(), setup, None, model(Vec::new()), reviewer).unwrap()).await;
+
+    assert_eq!(
+        steps(scratch.stopped().lines()),
+        ["asked", "Refused by RefuseSetting", "RefusedByBoundary"]
+    );
+    assert_eq!(runner.calls().len(), 0);
+}
+
+#[tokio::test]
+async fn a_question_left_open_is_answered_by_the_person_in_the_session_opened_again() {
+    let allowed = ["asked", "Allowed by Person", "started", "Completed"];
+    let refused = ["asked", "Refused by Person", "RefusedByBoundary"];
+    for (when_asked, fallback, decision, expected) in [
+        (WhenAsked::Ask, None, Decision::Allowed, &allowed[..]),
+        (WhenAsked::Ask, None, Decision::Refused, &refused),
+        (
+            WhenAsked::Review,
+            Some(Fallback::Person),
+            Decision::Allowed,
+            &allowed,
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([text("open")]);
+        stop_at_a_question(&scratch, &runner).await;
+
+        let setup = ResumeSetup {
+            when_asked,
+            ..scratch.resume_setup(vec![marked(ToolWord::Ask, &runner)])
+        };
+        let reviewer = fallback.map(reviewer);
+        let mut handle = reopen(scratch.stopped(), setup, model(Vec::new()), reviewer).unwrap();
+        let decide = Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision,
+        };
+        for command in [Command::CarryOn, decide] {
+            handle.commands.send(command).await.unwrap();
+        }
+        within_3_seconds(async {
+            while let Some(event) = handle.events.recv().await {
+                if let Event::Recorded(line) = event
+                    && matches!(line.entry, Entry::ToolCallFinished { .. })
+                {
+                    break;
+                }
+            }
+            handle.commands.send(Command::Close).await.unwrap();
+            handle.finish().await.unwrap();
+        })
+        .await;
+
+        assert_eq!(
+            steps(scratch.stopped().lines()),
+            expected,
+            "{when_asked:?} {decision:?}"
+        );
+        assert_eq!(runner.calls().len(), usize::from(expected == allowed));
+    }
+}
+
+/// Runs a session that stops with a question about `call_1`, for an answer that comes later.
+async fn stop_at_a_question(scratch: &Scratch, runner: &Arc<StandIn>) {
+    let setup = asking(scratch, ToolWord::Ask, WhenAsked::Wait, runner);
+    let script = vec![vec![issue("call_1")]];
+    let handle = start(setup, "read issue 413".to_owned(), model(script), None).unwrap();
+    within_3_seconds(handle.finish()).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn the_prompts_time_does_not_run_while_a_question_about_a_call_is_open() {
+    let scratch = Scratch::new();
+    let runner = StandIn::answering([text("open")]);
+    let mut setup = asking(&scratch, ToolWord::Ask, WhenAsked::Ask, &runner);
+    setup.limits.max_seconds = 60;
+    let clock = setup.clock.clone();
+    let model = model(vec![vec![issue("call_1")]]);
+    let mut handle = start(setup, "read issue 413".to_owned(), model, None).unwrap();
+    question(&mut handle).await;
+    clock.advance(Duration::from_secs(300));
+    let decide = Command::Decide {
+        call_id: "call_1".to_owned(),
+        decision: Decision::Allowed,
+    };
+    handle.commands.send(decide).await.unwrap();
+
+    let (ended, lines) = end(handle).await;
+
+    assert_eq!(ended, EndReason::Completed);
+    assert_eq!(runner.calls()[0].2, Duration::from_secs(60));
+    let waited = lines.iter().find_map(|line| match line.entry {
+        Entry::ApprovalDecided { waited_ms, .. } => Some(waited_ms),
+        _ => None,
+    });
+    assert_eq!(waited, Some(300_000));
+}
+
+#[tokio::test]
+async fn a_call_that_was_never_sent_has_no_duration() {
+    let scratch = Scratch::new();
+    let why = "github could not be started.".to_owned();
+    let runner = StandIn::answering([answer(CallEnding::NotSent { why }), text("open")]);
+    let setup = asking(&scratch, ToolWord::Free, WhenAsked::Allow, &runner);
+
+    let (lines, _) = run(setup, vec![vec![issue("call_1"), issue("call_2")]]).await;
+
+    let durations: Vec<Option<u64>> = lines
+        .iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallFinished { duration_ms, .. } => Some(duration_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(durations, [None, Some(0)]);
 }
 
 #[tokio::test]

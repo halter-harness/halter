@@ -54,10 +54,10 @@ unchanged.
 | Reviewer instructions | 1991 | not measured yet | 2b5244be1d185a36d14ac1e40b71e140db0497a84e4ede0aa2bde40f41686693 |
 | Reviewer step lines, one per finding kind | 1385 | not measured yet | 8510d33a7d322c86ddafab539333e3bd0f6faee1da989ab0b5d36e539bd78485 |
 | Finish check message | 250 | not measured yet | 7962d9af86d6393ff498459c910808eb4a696ffa7f9efca634cdcb76eff2a2b8 |
-| Message after a rewind of files and conversation | 935 | not measured yet | 532c0d8514ffc4ccd4e235e4a878cfbb20286b6f4761711a163dee8c0dd6e8d2 |
-| Message after a rewind of the conversation | 915 | not measured yet | 426d1808f75dc4d3dbd3efa57774e794f333b6b4455c57930c751c4e37044abd |
+| Message after a rewind of files and conversation | 957 | not measured yet | 5f0e2ca60e86b0c51ca20b70dc02126c17551c3d56de22df8f1aeb52557a39c4 |
+| Message after a rewind of the conversation | 937 | not measured yet | c75edf425ca72766645ffbadc976fe42f1881a7df14adee04eb6ac92019f9573 |
 | Message after a rewind of files | 323 | not measured yet | 4e12346a1da1fb0015115e68dab8341215947b7d9c785755b8458949ed50ea32 |
-| Message after a rewind that could not be finished | 655 | not measured yet | cac99c641ad8882fee6b60264797d2dc5e101c59c7d06543b9ae2300632928be |
+| Message after a rewind that could not be finished | 677 | not measured yet | 18fa7d0fba23816300fa48e83567c2edcea02dc5df18c962fc4d49da2e581a60 |
 | Line naming refused hosts | 95 | not measured yet | c4a4c36d932cf77462824b2a6eb628ba580f87bfd0ba54b53904f430dfafa416 |
 | Line naming hosts the user allowed | 92 | not measured yet | bf8fa236dad3ea66f566533492d766b48062757148c4bb1d02e29caac130ecff |
 | Line for a cleared answer that was saved | 92 | not measured yet | a888de6d0fe4d51bd51aec7fac4850940aeb3f139bcbbaa90654f14d99285d63 |

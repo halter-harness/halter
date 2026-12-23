@@ -560,7 +560,7 @@
           "type": "boolean"
         },
         "duration_ms": {
-          "description": "How long the tool ran.\n\nNone when it never started, or when a resume closed the call and could not time it.",
+          "description": "How long the tool ran.\n\nNone when it never started, as with a call that an MCP server was never sent, or when\na resume closed the call and could not time it.",
           "type": [
             "integer",
             "null"
@@ -3959,7 +3959,7 @@
           "const": "ask"
         },
         {
-          "description": "A call runs until the session has read outside text. From then on it stops for a decision.",
+          "description": "A call runs until the session has read outside text, which is any result of the web tools\nor of an MCP server. From then on it stops for a decision. What a command prints doesn't\ncount, whatever it downloaded.",
           "type": "string",
           "const": "free"
         },

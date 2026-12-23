@@ -10,7 +10,7 @@ The git repository was not taken back: {repository}
 
 These commands ran after this point, and what they did outside the workspace is still done: {outside}
 
-These calls went to MCP servers after this point, and what they did is still done: {outside_calls}
+These calls went to MCP servers after this point, and what they did outside the workspace is still done: {outside_calls}
 
 {unwatched_commands} ran after this point with no sandbox, so what was done outside the workspace isn't known.
 

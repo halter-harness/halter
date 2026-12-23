@@ -256,7 +256,8 @@ pub enum Entry {
         exit_code: Option<i32>,
         /// How long the tool ran.
         ///
-        /// None when it never started, or when a resume closed the call and could not time it.
+        /// None when it never started, as with a call that an MCP server was never sent, or when
+        /// a resume closed the call and could not time it.
         duration_ms: Option<u64>,
         /// How many bytes of output were cut from the middle to keep it short.
         bytes_left_out: u64,

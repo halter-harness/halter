@@ -147,6 +147,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         lasted: Duration,
         workspace_after: Option<String>,
     ) -> Entry {
+        let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
         let (status, mut text) = ended_as(answer.ending, asked_to_stop);
         // At the end, which is kept when the middle is cut out.
         for line in self.shell.keep_files(&answer.files, seq) {
@@ -163,7 +164,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             status,
             output: kept.text,
             exit_code: None,
-            duration_ms: Some(millis(lasted)),
+            duration_ms: was_sent.then(|| millis(lasted)),
             bytes_left_out: kept.bytes_left_out,
             output_file: kept.output_file,
             network: network.map(Box::new),

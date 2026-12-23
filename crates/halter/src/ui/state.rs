@@ -892,7 +892,7 @@ impl State {
                 exit_code,
                 duration_ms,
                 ..
-            } => self.end_step(
+            } => self.end_call(
                 call_id,
                 StepEnd {
                     status: *status,
@@ -1067,6 +1067,15 @@ impl State {
             },
         };
         self.items.push(item);
+    }
+
+    /// Takes in that a tool call ended.
+    fn end_call(&mut self, call_id: &str, ended: StepEnd) {
+        self.end_step(call_id, ended);
+        // Calls run in their order, and a provider can give two of them one id.
+        if let Some(ended) = self.calls.iter().position(|call| call.id == call_id) {
+            self.calls.remove(ended);
+        }
     }
 
     /// Puts a tool call's end on its step, or adds a step for a call that never started.
@@ -4367,6 +4376,44 @@ mod tests {
         assert_eq!(question.asking, Asking::ToolCall);
         assert_eq!(question.first_line, "ops wants to run run:");
         assert_eq!(question.command, "command   restart\nhost      web-1");
+    }
+
+    #[test]
+    fn a_question_about_the_second_of_two_calls_with_one_id_shows_that_one() {
+        let mut state = working();
+        let call = |command: &str| ("call_0", "shell", serde_json::json!({"command": command}));
+        let calls = [call("git status"), call("git push --force")];
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &calls,
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "tool_call_finished",
+            serde_json::json!({
+                "call_id": "call_0", "status": "completed", "output": "", "exit_code": 0,
+                "duration_ms": 5, "bytes_left_out": 0
+            }),
+        ));
+        state.take_event(line(
+            5,
+            "00:03.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_0",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [{"finding": "ask_rule", "words": ["git"], "from": "policy.toml"}],
+                    "script_files": []
+                }
+            }),
+        ));
+
+        assert_eq!(state.question.unwrap().command, "git push --force");
     }
 
     #[test]

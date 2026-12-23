@@ -176,9 +176,9 @@ where
 ///   line is written and a message starts the next prompt. `Cancel` ends the prompt as
 ///   cancelled and runs nothing more of it. `Close`, or every sender of commands going away,
 ///   leaves it cut off.
-/// - A question about a command that was open when the session stopped is answered, under
-///   `ask`, with a `Decide` sent any time after the prompt is carried on. The setup's
-///   `decision` is not used, since the person is there to give one. A question about
+/// - A question about a command or a tool call that was open when the session stopped is
+///   answered, under `ask`, with a `Decide` sent any time after the prompt is carried on. The
+///   setup's `decision` is not used, since the person is there to give one. A question about
 ///   hosts is closed without an answer along with its command, and asked again when a later
 ///   command reaches those hosts.
 /// - From then on the session is one that `session::open` started: the prompts keep counting

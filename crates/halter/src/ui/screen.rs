@@ -21,7 +21,8 @@ use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::item_lines::{
-    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
+    MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, most_columns, pieces,
+    plain, wrap,
 };
 use crate::ui::key_hints::{KEY_GAP, KeyHint, first_that_fit, one_to_a_row, side_by_side};
 use crate::ui::key_list::key_list_lines;
@@ -762,16 +763,17 @@ fn question_lines(
     }
     let mut keys = vec![question.allow_key()];
     keys.extend(question.other_keys());
+    let heading = wrap(&question.first_line, width);
     // An empty row goes before the command, before why it was stopped and before the keys.
-    if 1 + command.len() + after.len() + keys.len() + 3 > room
+    if heading.len() + command.len() + after.len() + keys.len() + 3 > room
         || keys
             .iter()
             .any(|hint| display_width(&hint.key) + KEY_GAP + display_width(&hint.does) > width)
     {
         return tight_question_lines(question, command, after, width, room, theme);
     }
-    let heading = question_heading(question.first_line.clone(), question, theme);
-    let mut lines = vec![heading, Vec::new()];
+    let mut lines = question_heading(heading, question, theme);
+    lines.push(Vec::new());
     lines.extend(command.into_iter().map(|row| body_row(row, theme)));
     lines.push(Vec::new());
     lines.extend(after.into_iter().map(|row| body_row(row, theme)));
@@ -814,7 +816,7 @@ fn pieces_of_words(text: &str, width: usize) -> Vec<String> {
     for word in text.split_inclusive(' ') {
         let row = cut.last_mut().expect("there is always one row");
         // The space after a word may stand past the last column, where nothing shows it.
-        if display_width(row) + display_width(word.trim_end_matches(' ')) <= width {
+        if most_columns(row) + most_columns(word.trim_end_matches(' ')) <= width {
             row.push_str(word);
         } else {
             cut.extend(pieces(word, width));
@@ -865,25 +867,35 @@ fn tight_question_lines(
         .map(|keys| keys.len())
         .max()
         .unwrap_or(1);
+    let all = command.len();
+    let first_line = question.first_line.trim_end_matches(':');
+    let heading_of = |top: usize, last: usize| {
+        wrap(
+            &format!("{first_line} (rows {top} to {last} of {all}):"),
+            width,
+        )
+    };
+    let whole_heading = wrap(&question.first_line, width);
+    let scrolls = whole_heading.len() + key_rows + all + after.len() > room;
+    // No rows are longer to name than the last ones.
+    let heading_rows = if scrolls {
+        heading_of(all, all).len()
+    } else {
+        whole_heading.len()
+    };
     let command_rows = room
-        .saturating_sub(1 + key_rows + after.len())
-        .clamp(1, command.len().max(1));
+        .saturating_sub(heading_rows + key_rows + after.len())
+        .clamp(1, all.max(1));
     let top = question
         .command_top
         .min(command.len().saturating_sub(command_rows));
-    let cut = 1 + key_rows + command_rows + after.len() > room;
-    let shows_the_end = !cut && top + command_rows >= command.len();
-    let scrolls = command_rows < command.len();
-    let first = if scrolls {
-        format!(
-            "{} (rows {} to {} of {}):",
-            question.first_line.trim_end_matches(':'),
-            top + 1,
-            top + command_rows,
-            command.len()
-        )
+    let cut = heading_rows + key_rows + command_rows + after.len() > room;
+    let shows_the_end = !cut && top + command_rows >= all;
+    let scrolls = command_rows < all;
+    let heading = if scrolls {
+        heading_of(top + 1, top + command_rows)
     } else {
-        question.first_line.clone()
+        whole_heading
     };
     let keys = if question.seen_all || shows_the_end {
         answer_keys
@@ -892,7 +904,7 @@ fn tight_question_lines(
     } else {
         scroll_keys
     };
-    let mut lines = vec![question_heading(first, question, theme)];
+    let mut lines = question_heading(heading, question, theme);
     lines.extend(
         command
             .into_iter()
@@ -912,12 +924,18 @@ fn tight_question_lines(
     }
 }
 
-/// A question's first line, in the colour of what it asks about.
-fn question_heading(text: String, question: &GateQuestion, theme: &Theme) -> Vec<Span<'static>> {
+/// A question's first line in its `rows`, in the colour of what it asks about.
+fn question_heading(
+    rows: Vec<String>,
+    question: &GateQuestion,
+    theme: &Theme,
+) -> Vec<Vec<Span<'static>>> {
     let style = Style::new()
         .fg(question_colour(question, theme))
         .add_modifier(Modifier::BOLD);
-    vec![Span::styled(text, style)]
+    rows.into_iter()
+        .map(|row| vec![Span::styled(row, style)])
+        .collect()
 }
 
 /// A line of a question between its first one and its keys.
@@ -3416,6 +3434,11 @@ mod tests {
 
     /// A session waiting on the question about a call to a server's tool.
     fn asked_about_a_call() -> State {
+        asked_about_a_call_to("create_issue")
+    }
+
+    fn asked_about_a_call_to(tool: &str) -> State {
+        let name = format!("github__{tool}");
         let mut state = waiting();
         let body = "The uploader sends the same part again after a 413 and never gives up, so the \
                     queue behind it stays full.\n\nrepo    acme/other";
@@ -3425,7 +3448,7 @@ mod tests {
             "body": body,
             "labels": ["bug"],
         });
-        let call = ("call_7", "github__create_issue", input);
+        let call = ("call_7", name.as_str(), input);
         state.take_event(reply_with_calls(3, "00:01.000", "", &[call]));
         state.take_event(line(
             4,
@@ -3436,8 +3459,8 @@ mod tests {
                 "input_sha256": "a".repeat(64),
                 "question": {
                     "kind": "tool_call",
-                    "name": "github__create_issue",
-                    "server": {"name": "github", "tool": "create_issue"},
+                    "name": name,
+                    "server": {"name": "github", "tool": tool},
                     "findings": [{"finding": "tool_asks"}]
                 }
             }),
@@ -3454,6 +3477,12 @@ mod tests {
             ("abcdefgh ij", 6, vec!["abcdef", "gh ij"]),
             ("x abcdefgh", 5, vec!["x ", "abcde", "fgh"]),
             ("宽", 1, vec!["宽"]),
+            // One column where the terminal joins the two characters, and two where it doesn't.
+            (
+                "\u{644}\u{627}\u{644}\u{627}",
+                3,
+                vec!["\u{644}\u{627}\u{644}", "\u{627}"],
+            ),
         ] {
             assert_eq!(pieces_of_words(text, width), rows, "{text:?}");
         }
@@ -3473,6 +3502,12 @@ mod tests {
         let screen = text(&drawn(&mut state, 40, 12, "00:03.000"));
         assert!(screen.contains("don't run it"), "{screen}");
         assert!(!state.question.unwrap().seen_all);
+
+        // A narrow window has the whole name of the tool too.
+        let mut state = asked_about_a_call_to("create_an_issue_everywhere");
+        let screen = text(&drawn(&mut state, 40, 70, "00:03.000"));
+        assert!(screen.contains(" create_an_issue_everywhere:"), "{screen}");
+        assert!(state.question.unwrap().seen_all);
     }
 
     #[test]
