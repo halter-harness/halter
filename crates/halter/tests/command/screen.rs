@@ -139,7 +139,7 @@ impl Written {
     }
 
     /// Whether some row of the screen shows `wanted` now.
-    fn has_a_row(&self, wanted: &str) -> bool {
+    pub(crate) fn has_a_row(&self, wanted: &str) -> bool {
         shows(&self.seen, wanted)
     }
 
@@ -351,21 +351,37 @@ impl OnTerminal {
         self.press_until_seen(50, keys, |written| written.has_a_row(wanted));
     }
 
+    /// Presses `keys` until some row of the screen shows `wanted`, for a key that counts only once
+    /// what is on the screen now was there a second with no early press.
+    pub(crate) fn press_slowly_until_a_row(&mut self, keys: &str, wanted: &str) {
+        self.reads_until(1_050, |_| false);
+        self.press_until_seen(1_500, keys, |written| written.has_a_row(wanted));
+    }
+
     /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 6 seconds.
     fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
         self.press_until_seen(pause, keys, |_| done());
     }
 
+    /// Reads what Halter writes until `done` holds, for `most` milliseconds at most, and returns
+    /// whether it does.
+    fn reads_until(&mut self, most: u16, done: impl Fn(&Written) -> bool) -> bool {
+        let end = Instant::now() + Duration::from_millis(most.into());
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            self.written
+                .read_within(u16::try_from(left.as_millis()).unwrap() + 1);
+            if done(&self.written) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn press_until_seen(&mut self, pause: u16, keys: &str, done: impl Fn(&Written) -> bool) {
         for _ in 0..6000 / pause {
             self.press(keys);
-            let next = Instant::now() + Duration::from_millis(pause.into());
-            while let Some(left) = next.checked_duration_since(Instant::now()) {
-                self.written
-                    .read_within(u16::try_from(left.as_millis()).unwrap() + 1);
-                if done(&self.written) {
-                    return;
-                }
+            if self.reads_until(pause, &done) {
+                return;
             }
         }
         panic!(
@@ -386,6 +402,18 @@ impl OnTerminal {
             }
         }
         panic!("no row said {wanted:?}: {:?}", self.written.text());
+    }
+
+    /// Closes the terminal, as closing its window does, and waits for halter to end.
+    pub(crate) fn close_the_window(self) {
+        let OnTerminal {
+            child,
+            terminal,
+            keyboard,
+            written,
+        } = self;
+        drop((terminal, keyboard, written));
+        finish(child);
     }
 
     /// Does `last`, which ends halter, and waits for halter to end while what it writes is
@@ -688,17 +716,22 @@ pub(crate) fn wait_for_the_prompts_end(halter: &mut OnTerminal, scratch: &Scratc
 /// What the test's pager writes once it has saved what it was shown.
 pub(crate) const PAGER_READY: &str = "[the pager has the text]";
 
-/// Starts halter with a pager that saves what it is shown to `shown.txt` in the scratch folder,
-/// then waits for one key from the terminal, as a person reading it would.
-pub(crate) fn start_with_saving_pager(scratch: &Scratch) -> OnTerminal {
-    let profile = scratch.path().join("profile.toml");
+/// A pager that saves what it is shown to `shown.txt` in the scratch folder, then waits for one
+/// key from the terminal, as a person reading it would.
+pub(crate) fn saving_pager(scratch: &Scratch) -> String {
     let shown = scratch.path().join("shown.txt");
     // The pager's standard input is the text, so it reads its key from standard error, which
     // is the terminal, as a pager reads from the terminal.
-    let pager = format!(
+    format!(
         "cat > '{}'; printf '{PAGER_READY}' >&2; head -c 1 <&2 > /dev/null",
         shown.display()
-    );
+    )
+}
+
+/// Starts halter with a [`saving_pager`].
+pub(crate) fn start_with_saving_pager(scratch: &Scratch) -> OnTerminal {
+    let profile = scratch.path().join("profile.toml");
+    let pager = saving_pager(scratch);
     OnTerminal::start_with_env(
         scratch,
         &["--profile", profile.to_str().unwrap()],

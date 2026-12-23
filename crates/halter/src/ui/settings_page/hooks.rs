@@ -132,7 +132,9 @@ fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
                 is_on: in_file.is_on,
             }),
             format!("review {name}"),
-            in_file.is_on.then(|| Removal::Hook(Box::new(switches))),
+            in_file
+                .is_on
+                .then(|| Removal::Unreviewed(Box::new(switches))),
         ),
         None => (
             switches,

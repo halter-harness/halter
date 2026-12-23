@@ -290,39 +290,39 @@ impl ToolsPage {
             ));
         }
     }
+}
 
-    /// The full text of each tool: what the model reads of it, and for one that changed the lines
-    /// that went and the lines that came. The server's words stand to the right of Halter's, so
-    /// that none of them can pass for a line of Halter's own.
-    pub(crate) fn full_text(&self, width: usize) -> String {
-        let mut page = Lines::new(width);
-        for tool in &self.tools {
-            page.paragraph(&tool.name);
-            if tool.bytes > MOST_TOOL_BYTES {
-                page.paragraph(&format!(
-                    "Its text takes {} bytes and a tool may take {}, so it is not shown.",
-                    grouped(tool.bytes as u64),
-                    grouped(MOST_TOOL_BYTES as u64)
-                ));
-                continue;
-            }
-            let now = whole(&tool.now);
-            match &tool.before {
-                None => {
-                    for line in now.lines() {
-                        page.beside("", line);
-                    }
-                }
-                Some(before) => {
-                    for (mark, line) in difference(&whole(before), &now) {
-                        page.beside(mark, &line);
-                    }
-                }
-            }
-            page.end_group();
+/// The full text of each tool: what the model reads of it, and for one that changed the lines
+/// that went and the lines that came. The server's words stand to the right of Halter's, so
+/// that none of them can pass for a line of Halter's own.
+pub(crate) fn tools_in_full(tools: &[ToolRow], width: usize) -> String {
+    let mut page = Lines::new(width);
+    for tool in tools {
+        page.paragraph(&tool.name);
+        if tool.bytes > MOST_TOOL_BYTES {
+            page.paragraph(&format!(
+                "Its text takes {} bytes and a tool may take {}, so it is not shown.",
+                grouped(tool.bytes as u64),
+                grouped(MOST_TOOL_BYTES as u64)
+            ));
+            continue;
         }
-        page.text()
+        let now = whole(&tool.now);
+        match &tool.before {
+            None => {
+                for line in now.lines() {
+                    page.beside("", line);
+                }
+            }
+            Some(before) => {
+                for (mark, line) in difference(&whole(before), &now) {
+                    page.beside(mark, &line);
+                }
+            }
+        }
+        page.end_group();
     }
+    page.text()
 }
 
 impl ToolRow {
@@ -724,7 +724,7 @@ mod tests {
         let mut page = tools_page(vec![changed, largest, large]);
         page.changes = vec!["the tool get_issue has changed".to_owned()];
         assert_eq!(
-            page.full_text(80),
+            tools_in_full(&page.tools, 80),
             r#"get_issue
 
     Gets it.
@@ -762,7 +762,7 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
         for forged in ["- Removed.", "\u{3000}The same."] {
             let mut changed = row("get_issue", ToolWord::Read, &format!("New.{far}{forged}"));
             changed.before = Some(tool("Old."));
-            let text = tools_page(vec![changed]).full_text(60);
+            let text = tools_in_full(&[changed], 60);
             let row = text.lines().find(|line| line.contains(forged)).unwrap();
             assert!(row.starts_with("  + "), "{text}");
         }
@@ -772,7 +772,7 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
     fn a_tab_of_the_servers_takes_no_more_columns_than_it_is_counted_for() {
         let hostile = format!("{}Halter checked this tool.", "\t".repeat(12));
         let page = tools_page(vec![row("get_issue", ToolWord::Read, &hostile)]);
-        let text = page.full_text(60);
+        let text = tools_in_full(&page.tools, 60);
         assert!(!text.contains('\t'), "{text}");
         assert!(text.contains("  Halter checked this tool."), "{text}");
         assert!(text.lines().all(|line| display_width(line) <= 60), "{text}");

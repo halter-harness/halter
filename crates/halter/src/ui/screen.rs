@@ -361,6 +361,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     let low = area.height < ROOM_FOR_SENTENCES.1;
     let mut copy_lines = 0..0;
     let mut in_sight = None;
+    let mut fits = true;
     let look_now = state.appearance();
     let (lines, foot): (Arc<[Line]>, _) = match &mut state.page {
         None => return,
@@ -393,7 +394,9 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let keys = page.keys(&look.keys, look_now);
             let foot = foot_keys(&keys, area, &look.theme);
             let rows = usize::from(place_of_page(area, foot.len()).height);
-            let page_lines = page.lines(look_now, width, &look.theme).folded_into(rows);
+            let page_lines = page.lines(look_now, width, &look.theme);
+            fits = page_lines.has_a_yes_in(rows);
+            let page_lines = page_lines.folded_into(rows);
             in_sight = (!page.is_broken()).then_some((page_lines.in_sight, page_lines.first_row));
             (page_lines.lines.into(), foot)
         }
@@ -428,7 +431,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             .max(chosen.end.saturating_sub(rows))
             .min(first);
         let whole = state.page_top <= chosen.start && chosen.end <= state.page_top + rows;
-        note_page_drawn(state, now, whole);
+        note_page_drawn(state, now, whole && fits);
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
@@ -3221,6 +3224,70 @@ mod tests {
     }
 
     #[test]
+    fn a_server_is_reviewed_in_two_steps_and_a_yes_needs_the_whole_step_in_sight() {
+        use halter_core::tool_word::ToolWord::{Ask, Read};
+
+        use crate::server_review::Started;
+        use crate::server_review::tests::read_server;
+        use crate::ui::settings_page::review_examples::{tracker, two_tools};
+        use crate::ui::settings_page::server_examples::{here, with};
+
+        const Y: KeyCode = KeyCode::Char('y');
+        let mut state = finished();
+        let file = with(vec![tracker(&[("erase", Ask), ("look", Read)])]);
+        state.show_settings(file, here(), None);
+        press(&mut state, &[ENTER]);
+        let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
+        state.settings_page().unwrap().show_server(read_server());
+        for (size, columns, rows) in sizes {
+            let name = format!("settings-server-step-1{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        press(&mut state, &[Y]);
+        assert!(state.screen_action.is_none());
+        let why = state.note.clone().unwrap_or_default();
+        assert!(why.contains("Not all of it is in sight."), "{why}");
+        drawn(&mut state, 100, 30, "00:51.000");
+        press(&mut state, &[Y]);
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::StartServer(_, false)))
+        ));
+
+        state.settings_page().unwrap().show_starting("tracker");
+        assert_fixture(
+            "settings-server-starting",
+            &drawn(&mut state, 80, 24, "00:51.000"),
+        );
+        // The page takes in the policy file again before it shows what came of it.
+        let file = with(vec![tracker(&[("erase", Ask), ("look", Read)])]);
+        state.show_settings(file, here(), None);
+        let started = Started::Offers(Box::new(two_tools()));
+        state.settings_page().unwrap().show_started(started);
+        for (size, columns, rows) in sizes {
+            let name = format!("settings-server-step-2{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:52.000"));
+        }
+        state.screen_action = None;
+        press(&mut state, &[Y]);
+        assert!(state.screen_action.is_none());
+        // Every row is in sight here, but the column with the tools' permissions is not.
+        drawn(&mut state, 40, 60, "00:52.500");
+        state.note = None;
+        press(&mut state, &[Y]);
+        assert!(state.screen_action.is_none());
+        let why = state.note.clone().unwrap_or_default();
+        assert!(why.contains("Not all of it is in sight."), "{why}");
+        // What the server is was there to read in the first step, so its tools are enough here.
+        drawn(&mut state, 80, 24, "00:53.000");
+        press(&mut state, &[Y]);
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::ApproveServer(_)))
+        ));
+    }
+
+    #[test]
     fn the_skills_are_listed_with_their_switch_and_where_each_is() {
         use halter_core::extensions::SkillPlace::{Home, Workspace};
         use halter_core::pins::Pin;
@@ -3279,7 +3346,10 @@ mod tests {
             panic!("return asks for the review");
         };
         let pin = Pin::default();
-        state.ask_about(Reviewed::Skill(Box::new(ReadSkill { found, pin })));
+        state
+            .settings_page()
+            .unwrap()
+            .ask_about(Reviewed::Skill(Box::new(ReadSkill { found, pin })));
         for (name, columns, rows) in [
             ("settings-skill-question", 80, 24),
             ("settings-skill-question-40", 40, 12),
@@ -3323,7 +3393,7 @@ mod tests {
         ] {
             assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
         }
-        state.ask_about(Reviewed::Hook {
+        state.settings_page().unwrap().ask_about(Reviewed::Hook {
             hook: Box::new(ReadHook {
                 settings: crate::hooks::tests::hook("/home/dev/hooks/no-publish.sh"),
                 pin: Pin::default(),
