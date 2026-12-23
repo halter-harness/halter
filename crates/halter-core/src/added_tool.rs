@@ -52,7 +52,9 @@ pub struct AddedTool {
     /// Which of Halter's web tools it is, or none for any other tool. The session limits how
     /// often those are called, and which addresses they open.
     pub web: Option<WebTool>,
-    /// Whether a call runs without a question.
+    /// Whether a call runs without a question. On a web tool, `ask` means that the user has not
+    /// chosen yet whether the web search is on: the first call asks, and the answer holds for the
+    /// session.
     pub word: ToolWord,
     /// Whether a call may change the workspace, so a snapshot is taken before and after it.
     pub writes_workspace: bool,

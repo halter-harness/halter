@@ -16,7 +16,7 @@ const KEY_NAME: &str = "EXAMPLE_SEARCH_KEY";
 const KEY: &str = "made-up-search-key-4711";
 
 /// Writes the user's policy file with these lines and checkpoints off.
-fn set_policy(scratch: &Scratch, lines: &str) {
+pub(crate) fn set_policy(scratch: &Scratch, lines: &str) {
     let folder = scratch.path().join("home/.halter");
     fs::create_dir_all(&folder).unwrap();
     let policy = format!("{lines}\n[checkpoints]\nenabled = false\n");
@@ -38,7 +38,7 @@ fn ended_well(done: &Output) {
 }
 
 /// The names of the tools a request offers, in order.
-fn offered(body: &Value) -> Vec<&str> {
+pub(crate) fn offered(body: &Value) -> Vec<&str> {
     let tools = body["tools"].as_array().unwrap().iter();
     tools
         .map(|tool| tool["function"]["name"].as_str().unwrap())
@@ -194,8 +194,7 @@ fn a_resumed_session_keeps_the_search_only_while_it_is_on() {
 
     ended_well(&on);
     ended_well(&off);
-    let notice = "The web search is off in this session: the policy file doesn't turn it on any \
-                  more.";
+    let notice = "The web search is off in this session: the policy file doesn't turn it on.";
     assert!(!printed(&on.stderr).contains(notice));
     assert!(
         printed(&off.stderr).contains(notice),

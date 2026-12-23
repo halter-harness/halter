@@ -18,9 +18,11 @@ use crate::call_gate::findings_text;
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
+use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
+use crate::web_tools::{REFUSED_ADDRESS, the_user_answered_last};
 use crate::when_asked::WhenAsked;
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
@@ -44,10 +46,30 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
+        // Only the user's own yes sends something to the web. The yes of a setting before a resume
+        // doesn't.
+        let (findings, allowed) = match tool.web {
+            Some(web) => (
+                web.findings(tool.word, &input, &self.log.lines),
+                allowed && the_user_answered_last(&self.log.lines),
+            ),
+            None => (
+                tool_findings(tool.word, &name, &input, &self.log.lines),
+                allowed,
+            ),
+        };
+        // A person can judge one address, and a setting that answers every question can't. A no
+        // to a question about the search as well would not say what it is a no to.
+        let can_ask = self.a_person_is_there() && findings.len() == 1;
+        if findings.contains(&Finding::AddressNotGiven) && !can_ask && !allowed {
+            let text = REFUSED_ADDRESS.to_owned();
+            self.write(finished(call_id, ToolStatus::RefusedByBoundary, text))
+                .await?;
+            return Ok(None);
+        }
         if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
         }
-        let findings = tool_findings(tool.word, &name, &input, &self.log.lines);
         if !allowed && !findings.is_empty() {
             if let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
             {
@@ -127,6 +149,21 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             {
                 tool.runner.rest().await;
             }
+        }
+    }
+
+    /// Whether a person answers this session's questions as they come.
+    fn a_person_is_there(&self) -> bool {
+        match self.gate.when_asked {
+            WhenAsked::Ask => true,
+            WhenAsked::Review => {
+                let review = self.review.as_ref();
+                review.is_some_and(|review| match review.reviewer.fallback {
+                    Fallback::Person => true,
+                    Fallback::Wait | Fallback::Refuse => false,
+                })
+            }
+            WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         }
     }
 
@@ -248,7 +285,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if tool.word == ToolWord::Off {
             return refused(REFUSED_NOT_SET_UP);
         }
-        match tool.web.and_then(|web| web.refusal(input, &self.log.lines)) {
+        match tool
+            .web
+            .and_then(|web| web.refusal(tool.word, input, &self.log.lines))
+        {
             Some(refusal) => Err(refusal),
             None => Ok(tool.clone()),
         }
