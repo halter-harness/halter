@@ -12,12 +12,12 @@ mod host_question;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_proxy;
+mod local_server;
 #[cfg(target_os = "macos")]
 mod macos;
 mod restore;
 mod rewind_plan;
 mod scripts;
-#[cfg(target_os = "linux")]
 mod server;
 mod session_changes;
 mod store;

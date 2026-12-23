@@ -1359,6 +1359,13 @@ mod tests {
     }
 
     #[test]
+    fn a_quit_and_a_screen_that_has_gone_leave_halter() {
+        assert!(leaves(Some(&Action::Quit)));
+        assert!(leaves(None));
+        assert!(!leaves(Some(&Action::Cancel)));
+    }
+
+    #[test]
     fn a_session_says_which_limits_of_the_one_before_it_are_gone() {
         use SandboxSetting::{Os, Outside};
 

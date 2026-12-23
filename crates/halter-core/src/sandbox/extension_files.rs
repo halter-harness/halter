@@ -12,9 +12,10 @@ use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::file_rules::{FileRules, FileRulesError, WorkspaceAccess};
 use crate::sandbox::stand_in::is_left_stand_in;
 
-/// The folders of a Linux system that hold its programs, their libraries and their settings.
-/// Only an administrator changes them, so a program may load from them what no pin covers.
-const SYSTEM_FOLDERS: [&str; 8] = [
+/// The folders of a system that hold its programs, their libraries and their settings. Only an
+/// administrator changes them, so a program may load from them what no pin covers.
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_FOLDERS: &[&str] = &[
     "/usr",
     "/bin",
     "/sbin",
@@ -25,9 +26,39 @@ const SYSTEM_FOLDERS: [&str; 8] = [
     "/nix/store",
 ];
 
-/// Folders the sandbox fills itself. The real ones hold other programs' memory and the sockets
-/// that lead out of any sandbox.
-const FILLED_BY_THE_SANDBOX: [&str; 4] = ["/dev", "/proc", "/run", "/sys"];
+/// As on Linux. `/usr/local`, `/opt/homebrew` and `/Library/Frameworks` are left out: the user can
+/// change them without a password, so what a program loads from there has to be pinned.
+#[cfg(target_os = "macos")]
+const SYSTEM_FOLDERS: &[&str] = &[
+    "/System",
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/sbin",
+    "/usr/share",
+    "/private/etc",
+    "/private/var/db/dyld",
+    "/private/var/db/timezone",
+    "/private/var/select",
+    "/Library/Apple",
+    COMMAND_LINE_TOOLS,
+];
+
+/// Where a Mac installs its developer tools, Git and Python among them. Only an administrator can
+/// change them.
+pub(crate) const COMMAND_LINE_TOOLS: &str = "/Library/Developer/CommandLineTools";
+
+/// Folders whose files a program never sees. The sandbox fills these itself, since the real ones
+/// hold other programs' memory and the sockets that lead out of any sandbox.
+#[cfg(not(target_os = "macos"))]
+const NEVER_SHOWN: &[&str] = &["/dev", "/proc", "/run", "/sys"];
+
+/// As on Linux. Below `/System/Volumes`, every file of the user has a second name that no rule
+/// has.
+#[cfg(target_os = "macos")]
+const NEVER_SHOWN: &[&str] = &["/dev", "/System/Volumes"];
 
 /// The most files, folders and links that are shown one by one. With this many, bubblewrap takes
 /// about a second to start, and it stops at 9,000 arguments, of which each place takes three.
@@ -76,6 +107,7 @@ pub(crate) fn extension_files(
     }
     let access = workspace_access(session, workspace);
     let shown = shown_paths(session, install)?;
+    refuse_links_through_writable(session, install)?;
     let mut seen: Vec<&Path> = system_folders().collect();
     seen.extend(shown.iter().map(PathBuf::as_path));
     seen.push(temp);
@@ -202,6 +234,36 @@ fn shown_paths(
     Ok(shown)
 }
 
+/// Fails when a link of the install leads through a folder that commands can write, wherever it
+/// ends now. A command could turn it to a file of its own while the program runs. A link that
+/// itself lies in such a folder is not shown to the program as one of its files.
+fn refuse_links_through_writable(
+    session: &FileRules,
+    install: &ExtensionInstall,
+) -> Result<(), FileRulesError> {
+    let in_their_reach = |link: &Path| {
+        link.parent()
+            .is_some_and(|folder| session.is_written_by_commands(folder))
+    };
+    let links = pinned_links(install).filter(|link| !in_their_reach(link));
+    for path in install.roots.iter().map(PathBuf::as_path).chain(links) {
+        if let Some(place) = session.place_commands_reach(path) {
+            return Err(FileRulesError::InstallLeadsThroughWritable {
+                path: path.to_owned(),
+                place,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The links among the install's files.
+fn pinned_links(install: &ExtensionInstall) -> impl Iterator<Item = &Path> {
+    install.pinned.entries().iter().filter_map(|(path, entry)| {
+        matches!(entry, PinnedEntry::Link(_)).then_some(Path::new(path.as_str()))
+    })
+}
+
 /// The real path of `path`, one of the install's. Fails when commands may write there, or when
 /// the place is hidden from them.
 fn checked(session: &FileRules, path: &Path) -> Result<PathBuf, FileRulesError> {
@@ -216,7 +278,7 @@ fn checked(session: &FileRules, path: &Path) -> Result<PathBuf, FileRulesError> 
         });
     }
     let hidden = session.hidden.iter().find(|hidden| lies_in(hidden));
-    let filled = FILLED_BY_THE_SANDBOX
+    let filled = NEVER_SHOWN
         .iter()
         .map(Path::new)
         .find(|folder| real.starts_with(folder) || folder.starts_with(&real));
@@ -232,15 +294,12 @@ fn checked(session: &FileRules, path: &Path) -> Result<PathBuf, FileRulesError> 
 
 /// The links on the way to the install's files that lie outside the folders in `seen`.
 fn links_outside(install: &ExtensionInstall, seen: &[&Path]) -> BTreeMap<PathBuf, PathBuf> {
-    let pinned_links = install.pinned.entries().iter().filter_map(|(path, entry)| {
-        matches!(entry, PinnedEntry::Link(_)).then_some(Path::new(path.as_str()))
-    });
     let mut links = BTreeMap::new();
     for path in install
         .roots
         .iter()
         .map(PathBuf::as_path)
-        .chain(pinned_links)
+        .chain(pinned_links(install))
     {
         for link in links_on_the_way(path) {
             if is_inside(&link, seen) || links.contains_key(&link) {
@@ -469,12 +528,42 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_leads_through_a_folder_commands_may_write_is_refused() {
+        let scratch = Scratch::new("through");
+        fs::create_dir(scratch.path("package")).unwrap();
+        // It ends out of their reach now, and a command can turn it.
+        symlink("../install", scratch.path("work/turned")).unwrap();
+        for target in ["../work/turned", "../work/not-there-yet"] {
+            let link = scratch.path("package/lib");
+            symlink(target, &link).unwrap();
+            for workspace in [ServerWorkspace::None, ServerWorkspace::Read] {
+                let refused = scratch.files("install/serve", &["package"], workspace);
+                assert!(
+                    matches!(
+                        refused,
+                        Err(FileRulesError::InstallLeadsThroughWritable { .. })
+                    ),
+                    "{target}: {refused:?}"
+                );
+            }
+            fs::remove_file(link).unwrap();
+        }
+        // One that leads to itself is no way for a command.
+        symlink("loop", scratch.path("package/loop")).unwrap();
+        let shown = scratch.files("install/serve", &["package"], ServerWorkspace::Read);
+        assert!(shown.is_ok(), "{shown:?}");
+        let through = scratch.files("work/turned/serve", &[], ServerWorkspace::None);
+        assert!(through.is_err(), "{through:?}");
+    }
+
+    #[test]
     fn a_device_or_a_folder_that_holds_them_is_refused() {
         let scratch = Scratch::new("devices");
-        for root in ["/", "/dev", "/proc"] {
+        for root in ["/"].iter().chain(NEVER_SHOWN) {
             let install = ExtensionInstall {
-                roots: vec![root.into()],
+                roots: vec![(*root).into()],
                 pinned: crate::pinned_files::PinnedFiles::default(),
+                certificate_check: crate::extension_install::CertificateCheck::Program,
             };
             let refused = extension_files(
                 &scratch.rules(),
@@ -635,12 +724,17 @@ mod tests {
         );
         // One inside it only disappears from the program's view.
         let rules = FileRules {
-            writable: vec!["/usr/made-up".into()],
+            writable: vec!["/usr/lib/made-up".into()],
             ..scratch.rules()
         };
         let files = scratch
             .files_under(&rules, "install/serve", &[], ServerWorkspace::None)
             .unwrap();
-        assert!(files.rules.hidden.contains(&PathBuf::from("/usr/made-up")));
+        assert!(
+            files
+                .rules
+                .hidden
+                .contains(&PathBuf::from("/usr/lib/made-up"))
+        );
     }
 }
