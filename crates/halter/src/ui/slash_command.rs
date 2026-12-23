@@ -13,6 +13,8 @@ use crate::ui::theme::ThemeName;
 pub(crate) enum SlashCommand {
     /// Starts a new session and closes this one.
     New,
+    /// Shows the project's earlier sessions, one of which can take this one's place.
+    Resume,
     /// Shows this view.
     View(View),
     /// Spaces the screen this way, whatever the window's size.
@@ -66,11 +68,16 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 8] = [
+static COMMANDS: [Choice; 9] = [
     Choice {
         label: Cow::Borrowed("/new"),
         about: Cow::Borrowed("start a new session, and keep this one's record"),
         then: Then::Run(SlashCommand::New),
+    },
+    Choice {
+        label: Cow::Borrowed("/resume"),
+        about: Cow::Borrowed("open an earlier session of this project"),
+        then: Then::Run(SlashCommand::Resume),
     },
     Choice {
         label: Cow::Borrowed("/rewind"),
@@ -360,6 +367,7 @@ mod tests {
             labels("/"),
             [
                 "/new",
+                "/resume",
                 "/rewind",
                 "/status",
                 "/settings",
@@ -426,6 +434,7 @@ mod tests {
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
         assert_eq!(parse("/new", &[]), Ok(SlashCommand::New));
+        assert_eq!(parse("/resume", &[]), Ok(SlashCommand::Resume));
         assert_eq!(parse("/help", &[]), Ok(SlashCommand::Help));
         assert_eq!(parse("/status", &[]), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit", &[]), Ok(SlashCommand::Quit));
@@ -488,8 +497,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[7..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[8].about, "skill: Fills in forms.");
+        assert_eq!(last[8..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[9].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

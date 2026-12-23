@@ -1,13 +1,11 @@
 
-   Sessions in ~/work/shop
+   Open an earlier session in ~/work/shop
 
-     Last used      Latest prompt         Cost   State
-   ❯ today 14:02    add retries to t…    $0.21   cut off
-     today 09:40    why does test_da…   <$0.01
-     18 Dec 22:15   make the failing…   $12.00   in use
-     18 Dec 2025    a \u{1b}[31mred\…
-
-
+     Last prompt         Last used        Cost   State
+   ❯ add retries to t…   today 14:02     $0.21   cut off
+     why does test_da…   today 09:40    <$0.01
+     make the failing…   18 Dec 22:15   $12.00   in use
+     a \u{1b}[31mred\…   18 Dec 2025
 
 
 
@@ -15,7 +13,9 @@
 
 
 
-   return open   ↑ ↓ choose   esc quit
+   return   open this session
+   ↑ ↓      choose another
+   esc      quit without opening one
 --- fills
 
 

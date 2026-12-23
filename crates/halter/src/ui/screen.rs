@@ -580,8 +580,8 @@ fn project_words(
 }
 
 /// The start screen: Halter's name and version, and the ruled table of project, model and
-/// checkpoints, each with what it means for the user under it. What to know about the session
-/// before this one goes below.
+/// checkpoints, each with what it means for the user under it. What to know as this
+/// session begins goes below.
 fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<Line<'static>> {
     let theme = &look.theme;
     let table = Table::fitting(width);
@@ -1471,7 +1471,7 @@ mod tests {
     fn a_new_session_says_where_the_one_before_it_is() {
         let mut state = State::new();
         state.start_says = vec![
-            crate::ui::new_session_after("0193f2a1", None),
+            crate::ui::new_session("/resume"),
             crate::ui::NO_LONGER_READ_ONLY.to_owned(),
             crate::ui::NO_LONGER_IN_THE_SANDBOX.to_owned(),
         ];
