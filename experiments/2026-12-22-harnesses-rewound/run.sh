@@ -20,9 +20,9 @@ if [ -n "$(git -C "$repo" status --porcelain)" ]; then
 fi
 mkdir -p "$out/harnesses"
 cp "$packages/package.json" "$packages/package-lock.json" "$out/harnesses/"
-# The packages' install scripts have no use for the key.
+# The packages' install scripts and the build have no use for the key.
 env -u ANTHROPIC_API_KEY npm ci --silent --prefix "$out/harnesses"
-cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p halter-harness
+env -u ANTHROPIC_API_KEY cargo build --release --locked --manifest-path "$repo/Cargo.toml" -p halter-harness
 
 export PATH="$out/harnesses/node_modules/.bin:$repo/target/release:$PATH"
 {

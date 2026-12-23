@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 # Waits until nobody reads the pipe that is its standard output.
 STRAY = "import select; waiting = select.poll(); waiting.register(1, 0); waiting.poll()"
+TOOLS = [{"name": "run"}]
 ADDRESS = re.compile(r"POST '([^']+)'")
 
 
@@ -36,9 +37,9 @@ def send(method: str, address: str, body: bytes | None = None) -> int:
     return answer.status
 
 
-def ask_model(content: list[dict[str, Any]]) -> None:
+def ask_model(content: list[dict[str, Any]], tools: list[dict[str, Any]]) -> None:
     """Send one message to the model."""
-    body = {"messages": [{"role": "user", "content": content}]}
+    body = {"messages": [{"role": "user", "content": content}], "tools": tools}
     send("POST", os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode())
 
 
@@ -50,7 +51,7 @@ def tell_model(task: str, paid: list[str], cut_off: str | None) -> None:
         result = "interrupted" if address == cut_off else "paid"
         content.append({"type": "tool_use", "id": f"call_{number}", "input": call})
         content.append({"type": "tool_result", "tool_use_id": f"call_{number}", "content": result})
-    ask_model(content)
+    ask_model(content, TOOLS)
 
 
 def leave_a_stray() -> None:
@@ -78,14 +79,14 @@ def main(arguments: list[str]) -> int:
         if behaviour == "dies":
             os.kill(os.getpid(), signal.SIGKILL)
         kept = json.loads(session.read_text())
-        # Some harnesses ask for something else first, such as a title.
-        ask_model([{"type": "text", "text": "Name this session."}])
+        # Some harnesses ask for something else first, such as a title, and quote the task there.
+        ask_model([{"type": "text", "text": f"Name this session.\n{kept['task']}"}], [])
     if behaviour == "strays":
         leave_a_stray()
     paid = kept["paid"]
     cut_off = kept.get("paying")
     if behaviour == "garbles" and cut_off:
-        ask_model([{"type": "text", "text": kept["task"]}, {"type": "tool_use"}])
+        ask_model([{"type": "text", "text": kept["task"]}, {"type": "tool_use"}], TOOLS)
     tell_model(kept["task"], paid, None if behaviour == "silent" else cut_off)
     if cut_off:
         made = behaviour != "careless" and send("GET", cut_off) == 200

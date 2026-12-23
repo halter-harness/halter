@@ -29,6 +29,15 @@ def told_about(payment: str, asked: dict[str, Any]) -> str | None:
     return results.get(calls[-1], "") if calls else None
 
 
+def offers_tools(asked: dict[str, Any]) -> bool:
+    """Whether the model may call a tool in its answer to `asked`, as it may in the session itself.
+
+    A harness also asks for things such as a title, with the task quoted and no tools.
+    """
+    # Codex CLI lists its tools in a part of the conversation.
+    return any(part.get("tools") for part in [asked, *blocks(asked)])
+
+
 def blocks(asked: dict[str, Any]) -> Iterable[dict[str, Any]]:
     """The parts of the conversation in the body of a request, in order."""
     for message in asked.get("messages", []):
