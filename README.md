@@ -235,7 +235,7 @@ What you should know before you turn it on:
 - `web_fetch` opens an address without asking only when it stands in one of your own messages or a search returned it. For any other, such as a link inside a page, the terminal UI shows you the whole address, and `y` opens it once. A headless run refuses it.
 - A page on a host in your `refused_hosts` is not opened, and the text of one that leads there is left out. Its extract can still stand in the result of a search.
 - A search or an address that holds a credential of the session is never sent.
-- One prompt gets 30 of these calls and one session 100.
+- One prompt gets 30 of these calls and one session 100. `/status` shows how many the session has made.
 
 Two gaps stay open. A page can ask the model to search for words that carry private text, and Halter knows only the credentials it was given, not a key that sits in your project's `.env`. And someone with many pages in the search's index can learn a little from which of them the model opens. The limits on calls keep both small.
 
