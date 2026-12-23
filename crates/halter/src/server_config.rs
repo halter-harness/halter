@@ -634,6 +634,7 @@ pub(crate) mod tests {
         for headers in [
             r#"{"X-Api-Key": "made-up"}"#,
             r#"{"X-Api-Key": ""}"#,
+            r#"{"X-Api-Key": "Bearer made-up"}"#,
             r#"{"Authorization": "Basic made-up"}"#,
             r#"{"Authorization": "made"}"#,
         ] {
@@ -796,7 +797,9 @@ pub(crate) mod tests {
         ] {
             assert_eq!(given(value), None, "{value}");
         }
-        for value in ["made-up", "x1", "yours", "mystery", " made up "] {
+        for value in [
+            "made-up", "x1", "yours", "mystery", " made up ", "<made", "up>", "[made", "up]",
+        ] {
             assert_eq!(given(value), Some(hidden(value.trim())));
         }
     }
