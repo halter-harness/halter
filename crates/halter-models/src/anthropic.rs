@@ -13,6 +13,7 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue};
 
 use crate::api_key::ApiKey;
 use crate::client::{self, STALL_LIMIT, endpoint, http_client, transport_failure};
+use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
 
@@ -69,7 +70,7 @@ impl AnthropicModel {
         if body.get("context_management").is_some() {
             sending = sending.header("anthropic-beta", request::CLEARING_BETA);
         }
-        let sending = sending.body(body.to_string());
+        let sending = sending.body(request_text(body));
         let response = client::send(sending).await?;
         if response.status().is_success() {
             Ok(response)

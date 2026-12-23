@@ -144,6 +144,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        asks_about_hosts: true,
     }
 }
 

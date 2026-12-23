@@ -2209,7 +2209,7 @@ fn cleared_words(results: u32) -> String {
 
 /// What a failed model call notice says: why, and what happens next.
 fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
-    let why = failure_words(failure);
+    let why = failure.to_string();
     match retry_in_ms {
         Some(wait) => format!(
             "The model call failed: {why}. Trying again in {} s, try {} of {MAX_ATTEMPTS}.",
@@ -2217,37 +2217,6 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
             attempt + 1
         ),
         None => format!("The model call failed: {why}."),
-    }
-}
-
-/// Why a model call failed, in a few plain words.
-fn failure_words(failure: &ModelFailure) -> String {
-    match failure {
-        ModelFailure::RateLimited { .. } => "the provider is rate limiting".to_owned(),
-        ModelFailure::Overloaded => "the provider is overloaded".to_owned(),
-        ModelFailure::ServerError => "the provider had a server error".to_owned(),
-        ModelFailure::ConnectionLost => "the connection dropped".to_owned(),
-        ModelFailure::Stalled => "nothing arrived for too long".to_owned(),
-        ModelFailure::QuotaExhausted => {
-            "the account's credit or spending limit is used up".to_owned()
-        }
-        ModelFailure::AuthFailed => "the provider refused the API key".to_owned(),
-        ModelFailure::ModelNotFound { message } => {
-            format!("the server does not know the model or the path ({message})")
-        }
-        ModelFailure::ContextTooLong => "the request is longer than the model's window".to_owned(),
-        ModelFailure::CertificateRejected { .. } => {
-            "the server's certificate is not trusted".to_owned()
-        }
-        ModelFailure::BadRequest { message } => {
-            format!("the provider refused the request ({message})")
-        }
-        ModelFailure::UnexpectedStatus { status, message } => {
-            format!("the server answered with HTTP status {status} ({message})")
-        }
-        ModelFailure::BadReply { message } => {
-            format!("the reply could not be understood ({message})")
-        }
     }
 }
 
@@ -2301,7 +2270,7 @@ mod tests {
             message: "made-up conflict".to_owned(),
         };
         assert_eq!(
-            failure_words(&failure),
+            failure.to_string(),
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }

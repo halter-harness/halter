@@ -667,7 +667,7 @@ mod tests {
             cost_usd: None,
             model,
             backend: None,
-            provider_content,
+            provider_content: Box::new(provider_content),
         }
     }
 
@@ -823,7 +823,9 @@ mod tests {
             Entry::ToolCallStarted {
                 call_id: "call_1".to_owned(),
                 name: "shell".to_owned(),
-                input: serde_json::json!({"command": "./deploy.sh", "grants": ["DEPLOY_TOKEN"]}),
+                input: Box::new(
+                    serde_json::json!({"command": "./deploy.sh", "grants": ["DEPLOY_TOKEN"]}),
+                ),
                 before_sha256: None,
                 after_sha256: None,
                 workspace_before: None,
@@ -1240,10 +1242,10 @@ mod tests {
                     cost_usd: None,
                     model: "example-model-1".to_owned(),
                     backend: None,
-                    provider_content: ProviderContent {
+                    provider_content: Box::new(ProviderContent {
                         provider: Provider::OpenaiCompatible,
                         message: serde_json::json!({}),
-                    },
+                    }),
                 },
             ),
             line(3, reviewed("call_1", ReviewAnswer::Deny)),

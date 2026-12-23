@@ -71,6 +71,18 @@ pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Ve
     }
 }
 
+/// Which of the policy's settings the session runs without, in a sentence, or none when it
+/// applies them all.
+pub(crate) fn unapplied_warning(setting: SandboxSetting, policy: &Policy) -> Option<String> {
+    let unapplied = unapplied_settings(setting, policy);
+    (!unapplied.is_empty()).then(|| {
+        format!(
+            "the sandbox is outside, so Halter does not apply the policy's {}",
+            unapplied.join(", ")
+        )
+    })
+}
+
 /// Says on standard error which of the policy's settings the session runs without, so a policy
 /// that is ignored is never ignored quietly.
 #[expect(
@@ -78,11 +90,7 @@ pub(crate) fn unapplied_settings(setting: SandboxSetting, policy: &Policy) -> Ve
     reason = "the warning goes to the terminal before the session starts"
 )]
 pub(crate) fn warn_of_unapplied_settings(setting: SandboxSetting, policy: &Policy) {
-    let unapplied = unapplied_settings(setting, policy);
-    if !unapplied.is_empty() {
-        eprintln!(
-            "halter: the sandbox is outside, so Halter does not apply the policy's {}",
-            unapplied.join(", ")
-        );
+    if let Some(warning) = unapplied_warning(setting, policy) {
+        eprintln!("halter: {warning}");
     }
 }

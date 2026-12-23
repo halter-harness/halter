@@ -32,11 +32,14 @@ pub(crate) enum Answering {
     AtTheTerminal,
     /// A run or a resume, where the person answers later.
     Later,
+    /// An editor, which is asked nothing: what would be asked is refused.
+    InAnEditor,
 }
 
 /// Who answers in a session: the flag's choice, else the policy's, else the person. The person
-/// answers at the terminal in the UI and later elsewhere, whichever of `ask` and `wait` names
-/// them. Fails when the flag names a way the session can't answer.
+/// answers at the terminal in the UI and later in a run, whichever of `ask` and `wait` names
+/// them, and in an editor's session both mean refuse. Fails when the flag names a way the
+/// session can't answer.
 pub(crate) fn when_asked_setting(
     flag: Option<WhenAskedChoice>,
     policy: &Policy,
@@ -57,6 +60,15 @@ pub(crate) fn when_asked_setting(
                     .to_owned(),
             ));
         }
+        Some(WhenAskedChoice::Ask | WhenAskedChoice::Wait)
+            if answering == Answering::InAnEditor =>
+        {
+            return Err(Outcome::CannotRun(
+                "halter acp can't ask anyone; give --when-asked refuse, allow, review or \
+                 review,refuse"
+                    .to_owned(),
+            ));
+        }
         Some(WhenAskedChoice::Ask | WhenAskedChoice::Wait) => WhenAsked::Ask,
         None => policy.when_asked.unwrap_or(WhenAsked::Ask),
         Some(WhenAskedChoice::Refuse) => WhenAsked::Refuse,
@@ -66,6 +78,7 @@ pub(crate) fn when_asked_setting(
     Ok(match (setting, answering) {
         (WhenAsked::Ask | WhenAsked::Wait, Answering::AtTheTerminal) => WhenAsked::Ask,
         (WhenAsked::Ask | WhenAsked::Wait, Answering::Later) => WhenAsked::Wait,
+        (WhenAsked::Ask | WhenAsked::Wait, Answering::InAnEditor) => WhenAsked::Refuse,
         (WhenAsked::Refuse | WhenAsked::Review | WhenAsked::Allow, _) => setting,
     })
 }

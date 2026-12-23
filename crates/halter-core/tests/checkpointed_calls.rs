@@ -186,6 +186,7 @@ impl Scratch {
             credential_files: CredentialFiles::default(),
             extensions: None,
             added_tools: Vec::new(),
+            asks_about_hosts: true,
         }
     }
 }

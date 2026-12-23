@@ -25,10 +25,10 @@ the script files a questioned command runs, up to 64 KiB, at its own provider; s
 false under [review] in the policy file stops that";
 
 /// Who answers a question the reviewer gives no answer to: the refuse setting when the flag
-/// says `review,refuse`, else the person, at the terminal or later.
+/// says `review,refuse` or an editor runs the session, else the person, at the terminal or later.
 pub(crate) fn fallback(flag: Option<WhenAskedChoice>, answering: Answering) -> Fallback {
     match (flag, answering) {
-        (Some(WhenAskedChoice::ReviewRefuse), _) => Fallback::Refuse,
+        (Some(WhenAskedChoice::ReviewRefuse), _) | (_, Answering::InAnEditor) => Fallback::Refuse,
         (_, Answering::AtTheTerminal) => Fallback::Person,
         (_, Answering::Later) => Fallback::Wait,
     }
