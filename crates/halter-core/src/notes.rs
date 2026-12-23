@@ -12,6 +12,7 @@ use crate::workspace_path::WorkspacePath;
 mod note_text;
 mod notes_file;
 
+pub(crate) use note_text::first_unseen;
 pub use note_text::{BadNoteText, MAX_NOTE_CHARACTERS, NoteText};
 pub use notes_file::{NewNote, NoteAnswer, NotesError, NotesFile, Writer};
 

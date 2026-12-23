@@ -98,6 +98,7 @@ fn sandbox(scratch: &Scratch) -> SessionSandbox {
         cache,
         home: scratch.path("home"),
         outputs: sessions(scratch).join(ID).join("outputs"),
+        skills: None,
         sessions: sessions(scratch),
         profile: halter_home.join("profile.toml"),
         halter_home,
