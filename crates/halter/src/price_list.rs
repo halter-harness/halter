@@ -318,4 +318,23 @@ mod tests {
         assert_eq!(list.download_failed, None);
         fs::remove_dir_all(parent).unwrap();
     }
+
+    #[test]
+    fn the_newest_list_at_hand_is_taken_without_a_download() {
+        let folder = folder("at-hand");
+        let built_in = built_in("anthropic");
+        assert_eq!(at_hand("anthropic", &folder).catalog, built_in.catalog);
+        let day = &built_in.date;
+        for (written, is_kept) in [
+            ("2020-01-01T00:00:00Z".to_owned(), false),
+            (format!("{day}T12:00:00Z"), true),
+            ("2090-01-01T00:00:00Z".to_owned(), true),
+        ] {
+            kept(&folder, LIST, &written);
+            let list = at_hand("anthropic", &folder);
+            assert_eq!(list.catalog == KEPT_NAME, is_kept, "{written}");
+            assert_eq!(list.download_failed, None);
+        }
+        let _ = fs::remove_dir_all(folder);
+    }
 }

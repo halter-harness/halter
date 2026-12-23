@@ -106,6 +106,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stored_key_is_looked_for_at_the_address_of_every_provider() {
+        let owners = owners();
+        assert_eq!(owners.len(), KNOWN_PROVIDERS.len());
+        assert!(owners.contains(&owner(&KNOWN_PROVIDERS[0]).unwrap()));
+    }
+
+    #[test]
     fn a_variable_that_is_set_comes_before_a_stored_key() {
         let google = KNOWN_PROVIDERS
             .iter()

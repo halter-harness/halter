@@ -44,13 +44,16 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
         text("Nothing to see."),
     ]);
     let scratch = Scratch::on_disk(&server.base_url);
-    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    let provider_keys = [("ANTHROPIC_API_KEY", "made-up"), ("DEEPSEEK_API_KEY", "")];
+    let env = [&[OTHER_KEY][..], &provider_keys].concat();
+    let mut halter = start(&scratch, &[], &env);
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     save_another_model(&scratch, true);
 
     halter.press("/model\r");
     halter.written.wait_for_a_row("Choose a model");
+    halter.written.wait_for_a_row("ANTHROPIC_API_KEY");
     halter.press("\u{1b}[B\r");
     halter
         .written
@@ -64,6 +67,7 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(!written.contains("DEEPSEEK"), "an empty variable is no key");
     let requests = server.requests();
     let asked: Vec<_> = requests
         .iter()

@@ -653,6 +653,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_model_the_session_left_says_when_it_was_last_used() {
+        let (now, before) = (profile(FLASH), profile(LOCAL));
+        let url = Some("http://localhost:8080/v1");
+        let time = "2026-12-18T10:00:00Z";
+        let of = |id: &str, url: Option<&str>| {
+            let used = [used(id, Provider::OpenaiCompatible, url, time)];
+            let sources = Sources {
+                session: &[(&before, None), (&now, None)],
+                of_new_sessions: None,
+                used: &used,
+                providers: &[],
+                listed: &on_the_lists,
+            };
+            model_choices(&sources, TODAY).used.remove(1).last_used
+        };
+        assert_eq!(of("example-local", url), Some(LastUsed::At(at(time))));
+        assert_eq!(of("example-other", url), None);
+        assert_eq!(of("example-local", Some("http://localhost:9090/v1")), None);
+    }
+
+    #[test]
     fn every_model_is_in_the_whole_list_once() {
         let choices = made_up_choices();
         let all: Vec<_> = choices.all().into_iter().cloned().collect();

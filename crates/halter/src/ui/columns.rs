@@ -176,6 +176,13 @@ mod tests {
     }
 
     #[test]
+    fn a_first_column_without_values_keeps_its_heading() {
+        let laid = laid_out(&COLUMNS, &[row(["", "Example", "", ""])], 80, &DARK);
+        assert_eq!(text(&laid.headings), ["Model   Runs on"]);
+        assert_eq!(text(&laid.rows), ["        Example"]);
+    }
+
+    #[test]
     fn each_value_stands_under_its_heading() {
         let rows = [
             row(["example-large", "Example", "$3.00", "$15.00"]),
