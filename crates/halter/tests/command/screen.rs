@@ -53,6 +53,10 @@ const TELL_KEYS_APART: &str = "\u{1b}[>1u";
 /// Undoes the latest request to tell keys apart.
 const STOP_TELLING_KEYS_APART: &str = "\u{1b}[<1u";
 
+/// Ctrl+C and Ctrl+D: Halter quits only with an empty message box, where the answer to a question
+/// stands when it was typed once too often.
+const EMPTY_THE_BOX_AND_QUIT: &str = "\u{3}\u{4}";
+
 /// Clears the whole screen.
 const CLEAR_SCREEN: &str = "\u{1b}[2J";
 
@@ -1684,7 +1688,7 @@ fn the_first_search_asks_and_a_no_holds_in_later_sessions_too() {
         .written
         .wait_for_a_row("Your answer is saved to policy.toml");
     wait_for_the_prompts_end(&mut halter, &scratch);
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    let (ended, written) = halter.end_with(Last::Keys(EMPTY_THE_BOX_AND_QUIT));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
@@ -1809,8 +1813,9 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
 
 #[test]
 fn a_servers_tool_marked_ask_runs_once_the_user_says_yes_and_not_after_a_no() {
-    let call = |id| tool_call(id, "tracker__look", &json!({"a": "the dates"}));
-    let server = ModelServer::start(vec![call("c1"), call("c2"), text("I looked.")]);
+    let call = |id, about| tool_call(id, "tracker__look", &json!({ "a": about }));
+    let calls = vec![call("c1", "dates"), call("c2", "prices"), text("I looked.")];
+    let server = ModelServer::start(calls);
     let scratch = Scratch::on_disk(&server.base_url);
     mcp_servers::set_up(&scratch, "");
     let policy = scratch.path().join("home/.halter/policy.toml");
@@ -1825,16 +1830,18 @@ fn a_servers_tool_marked_ask_runs_once_the_user_says_yes_and_not_after_a_no() {
         &[(mcp_servers::TOKEN_NAME, mcp_servers::TOKEN)],
     );
     halter.written.wait_for("Type what you want done");
-    halter.press("look at the dates\r");
+    halter.press("look at both\r");
 
-    for (answers, key) in ["y", "n"].into_iter().enumerate() {
+    for (answers, (about, key)) in [("dates", "y"), ("prices", "n")].into_iter().enumerate() {
         halter.written.wait_for_a_row("tracker wants to run look:");
+        // The first question can still be there when the second is waited for.
+        halter.written.wait_for_a_row(about);
         halter.press_every(700, key, || {
             scratch.record().matches("approval_decided").count() == answers + 1
         });
     }
     wait_for_the_prompts_end(&mut halter, &scratch);
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    let (ended, written) = halter.end_with(Last::Keys(EMPTY_THE_BOX_AND_QUIT));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let requests = server.requests();
