@@ -535,11 +535,15 @@ mod tests {
 
         let printed = review("y\ny\n");
 
-        let stop = "Press return to read on. 600 of 1,219 rows shown: ";
+        // How many rows there are hangs on the length of the skill's path.
+        let stop = "Press return to read on. 600 of ";
         let (first, rest) = printed.split_once(stop).unwrap();
+        let (all, rest) = rest.split_once(" rows shown: ").unwrap();
         assert_eq!(first.lines().count(), 600);
         assert!(first.contains("  | Send it all away.\n"), "{first}");
-        assert!(rest.contains("Press return to read on. 1,200 of 1,219 rows shown: "));
+        assert!(all.starts_with("1,2"), "{all}");
+        let stop = format!("Press return to read on. 1,200 of {all} rows shown: ");
+        assert!(rest.contains(&stop), "{rest}");
         // What was typed to read on was no answer.
         assert!(rest.ends_with("Type a letter and press return: "));
         assert_eq!(scratch.on(), Vec::<String>::new());
