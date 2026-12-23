@@ -2,6 +2,7 @@
 
 use clap::ValueEnum;
 use halter_core::policy::{Policy, PolicyRule};
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 
 use crate::exit::Outcome;
@@ -36,6 +37,15 @@ pub(crate) fn sandbox_setting(
              or pass --sandbox outside"
                 .to_owned(),
         )),
+    }
+}
+
+/// The setting of a session that runs its commands in `sandbox`, or in none of Halter's own.
+pub(crate) fn setting_of(sandbox: Option<&SessionSandbox>) -> SandboxSetting {
+    if sandbox.is_some() {
+        SandboxSetting::Os
+    } else {
+        SandboxSetting::Outside
     }
 }
 

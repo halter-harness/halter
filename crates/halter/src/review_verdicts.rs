@@ -111,7 +111,7 @@ pub(crate) fn review_verdicts(
             }
         },
     };
-    let model = match Adapter::new(&reviewer.model) {
+    let model = match Adapter::new(&reviewer.model, None) {
         Ok(model) => model,
         Err(problem) => return Outcome::CannotRun(problem),
     };

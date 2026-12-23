@@ -185,6 +185,7 @@ async fn open_session(args: Arc<AcpArgs>, opening: Opening) -> Result<OpenedSess
             .collect(),
         questions: questions(
             &ready.workspace,
+            ready.sandbox,
             ready.when_asked,
             ready.person.is_certain(),
         ),

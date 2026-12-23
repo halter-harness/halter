@@ -73,6 +73,7 @@ fn end(record: &mut Record, second: i64, after: &str) {
         closed_late: false,
         outside_text: false,
         addresses: Vec::new(),
+        pictures: Vec::new(),
     };
     let written = record.append(at(second), finished);
     written.expect("the scratch folder is writable");

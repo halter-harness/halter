@@ -101,6 +101,7 @@ pub(crate) fn prompt_and_session_totals(
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalDecided { .. }

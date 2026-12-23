@@ -83,6 +83,7 @@ mod skills_setup;
 mod snapshot_entry;
 mod standing;
 mod start_warnings;
+mod stored_keys;
 mod text_log;
 mod typed_answer;
 mod ui;

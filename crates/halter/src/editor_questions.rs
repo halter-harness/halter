@@ -7,6 +7,7 @@ use halter_acp::{AskedQuestion, QuestionPart, QuestionWords, Questions};
 use halter_core::approval::{Decision, Finding, Question};
 use halter_core::clock::SystemClock;
 use halter_core::policy::PolicyChange;
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::when_asked::WhenAsked;
 
 use crate::own_runtime::aside;
@@ -18,15 +19,16 @@ use crate::ui::settings_page::capitalized;
 const HOSTS_IN_EVERY_SESSION: &str = "To allow them in every session of this project, start \
     halter in a terminal there and add them under Allowed hosts in /settings.";
 
-/// How the questions of a session in `workspace`, whose links are followed already, are put to the
-/// editor's user, in the words of the terminal UI. `when_asked` and `certain_person` say who
+/// How the questions of a session in `workspace`, whose links are followed already and whose
+/// commands `sandbox` holds, are put to the editor's user, in the words of the terminal UI. `when_asked` and `certain_person` say who
 /// answers them. An answer about the web search is kept in the policy file, as in the terminal.
 pub(crate) fn questions(
     workspace: &Path,
+    sandbox: SandboxSetting,
     when_asked: WhenAsked,
     certain_person: bool,
 ) -> Questions {
-    let settings = Arc::new(PolicySettings::new(workspace));
+    let settings = Arc::new(PolicySettings::new(workspace, sandbox));
     Questions {
         when_asked,
         certain_person,

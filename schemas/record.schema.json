@@ -596,6 +596,13 @@
           "description": "Whether the output is outside text: it came from the web tools or an MCP server, so\nanyone may have written it.",
           "type": "boolean"
         },
+        "pictures": {
+          "description": "The pictures the model is shown with the output, in their order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SavedPicture"
+          }
+        },
         "status": {
           "description": "How the call ended.",
           "$ref": "#/$defs/ToolStatus"
@@ -817,6 +824,27 @@
         "through_seq",
         "results",
         "bytes"
+      ]
+    },
+    {
+      "description": "Saved copies of pictures are gone or changed. From here on, each request has a line in the\nplace of each such picture.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "The copies, each by its path inside the session folder.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "type": {
+          "type": "string",
+          "const": "pictures_missing"
+        }
+      },
+      "required": [
+        "type",
+        "files"
       ]
     },
     {
@@ -3262,6 +3290,53 @@
         "outcome"
       ]
     },
+    "PictureFormat": {
+      "description": "The formats of the pictures Halter reads.",
+      "oneOf": [
+        {
+          "description": "PNG.",
+          "type": "string",
+          "const": "png"
+        },
+        {
+          "description": "JPEG.",
+          "type": "string",
+          "const": "jpeg"
+        },
+        {
+          "description": "GIF.",
+          "type": "string",
+          "const": "gif"
+        },
+        {
+          "description": "WebP.",
+          "type": "string",
+          "const": "webp"
+        }
+      ]
+    },
+    "PixelSize": {
+      "description": "The size of a picture in pixels.",
+      "type": "object",
+      "properties": {
+        "height": {
+          "description": "Its height.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "description": "Its width.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ]
+    },
     "PolicyFile": {
       "description": "A policy file that was read when the session started.",
       "type": "object",
@@ -3852,6 +3927,46 @@
       "required": [
         "name",
         "version"
+      ]
+    },
+    "SavedPicture": {
+      "description": "A picture saved in the session's folder, as the result of a call names it.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes it has.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "file": {
+          "description": "Where it was saved, as a path inside the session folder.",
+          "type": "string"
+        },
+        "format": {
+          "description": "The format it was saved in.",
+          "$ref": "#/$defs/PictureFormat"
+        },
+        "sha256": {
+          "description": "The SHA-256 of its bytes, in lowercase hex.",
+          "type": "string"
+        },
+        "size": {
+          "description": "Its size in pixels.",
+          "$ref": "#/$defs/PixelSize"
+        },
+        "source_sha256": {
+          "description": "The SHA-256 of the file it was read from, in lowercase hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "sha256",
+        "bytes",
+        "format",
+        "size",
+        "source_sha256"
       ]
     },
     "ScriptFile": {

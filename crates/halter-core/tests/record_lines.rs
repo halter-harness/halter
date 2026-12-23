@@ -23,6 +23,8 @@ const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
 /// A session with an MCP server, web search, hooks, skills and a note: a call to the server, a
 /// search, an edit with a hook after it and a command a hook refused.
 const EXTENSION_RECORD: &str = include_str!("fixtures/extension_record.jsonl");
+/// A session that looked at a picture and at a part of it, and whose copy of the first went missing.
+const PICTURE_RECORD: &str = include_str!("fixtures/picture_record.jsonl");
 /// A session that a build from before checkpoints wrote.
 const VERSION_2_RECORD: &str = include_str!("fixtures/version_2_record.jsonl");
 
@@ -40,6 +42,7 @@ fn every_line_is_written_back_byte_for_byte() {
         .chain(GUARD_RECORD.lines())
         .chain(REWOUND_RECORD.lines())
         .chain(EXTENSION_RECORD.lines())
+        .chain(PICTURE_RECORD.lines())
         .chain(VERSION_2_RECORD.lines())
     {
         let line = parse(text);

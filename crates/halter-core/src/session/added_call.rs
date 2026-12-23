@@ -60,6 +60,7 @@ impl SavedAnswer {
             closed_late: false,
             outside_text: self.outside_text,
             addresses: self.addresses,
+            pictures: Vec::new(),
         }
     }
 }
