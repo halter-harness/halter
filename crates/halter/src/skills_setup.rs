@@ -118,8 +118,17 @@ fn shows_too_much(
             ));
         }
     }
+    holds_a_hidden_file(skill, |path| sandbox.hides(path))
+}
+
+/// Why a skill is left out when `is_hidden` says that commands may not read one of its files. The
+/// session's copy would show it to them.
+pub(crate) fn holds_a_hidden_file(
+    skill: &Skill,
+    is_hidden: impl Fn(&Path) -> bool,
+) -> Option<String> {
     skill
-        .first_hidden(|path| sandbox.hides(path))
+        .first_hidden(is_hidden)
         .map(|file| format!("commands are not allowed to read its file {file}"))
 }
 

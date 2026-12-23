@@ -109,7 +109,7 @@ halter skills          # every skill, and whether it is on
 halter skills review   # read each new or changed skill, then approve it or leave it out
 ```
 
-Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
+A long skill is shown one screen at a time. Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
 
 A new session tells the model the name and the description of each skill that is on, at most 20 of them and 8 KB. The model reads the rest when a task matches. To make sure a skill is used, type `/` and its name in the terminal UI, then what you want done:
 
@@ -183,6 +183,8 @@ max_file_mb = 10                      # leave out larger files
 ignored_files = true                  # keep small files that git ignores, such as .env
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
+
+In the terminal UI, `/settings` changes who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. New sessions use the change, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

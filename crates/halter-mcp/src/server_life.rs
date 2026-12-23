@@ -208,6 +208,7 @@ impl<C: Clock> ServerLife<C> {
             };
             let why = match sent {
                 Ok(CallEnd::Answered(answer)) => {
+                    // A hosted server has no program here, and what it says stays as it is.
                     return Ok(match &running.program {
                         Some(program) => hide_secrets(program.as_ref(), answer),
                         None => answer,
@@ -469,7 +470,7 @@ impl<C: Clock> ServerLife<C> {
         let mut files = Vec::new();
         for part in answer.parts {
             match part {
-                AnswerPart::Text(text) => texts.push(text),
+                AnswerPart::Text(said) => texts.push(said),
                 AnswerPart::Binary { mime_type, bytes } => {
                     files.push(AnsweredFile { mime_type, bytes });
                 }
@@ -486,17 +487,17 @@ impl<C: Clock> ServerLife<C> {
     }
 }
 
-/// `answer` from `program`, with the secrets that it was given hidden in its texts and files.
+/// `answer` from `program`, with the secrets that it was given hidden.
 fn hide_secrets(program: &dyn ServerProgram, answer: Answer) -> Answer {
-    let hide = |part| match part {
-        AnswerPart::Text(text) => AnswerPart::Text(without_secrets(program, &text)),
+    let hidden = |part| match part {
+        AnswerPart::Text(said) => AnswerPart::Text(without_secrets(program, &said)),
         AnswerPart::Binary { mime_type, bytes } => AnswerPart::Binary {
             mime_type: without_secrets(program, &mime_type),
             bytes: program.hide_secrets(&bytes),
         },
     };
     Answer {
-        parts: answer.parts.into_iter().map(hide).collect(),
+        parts: answer.parts.into_iter().map(hidden).collect(),
         ..answer
     }
 }

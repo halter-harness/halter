@@ -128,7 +128,8 @@ pub enum ChangeError {
 ///
 /// `workspace` and `home` are as [`read_policy`](crate::policy::read_policy) takes them, and
 /// `shown` is the policy the user saw when they chose the change. When the setting in the file
-/// is no longer the shown one, nothing is written.
+/// is no longer the shown one, nothing is written, and neither is a yes to a reviewer other than
+/// the shown one.
 ///
 /// - Every other setting, comment and blank line stays as it was, and the result has passed the
 ///   checks a new session makes. A server is switched in the table of this exact workspace,
@@ -169,7 +170,9 @@ pub async fn change_policy(
         |text: Option<&str>| policy_with(text.map(|text| (user_file, text)), workspace, home);
     let current = policy_of(old.as_deref())?;
     let value = change.as_in(&current);
-    if value != change.as_in(shown) || value.as_ref() == Some(change) {
+    let same_reviewer =
+        *change != PolicyChange::WhenAsked(WhenAsked::Review) || current.review == shown.review;
+    if value != change.as_in(shown) || value.as_ref() == Some(change) || !same_reviewer {
         return Ok(ChangeOutcome::NotWritten(current));
     }
     let is_made = |text: &str| Ok(change.as_in(&policy_of(Some(text))?).as_ref() == Some(change));

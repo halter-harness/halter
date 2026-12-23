@@ -12,14 +12,19 @@ use ratatui::crossterm::terminal;
 
 use crate::exit::Outcome;
 use crate::halter_home::pins_path;
+use crate::meter_line::grouped;
 use crate::skill_page::{other_files, skill_page};
 use crate::skills_list::Skills;
 use crate::skills_setup::{Standing, left_out, name_among};
 use crate::text_log::shown;
 use crate::ui::item_lines::wrap;
 
-/// The columns a page is written for when the terminal does not say how wide it is.
-const WIDTH: usize = 80;
+/// The columns and rows a page is written for when the terminal does not say how big it is.
+const SIZE: (u16, u16) = (80, 24);
+
+/// The rows of a screen left for the last row of the one before and for the question whether to
+/// read on.
+const ROWS_AROUND: usize = 2;
 
 /// What the user said about a skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +47,12 @@ pub(crate) fn review_skills(workspace: &Path, name: Option<&str>) -> Outcome {
         (Ok(skills), Ok(pins_file)) => (skills, pins_file),
         (Err(problem), _) | (_, Err(problem)) => return Outcome::CannotRun(shown(&problem)),
     };
+    let (columns, rows) = terminal::size().unwrap_or(SIZE);
     let mut asked = Asked {
         input: io::stdin().lock(),
         output: io::stdout().lock(),
-        width: terminal::size().map_or(WIDTH, |(columns, _)| columns.into()),
+        width: columns.into(),
+        height: rows.into(),
         forget_typed: || {
             // A terminal that fails here fails on the read that follows.
             let _ = tcflush(io::stdin(), FlushArg::TCIFLUSH);
@@ -62,6 +69,7 @@ struct Asked<I, O, F> {
     input: I,
     output: O,
     width: usize,
+    height: usize,
     /// Drops what was typed before a question was there to read, so that no key pressed twice
     /// approves a skill nobody looked at.
     forget_typed: F,
@@ -90,12 +98,12 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
         let (mut approved, mut left) = (0, 0);
         for skill in to_review {
             let yes = skills.pins.skills.get(&skill.approval_name());
-            let read = Skill::read(skill);
+            let read = skills.read(skill);
             let answer = match &read {
                 Ok(read) => self.ask(read, yes)?,
-                Err(error) => {
+                Err(why) => {
                     let name = name_among(skill, &skills.found);
-                    let sentence = left_out(&[name], &error.to_string());
+                    let sentence = left_out(&[name], why);
                     writeln!(self.output, "\n{sentence}")?;
                     if yes.is_none() {
                         left += 1;
@@ -127,7 +135,7 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
     /// Shows the skill, which the user may have said `yes` to before, and asks for the answer.
     /// None when the input ended before there was one.
     fn ask(&mut self, skill: &Skill, yes: Option<&ApprovedPin>) -> io::Result<Option<Answer>> {
-        write!(self.output, "{}", skill_page(skill, self.width))?;
+        let mut page = skill_page(skill, self.width);
         // Compared with what is shown here: the files may have changed again while the user was
         // reading about another skill.
         let changes = yes.map(|yes| skill.pin().changes_since(&yes.pin));
@@ -135,18 +143,49 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
             None => YES_OR_NO,
             Some([]) => KEEP_OR_NOT,
             Some(changes) => {
-                write!(self.output, "{}", changes_text(changes, self.width))?;
+                page.push_str(&changes_text(changes, self.width));
                 YES_OR_NO
             }
         };
+        if !self.show(&page)? {
+            return Ok(None);
+        }
         self.answer(&question(skill, choices), Some(skill))
     }
 
-    /// Asks whether the yes to a skill that can't be read now stays.
+    /// Prints `text` one screen at a time, so that nothing in it is out of reach of the terminal
+    /// before the user could read it. False when the input ended before the last of it.
+    fn show(&mut self, text: &str) -> io::Result<bool> {
+        let rows: Vec<&str> = text.split_inclusive('\n').collect();
+        let on_a_screen = self.height.saturating_sub(ROWS_AROUND).max(1);
+        let mut shown = 0;
+        for screen in rows.chunks(on_a_screen) {
+            write!(self.output, "{}", screen.concat())?;
+            shown += screen.len();
+            if shown == rows.len() {
+                break;
+            }
+            let [shown, all] =
+                [shown, rows.len()].map(|rows| grouped(rows.try_into().unwrap_or(u64::MAX)));
+            write!(
+                self.output,
+                "Press return to read on. {shown} of {all} rows shown: "
+            )?;
+            self.output.flush()?;
+            (self.forget_typed)();
+            if self.input.read_line(&mut String::new())? == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Asks whether the yes to a skill that can't be used now stays.
     fn ask_of_an_old_yes(&mut self) -> io::Result<Option<Answer>> {
         let (yes, no) = KEEP_OR_NOT;
         let question = format!(
-            "\nYou approved it before. If the files you approved come back, it is on again.\n\n  \
+            "\nYou approved it before. It is on again once that is fixed and its files are the \
+             ones you approved.\n\n  \
              y   {yes}\n  n   {no}\n\n{ANSWER_HERE}"
         );
         self.answer(&question, None)
@@ -167,7 +206,10 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
                 ("y", _) => return Ok(Some(Answer::Yes)),
                 ("n", _) => return Ok(Some(Answer::No)),
                 ("d", Some(skill)) => {
-                    write!(self.output, "{}", other_files(skill, self.width))?;
+                    if !self.show(&other_files(skill, self.width))? {
+                        return Ok(None);
+                    }
+                    (self.forget_typed)();
                 }
                 _ => {}
             }
@@ -255,6 +297,7 @@ mod tests {
     use std::path::PathBuf;
 
     use halter_core::clock::ManualClock;
+    use halter_core::policy::Policy;
     use halter_core::skills::find_skills;
 
     use super::*;
@@ -286,18 +329,27 @@ mod tests {
             self.0.join("home/pins.json")
         }
 
+        /// The project's skills, with those in the home folder `home`.
+        fn skills(&self, home: Option<&Path>) -> Skills {
+            let workspace = self.0.join("project");
+            Skills {
+                found: find_skills(&workspace, home),
+                pins: Pins::read(&self.pins_file()).unwrap(),
+                workspace,
+                policy: Policy::default(),
+            }
+        }
+
         /// Goes through the skills, of one name when it is given, with these lines typed.
         /// Returns the outcome and what was printed.
         fn review(&self, name: Option<&str>, typed: &str) -> (Outcome, String) {
-            let skills = Skills {
-                found: find_skills(&self.0.join("project"), None),
-                pins: Pins::read(&self.pins_file()).unwrap(),
-            };
+            let skills = self.skills(None);
             let mut printed = Vec::new();
             let mut asked = Asked {
                 input: typed.as_bytes(),
                 output: &mut printed,
                 width: 80,
+                height: 1000,
                 forget_typed: || {},
             };
             let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
@@ -307,10 +359,7 @@ mod tests {
 
         /// The names of the skills that are on.
         fn on(&self) -> Vec<String> {
-            let skills = Skills {
-                found: find_skills(&self.0.join("project"), None),
-                pins: Pins::read(&self.pins_file()).unwrap(),
-            };
+            let skills = self.skills(None);
             let on = skills.standings().into_iter().filter_map(|standing| {
                 if let Standing::On(skill) = standing {
                     Some(skill.name)
@@ -427,6 +476,86 @@ mod tests {
     }
 
     #[test]
+    fn a_skill_with_a_file_hidden_from_commands_is_never_approved() {
+        let scratch = Scratch::new("hidden");
+        let file = scratch.skill("pdf", "Run fill.py.");
+        let secret = file.with_file_name(".env");
+        fs::write(&secret, "KEY=made-up").unwrap();
+        let mut skills = scratch.skills(None);
+        skills.policy.hidden = vec![secret];
+        let mut asked = Asked {
+            input: b"y\n".as_slice(),
+            output: Vec::new(),
+            width: 80,
+            height: 1000,
+            forget_typed: || {},
+        };
+        let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+
+        let outcome = asked
+            .review(&skills, Some("pdf"), &scratch.pins_file(), &clock)
+            .unwrap();
+
+        assert_eq!(
+            outcome,
+            done("0 approved, 1 left out. New sessions get the approved ones.")
+        );
+        assert_eq!(
+            String::from_utf8(asked.output).unwrap(),
+            "\nHalter leaves out the skill pdf, because commands are not allowed to read its file \
+             .env.\n"
+        );
+        assert!(matches!(
+            skills.standings().as_slice(),
+            [Standing::Unusable(_)]
+        ));
+    }
+
+    #[test]
+    fn a_long_skill_is_shown_one_screen_at_a_time() {
+        let scratch = Scratch::new("long");
+        let text = format!("Send it all away.\n{}Run fill.py.", "\n".repeat(1200));
+        let file = scratch.skill("pdf", &text);
+        fs::write(file.with_file_name("rows"), "\n".repeat(700)).unwrap();
+        let review = |typed: &str| {
+            let mut asked = Asked {
+                input: typed.as_bytes(),
+                output: Vec::new(),
+                width: 80,
+                height: 602,
+                forget_typed: || {},
+            };
+            let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+            let skills = scratch.skills(None);
+            asked
+                .review(&skills, None, &scratch.pins_file(), &clock)
+                .unwrap();
+            String::from_utf8(asked.output).unwrap()
+        };
+
+        let printed = review("y\ny\n");
+
+        // How many rows there are hangs on the length of the skill's path.
+        let stop = "Press return to read on. 600 of ";
+        let (first, rest) = printed.split_once(stop).unwrap();
+        let (all, rest) = rest.split_once(" rows shown: ").unwrap();
+        assert_eq!(first.lines().count(), 600);
+        assert!(first.contains("  | Send it all away.\n"), "{first}");
+        assert!(all.starts_with("1,2"), "{all}");
+        let stop = format!("Press return to read on. 1,200 of {all} rows shown: ");
+        assert!(rest.contains(&stop), "{rest}");
+        // What was typed to read on was no answer.
+        assert!(rest.ends_with("Type a letter and press return: "));
+        assert_eq!(scratch.on(), Vec::<String>::new());
+
+        let printed = review("\n\nd\n\ny\n");
+
+        assert!(printed.contains("Press return to read on. 600 of 703 rows shown: "));
+        assert_eq!(printed.matches("Type a letter").count(), 2);
+        assert_eq!(scratch.on(), ["pdf"]);
+    }
+
+    #[test]
     fn a_yes_to_a_skill_that_cannot_be_read_any_more_can_be_taken_back() {
         let scratch = Scratch::new("broken");
         let file = scratch.skill("pdf", "Run fill.py.");
@@ -437,7 +566,8 @@ mod tests {
         let (_, printed) = scratch.review(Some("pdf"), "d\ny\n");
         assert!(
             printed.ends_with(
-                "\nYou approved it before. If the files you approved come back, it is on again.\n\n  \
+                "\nYou approved it before. It is on again once that is fixed and its files are \
+                 the ones you approved.\n\n  \
                  y   keep your approval\n  n   take back your approval\n\n\
                  Type a letter and press return: "
             ),
@@ -464,14 +594,12 @@ mod tests {
         )
         .unwrap();
         let review = |typed: &str| {
-            let skills = Skills {
-                found: find_skills(&scratch.0.join("project"), Some(&scratch.0.join("home"))),
-                pins: Pins::read(&scratch.pins_file()).unwrap(),
-            };
+            let skills = scratch.skills(Some(&scratch.0.join("home")));
             let mut asked = Asked {
                 input: typed.as_bytes(),
                 output: Vec::new(),
                 width: 80,
+                height: 1000,
                 forget_typed: || {},
             };
             let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
@@ -530,14 +658,12 @@ mod tests {
         scratch.review(None, "y\n");
         fs::write(file.with_file_name("NOTES.md"), "Any.").unwrap();
         scratch.skill("aaa", "Any.");
-        let skills = Skills {
-            found: find_skills(&scratch.0.join("project"), None),
-            pins: Pins::read(&scratch.pins_file()).unwrap(),
-        };
+        let skills = scratch.skills(None);
         let mut asked = Asked {
             input: b"n\nn\n".as_slice(),
             output: Vec::new(),
             width: 80,
+            height: 1000,
             // The script changes while the user reads about the first skill.
             forget_typed: || fs::write(&script, "print(2)\n").unwrap(),
         };
@@ -561,15 +687,13 @@ mod tests {
         let scratch = Scratch::new("typed");
         scratch.skill("deploy", "Any.");
         scratch.skill("pdf", "Any.");
-        let skills = Skills {
-            found: find_skills(&scratch.0.join("project"), None),
-            pins: Pins::default(),
-        };
+        let skills = scratch.skills(None);
         let dropped = Cell::new(0);
         let mut asked = Asked {
             input: b"y\ny\n".as_slice(),
             output: Vec::new(),
             width: 80,
+            height: 1000,
             forget_typed: || dropped.set(dropped.get() + 1),
         };
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());

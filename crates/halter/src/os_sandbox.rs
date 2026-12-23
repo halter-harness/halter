@@ -127,9 +127,9 @@ pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
 }
 
 /// Removes the session's temporary folder and those of its servers, once the session no longer
-/// runs commands, and the copy of the skills when the session never started and so never took it.
-/// A failure leaves a folder that only the user can read, which the next run of the same session
-/// uses again.
+/// runs commands, and the copy of the skills when the session never started and so never took
+/// it. A failure leaves a folder in Halter's home, which the next run of the same session uses
+/// again.
 pub(crate) fn remove_session_temp(sessions_dir: &Path, session_id: &str) {
     let _ = fs::remove_dir_all(waiting_copy(sessions_dir, session_id));
     if let Ok(halter_home) = halter_home() {

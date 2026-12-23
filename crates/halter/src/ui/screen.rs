@@ -4,7 +4,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
-use halter_core::checkpoints::CheckpointsOff;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use jiff::Timestamp;
@@ -32,6 +31,7 @@ use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
 use crate::ui::selection::{ScreenText, Spot};
+use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
@@ -84,8 +84,8 @@ pub(crate) struct Facts {
     pub(crate) window_known: bool,
     /// Whether the profile has prices, so the session's cost can be shown.
     pub(crate) prices_known: bool,
-    /// Why the session takes no checkpoints, when it does not.
-    pub(crate) checkpoints_off: Option<CheckpointsOff>,
+    /// The settings the session goes by, whatever the policy file says by now.
+    pub(crate) in_force: InForce,
     /// The user's time zone.
     pub(crate) time_zone: TimeZone,
 }
@@ -93,7 +93,7 @@ pub(crate) struct Facts {
 /// What is known of the session's checkpoints.
 fn checkpoints<'a>(state: &'a State, facts: &'a Facts) -> Checkpoints<'a> {
     Checkpoints {
-        off: facts.checkpoints_off.as_ref(),
+        off: facts.in_force.checkpoints_off.as_ref(),
         storing: state.storing,
         store: &state.store,
     }
@@ -305,6 +305,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     let low = area.height < ROOM_FOR_SENTENCES.1;
     let mut copy_lines = 0..0;
     let mut in_sight = None;
+    let look_now = state.appearance();
     let (lines, foot) = match &mut state.page {
         None => return,
         Some(Page::Keys) => (key_list_lines(width, &look.keys, &look.theme), Vec::new()),
@@ -322,6 +323,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
             in_sight = Some((chosen, heading));
             (lines, notes_keys(page, area, &look.theme))
+        }
+        Some(Page::Settings(page)) => {
+            let (lines, chosen, heading) = page.lines(look_now, width, &look.theme);
+            in_sight = (!page.is_broken()).then_some((chosen, heading));
+            let keys = page.keys(&look.keys, look_now);
+            (lines, foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Status) => {
             let session = status_page::Session {
@@ -363,9 +370,11 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             .page_top
             .max(chosen.end.saturating_sub(rows))
             .min(first);
-        if let Some(Page::Notes(page)) = &mut state.page {
-            let drawn = state.page_top..state.page_top + rows;
-            page.drawn_at(now, drawn.start <= chosen.start && chosen.end <= drawn.end);
+        let whole = state.page_top <= chosen.start && chosen.end <= state.page_top + rows;
+        match &mut state.page {
+            Some(Page::Notes(page)) => page.drawn_at(now, whole),
+            Some(Page::Settings(page)) => page.drawn_at(now, whole),
+            Some(Page::Keys | Page::Status | Page::Rewind(_)) | None => {}
         }
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
@@ -1051,6 +1060,7 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
         Page::Rewind(_) | Page::Notes(_) => ("close", false),
+        Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
@@ -1298,6 +1308,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::skill_commands::SkillCommand;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::note_words::made_up_notes;
@@ -1306,13 +1317,16 @@ mod tests {
         reply, reply_with_calls, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
-    use crate::ui::state::{Action, NotesAsk, ScreenAction};
+    use crate::ui::settings::Setting;
+    use crate::ui::settings_page::tests::{file as policy_file, in_force};
+    use crate::ui::state::{Action, NotesAsk, ScreenAction, SettingsAsk};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
     use halter_core::notes::NoteAnswer;
+    use halter_core::policy::PolicyChange;
     use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
@@ -1331,7 +1345,7 @@ mod tests {
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             window_known: true,
             prices_known: true,
-            checkpoints_off: None,
+            in_force: in_force(),
             time_zone: TimeZone::UTC,
         }
     }
@@ -2643,6 +2657,29 @@ mod tests {
     }
 
     #[test]
+    fn the_name_of_a_skill_is_whole_in_a_wide_window_and_cut_in_a_narrow_one() {
+        let mut state = finished();
+        let name = "fill-in-the-forms-of-the-shop";
+        state.skills = vec![SkillCommand::new(name, "Fills in forms.", "Any.")];
+        typed(&mut state, "/fill");
+
+        let wide = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        let narrow = text(&drawn(&mut state, 40, 38, "00:50.000"));
+
+        let row = |screen: &str| {
+            let mut rows = screen.lines().map(str::trim);
+            let row = rows.find(|row| row.starts_with("/fill-in"));
+            row.map(str::to_owned)
+        };
+        let whole = format!("/{name}  skill: Fills in forms.");
+        assert_eq!(row(&wide), Some(whole));
+        assert_eq!(
+            row(&narrow).as_deref(),
+            Some("/fill-in-the-form…  skill: …")
+        );
+    }
+
+    #[test]
     fn a_wrong_command_shows_why_in_the_status_line() {
         let mut state = finished();
         typed(&mut state, "/nope");
@@ -2787,6 +2824,124 @@ mod tests {
         state.take_key(KeyEvent::from(KeyCode::Enter));
 
         assert_fixture("status-page", &drawn(&mut state, 100, 30, "01:10.000"));
+    }
+
+    /// The settings page of a session nobody set up, whose policy file holds `text`.
+    fn on_the_settings_page(text: &str) -> State {
+        let mut state = finished();
+        typed(&mut state, "/settings");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Settings(SettingsAsk::Show))
+        );
+        state.show_settings(policy_file(text), in_force(), None);
+        state
+    }
+
+    fn press(state: &mut State, codes: &[KeyCode]) {
+        for code in codes {
+            state.take_key(KeyEvent::from(*code));
+        }
+    }
+
+    const ENTER: KeyCode = KeyCode::Enter;
+    const DOWN: KeyCode = KeyCode::Down;
+
+    #[test]
+    fn slash_settings_shows_the_settings_and_each_sheet_of_them() {
+        let mut state = on_the_settings_page("when_asked = \"refuse\"\n");
+        assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));
+        assert_fixture("settings-80", &drawn(&mut state, 80, 24, "00:50.000"));
+        assert_fixture("settings-40", &drawn(&mut state, 40, 12, "00:50.000"));
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-checkpoints",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        assert_fixture("settings-question", &drawn(&mut state, 80, 24, "00:50.000"));
+        assert_fixture(
+            "settings-question-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[KeyCode::Esc, KeyCode::Esc, DOWN, ENTER]);
+        assert_fixture(
+            "settings-approvals",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        press(&mut state, &[KeyCode::Esc, DOWN, ENTER, ENTER]);
+        assert_fixture("settings-theme", &drawn(&mut state, 80, 24, "00:50.000"));
+    }
+
+    #[test]
+    fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
+        let mut state = on_the_settings_page("");
+        press(&mut state, &[ENTER, ENTER]);
+        drawn(&mut state, 100, 30, "00:50.000");
+        let yes = KeyEvent::from(KeyCode::Char('y'));
+        assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
+        assert_eq!(state.screen_action, None);
+        let leave = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        state.take_key_at(leave, at("00:50.010"));
+        assert_eq!(state.page, None);
+
+        let mut state = on_the_settings_page("");
+        press(&mut state, &[ENTER, ENTER]);
+        drawn(&mut state, 100, 30, "00:50.000");
+        state.take_key_at(yes, at("00:55.000"));
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(..)))
+        ));
+    }
+
+    #[test]
+    fn a_policy_file_with_an_error_is_shown_with_its_line() {
+        let mut state = on_the_settings_page("\n[network]\nalowed_hosts = []\n");
+        assert_fixture("settings-broken", &drawn(&mut state, 100, 24, "00:50.000"));
+        assert_fixture(
+            "settings-broken-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[DOWN; 4]);
+        let below = text(&drawn(&mut state, 40, 12, "00:50.000"));
+        assert!(below.contains("alowed_hosts"), "{below}");
+        press(&mut state, &[KeyCode::Up; 4]);
+        assert_fixture(
+            "settings-broken-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+    }
+
+    #[test]
+    fn a_change_on_the_settings_page_is_asked_for_and_a_paste_there_changes_nothing() {
+        let mut state = on_the_settings_page("");
+        press(&mut state, &[DOWN, ENTER, DOWN]);
+        state.take_paste("\ny\n");
+        assert_eq!(state.screen_action, None);
+        press(&mut state, &[ENTER]);
+        assert!(matches!(
+            state.screen_action.take(),
+            Some(ScreenAction::Settings(SettingsAsk::Change(
+                _,
+                PolicyChange::WhenAsked(halter_core::when_asked::WhenAsked::Refuse)
+            )))
+        ));
+        press(&mut state, &[KeyCode::Esc, DOWN, ENTER, ENTER, DOWN, ENTER]);
+        assert!(matches!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::Theme(_)))
+        ));
+        let page = text(&drawn(&mut state, 100, 30, "00:50.000"));
+        assert!(page.contains("This is the current setting."), "{page}");
+        press(&mut state, &[KeyCode::Esc; 3]);
+        let closed = text(&drawn(&mut state, 100, 30, "00:50.000"));
+        assert!(!closed.contains("Appearance"), "{closed}");
+        assert!(
+            !closed.contains("   y"),
+            "the paste went to the writing area:\n{closed}"
+        );
     }
 
     /// The notes page of the made-up notes, opened with /notes.
@@ -3245,7 +3400,7 @@ mod tests {
         assert!(screen.contains("  pypi.org"), "{screen}");
         assert!(screen.contains("  files.pythonhosted.org"), "{screen}");
         assert!(
-            screen.contains("allowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]"),
+            screen.contains("public_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]"),
             "{screen}"
         );
         assert!(
