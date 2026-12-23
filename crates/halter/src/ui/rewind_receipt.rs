@@ -254,7 +254,7 @@ fn when(place: &str) -> String {
 pub(crate) fn restored_words(action: RestoreAction) -> Option<&'static str> {
     match action {
         RestoreAction::ContentsPutBack => None,
-        RestoreAction::Removed => Some("deleted, because it didn't exist yet"),
+        RestoreAction::Removed => Some("deleted, because it wasn't there then"),
         RestoreAction::BroughtBack => Some("brought back, because it was deleted since"),
     }
 }
@@ -550,7 +550,7 @@ mod tests {
                 "Halter will put these files back",
                 "",
                 "   changed    to how it was before prompt 1",
-                "   new        deleted, because it didn't exist yet",
+                "   new        deleted, because it wasn't there then",
                 "   old        brought back, because it was deleted since",
                 "",
                 "",
@@ -627,7 +627,7 @@ mod tests {
                 "Halter put these files back",
                 "",
                 "   src/dates.py    to how it was before prompt 2",
-                "   src/leap.py     deleted, because it didn't exist yet",
+                "   src/leap.py     deleted, because it wasn't there then",
                 "   tests/old.py    brought back, because it was deleted since",
                 "   and 5 more",
                 "",

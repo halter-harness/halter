@@ -41,8 +41,9 @@ const SMALLEST: (u16, u16) = (40, 12);
 /// How many rows a window has when each key of a page gets a row of its own.
 const ROOM_FOR_KEY_ROWS: u16 = 30;
 
-/// How many rows the keys of a page take in a lower window.
-const MOST_KEY_ROWS: usize = 3;
+/// The smallest window with room for the rewind page's empty rows and for its keys in full
+/// sentences.
+const ROOM_FOR_SENTENCES: (u16, u16) = (76, 20);
 
 /// The rows above the conversation: an empty row, the header and an empty row.
 const HEADER_ROWS: u16 = 3;
@@ -257,6 +258,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     let area = frame.area();
     let width = usize::from(area.width);
     let buffer = frame.buffer_mut();
+    let low = area.height < ROOM_FOR_SENTENCES.1;
     let mut copy_lines = 0..0;
     let mut in_sight = None;
     let (lines, foot) = match &mut state.page {
@@ -264,16 +266,22 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         Some(Page::Keys) => (key_list_lines(width, &look.keys, &look.theme), Vec::new()),
         Some(Page::Rewind(page)) => {
             page.drawn_at(now);
-            let (lines, chosen) = page.lines(now, width, &look.theme);
+            let (lines, chosen) = if low {
+                page.tight_lines(now, width, &look.theme)
+            } else {
+                page.lines(now, width, &look.theme)
+            };
             in_sight = chosen;
-            let keys = page.keys(&look.keys);
+            let keys = if low || area.width < ROOM_FOR_SENTENCES.0 {
+                page.short_keys(&look.keys)
+            } else {
+                page.keys(&look.keys)
+            };
             let rows = if area.height >= ROOM_FOR_KEY_ROWS {
                 one_to_a_row(&keys, &look.theme)
             } else {
                 let room = width.saturating_sub(TEXT_START + MARGIN);
-                let mut rows = side_by_side(&keys, room, &look.theme);
-                rows.truncate(MOST_KEY_ROWS);
-                rows
+                side_by_side(&keys, room, &look.theme)
             };
             let foot = rows.into_iter().map(|mut row| {
                 row.insert(0, Span::raw(" ".repeat(TEXT_START)));
@@ -302,11 +310,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         0 => status_row,
         rows => status_row.saturating_sub(1 + u16::try_from(rows).unwrap_or(0)),
     };
+    let gap = u16::from(!low || foot.is_empty());
     let shown = Rect::new(
         0,
-        HEADER_ROWS + 1,
+        HEADER_ROWS + gap,
         area.width,
-        bottom.saturating_sub(HEADER_ROWS + 2),
+        bottom.saturating_sub(HEADER_ROWS + 2 * gap),
     );
     let rows = usize::from(shown.height);
     if let Some(line) = in_sight {
@@ -3367,6 +3376,12 @@ mod tests {
         text.lines().nth(row).unwrap_or_default().to_owned()
     }
 
+    /// The text of these rows, each without the spaces at its end.
+    fn rows_of(buffer: &Buffer, rows: std::ops::Range<usize>) -> Vec<String> {
+        rows.map(|row| row_text(buffer, row).trim_end().to_owned())
+            .collect()
+    }
+
     /// A session that was rewound once.
     fn rewound_record() -> Vec<halter_core::event::Line> {
         include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl")
@@ -3405,10 +3420,73 @@ mod tests {
         });
         assert_fixture("rewind-preview", &drawn(&mut state, 100, 38, "55:01.000"));
 
-        let low = drawn(&mut state, 100, 24, "55:02.000");
-        assert!(row_text(&low, 19).contains("return rewind the files and the conversation   c "));
-        let smallest = drawn(&mut state, SMALLEST.0, SMALLEST.1, "55:03.000");
-        assert!(text(&smallest).contains("Rewind to"), "{}", text(&smallest));
+        let usual = drawn(&mut state, 80, 24, "55:02.000");
+        assert_eq!(
+            rows_of(&usual, 17..24),
+            [
+                "",
+                "      return rewind the files and the conversation",
+                "      c rewind only the conversation   f rewind only the files",
+                "      d see the changes in each file",
+                "      i also put back the files that changed while a command was cut off",
+                "",
+                "   esc go back   ↑ ↓ scroll                          cache 97%   cost $0.0031",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_smallest_window_shows_what_a_rewind_would_do_and_all_its_keys() {
+        let (width, height) = SMALLEST;
+        let mut state = choosing_a_rewind(&rewound_record());
+        let menu = drawn(&mut state, width, height, "55:00.000");
+        assert_eq!(
+            rows_of(&menu, 9..11),
+            ["      ↑ ↓ choose   return preview", ""]
+        );
+
+        let Entry::Rewound { receipt, .. } = &rewound_record()[19].entry else {
+            panic!("line 19 is the rewind");
+        };
+        let Some(Action::PreviewRewind(to)) = state.take_key(key(KeyCode::Enter)) else {
+            panic!("the send key asks what it would do");
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: receipt.clone(),
+        });
+        let preview = drawn(&mut state, width, height, "55:01.000");
+        assert_eq!(
+            rows_of(&preview, 3..11),
+            [
+                "      Rewind to before prompt 4",
+                "      Halter will put these files",
+                "      back",
+                "         src/leap.py",
+                "      return rewind   f only files",
+                "      c only conversation   d changes",
+                "      i also the cut-off files",
+                "",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rewind_page_has_empty_rows_and_sentences_only_where_there_is_room() {
+        let title_and_words = |width, height| {
+            let mut state = choosing_a_rewind(&rewound_record());
+            let buffer = drawn(&mut state, width, height, "55:00.000");
+            let title = if row_text(&buffer, 3).contains("Choose") {
+                3
+            } else {
+                4
+            };
+            let sentence = text(&buffer).contains("see what the rewind would change");
+            (title, sentence)
+        };
+        assert_eq!(title_and_words(76, 20), (4, true));
+        assert_eq!(title_and_words(75, 20), (4, false));
+        assert_eq!(title_and_words(76, 19), (3, false));
     }
 
     #[test]

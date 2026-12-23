@@ -63,6 +63,9 @@ enum Differences {
     Failed(String),
 }
 
+/// Which line of a preview holds the text of the prompt it goes back to.
+const PROMPT_LINE: usize = 1;
+
 /// What the session said about a rewind.
 #[derive(Debug, Clone, PartialEq)]
 enum Known {
@@ -256,6 +259,22 @@ impl RewindPage {
         }
     }
 
+    /// The same for a low window: a preview without its empty rows and without the prompt's
+    /// text, which the menu shows too.
+    pub(crate) fn tight_lines(
+        &self,
+        now: Timestamp,
+        width: usize,
+        theme: &Theme,
+    ) -> (Vec<Line<'static>>, Option<usize>) {
+        let (mut lines, chosen) = self.lines(now, width, theme);
+        if self.preview.is_some() {
+            lines.remove(PROMPT_LINE);
+            lines.retain(|line| line.iter().any(|span| !span.content.trim().is_empty()));
+        }
+        (lines, chosen)
+    }
+
     fn preview_lines(&self, preview: &Preview, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         let room = width.saturating_sub(TEXT_START + MARGIN);
         let indented = |spans: Vec<Span<'static>>| {
@@ -342,6 +361,48 @@ impl RewindPage {
                     format!("leave alone {files}")
                 } else {
                     format!("also put back {files}")
+                },
+            ));
+        }
+        keys
+    }
+
+    /// The same keys in fewer words, for a small window. Their order lets them share rows in the
+    /// narrowest one.
+    pub(crate) fn short_keys(&self, names: &KeyNames) -> Vec<KeyHint> {
+        let Some(preview) = &self.preview else {
+            return vec![
+                KeyHint::new("↑ ↓", "choose"),
+                KeyHint::new(names.send, "preview"),
+            ];
+        };
+        let mut keys = Vec::new();
+        match preview.on_return() {
+            Some(RewindKind::FilesAndConversation) => {
+                keys.push(KeyHint::new(names.send, "rewind"));
+                keys.push(KeyHint::new("f", "only files"));
+                keys.push(KeyHint::new("c", "only conversation"));
+            }
+            Some(RewindKind::Conversation) => {
+                keys.push(KeyHint::new(names.send, "only conversation"));
+            }
+            Some(RewindKind::Files) | None => {}
+        }
+        if preview.can_show_differences() {
+            let words = match &preview.differences {
+                Differences::NotAsked => "changes",
+                Differences::Reading => "reading …",
+                Differences::Failed(_) => "changes can't be shown",
+            };
+            keys.push(KeyHint::new("d", words));
+        }
+        if preview.offers_the_cut_off() {
+            keys.push(KeyHint::new(
+                "i",
+                if preview.to.include_interrupted {
+                    "leave the cut-off files"
+                } else {
+                    "also the cut-off files"
                 },
             ));
         }
@@ -479,6 +540,13 @@ mod tests {
         hint.map(|hint| hint.does)
     }
 
+    /// What the page says `key` does in a small window.
+    fn briefly_on(page: &RewindPage, key: &str) -> Option<String> {
+        let keys = page.short_keys(&MAC);
+        let hint = keys.into_iter().find(|hint| hint.key == key);
+        hint.map(|hint| hint.does)
+    }
+
     fn on_d(page: &RewindPage) -> String {
         on(page, "d").expect("the page takes d")
     }
@@ -523,6 +591,8 @@ mod tests {
         };
         assert_eq!(page.differences_read(to, Some(&full)), None);
         assert_eq!(on_d(&page), "the changes can't be shown: one two");
+        let briefly = "changes can't be shown".to_owned();
+        assert_eq!(briefly_on(&page, "d"), Some(briefly));
         assert_eq!(page.take_key(D), Asked::Differences(to));
     }
 
@@ -596,6 +666,8 @@ mod tests {
         assert_eq!(page.take_key(KeyCode::Char('i')), Asked::Preview(with_them));
         page.would(with_them, Box::default());
         assert_eq!(on(&page, "i"), Some(format!("leave alone {files}")));
+        let briefly = "leave the cut-off files".to_owned();
+        assert_eq!(briefly_on(&page, "i"), Some(briefly));
     }
 
     #[test]
@@ -627,6 +699,10 @@ mod tests {
             page.keys(&MAC),
             [KeyHint::new("return", "rewind only the conversation")]
         );
+        assert_eq!(
+            page.short_keys(&MAC),
+            [KeyHint::new("return", "only conversation")]
+        );
         assert_eq!(page.take_key(KeyCode::Char('f')), Asked::Nothing);
         assert_eq!(
             page.take_key(KeyCode::Enter),
@@ -645,6 +721,7 @@ mod tests {
         let to = asked(&mut page);
         page.cannot(to, RewindRefused::NotATarget(to.target));
         assert_eq!(page.keys(&MAC), []);
+        assert_eq!(page.short_keys(&MAC), []);
         for key in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Char('i')] {
             assert_eq!(page.take_key(key), Asked::Nothing);
         }

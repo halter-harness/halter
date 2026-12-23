@@ -10,7 +10,7 @@
    │
    │  Halter put these files back
    │
-   │     src/leap.py    deleted, because it didn't exist yet
+   │     src/leap.py    deleted, because it wasn't there then
    │
    │
    │  Halter left these files alone

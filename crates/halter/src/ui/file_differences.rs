@@ -194,7 +194,7 @@ mod tests {
         );
         assert_eq!(
             shown("made", text("new\n"), None),
-            ["made   deleted, because it didn't exist yet", "1 − new"]
+            ["made   deleted, because it wasn't there then", "1 − new"]
         );
         assert_eq!(
             shown("old", None, text("back\n")),
