@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 use halter_core::pins::Pins;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::pty::{Winsize, openpty};
+use nix::pty::{OpenptyResult, Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
 use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, run, set_up, write_program};
 use crate::model_server::{ModelServer, text};
-use crate::scratch::{Scratch, last_error_line, output};
+use crate::scratch::{Scratch, finish, last_error_line, output};
 
 /// The first lines of every test server.
 const START: &str = r#"#!/bin/bash
@@ -69,6 +69,19 @@ fn pins(scratch: &Scratch) -> String {
     fs::read_to_string(scratch.path().join("home/.halter/pins.json")).unwrap_or_default()
 }
 
+fn pseudo_terminal() -> OpenptyResult {
+    let size = Winsize {
+        ws_row: 30,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let pty = openpty(&size, None).unwrap();
+    // Halter must not get a copy of this end, or the other would never close.
+    fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+    pty
+}
+
 /// A review on a pseudo-terminal.
 struct Dialog {
     child: Child,
@@ -83,15 +96,7 @@ impl Dialog {
 
     /// Starts it with these variables.
     fn start_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
-        let size = Winsize {
-            ws_row: 30,
-            ws_col: 100,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        let pty = openpty(&size, None).unwrap();
-        // Halter must not get a copy of this end, or the other would never close.
-        fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        let pty = pseudo_terminal();
         let mut command = scratch.halter(&["mcp", "review", "tracker"]);
         let child = command
             .envs(variables.iter().copied())
@@ -602,6 +607,32 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let page = String::from_utf8(listed.stdout).unwrap();
     assert!(page.contains("Projects      none\nTools         none\n"));
 
+    // With credentials it can still be asked whether it lists others with them.
+    let credentials = format!("{table}credentials = [{TOKEN_NAME:?}]\n");
+    fs::write(&policy, credentials).unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(page.contains("c   start it again"), "{page}");
+    assert!(!page.contains("d   show all"), "{page}");
+    let page = dialog.answer("d");
+    assert!(page.contains("Type one of these letters"), "{page}");
+    dialog.end_with("n");
+
+    // One that has none is not offered a start with them when it fails.
+    write_program(&scratch, "#!/bin/sh\nexit 1\n");
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    dialog.answer("y");
+    dialog.end_with("n");
+    fs::write(&policy, &table).unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let (status, end) = dialog.end_with("y");
+    assert_eq!(status, 2, "{end}");
+    assert!(end.contains("tracker did not list its tools"), "{end}");
+    write_program(&scratch, &format!("{START}{SERVE}"));
+
     fs::write(&policy, format!("{table}tools = [\"look\"]\n")).unwrap();
     let mut dialog = Dialog::start(&scratch);
     dialog.page();
@@ -642,4 +673,24 @@ fn a_policy_without_servers_has_nothing_to_list() {
     assert!(listed.stdout.is_empty(), "{listed:?}");
     let line = last_error_line(&listed);
     assert!(line.starts_with("halter: no MCP server is set up in "));
+}
+
+#[test]
+fn a_review_with_a_pipe_on_either_side_asks_nothing() {
+    let scratch = serving();
+    let pty = pseudo_terminal();
+    let terminal = || Stdio::from(pty.slave.try_clone().unwrap());
+    for (input, page) in [
+        (terminal(), Stdio::piped()),
+        (Stdio::null(), terminal()),
+        (Stdio::null(), Stdio::piped()),
+    ] {
+        let mut command = scratch.halter(&["mcp", "review", "tracker"]);
+        command.stdin(input).stdout(page).stderr(Stdio::piped());
+        let ended = finish(command.spawn().unwrap());
+        assert_eq!(ended.status.code(), Some(2));
+        let why = last_error_line(&ended);
+        assert!(why.contains("needs a terminal"), "{why}");
+        assert_eq!(pins(&scratch), "");
+    }
 }
