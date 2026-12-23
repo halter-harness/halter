@@ -54,6 +54,28 @@ impl ServerUrl {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The port on this machine that it leads to, or none when it leads to another machine.
+    pub fn loopback_port(&self) -> Option<u16> {
+        let url = Url::parse(&self.0).ok()?;
+        url.host_str().filter(|host| is_loopback_host(host))?;
+        url.port_or_known_default()
+    }
+
+    /// Whether both name one server, where `localhost` stands for `127.0.0.1`.
+    ///
+    /// Another program can answer on this machine's IPv6 address, so this is for telling the
+    /// models of a list apart and never for what the user agreed to.
+    pub fn is_same_server(&self, other: &ServerUrl) -> bool {
+        let by_number = |url: &ServerUrl| {
+            let mut parsed = Url::parse(&url.0).ok()?;
+            if parsed.host_str() == Some("localhost") {
+                parsed.set_host(Some("127.0.0.1")).ok()?;
+            }
+            Some(parsed)
+        };
+        by_number(self).is_some_and(|one| by_number(other) == Some(one))
+    }
 }
 
 impl TryFrom<String> for ServerUrl {
@@ -67,5 +89,37 @@ impl TryFrom<String> for ServerUrl {
 impl From<ServerUrl> for String {
     fn from(url: ServerUrl) -> String {
         url.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(text: &str) -> ServerUrl {
+        ServerUrl::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_port_of_this_machine_is_told_from_one_elsewhere() {
+        assert_eq!(
+            url("http://localhost:11434/v1").loopback_port(),
+            Some(11434)
+        );
+        assert_eq!(url("http://[::1]/v1").loopback_port(), Some(80));
+        assert_eq!(url("https://models.example:8000/v1").loopback_port(), None);
+    }
+
+    #[test]
+    fn localhost_is_the_same_server_as_its_number_and_only_at_its_port_and_path() {
+        let here = url("http://127.0.0.1:8000/v1");
+        assert!(here.is_same_server(&url("http://localhost:8000/v1/")));
+        assert!(!here.is_same_server(&url("http://localhost:8001/v1")));
+        assert!(!here.is_same_server(&url("http://[::1]:8000/v1")));
+        assert!(!here.is_same_server(&url("http://127.0.0.2:8000/v1")));
+        assert!(!here.is_same_server(&url("http://localhost:8000/other")));
+        let elsewhere = url("https://one.example/v1");
+        assert!(elsewhere.is_same_server(&url("https://one.example/v1/")));
+        assert!(!elsewhere.is_same_server(&url("https://two.example/v1")));
     }
 }

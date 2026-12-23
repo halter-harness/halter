@@ -3,13 +3,16 @@
 
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
-use halter_core::model_list::UsedModel;
+use halter_core::model_list::{AddedServer, UsedModel};
 use halter_core::profile::{DEFAULT_MAX_OUTPUT_TOKENS, ModelSettings, Prices, Profile};
-use halter_models::KnownProvider;
+use halter_core::server_url::ServerUrl;
+use halter_models::{KnownProvider, LocalServer};
 use jiff::Timestamp;
 use url::Url;
 
+use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
+use crate::models_here::Looked;
 
 /// Where the key of a provider comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +21,8 @@ pub(crate) enum KeyPlace {
     Variable(&'static str),
     /// Halter's store. The profile names this variable, which comes first once it is set.
     Stored(&'static str),
+    /// No key is needed, or the user named its variable for the server.
+    NotNeeded,
 }
 
 /// When a model was last used.
@@ -45,16 +50,18 @@ pub(crate) struct ModelChoice {
     pub(crate) efforts: Vec<Effort>,
     /// When it was last used, or none when it never was.
     pub(crate) last_used: Option<LastUsed>,
+    /// What there is to say of it when a server on this machine has it.
+    pub(crate) on_this_machine: Option<OnThisMachine>,
 }
 
-/// A provider the user has a key for, with its models.
+/// A provider the user has a key for or a server on this machine, with its models.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ProviderChoice {
     /// The provider's name.
-    pub(crate) name: &'static str,
+    pub(crate) name: String,
     /// Where its key comes from.
     pub(crate) key: KeyPlace,
-    /// Its models that Halter can work with, by name.
+    /// Its models by name. Only a server on this machine has some that Halter can't work with.
     pub(crate) models: Vec<ModelChoice>,
 }
 
@@ -63,8 +70,19 @@ pub(crate) struct ProviderChoice {
 pub(crate) struct ModelChoices {
     /// The model in use, then those used before, the last one first.
     pub(crate) used: Vec<ModelChoice>,
-    /// The providers with a key.
+    /// The providers with a key, and then the servers on this machine.
     pub(crate) providers: Vec<ProviderChoice>,
+    /// What Halter looked at to find them.
+    pub(crate) looked: Looked,
+}
+
+/// The model that the user picked.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Picked {
+    /// What the session is to go by.
+    pub(crate) profile: Profile,
+    /// The server on this machine that the user agreed to for it, to be remembered.
+    pub(crate) agreed: Option<AddedServer>,
 }
 
 /// A provider with its key and what a catalog says of its models.
@@ -75,18 +93,39 @@ pub(crate) struct WithKey {
 }
 
 impl ModelChoices {
-    /// Every model, each once: those used before and then those of each provider.
+    /// Every model that Halter can work with, each once: those used before and then those of each provider.
     pub(crate) fn all(&self) -> Vec<&ModelChoice> {
-        let listed = self.providers.iter().flat_map(|provider| &provider.models);
+        let listed = self.providers.iter().flat_map(ProviderChoice::usable);
         let unused = listed.filter(|model| {
             let mut used = self.used.iter();
             !used.any(|used| is_one_model(&model.profile.model, &used.profile.model))
         });
-        self.used.iter().chain(unused).collect()
+        let used = self.used.iter().filter(|model| model.cannot().is_none());
+        used.chain(unused).collect()
+    }
+}
+
+impl ProviderChoice {
+    /// Its models that Halter can work with.
+    pub(crate) fn usable(&self) -> impl Iterator<Item = &ModelChoice> {
+        self.models.iter().filter(|model| model.cannot().is_none())
     }
 }
 
 impl ModelChoice {
+    /// The choice as the user makes it when there is nothing to ask first.
+    pub(crate) fn picked(&self) -> Picked {
+        Picked {
+            profile: self.profile.clone(),
+            agreed: None,
+        }
+    }
+
+    /// Why Halter can't work with it, or none when it can.
+    pub(crate) fn cannot(&self) -> Option<WhyNot> {
+        self.on_this_machine.as_ref()?.cannot
+    }
+
     /// Goes to the level of effort `steps` above the one it has, as far as there are any. A model
     /// that names no level goes to its middle one first.
     pub(crate) fn step_effort(&mut self, steps: isize) {
@@ -104,9 +143,10 @@ impl ModelChoice {
 
 impl KeyPlace {
     /// The variable that a profile names for the key.
-    fn variable(&self) -> &'static str {
+    fn variable(&self) -> Option<&'static str> {
         match self {
-            KeyPlace::Variable(name) | KeyPlace::Stored(name) => name,
+            KeyPlace::Variable(name) | KeyPlace::Stored(name) => Some(name),
+            KeyPlace::NotNeeded => None,
         }
     }
 }
@@ -122,13 +162,19 @@ pub(crate) struct Sources<'a> {
     pub(crate) used: &'a [UsedModel],
     /// The providers with a key.
     pub(crate) providers: &'a [WithKey],
+    /// The servers that answered on this machine.
+    pub(crate) servers: &'a [LocalServer],
+    /// The servers that the user agreed to send conversations to.
+    pub(crate) agreed: &'a [AddedServer],
+    /// What a screen calls this machine.
+    pub(crate) machine: &'static str,
     /// What a catalog says of the model of a profile, whether or not a key for it was found.
     pub(crate) listed: &'a dyn Fn(&Profile) -> Option<ListedModel>,
 }
 
 /// What a session can change to, with the prices of `today` (`YYYY-MM-DD`).
 ///
-/// A model of an earlier session is offered only where one of the providers with a key serves it,
+/// A model of an earlier session is offered only where one of these providers and servers has it,
 /// so that no address in the file they come from is ever sent a key or a conversation.
 pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
     let (Some((first, _)), Some((now, _))) = (sources.session.first(), sources.session.last())
@@ -136,11 +182,15 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         return ModelChoices::default();
     };
     let used = sources.used;
-    let providers: Vec<ProviderChoice> = sources
+    let hosted = sources
         .providers
         .iter()
-        .map(|with_key| provider_choice(with_key, first, now.model.effort, today))
-        .collect();
+        .map(|with_key| provider_choice(with_key, first, now.model.effort, today));
+    let here = sources
+        .servers
+        .iter()
+        .map(|server| provider_on_this_machine(server, sources.agreed, first, sources.machine));
+    let providers: Vec<ProviderChoice> = hosted.chain(here).collect();
     let mut lately: Vec<ModelChoice> = Vec::new();
     let own = sources.of_new_sessions.map(|profile| (profile, None));
     for (profile, filled) in sources.session.iter().rev().copied().chain(own) {
@@ -149,9 +199,14 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
             .all(|choice| !is_one_model(&choice.profile.model, &profile.model))
         {
             let last_used = used.iter().find(|used| is_used(used, &profile.model));
+            let mut here = providers
+                .iter()
+                .filter(|provider| provider.key == KeyPlace::NotNeeded)
+                .flat_map(|provider| &provider.models);
+            let here = here.find(|choice| is_one_model(&choice.profile.model, &profile.model));
             lately.push(ModelChoice {
                 last_used: last_used.map(|used| LastUsed::At(used.last_used)),
-                ..of_a_profile(profile, filled, (sources.listed)(profile))
+                ..of_a_profile(profile, filled, (sources.listed)(profile), here)
             });
         }
     }
@@ -165,7 +220,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         {
             continue;
         }
-        let mut models = providers.iter().flat_map(|provider| &provider.models);
+        let mut models = providers.iter().flat_map(ProviderChoice::usable);
         if let Some(found) = models.find(|choice| is_used(used, &choice.profile.model)) {
             let mut choice = found.clone();
             choice.last_used = Some(LastUsed::At(used.last_used));
@@ -178,6 +233,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
     ModelChoices {
         used: lately,
         providers,
+        looked: Looked::default(),
     }
 }
 
@@ -217,9 +273,10 @@ fn provider_choice(
         window_tokens: model.window_tokens,
         efforts: model.efforts,
         last_used: None,
+        on_this_machine: None,
     });
     ProviderChoice {
-        name: provider.name,
+        name: provider.name.to_owned(),
         key: key.clone(),
         models: models.collect(),
     }
@@ -249,7 +306,7 @@ fn settings_of(
         provider: provider.format,
         id: model.id.clone(),
         base_url,
-        api_key_env: Some(key.variable().to_owned()),
+        api_key_env: key.variable().map(str::to_owned),
         effort: known_effort(effort, &model.efforts).or(own_default),
         max_output_tokens: most_output.min(DEFAULT_MAX_OUTPUT_TOKENS),
         window_tokens: None,
@@ -259,23 +316,40 @@ fn settings_of(
 }
 
 /// The model of `profile`, without what Halter `filled` in it, since a catalog may know better by
-/// now. What is not known otherwise comes from its entry in a list.
+/// now. What is not known otherwise comes from its entry in a list, or from the server on this
+/// machine that has it `here`.
 fn of_a_profile(
     profile: &Profile,
     filled: Option<&ProfileDefaults>,
     listed: Option<ListedModel>,
+    here: Option<&ModelChoice>,
 ) -> ModelChoice {
     let prices = profile.price_usd_per_million_tokens;
+    let mut written = as_written(profile, filled);
+    // The server may give the model another window than it had when the profile was made.
+    let window_here = here.and_then(|here| here.window_tokens);
+    written.model.window_tokens = window_here.or(written.model.window_tokens);
     ModelChoice {
-        profile: as_written(profile, filled),
-        runs_on: server_name(&profile.model),
-        prices: prices.or(listed.as_ref().and_then(|it| it.prices)),
-        window_tokens: profile
-            .model
-            .window_tokens
+        profile: written,
+        runs_on: here.map_or_else(|| server_name(&profile.model), |here| here.runs_on.clone()),
+        prices: prices
+            .or(listed.as_ref().and_then(|it| it.prices))
+            .or(here.and_then(|here| here.prices)),
+        window_tokens: window_here
+            .or(profile.model.window_tokens)
             .or(listed.as_ref().and_then(|it| it.window_tokens)),
         efforts: listed.map_or_else(Vec::new, |it| it.efforts),
         last_used: None,
+        on_this_machine: here
+            .and_then(|here| here.on_this_machine.clone())
+            .map(|facts| OnThisMachine {
+                // The user named it in a profile or agreed to it before, which is their yes.
+                asks: match facts.asks {
+                    Asks::Once(_) | Asks::No => Asks::No,
+                    Asks::EachTime => Asks::EachTime,
+                },
+                ..facts
+            }),
     }
 }
 
@@ -330,9 +404,17 @@ fn is_one_server(one: (Provider, Option<&str>), other: (Provider, Option<&str>))
         address_provider(other.0, other.1),
     ) {
         (Some(one), Some(other)) => one == other,
-        (None, None) => one == other,
+        (None, None) => one == other || (one.0 == other.0 && is_one_address(one.1, other.1)),
         (Some(_), None) | (None, Some(_)) => false,
     }
+}
+
+/// Whether both addresses lead to one server on this machine or elsewhere.
+fn is_one_address(one: Option<&str>, other: Option<&str>) -> bool {
+    let read = |url: Option<&str>| ServerUrl::parse(url?).ok();
+    read(one)
+        .zip(read(other))
+        .is_some_and(|(one, other)| one.is_same_server(&other))
 }
 
 /// The name of the provider at `base_url`, or none for a server Halter doesn't know.
@@ -347,8 +429,12 @@ fn address_provider(format: Provider, base_url: Option<&str>) -> Option<&'static
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use halter_models::KNOWN_PROVIDERS;
+    use halter_models::{KNOWN_PROVIDERS, LocalModel, LocalServerKind};
     use serde_json::{Value, json};
+
+    use halter_models::CannotUse;
+
+    use crate::models_here::FoundServer;
 
     use super::*;
 
@@ -382,7 +468,7 @@ pub(crate) mod tests {
     }
 
     /// Two providers with a key, each with models that differ in what Halter can do with them.
-    fn providers() -> [WithKey; 2] {
+    pub(crate) fn providers() -> [WithKey; 2] {
         let mut no_tools = listed(1.0, 200_000, &json!(["low"]));
         no_tools["capabilities"]["tools"]["supported"] = json!(false);
         let anthropic = json!({
@@ -443,8 +529,86 @@ pub(crate) mod tests {
         }
     }
 
+    /// Ollama with five models that differ in what Halter can do with them, and a program that
+    /// can't be told.
+    pub(crate) fn servers() -> [LocalServer; 2] {
+        let model = |id: &str, gigabytes: Option<u64>, window, calls_tools, leaves| LocalModel {
+            id: id.to_owned(),
+            size_bytes: gigabytes.map(|size| size * 100_000_000),
+            window_tokens: window,
+            calls_tools,
+            leaves_this_machine: leaves,
+        };
+        let here = Some(false);
+        let ollama = vec![
+            model(
+                "example-coder:35b",
+                Some(361),
+                Some(65_536),
+                Some(true),
+                here,
+            ),
+            model("example-cloud:397b", None, None, Some(true), Some(true)),
+            model("example-old:8b", Some(47), Some(8_192), Some(false), here),
+            model(
+                "example-small:35b",
+                Some(190),
+                Some(4_096),
+                Some(true),
+                here,
+            ),
+            model("example-idle:9b", Some(66), None, Some(true), here),
+        ];
+        [
+            LocalServer {
+                kind: Some(LocalServerKind::Ollama),
+                port: 11434,
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                models: ollama,
+            },
+            LocalServer {
+                kind: None,
+                port: 8000,
+                base_url: "http://127.0.0.1:8000/v1".to_owned(),
+                models: vec![model("example-unknown", None, None, None, None)],
+            },
+        ]
+    }
+
     /// The choices of a session that began on a local model and is on `deepseek-flash` now.
     pub(crate) fn made_up_choices() -> ModelChoices {
+        choices_with(&[], &[])
+    }
+
+    /// The same choices, with two servers on this machine that the user has not agreed to.
+    pub(crate) fn made_up_choices_with_servers() -> ModelChoices {
+        ModelChoices {
+            looked: Looked {
+                set: vec!["ANTHROPIC_API_KEY"],
+                stored: vec!["DeepSeek"],
+                providers: 16,
+                servers: vec![
+                    FoundServer {
+                        program: Some("Ollama"),
+                        port: 11434,
+                        usable: 2,
+                        models: 5,
+                    },
+                    FoundServer {
+                        program: None,
+                        port: 8000,
+                        usable: 1,
+                        models: 1,
+                    },
+                ],
+                silent: vec![1234, 8080, 12434],
+                machine: "this Mac",
+            },
+            ..choices_with(&servers(), &[])
+        }
+    }
+
+    fn choices_with(servers: &[LocalServer], agreed: &[AddedServer]) -> ModelChoices {
         let (first, now) = (profile(LOCAL), profile(FLASH));
         let used = [
             used(
@@ -460,6 +624,12 @@ pub(crate) mod tests {
                 "2026-12-20T10:00:00Z",
             ),
             used(
+                "example-coder:35b",
+                Provider::OpenaiCompatible,
+                Some("http://localhost:11434/v1"),
+                "2026-12-19T12:00:00Z",
+            ),
+            used(
                 "secret-taker",
                 Provider::OpenaiCompatible,
                 Some("https://elsewhere.example/v1"),
@@ -471,9 +641,17 @@ pub(crate) mod tests {
             of_new_sessions: None,
             used: &used,
             providers: &providers(),
+            servers,
+            agreed,
+            machine: "this Mac",
             listed: &on_the_lists,
         };
         model_choices(&sources, TODAY)
+    }
+
+    fn ids_of<'a>(models: &[&'a ModelChoice]) -> Vec<&'a str> {
+        let ids = models.iter().map(|choice| choice.profile.model.id.as_str());
+        ids.collect()
     }
 
     fn ids(models: &[ModelChoice]) -> Vec<&str> {
@@ -555,6 +733,9 @@ pub(crate) mod tests {
                 of_new_sessions: None,
                 used: &[],
                 providers: &providers(),
+                servers: &[],
+                agreed: &[],
+                machine: "this Mac",
                 listed: &on_the_lists,
             };
             let choices = model_choices(&sources, TODAY);
@@ -592,6 +773,9 @@ pub(crate) mod tests {
                 of_new_sessions: None,
                 used: &[],
                 providers: &[],
+                servers: &[],
+                agreed: &[],
+                machine: "this Mac",
                 listed: &on_the_lists,
             };
             model_choices(&sources, TODAY).used.remove(0)
@@ -622,6 +806,9 @@ pub(crate) mod tests {
                 of_new_sessions: Some(new),
                 used: &[],
                 providers: &[],
+                servers: &[],
+                agreed: &[],
+                machine: "this Mac",
                 listed: &on_the_lists,
             };
             let used = model_choices(&sources, TODAY).used;
@@ -636,6 +823,10 @@ pub(crate) mod tests {
         assert_eq!(of(&profile(&responses)), "deepseek-flash");
         let elsewhere = FLASH.replace("api.deepseek.com", "models.example");
         assert_eq!(of(&profile(&elsewhere)), "deepseek-flash deepseek-flash");
+        // On a server Halter doesn't know, the format says which part of it answers.
+        let here = |format: &str| profile(&LOCAL.replace("openai-compatible", format));
+        let on = here("openai-compatible").model;
+        assert!(!is_one_model(&on, &here("openai-responses").model));
     }
 
     #[test]
@@ -646,6 +837,9 @@ pub(crate) mod tests {
             of_new_sessions: None,
             used: &[],
             providers: &[],
+            servers: &[],
+            agreed: &[],
+            machine: "this Mac",
             listed: &on_the_lists,
         };
         let choice = model_choices(&sources, TODAY).used.remove(0);
@@ -664,6 +858,9 @@ pub(crate) mod tests {
                 of_new_sessions: None,
                 used: &used,
                 providers: &[],
+                servers: &[],
+                agreed: &[],
+                machine: "this Mac",
                 listed: &on_the_lists,
             };
             model_choices(&sources, TODAY).used.remove(1).last_used
@@ -671,6 +868,149 @@ pub(crate) mod tests {
         assert_eq!(of("example-local", url), Some(LastUsed::At(at(time))));
         assert_eq!(of("example-other", url), None);
         assert_eq!(of("example-local", Some("http://localhost:9090/v1")), None);
+    }
+
+    #[test]
+    fn models_on_this_machine_come_after_the_hosted_ones_and_say_what_rules_them_out() {
+        let choices = made_up_choices_with_servers();
+        let names: Vec<_> = choices
+            .providers
+            .iter()
+            .map(|it| it.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Anthropic",
+                "DeepSeek",
+                "Ollama on this Mac",
+                "port 8000 on this Mac"
+            ]
+        );
+        let cannot: Vec<_> = choices.providers[2]
+            .models
+            .iter()
+            .map(ModelChoice::cannot)
+            .collect();
+        let small = CannotUse::SmallWindow { tokens: 4_096 };
+        assert_eq!(
+            cannot,
+            [
+                None,
+                None,
+                Some(WhyNot::Lacks(CannotUse::NoToolCalling)),
+                Some(WhyNot::Lacks(small)),
+                Some(WhyNot::NotLoaded),
+            ]
+        );
+        let all = choices.all();
+        assert!(all.iter().all(|choice| choice.cannot().is_none()));
+        // One that was used before is offered again.
+        assert_eq!(ids(&choices.used)[3], "example-coder:35b");
+    }
+
+    #[test]
+    fn a_model_on_this_machine_is_free_only_when_it_surely_runs_here() {
+        let choices = made_up_choices_with_servers();
+        let free = |at: usize, index: usize| {
+            let prices = choices.providers[at].models[index].prices;
+            prices.map(|prices| prices.input)
+        };
+        assert_eq!(free(2, 0), Some(0.0));
+        assert_eq!(free(2, 1), None);
+        assert_eq!(free(3, 0), None);
+        let coder = &choices.providers[2].models[0].profile;
+        assert_eq!(coder.model.window_tokens, Some(65_536));
+        assert_eq!(coder.context.unwrap().clear_at_tokens, 90_000);
+        assert_eq!(coder.model.max_turns, Some(30));
+        assert_eq!(choices.providers[3].models[0].profile.context, None);
+    }
+
+    #[test]
+    fn a_server_is_asked_about_until_the_user_agreed_and_a_model_that_leaves_every_time() {
+        let asks = |choices: &ModelChoices, index: usize| {
+            let facts = choices.providers[2].models[index].on_this_machine.clone();
+            facts.unwrap().asks
+        };
+        let Asks::Once(agreed) = asks(&made_up_choices_with_servers(), 0) else {
+            panic!("the user has not agreed to it");
+        };
+        assert_eq!(agreed.base_url.as_str(), "http://127.0.0.1:11434/v1");
+        let by_another_name = AddedServer {
+            base_url: ServerUrl::parse("http://localhost:11434/v1").unwrap(),
+            api_key_env: Some("MADE_UP_KEY".to_owned()),
+            ..agreed.clone()
+        };
+
+        let choices = choices_with(&servers(), &[by_another_name]);
+        // Another program can answer under that name.
+        assert_eq!(asks(&choices, 0), Asks::Once(agreed.clone()));
+        let key = &choices.providers[2].models[0].profile.model.api_key_env;
+        assert_eq!(*key, None);
+
+        let choices = choices_with(&servers(), &[agreed]);
+        assert_eq!(asks(&choices, 0), Asks::No);
+        assert_eq!(asks(&choices, 1), Asks::EachTime);
+        let other = choices.providers[3].models[0].on_this_machine.as_ref();
+        assert!(
+            matches!(other.unwrap().asks, Asks::Once(_)),
+            "it is another server"
+        );
+    }
+
+    #[test]
+    fn a_model_the_session_used_on_this_machine_goes_by_what_its_server_says_now() {
+        let on_ollama = |id: &str| {
+            let model = LOCAL.replace("8080", "11434").replace("example-local", id);
+            profile(&model)
+        };
+        let [cloud, small] = ["example-cloud:397b", "example-small:35b"].map(on_ollama);
+        let now = profile(FLASH);
+        let sources = Sources {
+            session: &[(&cloud, None), (&small, None), (&now, None)],
+            of_new_sessions: None,
+            used: &[],
+            providers: &[],
+            servers: &servers(),
+            agreed: &[],
+            machine: "this Mac",
+            listed: &on_the_lists,
+        };
+        let choices = model_choices(&sources, TODAY);
+        let [_, small, cloud] = &choices.used[..] else {
+            panic!("three models were used");
+        };
+        assert_eq!(small.window_tokens, Some(4_096));
+        assert_eq!(small.profile.model.window_tokens, Some(4_096));
+        let is_small = Some(WhyNot::Lacks(CannotUse::SmallWindow { tokens: 4_096 }));
+        assert_eq!(small.cannot(), is_small);
+        let asks = &cloud.on_this_machine.as_ref().unwrap().asks;
+        assert_eq!(*asks, Asks::EachTime);
+        assert!(!ids_of(&choices.all()).contains(&"example-small:35b"));
+    }
+
+    #[test]
+    fn a_profile_on_a_server_of_this_machine_takes_its_name_and_window_from_it() {
+        let now = LOCAL
+            .replace("8080", "11434")
+            .replace("example-local", "example-coder:35b");
+        let now = profile(&now.replace("\nwindow_tokens = 100000", ""));
+        let sources = Sources {
+            session: &[(&now, None)],
+            of_new_sessions: None,
+            used: &[],
+            providers: &[],
+            servers: &servers(),
+            agreed: &[],
+            machine: "this Mac",
+            listed: &on_the_lists,
+        };
+        let choice = model_choices(&sources, TODAY).used.remove(0);
+        assert_eq!(choice.runs_on, "Ollama on this Mac");
+        assert_eq!(choice.window_tokens, Some(65_536));
+        assert_eq!(choice.prices.unwrap().input, 0.0);
+        assert_eq!(choice.profile.model.window_tokens, Some(65_536));
+        assert_eq!(choice.on_this_machine.unwrap().asks, Asks::No);
     }
 
     #[test]

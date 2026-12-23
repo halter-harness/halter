@@ -22,10 +22,10 @@
 
 
 
-
       return   use this model in this session
       ← →      change the reasoning effort
       /        search all models
+      w        show what Halter looked at
 
    esc close                                                 context ━━━━━━━━ 0.3%   cost $0.0041
 --- fills
