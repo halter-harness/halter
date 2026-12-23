@@ -193,17 +193,18 @@ fn a_program_that_downloads_what_it_runs_is_refused_with_what_to_do() {
         r#"["npx", "-y", "made-up-server"]"#,
         r#"["/usr/bin/npx", "made-up-server"]"#,
         r#"["uvx", "made-up-server"]"#,
-        r#"["npm", "exec", "made-up-server"]"#,
+        r#"["npm", "--yes", "exec", "made-up-server"]"#,
         r#"["/usr/bin/pnpm", "dlx", "made-up-server"]"#,
         r#"["uv", "tool", "run", "made-up-server"]"#,
         r#"["pipx", "run", "made-up-server"]"#,
+        r#"["yarn", "dlx", "made-up-server"]"#,
+        // What this starts is named in another file, which no yes covers.
+        r#"["/usr/bin/npm", "start"]"#,
+        r#"["/opt/bun", "--silent", "x", "made-up-server"]"#,
     ] {
         let (key, problem) = bad_value(&format!("[mcp.made-up]\ncommand = {command}\n"));
         assert_eq!(key, "mcp.made-up.command[0]");
-        assert!(
-            problem.contains("downloads code when it starts"),
-            "{problem}"
-        );
+        assert!(problem.contains("downloads the code it runs"), "{problem}");
         assert!(
             problem.contains("install the package at a fixed version"),
             "{problem}"
@@ -216,10 +217,26 @@ fn a_program_that_downloads_what_it_runs_is_refused_with_what_to_do() {
         let (_, problem) = bad_value(&format!("[mcp.made-up]\ncommand = {command}\n"));
         assert!(problem.contains("in a container"), "{problem}");
     }
+    let (_, problem) = bad_value("[mcp.made-up]\ncommand = [\"/usr/bin/env\", \"npx\"]\n");
+    assert!(problem.contains("give the path of that one"), "{problem}");
 
     let scratch = Scratch::new();
-    scratch.write_user("[mcp.made-up]\ncommand = [\"/usr/bin/npm\", \"start\"]\n");
+    scratch.write_user("[mcp.made-up]\ncommand = [\"/opt/bun\", \"/srv/x\", \"x\"]\n");
     assert!(scratch.read().is_ok());
+}
+
+#[test]
+fn a_credential_of_a_server_or_the_search_is_never_passed_to_commands() {
+    for table in [
+        "[mcp.made-up]\ncommand = [\"/opt/server\"]\ncredentials = [\"OTHER\", \"TRACKER_LOGIN\"]\n",
+        "[mcp.made-up]\nurl = \"https://tracker.example\"\ntoken = \"TRACKER_LOGIN\"\n",
+        "[search]\nprovider = \"parallel\"\nkey = \"TRACKER_LOGIN\"\n",
+    ] {
+        let pass = "[environment]\npass = [\"LANG\", \"TRACKER_LOGIN\"]\n";
+        let (key, problem) = bad_value(&format!("{pass}{table}"));
+        assert_eq!(key, "environment.pass[1]");
+        assert!(problem.contains("commands never get those"), "{problem}");
+    }
 }
 
 #[test]
@@ -266,6 +283,10 @@ fn a_value_no_server_can_use_is_refused_by_its_key() {
         ("url = \"https://user@made-up.example\"\n".to_owned(), "url"),
         ("url = \"https://:pw@made-up.example\"\n".to_owned(), "url"),
         ("url = \"https://made-up.example#key\"\n".to_owned(), "url"),
+        (
+            "url = \"https://made-up.example?team=shop&api_key=1\"\n".to_owned(),
+            "url",
+        ),
         ("url = \"made-up.example\"\n".to_owned(), "url"),
         (
             "url = \"https://made-up.example\"\ntoken = \"sk-1\"\n".to_owned(),

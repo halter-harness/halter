@@ -537,6 +537,18 @@ fn apply_extension_tables(
     extensions.hooks = extension_settings::hooks(hooks, &extensions.servers, home)?;
     extensions.search = search.map(extension_settings::search).transpose()?;
     extensions.notes = extension_settings::notes(notes);
+    let passed = policy.pass.iter().position(|name| {
+        extensions
+            .credentials()
+            .any(|credential| credential == name)
+    });
+    if let Some(index) = passed {
+        return Err((
+            format!("environment.pass[{index}]"),
+            "a server or the search uses it as a credential, and commands never get those"
+                .to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -723,7 +735,8 @@ fn expand(text: &str, home: Option<&Path>) -> Result<PathBuf, String> {
         return Err("it starts with ~, and HOME is not set".to_owned());
     };
     match rest.strip_prefix('/') {
-        Some(below) => Ok(home.join(below)),
+        // Joining a path that starts with a slash would leave the home folder.
+        Some(below) => Ok(home.join(below.trim_start_matches('/'))),
         None if rest.is_empty() => Ok(home.to_owned()),
         // `~name` means another user's home, which Halter does not look up.
         None => Err(not_absolute()),
@@ -766,6 +779,14 @@ fn check_words(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a name in capital letters ends the way the name of a credential usually does.
+fn ends_like_a_credential(name: &str) -> bool {
+    let singular = name.strip_suffix('S').unwrap_or(name);
+    CREDENTIAL_ENDINGS
+        .iter()
+        .any(|ending| singular.ends_with(ending))
+}
+
 /// Checks a variable the user passes to every command: a plain name that does not read like a
 /// credential's.
 fn check_passed_name(name: &str) -> Result<(), String> {
@@ -775,12 +796,7 @@ fn check_passed_name(name: &str) -> Result<(), String> {
         );
     }
     // A name of that shape is safe to print: a pasted token has small letters or long runs.
-    let singular = name.strip_suffix('S').unwrap_or(name);
-    if CREDENTIAL_ENDINGS
-        .iter()
-        .any(|ending| singular.ends_with(ending))
-        || CREDENTIAL_NAMES.contains(&name)
-    {
+    if ends_like_a_credential(name) || CREDENTIAL_NAMES.contains(&name) {
         return Err(format!(
             "{name} reads like a credential; grant it to one session with --grant {name}"
         ));
@@ -796,6 +812,7 @@ mod tests {
     fn a_tilde_path_is_expanded_and_a_relative_one_refused() {
         let home = Some(Path::new("/home/dev"));
         assert_eq!(expand("~/data", home), Ok(PathBuf::from("/home/dev/data")));
+        assert_eq!(expand("~//data", home), Ok(PathBuf::from("/home/dev/data")));
         assert_eq!(expand("~", home), Ok(PathBuf::from("/home/dev")));
         assert_eq!(expand("/srv/data", None), Ok(PathBuf::from("/srv/data")));
         assert!(expand("data", home).is_err());

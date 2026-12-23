@@ -12,7 +12,7 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::extensions::{HookTime, SearchService};
-use crate::policy::{BadValue, check_hosts, expand};
+use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
 use crate::tool_word::ToolWord;
 
@@ -34,21 +34,14 @@ const NAME_SEPARATOR: &str = "__";
 /// Halter's own tools, which a hook may name whether or not the session offers them.
 const OWN_TOOLS: [&str; 5] = ["shell", "edit", "web_search", "web_fetch", "propose_note"];
 
-/// Programs that download the code they run, alone or with the word after them.
-const DOWNLOADING: [(&str, &[&str]); 9] = [
-    ("npx", &[]),
-    ("uvx", &[]),
-    ("bunx", &[]),
-    ("pnpx", &[]),
-    ("npm", &["exec", "x"]),
-    ("pnpm", &["dlx"]),
-    ("yarn", &["dlx"]),
-    ("uv", &["run", "tool"]),
-    ("pipx", &["run"]),
+/// Programs that look up or download the code they run each time they start.
+const PACKAGE_RUNNERS: [&str; 12] = [
+    "npm", "npx", "pnpm", "pnpx", "yarn", "yarnpkg", "corepack", "bunx", "uv", "uvx", "pipx",
+    "poetry",
 ];
 
 /// Programs that run the code in a container of their own.
-const CONTAINERS: [&str; 2] = ["docker", "podman"];
+const CONTAINERS: [&str; 3] = ["docker", "podman", "nerdctl"];
 
 /// What the policy says about extensions, for one workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -64,6 +57,20 @@ pub struct ExtensionSettings {
     pub search: Option<SearchSettings>,
     /// How notes about the project are kept.
     pub notes: NoteSettings,
+}
+
+impl ExtensionSettings {
+    /// Every variable that holds a credential of a server or of the search.
+    pub(crate) fn credentials(&self) -> impl Iterator<Item = &String> {
+        let of_servers = self
+            .servers
+            .values()
+            .flat_map(|server| match &server.place {
+                ServerPlace::Local(local) => local.credentials.as_slice(),
+                ServerPlace::Hosted { token, .. } => token.as_slice(),
+            });
+        of_servers.chain(self.search.iter().filter_map(|search| search.key.as_ref()))
+    }
 }
 
 /// An MCP server.
@@ -448,7 +455,7 @@ fn program_and_arguments(command: &[String], home: Option<&Path>) -> Result<Vec<
     let Some(program) = command.first() else {
         return Err(("command".to_owned(), "it must name a program".to_owned()));
     };
-    if let Some(problem) = runs_code_no_yes_can_cover(program, command.get(1)) {
+    if let Some(problem) = runs_code_no_yes_can_cover(program, &command[1..]) {
         return Err(bad(0, problem));
     }
     let mut words = Vec::new();
@@ -467,9 +474,9 @@ fn program_and_arguments(command: &[String], home: Option<&Path>) -> Result<Vec<
     Ok(words)
 }
 
-/// Why a yes to `program`, started with `argument`, would cover nothing, or none when it covers
-/// what runs.
-fn runs_code_no_yes_can_cover(program: &str, argument: Option<&String>) -> Option<String> {
+/// Why a yes to `program`, started with `arguments`, would not cover the code that runs, or none
+/// when it can.
+fn runs_code_no_yes_can_cover(program: &str, arguments: &[String]) -> Option<String> {
     let name = Path::new(program).file_name()?.to_str()?;
     if CONTAINERS.contains(&name) {
         return Some(format!(
@@ -477,13 +484,17 @@ fn runs_code_no_yes_can_cover(program: &str, argument: Option<&String>) -> Optio
              install the program itself and give its path"
         ));
     }
-    let (_, words) = DOWNLOADING.iter().find(|(runner, _)| *runner == name)?;
-    let downloads = words.is_empty() || argument.is_some_and(|word| words.contains(&word.as_str()));
-    downloads.then(|| {
+    if name == "env" {
+        return Some("env only starts another program; give the path of that one".to_owned());
+    }
+    let first_word = arguments.iter().find(|word| !word.starts_with('-'));
+    let runs_packages = PACKAGE_RUNNERS.contains(&name)
+        || (name == "bun" && first_word.is_some_and(|word| word == "x"));
+    runs_packages.then(|| {
         format!(
-            "{name} downloads code when it starts, so your yes to it would not hold for what \
-             runs; install the package at a fixed version, then give the path of the installed \
-             file"
+            "{name} finds or downloads the code it runs when it starts, so your yes to it would \
+             not hold for what runs; install the package at a fixed version, then give the path \
+             of the installed file"
         )
     })
 }
@@ -510,17 +521,24 @@ fn check_variable(name: &str) -> Result<(), String> {
     )
 }
 
-/// A hosted server's address: HTTPS, with no user name, password or fragment, any of which
-/// could hold a secret that belongs in a variable.
+/// A hosted server's address: HTTPS, with no user name, password or fragment, and no parameter
+/// named like a credential. Any of these could hold a secret that belongs in a variable.
 fn hosted_address(text: &str) -> Result<Url, String> {
     let url = Url::parse(text).map_err(|error| format!("it is not an address: {error}"))?;
     if url.scheme() != "https" {
         return Err("it must start with https://".to_owned());
     }
-    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+    let holds_a_key = url
+        .query_pairs()
+        .any(|(name, _)| ends_like_a_credential(&name.to_ascii_uppercase()));
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || holds_a_key
+    {
         return Err(
-            "it may hold no user name, password or fragment; name the variable that holds the \
-             key in token"
+            "it may hold no user name, password, fragment or parameter for a key; name the \
+             variable that holds the key in token"
                 .to_owned(),
         );
     }
