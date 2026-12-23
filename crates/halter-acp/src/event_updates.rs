@@ -540,7 +540,7 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
     use halter_core::approval::Finding;
-    use halter_core::event::SessionChange;
+    use halter_core::event::{SessionChange, ToolStatus};
     use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
@@ -774,6 +774,34 @@ mod tests {
             ["shell", "web_fetch", "web_search"].map(&mut told_of),
             [false, true, false]
         );
+    }
+
+    #[test]
+    fn the_end_of_an_edit_leaves_its_change_on_show_and_the_end_of_a_command_brings_its_output() {
+        let brings_text = |name: &str| {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+            updates.of(call_started(name));
+            let told = updates.of(recorded(Entry::ToolCallFinished {
+                call_id: "call_1".to_owned(),
+                status: ToolStatus::Completed,
+                output: "done".to_owned(),
+                exit_code: None,
+                duration_ms: None,
+                bytes_left_out: 0,
+                output_file: None,
+                pictures: Vec::new(),
+                network: None,
+                workspace_after: None,
+                closed_late: false,
+                outside_text: false,
+                addresses: Vec::new(),
+            }));
+            let [Told::Update(update)] = told.as_slice() else {
+                panic!("the end of a call is one update: {told:?}");
+            };
+            !serde_json::to_value(update).unwrap()["content"].is_null()
+        };
+        assert_eq!(["edit", "shell"].map(brings_text), [false, true]);
     }
 
     fn call_started(name: &str) -> Event {
