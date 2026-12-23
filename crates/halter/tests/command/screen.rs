@@ -115,6 +115,14 @@ impl Written {
         self.wait_for_seen(wanted, |seen| shown_row(seen, row).contains(wanted));
     }
 
+    /// Waits until some row of the screen shows `wanted`, for a text whose row depends on how
+    /// what is above it wraps.
+    fn wait_for_a_row(&mut self, wanted: &str) {
+        self.wait_for_seen(wanted, |seen| {
+            (1..=STATUS_ROW).any(|row| shown_row(seen, row).contains(wanted))
+        });
+    }
+
     /// Waits until halter has written `wanted` after the first `from` bytes.
     fn wait_for_after(&mut self, wanted: &str, from: usize) {
         self.wait_for_seen(wanted, |seen| {
@@ -434,7 +442,7 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     .unwrap();
     let mut halter = OnTerminal::start_with(&scratch, &[]);
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -446,11 +454,9 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
     for wanted in [
         "fix the dates",
         "The dates are fixed.",
-        &format!(
-            "Session {} · 1 prompt · 1 turn",
-            &session[session.len() - 8..]
-        ),
-        &format!("Carry on with  halter resume {session} \"...\" --session-dir "),
+        &format!("Session {} ran for ", &session[session.len() - 8..]),
+        ", with 1 prompt and 1 turn.",
+        &format!("To carry on, run  halter resume {session} \"...\" --session-dir "),
         "halter: session closed",
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
@@ -473,7 +479,7 @@ fn a_light_terminal_gets_the_light_theme() {
     let mut halter = OnTerminal::start(&scratch);
     halter.written.background = Some(LIGHT_BACKGROUND);
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -490,7 +496,7 @@ fn a_prompt_that_ends_while_the_window_is_out_of_focus_rings_the_bell() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
 
     halter.press(FOCUS_LOST);
     halter.press("fix the dates\r");
@@ -518,7 +524,7 @@ fn a_terminal_with_a_plain_locale_gets_only_ascii() {
         &[("LANG", "C")],
     );
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     halter.written.wait_for("`-");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -538,7 +544,7 @@ fn a_signal_ends_halter_while_a_terminal_that_stopped_reading_holds_the_print() 
     let server = ModelServer::start(vec![text(&reply)]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("write a thousand lines\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     halter.press("\u{4}");
@@ -572,12 +578,14 @@ fn the_mouse_wheel_scrolls_back_through_a_long_reply() {
     let server = ModelServer::start(vec![text(&reply)]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("write sixty lines\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
     halter.press(WHEEL_UP);
-    halter.written.wait_for("scrolled up");
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "go to the newest line");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -631,7 +639,7 @@ fn control_t_shows_the_conversation_in_the_pager_and_the_screen_comes_back() {
     let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = start_with_saving_pager(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let before_the_pager = halter.written.seen.len();
@@ -675,7 +683,7 @@ fn control_g_writes_the_prompt_in_the_editor_and_return_sends_what_it_left() {
         &["--profile", profile.to_str().unwrap()],
         &[("VISUAL", editor), ("TMPDIR", temporary.to_str().unwrap())],
     );
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the");
     halter.written.wait_for("fix the");
     let before_the_editor = halter.written.seen.len();
@@ -715,7 +723,7 @@ fn a_terminate_signal_while_the_pager_is_open_ends_it_and_gives_the_terminal_bac
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = start_with_saving_pager(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let before_the_pager = halter.written.seen.len();
@@ -734,7 +742,7 @@ fn control_y_sends_the_latest_reply_to_the_clipboard() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
@@ -758,16 +766,15 @@ fn a_copy_on_a_terminal_that_ignores_it_says_nothing_was_copied() {
         &["--profile", profile.to_str().unwrap()],
         &[("TERM_PROGRAM", "Apple_Terminal")],
     );
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
     halter.press("\u{19}");
     // The status line, at the bottom.
-    halter.written.wait_for_row(
-        STATUS_ROW,
-        "nothing was copied: this terminal ignores copies",
-    );
+    halter
+        .written
+        .wait_for_row(STATUS_ROW, "Nothing was copied, because this terminal");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -778,7 +785,7 @@ fn a_drag_over_a_reply_sends_the_selection_to_the_clipboard() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
@@ -798,7 +805,7 @@ fn a_click_on_a_code_blocks_icon_sends_its_code_to_the_clipboard() {
     let server = ModelServer::start(vec![text("Run this:\n```sh\ncargo test\n```")]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("how do I test\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
 
@@ -822,7 +829,7 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("/view outline\r");
     // Only the cells that changed are written, so the status line's words come in pieces that
     // differ from one machine to the next. The setting is saved before the screen redraws, so
@@ -837,7 +844,7 @@ fn a_view_chosen_with_a_command_opens_the_next_session() {
     assert_eq!(kept, "view = \"outline\"\n");
 
     let mut again = OnTerminal::start(&scratch);
-    again.written.wait_for("view: outline");
+    again.written.wait_for_row(STATUS_ROW, "show more");
     let (ended, written) = again.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
@@ -852,7 +859,7 @@ fn with_no_mouse_the_mouse_stays_with_the_terminal() {
         &["--profile", profile.to_str().unwrap(), "--no-mouse"],
     );
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -866,7 +873,7 @@ fn a_terminate_signal_gives_the_terminal_back() {
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -883,7 +890,7 @@ fn a_hang_up_gives_the_terminal_back() {
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
 
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     let (ended, written) = halter.end_with(Last::Signal(Signal::SIGHUP));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -895,7 +902,7 @@ fn a_hang_up_after_the_window_has_gone_still_closes_the_session_cleanly() {
     let server = ModelServer::start(vec![]);
     let scratch = Scratch::new(&server.base_url);
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
 
     // Closing the terminal's other end is what closing its window does: every read and write
     // on halter's end fails from then on.
@@ -997,14 +1004,8 @@ const PAGE_ROW: usize = 7;
 /// The row of the screen that the first line being written is on.
 const WRITING_ROW: usize = 35;
 
-/// The row of the first screen that tells of checkpoints.
-const CHECKPOINTS_ROW: usize = 12;
-
-/// The row of the start screen that names the project.
-const PROJECT_ROW: usize = CHECKPOINTS_ROW - 2;
-
 /// The row of the screen the list's first session is on.
-const FIRST_SESSION_ROW: usize = 4;
+const FIRST_SESSION_ROW: usize = 5;
 
 #[test]
 fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
@@ -1033,7 +1034,7 @@ fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
         "The dates are fixed.",
         "add a test",
         "Test added.",
-        "2 prompts · 2 turns",
+        "with 2 prompts and 2 turns.",
     ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
@@ -1055,7 +1056,7 @@ fn a_session_opened_and_opened_again_with_checkpoints_switched_off_says_so() {
         &scratch,
         &["--profile", profile.to_str().unwrap(), "--no-checkpoints"],
     );
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -1088,7 +1089,7 @@ fn a_new_session_and_an_opened_one_say_which_tables_they_do_not_use_yet() {
     let warning = "this version of Halter reads the policy's hooks and does not use them yet";
 
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -1137,17 +1138,17 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
     std::fs::write(&left, "left by a command").unwrap();
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
-    halter.written.wait_for("prompt 1 was cut off");
+    halter.written.wait_for("Prompt 1 was cut off");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let printed = printed_after_the_screen(&written);
-    let command = format!("Carry on with  halter --resume {id} --session-dir ");
+    let command = format!("To carry on, run  halter --resume {id} --session-dir ");
     assert!(printed.contains(&command), "{printed:?}");
     assert!(left.exists());
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
-    halter.written.wait_for("prompt 1 was cut off");
+    halter.written.wait_for("Prompt 1 was cut off");
     halter.press_until("\r", || scratch.record().contains("prompt_ended"));
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
@@ -1162,14 +1163,18 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     let id = cut_off_before_the_reply(&scratch);
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
-    halter.written.wait_for("prompt 1 was cut off");
+    halter.written.wait_for("Prompt 1 was cut off");
     halter.press_until("\r", || scratch.record().contains("prompt_ended"));
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let printed = printed_after_the_screen(&written);
-    for wanted in ["fix the dates", "The dates are fixed.", "1 prompt · "] {
+    for wanted in [
+        "fix the dates",
+        "The dates are fixed.",
+        "with 1 prompt and ",
+    ] {
         assert!(printed.contains(wanted), "{wanted:?} in {printed:?}");
     }
     let started =
@@ -1247,17 +1252,15 @@ fn the_first_screen_and_status_say_what_checkpoints_cover() {
     fs::write(made.join("output"), "text").expect("the workspace is writable");
 
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for_row(CHECKPOINTS_ROW, "on · 3 files");
+    halter.written.wait_for_a_row("Checkpoints  │ On");
     halter
         .written
-        .wait_for_row(CHECKPOINTS_ROW, "not covered: made/");
+        .wait_for_a_row("It can't undo changes in made/.");
     halter.press("/status\r");
     halter
         .written
-        .wait_for_row(CHECKPOINTS_ROW + 1, "Checkpoints: on · 3 files · ");
-    halter
-        .written
-        .wait_for_row(CHECKPOINTS_ROW + 2, "Not covered: made/");
+        .wait_for_a_row("Checkpoints are on and cover 3 files.");
+    halter.written.wait_for_a_row("They don't cover made/.");
     let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
@@ -1282,7 +1285,9 @@ fn a_session_on_the_screen_sends_the_notes_counts_them_and_says_which_are_left_o
 
     let mut halter =
         OnTerminal::start_with_env(&scratch, &flags, &[("CI_TOKEN", "made-up-token-01")]);
-    halter.written.wait_for_row(PROJECT_ROW, "1 note");
+    halter
+        .written
+        .wait_for_a_row("Halter sends your note about it");
     halter.press("say hello\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -1332,7 +1337,7 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
         ],
         &[("VISUAL", editor), ("CI_TOKEN", "made-up-token-01")],
     );
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
 
     halter.press("/notes\r");
     halter
@@ -1367,7 +1372,7 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
     halter.press("\u{1b}");
     halter
         .written
-        .wait_for_row(WRITING_ROW, "Say what you want done");
+        .wait_for_row(WRITING_ROW, "Type what you want done");
     halter.press("/remember  Run make before a commit. \r");
     halter
         .written
@@ -1451,7 +1456,7 @@ fn an_editor_that_is_not_there_changes_nothing_and_says_so() {
     let profile = scratch.path().join("profile.toml");
     let flags = ["--profile", profile.to_str().unwrap()];
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", "no-such-editor")]);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("/notes\r");
     halter
         .written
@@ -1483,7 +1488,7 @@ fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
     let flags = ["--profile", profile.to_str().unwrap()];
     let editor = "printf 'Two lines.\\nNot one.\\n' >";
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[("VISUAL", editor)]);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("/notes\r");
     halter
         .written
@@ -1500,7 +1505,7 @@ fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
     let nowhere = [("HOME", ""), ("HALTER_HOME", "")];
     let flags = [&flags[..], &["--sandbox", "outside"]].concat();
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &nowhere);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("/remember Use tabs.\r");
     halter
         .written
@@ -1524,10 +1529,9 @@ fn status_says_that_a_session_from_an_older_record_format_takes_no_checkpoints()
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
     halter.written.wait_for("Hello.");
     halter.press("/status\r");
-    let why = "the session's record has no place for checkpoints";
     halter
         .written
-        .wait_for_row(CHECKPOINTS_ROW + 4, &format!("Checkpoints: off, {why}"));
+        .wait_for_a_row("Halter can't take any, because the session's record has");
     let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
@@ -1541,15 +1545,15 @@ fn the_pager_shows_what_a_rewind_would_change_in_each_file() {
     ]);
     let scratch = Scratch::with_checkpoints(&server.base_url);
     let mut halter = start_with_saving_pager(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("check the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     halter.press("/rewind\r");
-    halter.written.wait_for_row(PAGE_ROW, "before prompt 1");
+    halter.written.wait_for_row(PAGE_ROW + 1, "before prompt 1");
     halter.press("\r");
     halter
         .written
-        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+        .wait_for_row(PAGE_ROW + 9, "it wasn't there before prompt");
 
     let before_the_pager = halter.written.seen.len();
     halter.press("d");
@@ -1585,25 +1589,27 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     let scratch = Scratch::with_checkpoints(&server.base_url);
     let made = scratch.workspace().join("made.txt");
     let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Say what you want done");
+    halter.written.wait_for("Type what you want done");
     halter.press("make a file\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     assert!(made.exists());
 
     halter.press("\u{1b}");
-    halter.written.wait_for_row(STATUS_ROW, "again to rewind");
+    halter.written.wait_for_row(STATUS_ROW, "again to rewind.");
     halter.press("\u{1b}");
-    halter.written.wait_for_row(PAGE_ROW, "before prompt 1");
+    halter.written.wait_for_row(PAGE_ROW + 1, "before prompt 1");
     halter.press("\r");
     halter
         .written
-        .wait_for_row(PAGE_ROW, "made.txt   created since, will be removed");
+        .wait_for_row(PAGE_ROW + 4, "it wasn't there before prompt");
     // The page takes the key once the preview has been in sight a second with no early press.
     halter.press_every(1050, "\r", || scratch.record().contains("rewind_started"));
     halter.written.wait_until("the rewind's end", || {
         scratch.record().contains("\"rewound\"")
     });
-    halter.written.wait_for("1 file restored");
+    halter
+        .written
+        .wait_for_a_row("Rewound to before prompt 1. Halter deleted 1 file.");
     // The prompt is back in the writing area, so it is cleared before the key that quits.
     halter.press("\u{3}");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -1612,7 +1618,7 @@ fn a_prompt_is_rewound_with_its_file_from_the_screen() {
     assert!(!made.exists());
     let printed = printed_after_the_screen(&written);
     assert!(
-        printed.contains("rewound to before prompt 1"),
+        printed.contains("Rewound to before prompt 1."),
         "{printed:?}"
     );
     assert!(!printed.contains("The file is made."), "{printed:?}");

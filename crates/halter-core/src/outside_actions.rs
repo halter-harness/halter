@@ -135,7 +135,7 @@ fn goes_through_the_proxy(boundary: Option<&Boundary>) -> bool {
 }
 
 /// Adds the folders outside the workspace that commands of the session with the id `session`
-/// could write to. Halter's home is known by the session's temporary folder in it.
+/// could write to.
 fn add_folders(
     reach: &mut OutsideReach,
     boundary: Option<&Boundary>,
@@ -143,12 +143,7 @@ fn add_folders(
     session: &str,
 ) {
     let writable = boundary.map_or(&[][..], |boundary| &boundary.writable);
-    let temporary = Path::new("temp").join(session);
-    let halter_home = writable
-        .iter()
-        .map(Path::new)
-        .find(|folder| folder.ends_with(&temporary))
-        .and_then(|folder| folder.ancestors().nth(2));
+    let halter_home = boundary.and_then(|boundary| boundary.halter_home(session));
     for folder in writable {
         let path = Path::new(folder);
         if path.starts_with(workspace) || reach.folders.contains(folder) {

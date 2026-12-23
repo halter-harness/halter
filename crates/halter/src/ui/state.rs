@@ -2,7 +2,7 @@
 //! no terminal code, so tests drive it with events and keys alone.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
@@ -302,8 +302,7 @@ pub(crate) enum Activity {
 }
 
 /// The note when a copy reached no clipboard.
-const NOT_COPIED: &str =
-    "nothing was copied: this terminal ignores copies from programs. Hold fn and drag to select";
+const NOT_COPIED: &str = "Nothing was copied, because this terminal ignores programs that copy. Hold fn and drag to select.";
 
 /// Everything the screen draws.
 #[expect(
@@ -419,6 +418,8 @@ pub(crate) struct State {
     /// The prompt that was cut off, shown in place of the writing area until the user says what
     /// happens to it.
     pub(crate) cut_off: Option<CutOffPrompt>,
+    // The session's id from line 0.
+    session_id: String,
     // The session's boundary from line 0, which each process that takes it over starts from.
     first_boundary: Option<Boundary>,
     // The boundary the session runs under now, which says what a stopped command could reach.
@@ -479,6 +480,7 @@ impl State {
             stop_armed: false,
             question: None,
             cut_off: None,
+            session_id: String::new(),
             first_boundary: None,
             boundary: None,
             hosts_allowed: Vec::new(),
@@ -564,8 +566,9 @@ impl State {
                 self.store = told;
             }
             Event::RewindPreview { to, receipt } => {
+                let own = self.halter_home();
                 if let Some(Page::Rewind(page)) = &mut self.page {
-                    page.would(to, receipt);
+                    page.would(to, Box::new(without_own_folders(&receipt, own.as_deref())));
                 }
             }
             Event::RewindDifferences { to, differences } => {
@@ -584,7 +587,7 @@ impl State {
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
                     Some(Page::Keys | Page::Status | Page::Notes(_)) | None if chosen => {
-                        self.note = Some(format!("not rewound: {why}"));
+                        self.note = Some(format!("Halter didn't rewind, because {why}."));
                     }
                     // What it would do was asked, and the user has left the page since.
                     Some(Page::Keys | Page::Status | Page::Notes(_)) | None => {}
@@ -843,7 +846,7 @@ impl State {
             }
             Entry::ModelCallStopped { .. } => {
                 self.drop_streamed_reply();
-                self.notice("The model call was stopped before its reply was whole.".to_owned());
+                self.notice("The model call was stopped before the reply finished.".to_owned());
             }
             Entry::ToolCallStarted {
                 call_id,
@@ -913,8 +916,17 @@ impl State {
         }
     }
 
+    /// Halter's home, when the session's commands could write to folders in it.
+    fn halter_home(&self) -> Option<PathBuf> {
+        let boundary = self.boundary.as_ref()?;
+        boundary
+            .halter_home(&self.session_id)
+            .map(Path::to_path_buf)
+    }
+
     /// Takes in what line 0 says about the session.
     fn session_started(&mut self, manifest: &Manifest) {
+        self.session_id.clone_from(&manifest.session_id);
         self.workspace = PathBuf::from(&manifest.workspace);
         self.instructions.clone_from(&manifest.project_instructions);
         self.notes_sent = crate::text_log::notes_sent(manifest);
@@ -943,7 +955,7 @@ impl State {
         self.items.push(Item::Rewound {
             place,
             kind,
-            receipt: Box::new(receipt.clone()),
+            receipt: Box::new(without_own_folders(receipt, self.halter_home().as_deref())),
         });
         if cannot_be_undone(receipt, after) {
             self.notice(NO_UNDO.to_owned());
@@ -1185,18 +1197,18 @@ impl State {
     /// Shows the places the session can be rewound to, or says why there is none.
     fn open_rewind(&mut self) {
         if self.runs() {
-            self.note = Some("a rewind waits until Halter has stopped".to_owned());
+            self.note = Some("You can rewind once Halter has stopped.".to_owned());
             return;
         }
         if self.rewinding.is_some() {
-            self.note = Some("a rewind is still running".to_owned());
+            self.note = Some("Halter is still busy with the last rewind.".to_owned());
             return;
         }
         match rewind_targets(&self.lines) {
-            Err(why) => self.note = Some(why.to_string()),
+            Err(why) => self.note = Some(format!("Halter can't rewind: {why}.")),
             Ok(targets) => match RewindMenu::new(&targets, &self.lines) {
                 Some(menu) => self.open_page(Page::Rewind(RewindPage::new(menu))),
-                None => self.note = Some("there is no prompt to go back to yet".to_owned()),
+                None => self.note = Some("There is no prompt to go back to yet.".to_owned()),
             },
         }
     }
@@ -1593,7 +1605,7 @@ impl State {
             KeyCode::PageDown => self.page_top += PAGE_ROWS,
             KeyCode::Char('y') if control && self.page == Some(Page::Status) => {
                 self.screen_action = Some(ScreenAction::CopyMeterCommand);
-                self.note = Some("sent the halter meter command to the clipboard".to_owned());
+                self.note = Some("Sent the halter meter command to the clipboard.".to_owned());
             }
             _ => {}
         }
@@ -1671,7 +1683,7 @@ impl State {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
                     self.note = Some(format!(
-                        "{} is kept, and shows on a terminal with more colours",
+                        "Halter will use the {} theme on a terminal with more colours.",
                         theme.name()
                     ));
                 }
@@ -1824,7 +1836,7 @@ impl State {
             self.selection = None;
             return;
         }
-        self.note = Some("sent the selection to the clipboard".to_owned());
+        self.note = Some("Sent the selection to the clipboard.".to_owned());
         self.screen_action = Some(ScreenAction::Copy(text));
     }
 
@@ -1850,7 +1862,7 @@ impl State {
         let Some(copy) = self.copy_rows.iter().find(hit) else {
             return false;
         };
-        self.note = Some(format!("sent {} to the clipboard", copy.what));
+        self.note = Some(format!("Sent {} to the clipboard.", copy.what));
         self.screen_action = Some(ScreenAction::Copy(copy.text.clone()));
         true
     }
@@ -1934,7 +1946,7 @@ impl State {
         });
         if let Some(text) = latest {
             self.screen_action = Some(ScreenAction::Copy(text));
-            self.note = Some("sent the latest reply to the clipboard".to_owned());
+            self.note = Some("Sent the latest reply to the clipboard.".to_owned());
         }
     }
 
@@ -2177,6 +2189,17 @@ impl State {
     }
 }
 
+/// `receipt` without the folders in Halter's `home`. Commands can always write to those, so they
+/// say nothing about this rewind.
+fn without_own_folders(receipt: &Receipt, home: Option<&Path>) -> Receipt {
+    let mut receipt = receipt.clone();
+    if let Some(home) = home {
+        let folders = &mut receipt.not_tracked.outside_folders;
+        folders.retain(|folder| !Path::new(folder).starts_with(home));
+    }
+    receipt
+}
+
 /// The text blocks of a reply, joined. Tool calls show as their own steps.
 fn reply_text(blocks: &[Block]) -> String {
     let texts: Vec<&str> = blocks
@@ -2234,7 +2257,7 @@ fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
 /// What a clear of old results says.
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
-    format!("Cleared {results} old tool {noun} to make room.")
+    format!("Cleared {results} old tool {noun} to free up context.")
 }
 
 /// What a failed model call notice says: why, and what happens next.
@@ -2242,7 +2265,7 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
     let why = failure.to_string();
     match retry_in_ms {
         Some(wait) => format!(
-            "The model call failed: {why}. Trying again in {} s, try {} of {MAX_ATTEMPTS}.",
+            "The model call failed: {why}. Retrying in {}s (attempt {} of {MAX_ATTEMPTS}).",
             wait.div_ceil(1000),
             attempt + 1
         ),
@@ -2286,7 +2309,7 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
 mod tests {
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::receipt::{
-        FilesUntouched, LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath,
+        FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
     use halter_core::rewind::RewindRefused;
     use ratatui::crossterm::event::KeyEventState;
@@ -2308,6 +2331,7 @@ mod tests {
     use crate::ui::sample::{
         delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
+    use crate::ui::theme::DARK;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -2486,7 +2510,7 @@ mod tests {
         );
         assert_eq!(
             state.note.as_deref(),
-            Some("sent the latest reply to the clipboard")
+            Some("Sent the latest reply to the clipboard.")
         );
         state.take_key(press(KeyCode::Char('a')));
 
@@ -2590,8 +2614,8 @@ mod tests {
         assert_eq!(
             state.items[1..],
             [Item::Notice {
-                text: "The model call failed: the provider is overloaded. Trying again in 1 s, \
-                    try 2 of 5."
+                text: "The model call failed: the provider is overloaded. Retrying in 1s \
+                    (attempt 2 of 5)."
                     .to_owned()
             }]
         );
@@ -3449,7 +3473,10 @@ mod tests {
 
     #[test]
     fn a_clear_says_how_many_results_it_cleared() {
-        assert_eq!(cleared_words(1), "Cleared 1 old tool result to make room.");
+        assert_eq!(
+            cleared_words(1),
+            "Cleared 1 old tool result to free up context."
+        );
         let mut state = working();
         state.take_event(line(
             4,
@@ -3459,7 +3486,7 @@ mod tests {
         ));
         assert!(matches!(
             state.items.last(),
-            Some(Item::Notice { text }) if text == "Cleared 2 old tool results to make room."
+            Some(Item::Notice { text }) if text == "Cleared 2 old tool results to free up context."
         ));
     }
 
@@ -3652,7 +3679,7 @@ mod tests {
         assert_eq!(state.page, Some(Page::Status));
         assert_eq!(
             state.note.as_deref(),
-            Some("sent the halter meter command to the clipboard")
+            Some("Sent the halter meter command to the clipboard.")
         );
     }
 
@@ -3687,7 +3714,7 @@ mod tests {
         assert_eq!(state.colours(), crate::ui::theme::TERMINAL);
         assert_eq!(
             state.note.as_deref(),
-            Some("light is kept, and shows on a terminal with more colours")
+            Some("Halter will use the light theme on a terminal with more colours.")
         );
 
         typed(&mut state, "/theme terminal");
@@ -3852,7 +3879,7 @@ mod tests {
         assert_eq!(state.text(), "/usr/bin is missing");
         assert_eq!(
             state.note.as_deref(),
-            Some("/usr/bin is not a command · a space first sends it as words")
+            Some("/usr/bin is not a command. To send it as text, type a space before it.")
         );
     }
 
@@ -3985,11 +4012,11 @@ mod tests {
     fn a_copy_that_reached_no_clipboard_says_so() {
         let mut state = State::new();
         for copied in [Copied::ToTheClipboard, Copied::ToTheTerminal] {
-            state.note = Some("sent the latest reply to the clipboard".to_owned());
+            state.note = Some("Sent the latest reply to the clipboard.".to_owned());
             state.take_copied(copied);
             assert_eq!(
                 state.note.as_deref(),
-                Some("sent the latest reply to the clipboard")
+                Some("Sent the latest reply to the clipboard.")
             );
         }
 
@@ -4694,6 +4721,54 @@ mod tests {
     }
 
     #[test]
+    fn halters_own_folders_are_left_out_of_what_a_rewind_says() {
+        let mut lines = rewound_lines(20);
+        let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+            panic!("line 0 starts the session");
+        };
+        let home = "/home/someone/.halter";
+        let folders = [
+            format!("{home}/temp/{}", manifest.session_id),
+            format!("{home}/cache/dates"),
+            "/srv/data".to_owned(),
+        ];
+        let mut boundary = os_boundary();
+        boundary.writable = folders.to_vec();
+        manifest.boundary = Some(boundary);
+        let receipt = || Receipt {
+            not_tracked: NotTracked {
+                outside_folders: folders.to_vec(),
+                ..NotTracked::default()
+            },
+            ..Receipt::default()
+        };
+        let rewound = lines.pop().map(|mut line| {
+            if let Entry::Rewound { receipt: told, .. } = &mut line.entry {
+                **told = receipt();
+            }
+            line
+        });
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.open_rewind();
+        state.take_key(enter());
+
+        state.take_event(would(receipt()));
+        let (page, _) = rewind_page(&state).lines(Timestamp::UNIX_EPOCH, 100, &DARK);
+        let page: String = page.iter().map(ToString::to_string).collect();
+        assert!(page.contains("/srv/data"), "{page}");
+        assert!(!page.contains(home), "{page}");
+
+        state.take_event(Event::Recorded(rewound.expect("line 19 is the rewind")));
+        let Some(Item::Rewound { receipt, .. }) = state.items.last() else {
+            panic!("the rewind is shown last");
+        };
+        assert_eq!(receipt.not_tracked.outside_folders, ["/srv/data"]);
+    }
+
+    #[test]
     fn esc_twice_at_rest_shows_the_places_and_the_send_key_asks_what_the_newest_would_do() {
         let mut state = State::new();
         for line in rewound_lines(18) {
@@ -4749,11 +4824,11 @@ mod tests {
         };
         assert_eq!(
             rewind(&mut State::new()),
-            "there is no prompt to go back to yet"
+            "There is no prompt to go back to yet."
         );
         assert_eq!(
             rewind(&mut working()),
-            "a rewind waits until Halter has stopped"
+            "You can rewind once Halter has stopped."
         );
 
         let mut old = State::new();
@@ -5049,7 +5124,10 @@ mod tests {
         state.take_key(press(KeyCode::Esc));
         state.take_key(press(KeyCode::Esc));
         assert_eq!(state.page, None);
-        assert_eq!(state.note.as_deref(), Some("a rewind is still running"));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("Halter is still busy with the last rewind.")
+        );
 
         state.take_event(refused);
         let note = state.note.take().expect("the reason is shown");

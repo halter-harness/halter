@@ -65,27 +65,27 @@ const REMEMBER: &str = "/remember";
 static COMMANDS: [Choice; 9] = [
     Choice {
         label: Cow::Borrowed("/view"),
-        about: Cow::Borrowed("how much of each step to show: outline, folded or full"),
+        about: Cow::Borrowed("choose how much of each step to show"),
         then: Then::Fill(Cow::Borrowed("/view ")),
     },
     Choice {
         label: Cow::Borrowed("/spacing"),
-        about: Cow::Borrowed("roomy or compact"),
+        about: Cow::Borrowed("choose roomy or compact spacing"),
         then: Then::Fill(Cow::Borrowed("/spacing ")),
     },
     Choice {
         label: Cow::Borrowed("/theme"),
-        about: Cow::Borrowed("auto, dark, light or the terminal's own colours"),
+        about: Cow::Borrowed("choose the colour theme"),
         then: Then::Fill(Cow::Borrowed("/theme ")),
     },
     Choice {
         label: Cow::Borrowed("/status"),
-        about: Cow::Borrowed("tokens, cache and cost for every turn"),
+        about: Cow::Borrowed("see tokens, cache hits, cost and context for every turn"),
         then: Then::Run(SlashCommand::Status),
     },
     Choice {
         label: Cow::Borrowed("/rewind"),
-        about: Cow::Borrowed("take back what an earlier prompt changed"),
+        about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
         then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
@@ -100,7 +100,7 @@ static COMMANDS: [Choice; 9] = [
     },
     Choice {
         label: Cow::Borrowed("/help"),
-        about: Cow::Borrowed("every key"),
+        about: Cow::Borrowed("see every key"),
         then: Then::Run(SlashCommand::Help),
     },
     Choice {
@@ -119,7 +119,7 @@ static VIEWS: [Choice; 3] = [
     },
     Choice {
         label: Cow::Borrowed("folded"),
-        about: Cow::Borrowed("long output and diffs folded"),
+        about: Cow::Borrowed("each step, with long output and diffs cut short"),
         then: Then::Run(SlashCommand::View(View::Folded)),
     },
     Choice {
@@ -242,7 +242,7 @@ fn arguments(name: &str) -> &'static [Choice] {
 pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand, String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let Some((name, rest)) = words.split_first() else {
-        return Err(format!("{text} is not a command"));
+        return Err(format!("{text} is not a command."));
     };
     if let Some(skill) = skills.iter().find(|skill| skill.label == *name) {
         return Ok(SlashCommand::Skill {
@@ -252,7 +252,7 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
     }
     let Some(command) = COMMANDS.iter().find(|command| command.label == *name) else {
         return Err(format!(
-            "{name} is not a command · a space first sends it as words"
+            "{name} is not a command. To send it as text, type a space before it."
         ));
     };
     if command.label == REMEMBER {
@@ -260,11 +260,11 @@ pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand,
         let note = text.trim_start().strip_prefix(REMEMBER).unwrap_or_default();
         return NoteText::new(note)
             .map(SlashCommand::Remember)
-            .map_err(|why| why.to_string());
+            .map_err(|why| format!("The note was not kept: {why}."));
     }
     match (&command.then, rest) {
         (Then::Run(run), []) => Ok(run.clone()),
-        (Then::Run(_), _) => Err(format!("{name} takes nothing after it")),
+        (Then::Run(_), _) => Err(format!("{name} takes nothing after it.")),
         (Then::Fill(_), [argument]) => arguments(name)
             .iter()
             .find(|choice| choice.label == *argument)
@@ -286,7 +286,7 @@ fn takes(name: &str) -> String {
     match labels.split_last() {
         Some((last, [])) => format!("{name} takes {last}"),
         Some((last, others)) => format!("{name} takes {} or {last}", others.join(", ")),
-        None => format!("{name} takes nothing after it"),
+        None => format!("{name} takes nothing after it."),
     }
 }
 
@@ -370,10 +370,10 @@ mod tests {
         );
         assert_eq!(parse("/remember /view full", &[]), Ok(note("/view full")));
         for (text, why) in [
-            ("/remember ", "the note is empty"),
+            ("/remember ", "The note was not kept: the note is empty."),
             (
                 "/remember one\ntwo",
-                "a note is one line, and this has more",
+                "The note was not kept: a note is one line, and this has more.",
             ),
         ] {
             assert_eq!(parse(text, &[]), Err(why.to_owned()));
@@ -385,7 +385,9 @@ mod tests {
     fn a_wrong_command_says_why_and_how_to_send_words() {
         assert_eq!(
             parse("/usr/bin is missing", &[]),
-            Err("/usr/bin is not a command · a space first sends it as words".to_owned())
+            Err(
+                "/usr/bin is not a command. To send it as text, type a space before it.".to_owned()
+            )
         );
         assert_eq!(
             parse("/view sideways", &[]),
@@ -397,7 +399,7 @@ mod tests {
         );
         assert_eq!(
             parse("/quit now", &[]),
-            Err("/quit takes nothing after it".to_owned())
+            Err("/quit takes nothing after it.".to_owned())
         );
     }
 

@@ -1,5 +1,5 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
       Notes on this project
@@ -21,7 +21,7 @@
       n   discard it
       e   change it in your editor, and keep it
 
-   esc closes                                           context ━━━━━━━━ 2%   cache 96%   $0.0041
+   esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
 
 

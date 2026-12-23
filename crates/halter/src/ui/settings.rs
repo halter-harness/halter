@@ -58,7 +58,7 @@ pub(crate) fn read(path: &Path) -> (Settings, Option<String>) {
     let spacing = known("spacing", &SPACING_NAMES).map(|index| SPACINGS[index]);
     let theme = known("theme", &THEME_NAMES).map(|index| THEMES[index]);
     let problem = (!problems.is_empty())
-        .then(|| format!("{} is not used: {}", path.display(), problems.join(" · ")));
+        .then(|| format!("{} is not used: {}", path.display(), problems.join("; ")));
     (
         Settings {
             view,
