@@ -67,7 +67,9 @@ impl HookPage {
             }
             HookTime::AfterCall => {
                 "It runs after each call to these tools and reads the call on its input. It may \
-                 change files in the workspace."
+                 change files in the workspace. With exit status 0, up to 2 KiB of its output is \
+                 added to the call's result. If the hook breaks or takes too long, the result says \
+                 so and the work goes on."
             }
         });
         page.text()

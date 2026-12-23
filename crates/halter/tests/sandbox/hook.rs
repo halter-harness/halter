@@ -48,8 +48,8 @@ async fn run(place: &Place, script: &str, input: &str) -> HookRun {
 
 fn exited(code: i32, errors: &str) -> HookRun {
     HookRun {
-        ending: HookEnding::Exited { code },
         errors: errors.to_owned(),
+        ..HookRun::silent(HookEnding::Exited { code })
     }
 }
 
@@ -74,7 +74,10 @@ async fn a_hook_that_leaves_its_input_and_writes_a_lot_still_ends() {
     let place = Place::new();
     let input = "x".repeat(300_000);
     let script = "exec <&-; yes 'a line' | head -c 300000; exit 4";
-    assert_eq!(run(&place, script, &input).await, exited(4, ""));
+    let run = run(&place, script, &input).await;
+    assert_eq!(run.ending, HookEnding::Exited { code: 4 });
+    // Every byte was read, whether it is kept or not.
+    assert_eq!(run.left_out, 300_000 - 2048);
 }
 
 #[tokio::test]
@@ -194,8 +197,8 @@ async fn what_a_hook_wrote_before_it_was_stopped_is_told() {
     assert_eq!(
         stopped,
         HookRun {
-            ending: HookEnding::Cancelled,
-            errors: "here".to_owned()
+            errors: "here".to_owned(),
+            ..HookRun::silent(HookEnding::Cancelled)
         }
     );
 }
@@ -233,6 +236,66 @@ async fn a_hook_after_a_call_may_change_the_workspace_and_no_protected_file() {
         fs::read_to_string(work.join("notes.txt")).unwrap(),
         "tidy\n"
     );
+}
+
+/// A command may write such a workspace too, and a hook runs no longer than one.
+#[tokio::test]
+async fn a_hook_after_a_call_may_change_a_workspace_that_has_no_repository_but_not_make_one() {
+    let place = Place::new();
+    let work = place.path("work");
+    fs::remove_dir_all(work.join(".git")).unwrap();
+    let script = format!(
+        "cd {} && echo tidy > notes.txt && ! mkdir .git && ! touch .git/config",
+        work.display()
+    );
+    let sandbox = hook(&place, HookTime::AfterCall, &script);
+    let run = within_3_seconds(sandbox.run_once("", LIMIT, pending(), &clock())).await;
+    assert_eq!(run.ending, HookEnding::Exited { code: 0 }, "{run:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("notes.txt")).unwrap(),
+        "tidy\n"
+    );
+    assert!(!work.join(".git").exists());
+}
+
+/// Git would take the settings and hooks of such a workspace for its own.
+#[tokio::test]
+async fn no_hook_starts_in_a_workspace_that_looks_like_a_bare_repository() {
+    let place = Place::new();
+    fs::write(place.path("work/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::create_dir(place.path("work/objects")).unwrap();
+    let sandbox = hook(&place, HookTime::AfterCall, "exit 0");
+    let run = within_3_seconds(sandbox.run_once("", LIMIT, pending(), &clock())).await;
+    let HookEnding::NotStarted { reason } = &run.ending else {
+        panic!("{run:?}");
+    };
+    assert!(reason.contains("bare Git repository"), "{reason}");
+}
+
+#[tokio::test]
+async fn the_start_of_what_a_hook_writes_is_kept() {
+    let place = Place::new();
+    let short = run(&place, "echo; echo '  Formatted a.py.'; echo", "").await;
+    assert_eq!(
+        (short.output.as_str(), short.left_out),
+        ("Formatted a.py.", 0)
+    );
+    // A model's provider refuses a request that holds a NUL byte.
+    let nul = run(&place, r"printf 'a\0b'; printf 'c\0d' >&2; exit 1", "").await;
+    assert_eq!(
+        (nul.output.as_str(), nul.errors.as_str()),
+        ("a\u{fffd}b", "c\u{fffd}d")
+    );
+    let long = run(
+        &place,
+        "printf 'start'; yes é | tr -d '\\n' | head -c 6000",
+        "",
+    )
+    .await;
+    assert_eq!(long.output.len(), 2047, "{long:?}");
+    assert!(long.output.starts_with("starté"), "{long:?}");
+    assert!(long.output.ends_with('é'), "{long:?}");
+    assert_eq!(long.left_out, 3958);
 }
 
 #[tokio::test]
