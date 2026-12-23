@@ -27,7 +27,9 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::model_catalog::Wanted;
 use crate::note_proposals::note_proposals;
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
@@ -36,6 +38,7 @@ use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{WhenAskedChoice, when_asked_setting};
 use crate::{NewSessionArgs, build_info};
@@ -55,8 +58,35 @@ pub(crate) struct ReadyToStart {
 ///
 /// `when_asked` is the `--when-asked` flag, and `person` where a person can answer. This
 /// reads files, starts programs to check the sandbox and may download a price list, so it can
-/// take seconds, and it can't be called inside an async runtime's own thread.
+/// take seconds, and it can't be called inside an async runtime's own thread. A session that can't
+/// start leaves no folder behind.
 pub(crate) fn ready_to_start(
+    args: &NewSessionArgs,
+    workspace: &Path,
+    when_asked: Option<WhenAskedChoice>,
+    person: PersonAt,
+) -> Result<ReadyToStart, Outcome> {
+    // A version 7 id starts with the time, so session folders list in the order they began.
+    let session_id = Uuid::now_v7().to_string();
+    let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let ready = ready_as(
+        &session_id,
+        sessions_dir.clone(),
+        args,
+        workspace,
+        when_asked,
+        person,
+    );
+    if ready.is_err() {
+        remove_session_temp(&sessions_dir, &session_id);
+    }
+    ready
+}
+
+/// Gets the new session `session_id` ready, whose folder will be in `sessions_dir`.
+fn ready_as(
+    session_id: &str,
+    sessions_dir: PathBuf,
     args: &NewSessionArgs,
     workspace: &Path,
     when_asked: Option<WhenAskedChoice>,
@@ -87,14 +117,11 @@ pub(crate) fn ready_to_start(
         stored.as_ref(),
         |provider| price_list::newest_in_home(provider, now),
     )?;
-    // A version 7 id starts with the time, so session folders list in the order they began.
-    let session_id = Uuid::now_v7().to_string();
-    let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
-        session_id: &session_id,
+        session_id,
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
@@ -104,9 +131,8 @@ pub(crate) fn ready_to_start(
     let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
     let added = added_tools(
         &policy,
-        &workspace,
+        &places,
         os_sandbox.as_ref(),
-        &session_id,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
         &person,
     )?;
@@ -130,7 +156,7 @@ pub(crate) fn ready_to_start(
         &skills,
         os_sandbox.as_ref(),
         &sessions_dir,
-        &session_id,
+        session_id,
     );
     notices.extend(about_extensions);
     notices.extend(added.notices.iter().cloned());
@@ -140,7 +166,7 @@ pub(crate) fn ready_to_start(
         workspace,
         sessions_dir,
         halter: build_info(),
-        session_id,
+        session_id: session_id.to_owned(),
         clock: SystemClock,
         profile_defaults,
         sandbox,
@@ -166,42 +192,49 @@ pub(crate) fn ready_to_start(
 }
 
 /// What a new session has beyond the shell and the edit tool, its skills and its notes.
-struct Added {
+pub(crate) struct Added {
     /// The MCP servers, for line 0.
     servers: Vec<OfferedServer>,
     /// The service behind the web tools, for line 0.
     search: Option<SearchService>,
     /// Every tool, for the session to call.
-    tools: Vec<AddedTool>,
+    pub(crate) tools: Vec<AddedTool>,
     /// The user's hooks, in the order they run.
-    hooks: Vec<Hook>,
+    pub(crate) hooks: Vec<Hook>,
     /// What the user should know of them, a sentence or two each.
-    notices: Vec<String>,
+    pub(crate) notices: Vec<String>,
 }
 
 impl Added {
     /// What line 0 lists, when `extensions` holds the skills and the notes.
-    fn listed_in(&self, extensions: Option<Extensions>) -> Option<Extensions> {
+    pub(crate) fn listed_in(&self, extensions: Option<Extensions>) -> Option<Extensions> {
         let extensions = with_servers(extensions, self.servers.clone());
         with_hooks(with_search(extensions, self.search), &self.hooks)
     }
 }
 
-/// The hooks and the tools of the MCP servers, of the web search and for proposing notes that the
-/// session `session_id` gets, or why it can't start.
-fn added_tools(
+/// The hooks and the tools for showing files, of the MCP servers, of the web search and for
+/// proposing notes that the session in these `places` gets, or why it can't start.
+pub(crate) fn added_tools(
     policy: &Policy,
-    workspace: &Path,
+    places: &SandboxPlaces<'_>,
     sandbox: Option<&SessionSandbox>,
-    session_id: &str,
     asking: AskingAboutSearch,
     person: &PersonAt,
 ) -> Result<Added, Outcome> {
+    let SandboxPlaces {
+        workspace,
+        sessions_dir,
+        session_id,
+        ..
+    } = *places;
+    let session_folder = sessions_dir.join(session_id);
     let hooks = hooks_for_a_session(policy, sandbox)?;
     let servers = servers_for_a_new_session(policy, sandbox)?;
     let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
-    let tools = servers.tools.into_iter().chain(web.tools).chain(proposals);
+    let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
+    let tools = view.chain(servers.tools).chain(web.tools).chain(proposals);
     Ok(Added {
         servers: servers.offered,
         search: web.service,

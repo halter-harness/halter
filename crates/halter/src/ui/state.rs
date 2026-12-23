@@ -37,6 +37,7 @@ use halter_core::skills::FoundSkill;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
+use halter_core::view_tool::{VIEW, asked_for};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
@@ -463,6 +464,8 @@ pub(crate) struct State {
     replaced_by: Option<ReplacedBy>,
     // What the user turned on that the session gets once no page is open and nothing runs.
     joining: BTreeSet<Addition>,
+    // Whether the user has asked to leave, while the session still closes.
+    leaving: bool,
     /// The wait before the send key counts after a rewind.
     pub(crate) after_rewind: Option<AfterRewind>,
     /// Messages sent while Halter works that it has not read yet, oldest first.
@@ -641,6 +644,7 @@ impl State {
             tools_given: BTreeMap::new(),
             replaced_by: None,
             joining: BTreeSet::new(),
+            leaving: false,
             after_rewind: None,
             note: None,
             storing: None,
@@ -1233,6 +1237,7 @@ impl State {
                 command: match name {
                     "shell" => text("command"),
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
+                    VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
                 },
                 started: at,
@@ -1823,7 +1828,7 @@ impl State {
             }
             KeyCode::Esc => self.escape(stop_armed),
             KeyCode::Char('c') if control => self.control_c(quit_armed),
-            KeyCode::Char('d') if control => self.writing.is_empty().then_some(Action::Quit),
+            KeyCode::Char('d') if control => self.writing.is_empty().then(|| self.quit()),
             KeyCode::Char('t') if control => {
                 self.screen_action = Some(ScreenAction::Pager);
                 None
@@ -2217,7 +2222,7 @@ impl State {
             }
             SlashCommand::New => return self.start_new(),
             SlashCommand::Resume => self.screen_action = Some(ScreenAction::Sessions),
-            SlashCommand::Quit => return Some(Action::Quit),
+            SlashCommand::Quit => return Some(self.quit()),
         }
         None
     }
@@ -2260,14 +2265,20 @@ impl State {
     }
 
     /// Asks for the session to be given what the user turned on, once they have left the page they
-    /// did it on and nothing runs or waits for an answer.
+    /// did it on and nothing runs or waits for an answer. A session that is being left gets nothing.
     pub(crate) fn due(&mut self) -> Option<Action> {
         let at_rest = self.page.is_none() && self.cut_off.is_none() && self.busy_with().is_none();
-        if self.joining.is_empty() || !at_rest {
+        if self.joining.is_empty() || !at_rest || self.leaving {
             return None;
         }
         self.wait_for(ReplacedBy::ThisOneWithMore);
         Some(Action::GiveMore(self.joining.clone()))
+    }
+
+    /// Leaves Halter.
+    fn quit(&mut self) -> Action {
+        self.leaving = true;
+        Action::Quit
     }
 
     /// Holds back what would go to this session until `replaced_by` has taken its place.
@@ -2554,7 +2565,7 @@ impl State {
             return None;
         }
         if quit_armed {
-            return Some(Action::Quit);
+            return Some(self.quit());
         }
         self.quit_armed = true;
         None
@@ -4004,6 +4015,18 @@ mod tests {
                 assert_eq!(notice, said, "{ends:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_look_at_a_file_names_it_with_its_page() {
+        use crate::ui::sample::own_call_started;
+        let mut state = working();
+        let input = serde_json::json!({"path": "scan.pdf", "page": 3});
+        state.take_event(own_call_started(3, "00:01.000", "call-1", ("view", &input)));
+        let Some(Item::Command { command, .. }) = state.items.last() else {
+            panic!("{:?}", state.items.last());
+        };
+        assert_eq!(command, "view scan.pdf, page 3");
     }
 
     #[test]
@@ -6009,6 +6032,22 @@ mod tests {
         typed(&mut state, "go on");
         assert_eq!(state.take_key(enter()), None);
         assert_eq!(state.note, said);
+    }
+
+    #[test]
+    fn a_session_that_is_being_left_is_given_nothing() {
+        for keys in [&[control('d')][..], &[control('c'), control('c')]] {
+            let mut state = State::new();
+            state.join(Addition::WebSearch, true);
+            let asked = keys.iter().filter_map(|key| state.take_key(*key)).last();
+            assert_eq!(asked, Some(Action::Quit));
+            assert_eq!(state.due(), None, "{keys:?}");
+        }
+        let mut state = State::new();
+        state.join(Addition::WebSearch, true);
+        typed(&mut state, "/quit");
+        assert_eq!(state.take_key(enter()), Some(Action::Quit));
+        assert_eq!(state.due(), None);
     }
 
     #[test]

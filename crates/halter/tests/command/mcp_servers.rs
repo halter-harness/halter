@@ -175,6 +175,7 @@ fn an_approved_servers_tools_are_offered_and_called_with_its_credential_kept_fro
         [
             "shell",
             "edit",
+            "view",
             "tracker__end",
             "tracker__fetch",
             "tracker__look"
@@ -278,7 +279,10 @@ fn no_server_is_used_while_the_approvals_cannot_be_read_and_the_user_is_told() {
     assert_eq!(done.status.code(), Some(0), "{errors}");
     let told = "No MCP server is used: the approvals in ";
     assert!(errors.contains(told), "{errors}");
-    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&model.requests()[0].body),
+        ["shell", "edit", "view"]
+    );
 }
 
 #[test]
@@ -340,7 +344,7 @@ fn a_server_without_a_yes_to_its_settings_and_a_tool_without_one_are_left_out_an
         assert!(errors.contains(says), "{errors}");
         assert!(errors.contains("`halter mcp review tracker`"), "{errors}");
         let requests = model.requests();
-        assert_eq!(offered(&requests[0].body)[2..], tools);
+        assert_eq!(offered(&requests[0].body)[3..], tools);
     }
 }
 

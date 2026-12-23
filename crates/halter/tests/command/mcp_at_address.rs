@@ -212,7 +212,7 @@ fn a_server_at_an_address_is_shown_before_each_yes_and_then_used() {
     assert_eq!(done.status.code(), Some(0), "{}", last_error_line(&done));
     let requests = model.requests();
     let tools = offered(&requests[0].body);
-    assert_eq!(tools, ["shell", "edit", "tracker__look"]);
+    assert_eq!(tools, ["shell", "edit", "view", "tracker__look"]);
     assert_eq!(
         results(&requests[1].body),
         ["The MCP server tracker answered:\nlooked for \"the dates\""]
@@ -313,7 +313,7 @@ fn the_key_of_a_server_at_an_address_is_kept_from_commands_and_hidden_everywhere
     assert_eq!(done.status.code(), Some(0), "{}", last_error_line(&done));
     let requests = model.requests();
     let tools = offered(&requests[0].body);
-    assert_eq!(tools, ["shell", "edit", "tracker__look"]);
+    assert_eq!(tools, ["shell", "edit", "view", "tracker__look"]);
     let read = results(&requests[1].body);
     assert!(read[0].contains(&format!("[]\n[{TOKEN_NAME}]")), "{read:?}");
     assert!(!(scratch.record() + &printed(&done)).contains(TOKEN));
@@ -329,7 +329,10 @@ fn a_server_at_an_address_that_the_user_refuses_is_off() {
 
     let done = run(&scratch);
 
-    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&model.requests()[0].body),
+        ["shell", "edit", "view"]
+    );
     let notice = "The MCP server tracker is off: refused_hosts in the policy file refuses \
                   tracker.example.";
     assert!(printed(&done).contains(notice), "{}", printed(&done));

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use halter_core::added_tool::AddedTool;
 use halter_core::approval::Decision;
 use halter_core::clock::SystemClock;
 use halter_core::event::Entry;
@@ -14,6 +15,7 @@ use halter_core::record::read_lines;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as resume_session};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::session_list::cut_off;
 use halter_core::skills::SKILLS_VARIABLE;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
@@ -48,6 +50,7 @@ use crate::session_hooks::hooks_for_a_session;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
@@ -173,10 +176,23 @@ pub(crate) struct AskedOfAResume<'a> {
 ///
 /// Everything that can be refused is refused before the record is opened when it can be, since
 /// opening cuts a torn last line and a resume refused after that leaves no line that says so.
+/// A refused resume leaves no temporary folder behind either, unless a prompt that was cut off
+/// may need it.
 pub(crate) fn get_ready(
     sessions_dir: &Path,
     asked: AskedOfAResume,
 ) -> Result<ReadyToResume, Outcome> {
+    let session_id = asked.session_id;
+    let ready = open_and_check(sessions_dir, asked);
+    // A session that is not in this folder can be one of another folder, which may run right now.
+    if ready.is_err() && read_lines(sessions_dir, session_id).is_ok_and(|lines| !cut_off(&lines)) {
+        remove_session_temp(sessions_dir, session_id);
+    }
+    ready
+}
+
+/// Opens the session and checks all it needs, as [`get_ready`] says.
+fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToResume, Outcome> {
     let AskedOfAResume {
         session_id,
         granted,
@@ -235,13 +251,13 @@ pub(crate) fn get_ready(
         ),
         decision.as_ref(),
     );
-    let proposals = note_proposals_for_a_resume(
+    let own = own_tools(
         &policy,
         os_sandbox.as_ref(),
-        stopped.manifest(),
-        session_id,
+        &stopped,
+        sessions_dir,
         &person,
-    );
+    )?;
     let added = given(
         additions,
         &policy,
@@ -267,7 +283,7 @@ pub(crate) fn get_ready(
             .tools
             .into_iter()
             .chain(web.tools)
-            .chain(proposals)
+            .chain(own)
             .chain(added.tools)
             .collect(),
         hooks,
@@ -289,6 +305,22 @@ fn recorded_model(
 ) -> Result<Adapter, Outcome> {
     let stored = stored_keys(setting_of(sandbox));
     Adapter::new(&manifest.profile.model, stored.as_ref()).map_err(Outcome::CannotRun)
+}
+
+/// Halter's own tools that the session can still use, but for those of the web.
+fn own_tools(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    stopped: &StoppedSession,
+    sessions_dir: &Path,
+    person: &PersonAt,
+) -> Result<Vec<AddedTool>, Outcome> {
+    let manifest = stopped.manifest();
+    let session_id = &manifest.session_id;
+    let folder = sessions_dir.join(session_id);
+    let view = view_for_a_resume(policy, sandbox, manifest, &folder)?;
+    let proposals = note_proposals_for_a_resume(policy, sandbox, manifest, session_id, person);
+    Ok(view.into_iter().chain(proposals).collect())
 }
 
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives

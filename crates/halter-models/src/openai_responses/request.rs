@@ -4,6 +4,8 @@ use halter_core::model::{Block, Message, ModelRequest, Provider, ToolResult};
 use halter_core::tool::ToolSpec;
 use serde_json::{Value, json};
 
+use crate::picture_data::data_address;
+
 /// The JSON body for one streamed call to `model`.
 pub(super) fn body(model: &str, request: &ModelRequest) -> Value {
     let mut body = json!({
@@ -83,10 +85,21 @@ fn add_user(written: &mut Vec<Value>, text: &str) {
     written.push(json!({"role": "user", "content": text}));
 }
 
-/// One tool result. The format has no flag for a failed call, so the output text alone tells
-/// the model that the call failed.
+/// One tool result, its pictures inside it. The format has no flag for a failed call, so the
+/// output text alone tells the model that the call failed.
 fn tool_result(result: &ToolResult) -> Value {
-    json!({"type": "function_call_output", "call_id": result.call_id, "output": result.shown()})
+    let pictures = result.shown_pictures();
+    let output =
+        if pictures.is_empty() {
+            json!(result.shown())
+        } else {
+            std::iter::once(json!({"type": "input_text", "text": result.shown()}))
+                .chain(pictures.iter().map(
+                    |picture| json!({"type": "input_image", "image_url": data_address(picture)}),
+                ))
+                .collect()
+        };
+    json!({"type": "function_call_output", "call_id": result.call_id, "output": output})
 }
 
 /// A reply that another adapter read, rebuilt from the plain blocks: one assistant message with
@@ -126,7 +139,9 @@ fn function_call(call_id: &str, name: &str, arguments: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture_data::made_up_picture;
     use crate::turn_requests::{turn_requests, with_clears_of};
+    use halter_core::file_reader::request::PictureFormat;
     use halter_core::model::{Effort, ProviderContent};
 
     fn request(messages: Vec<Message>) -> ModelRequest {
@@ -154,6 +169,30 @@ mod tests {
             cleared_line: None,
             pictures: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_picture_goes_inside_its_result_until_that_is_cleared() {
+        let mut result = ToolResult {
+            call_id: "call_a".to_owned(),
+            output: "shot.png: picture, 640x480.".to_owned(),
+            is_error: false,
+            cleared: false,
+            cleared_line: None,
+            pictures: vec![made_up_picture(PictureFormat::Png, &[1, 2])],
+        };
+        assert_eq!(
+            tool_result(&result)["output"],
+            json!([
+                {"type": "input_text", "text": "shot.png: picture, 640x480."},
+                {"type": "input_image", "image_url": "data:image/png;base64,AQI="},
+            ])
+        );
+        result.cleared = true;
+        assert_eq!(
+            tool_result(&result)["output"],
+            halter_core::model::CLEARED_LINE
+        );
     }
 
     #[test]

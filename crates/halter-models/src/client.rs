@@ -1,6 +1,7 @@
 //! The HTTP client every adapter uses, and how a failure to reach the server reads as Halter's.
 
 use std::error::Error;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use halter_core::model::ModelFailure;
@@ -19,12 +20,45 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 /// Builds the client. Certificates are checked against the operating system's own store, which is
 /// where a company proxy's certificate lives.
 pub(crate) fn http_client() -> Result<reqwest::Client, SetupError> {
+    built(builder())
+}
+
+/// The client for calls to `url`. A server on this machine is reached without the user's proxy,
+/// which would take the conversation to another machine and could not find the server from there.
+pub(crate) fn client_for(url: &Url) -> Result<reqwest::Client, SetupError> {
+    if is_on_this_machine(url) {
+        built(builder().no_proxy())
+    } else {
+        http_client()
+    }
+}
+
+/// The client for plain HTTP to servers on this machine. It needs no certificates, which a small
+/// system may lack, and no proxy sees its requests.
+pub(crate) fn plain_local_client() -> Result<reqwest::Client, SetupError> {
+    built(builder().no_proxy().tls_certs_only([]))
+}
+
+fn is_on_this_machine(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(CONNECT_LIMIT)
         // A redirect would carry the API key header to wherever it points. reqwest drops
         // `Authorization` on a redirect to another host, but not a provider's own key header.
         .redirect(Policy::none())
         .user_agent(concat!("halter/", env!("CARGO_PKG_VERSION")))
+}
+
+fn built(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, SetupError> {
+    builder
         .build()
         .map_err(|error| SetupError::HttpClient(describe(&error)))
 }
@@ -168,6 +202,27 @@ mod tests {
                 Err(SetupError::InvalidBaseUrl),
                 "{base}"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_loopback_address_is_this_machine() {
+        let is_here = |url: &str| is_on_this_machine(&Url::parse(url).unwrap());
+        for here in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8000",
+            "http://127.1",
+            "https://[::1]:8443/v1",
+        ] {
+            assert!(is_here(here), "{here}");
+        }
+        for elsewhere in [
+            "https://api.example.com",
+            "http://localhost.example.com",
+            "http://192.168.1.20:8000",
+            "http://[2001:db8::1]",
+        ] {
+            assert!(!is_here(elsewhere), "{elsewhere}");
         }
     }
 

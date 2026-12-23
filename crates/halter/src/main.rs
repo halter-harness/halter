@@ -89,6 +89,7 @@ mod stored_keys;
 mod text_log;
 mod typed_answer;
 mod ui;
+mod view_setup;
 mod web_search_setup;
 mod when_asked_choice;
 

@@ -321,9 +321,12 @@ fn the_editor_asks_about_the_web_search_once_and_the_answer_is_kept() {
     editor.wait();
     assert_eq!(
         offered(&server.requests()[0].body),
-        ["shell", "edit", "web_search", "web_fetch"]
+        ["shell", "edit", "view", "web_search", "web_fetch"]
     );
-    assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&server.requests()[2].body),
+        ["shell", "edit", "view"]
+    );
 }
 
 #[test]

@@ -85,7 +85,7 @@ mod tests {
     use super::*;
     use crate::added_tool::{
         ANSWERED_WITH_NO_TEXT, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
-        REFUSED_NOT_SET_UP,
+        REFUSED_NOT_SET_UP, SAFE_TO_REPEAT,
     };
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::attached_files::{Attached, with_attached};
@@ -100,6 +100,7 @@ mod tests {
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
+        PICTURES_OF_CALL_LINE,
     };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
@@ -120,6 +121,7 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
+    use crate::viewed::{FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, READS_NO_PICTURES};
     use crate::web_tools::{
         REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SEARCH_KEPT_OFF, REFUSED_SESSION_LIMIT,
         WebTool,
@@ -174,10 +176,6 @@ mod tests {
                 INSTRUCTIONS_CUT_NOTE.as_bytes().to_vec(),
             ),
             ("Line for cleared output", CLEARED_LINE.as_bytes().to_vec()),
-            (
-                "Line for a missing picture",
-                MISSING_PICTURE_LINE.as_bytes().to_vec(),
-            ),
             ("Sandbox paragraph", SANDBOX_TEXT.as_bytes().to_vec()),
             (
                 "Sandbox line on macOS",
@@ -194,6 +192,7 @@ mod tests {
                     .expect("the specs convert to JSON"),
             ),
         ];
+        texts.extend(picture_lines());
         texts.extend(own_tool_specs());
         texts.extend(refusal_texts());
         texts.extend([
@@ -228,6 +227,28 @@ mod tests {
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
         texts
+    }
+
+    /// The lines about pictures.
+    fn picture_lines() -> Vec<(&'static str, Vec<u8>)> {
+        [
+            ("Line for a missing picture", MISSING_PICTURE_LINE),
+            (
+                "Line before pictures in a user message",
+                PICTURES_OF_CALL_LINE,
+            ),
+            ("Line for a model that reads no pictures", READS_NO_PICTURES),
+            (
+                "Line for a model that may read no pictures",
+                MAY_READ_NO_PICTURES,
+            ),
+            (
+                "Line for a region of a file that changed",
+                FILE_CHANGED_LINE,
+            ),
+        ]
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
+        .to_vec()
     }
 
     /// The texts around what is sent with the user's words.
@@ -332,6 +353,7 @@ mod tests {
                 REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT,
             ),
             ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
+            ("Line for a call that is safe to repeat", SAFE_TO_REPEAT),
             ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
             ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
             ("Paragraph about added tools", ADDED_TOOLS_TEXT),
@@ -352,6 +374,10 @@ mod tests {
             (
                 "Spec of the tool that proposes a note",
                 bytes(vec![Proposal::tool_spec()]),
+            ),
+            (
+                "Spec of the tool that shows a file",
+                bytes(vec![crate::view_tool::spec()]),
             ),
         ]
     }

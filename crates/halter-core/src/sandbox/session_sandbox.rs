@@ -16,6 +16,7 @@ use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
 use crate::extension_install::{CertificateCheck, ExtensionInstall};
 use crate::extensions::HookTime;
+use crate::file_reader::FileReader;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
@@ -87,6 +88,7 @@ pub struct SessionSandbox {
     proxy: Arc<RunningProxy>,
     grants: Grants,
     granted: GrantedValues,
+    file_reader: FileReader,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -179,6 +181,7 @@ impl SessionSandbox {
         }
         let mut loopback = LoopbackPorts::Closed;
         let proxy;
+        let file_reader = FileReader::sandboxed(program.clone());
         let (launcher, tool) = match program {
             SandboxProgram::Bubblewrap {
                 program,
@@ -236,6 +239,7 @@ impl SessionSandbox {
             proxy,
             grants: Grants::default(),
             granted: GrantedValues::default(),
+            file_reader,
         })
     }
 
@@ -357,18 +361,37 @@ impl SessionSandbox {
         workspace: PathBuf,
         outputs: OutputFolder,
     ) -> Shell {
-        let shell = match &self.launcher {
+        self.bare_shell(environment, workspace, outputs)
+            .keeping_open(Arc::clone(&self.proxy))
+            .masking(self.mask().clone())
+            .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
+    }
+
+    fn bare_shell(
+        &self,
+        environment: Vec<(OsString, OsString)>,
+        workspace: PathBuf,
+        outputs: OutputFolder,
+    ) -> Shell {
+        match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
                 Shell::in_bubblewrap(bubblewrap.clone(), environment, outputs)
             }
             Launcher::Seatbelt(seatbelt) => {
                 Shell::in_seatbelt(workspace, seatbelt.clone(), environment, outputs)
             }
-        };
-        shell
-            .keeping_open(Arc::clone(&self.proxy))
-            .masking(self.mask().clone())
-            .writing_only_in(self.rules.all_writable().map(Path::to_path_buf).collect())
+        }
+    }
+
+    /// A shell that only reads files, under this sandbox's rules for them. It has no way to the
+    /// network and doesn't keep the session's proxy running.
+    pub(crate) fn file_shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
+        self.bare_shell(Vec::new(), workspace, outputs)
+    }
+
+    /// What opens a stranger's file for this session, in a sandbox of its own.
+    pub(crate) fn file_reader(&self) -> &FileReader {
+        &self.file_reader
     }
 
     /// The jobs on the workspace's checkpoint store in the folder `store`, done with the git at
