@@ -10,7 +10,7 @@ use crate::install_files::{install_files, is_node_or_python, programs};
 use crate::linked_libraries::linked_libraries;
 use crate::mach_file::read_mach_file;
 use crate::pinned_files::{PinError, PinnedEntry, PinnedFiles, pin_install};
-use crate::python_library::python_library;
+use crate::python_library::{added_folders, python_library};
 use crate::sandbox::extension_files::system_folders;
 
 /// What checks whether the certificate of a host is to be trusted when a program connects to it.
@@ -35,6 +35,9 @@ pub struct ExtensionInstall {
     pub(crate) left_out: Vec<PathBuf>,
     /// The roots that are libraries, by the paths they are loaded from, with their settings.
     pub(crate) libraries: Vec<PathBuf>,
+    /// The folders from which its Python loads modules besides, each with the file that says so.
+    /// They are no part of the install, and the program does without those it is not shown.
+    pub(crate) added_folders: BTreeMap<PathBuf, PathBuf>,
     pub(crate) pinned: PinnedFiles,
     pub(crate) certificate_check: CertificateCheck,
 }
@@ -69,11 +72,13 @@ impl ExtensionInstall {
             roots.extend_from_slice(&libraries);
             pinned = pin_install(&roots, &left_out)?;
         }
+        let added_folders = added_folders(&programs(command, search_path), &pinned);
         let certificate_check = certificate_check(command, search_path, &pinned);
         Ok(ExtensionInstall {
             roots,
             left_out,
             libraries,
+            added_folders,
             pinned,
             certificate_check,
         })
@@ -157,6 +162,13 @@ impl ExtensionInstall {
         libraries
             .filter_map(|library| library.canonicalize().ok())
             .collect()
+    }
+
+    /// The folders outside the install from which its Python loads modules when it is shown them,
+    /// each with the file that says so. A command that can write in one decides what a program that
+    /// sees it does.
+    pub fn added_folders(&self) -> &BTreeMap<PathBuf, PathBuf> {
+        &self.added_folders
     }
 
     /// What each file held, to compare with what the user approved.

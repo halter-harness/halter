@@ -154,7 +154,7 @@ Exit status 0 lets the call go on to Halter's own rules. Exit status 2 refuses i
 
 `halter hooks` lists your hooks and shows each new or changed script before it asks for your yes. While a hook of a project lacks one, no session starts there, so a guard never goes missing unnoticed. Set `enabled = false` to work without it.
 
-A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace and changes nothing there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A session with `--sandbox outside` runs no hooks and says so.
+A hook runs in a sandbox of its own, with no network and no credentials. It reads the workspace and changes nothing there. If the script calls a program in your home folder, add that program's folder with `read = ["~/tools"]`. Keep the script outside your projects, where no command can change it. A script in Python needs a Python with no package installed from a project's source, as `pip install -e` does, since a command could then put code in front of your script. Halter refuses such a hook and names the file. A session with `--sandbox outside` runs no hooks and says so.
 
 ## The boundary
 

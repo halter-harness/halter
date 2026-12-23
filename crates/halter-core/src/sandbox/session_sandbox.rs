@@ -549,7 +549,8 @@ impl SessionSandbox {
             environment: environment.passed,
             temp,
             proxy: None,
-            mask: Mask::default(),
+            // It gets no credential, and can still print one that it reads in a call.
+            mask: self.mask().clone(),
         })
     }
 

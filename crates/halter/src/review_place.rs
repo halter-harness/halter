@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use halter_core::extension_install::ExtensionInstall;
-use halter_core::policy::{HookSettings, LocalServer, Policy};
-use halter_core::sandbox::file_rules::WorkspaceAccess;
+use halter_core::policy::{HookSettings, LocalServer, Policy, ServerWorkspace};
+use halter_core::sandbox::file_rules::{FileRulesError, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox::stand_in::StandInLock;
 use uuid::Uuid;
@@ -91,7 +91,11 @@ impl ReviewPlace {
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let search_path = sandbox.server_search_path(&search_path, &self.policy, name);
         let written = sandbox.written_beside(&self.policy, name);
-        read_install(&server.command, &server.read, search_path, &written).await
+        let install = read_install(&server.command, &server.read, search_path, &written).await?;
+        if server.workspace != ServerWorkspace::None {
+            loads_from(&install, &written).map_or(Ok(()), Err)?;
+        }
+        Ok(install)
     }
 
     /// Reads the files of a hook in the same way.
@@ -105,6 +109,7 @@ impl ReviewPlace {
         let search_path = sandbox.hook_search_path(&search_path, &self.policy);
         let written = sandbox.written_beside_hooks(&self.policy);
         let install = read_install(&hook.command, &hook.read, search_path, &written).await?;
+        loads_from(&install, &written).map_or(Ok(()), Err)?;
         // A session makes the same sandbox, which some files can't be part of.
         sandbox
             .for_hook(hook, &install, &self.policy, std::env::vars_os())
@@ -139,6 +144,22 @@ fn changeable(install: &ExtensionInstall, written: &[PathBuf]) -> Option<String>
             folder.display()
         ))
     })
+}
+
+/// Why an install can't be used when its Python loads modules from one of the folders `written` by
+/// commands, or nothing when it does not. A program that sees no workspace does without them.
+fn loads_from(install: &ExtensionInstall, written: &[PathBuf]) -> Option<String> {
+    let mut added = install.added_folders().iter();
+    let (folder, named_by) = added.find(|(folder, _)| {
+        let real = folder.canonicalize();
+        let real = real.as_ref().unwrap_or(folder);
+        written.iter().any(|written| real.starts_with(written))
+    })?;
+    let why = FileRulesError::PythonLoadsFromWritable {
+        folder: folder.clone(),
+        named_by: named_by.clone(),
+    };
+    Some(why.to_string())
 }
 
 impl Drop for Folders {

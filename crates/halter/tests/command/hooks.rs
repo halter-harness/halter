@@ -329,3 +329,35 @@ fn a_script_that_may_not_be_started_is_told_of_with_the_cure() {
     let why = why_no_session_starts(&scratch);
     assert!(why.contains(&cure), "{why}");
 }
+
+#[test]
+fn a_guard_whose_python_loads_modules_from_a_project_is_refused() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let python = scratch.path().join("home/python");
+    let packages = python.join("lib/python3.13/site-packages");
+    for folder in [&python.join("bin"), &packages] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(python.join("lib/python3.13/os.py"), "").unwrap();
+    write_script(&python.join("bin/python3.13"), "#!/bin/bash\n");
+    let source = scratch.workspace().join("src");
+    fs::write(packages.join("shop.pth"), source.display().to_string()).unwrap();
+    let start = format!("#!{}\n", python.join("bin/python3.13").display());
+    write_script(&script(&scratch), &start);
+    approve(&scratch);
+
+    let why = why_no_session_starts(&scratch);
+
+    let wanted = format!(
+        "its Python also loads modules from {}, as ",
+        source.display()
+    );
+    assert!(why.contains(&wanted), "{why}");
+    // A review knows of the projects that have a table.
+    let project = format!("[[project]]\npath = {:?}\n", scratch.workspace());
+    let policy = table(&script(&scratch), &["shell"]) + &project;
+    write_policy(&scratch, &policy);
+    let (listed, last) = list(&scratch);
+    assert!(unspaced(&listed).contains(&unspaced(&wanted)), "{listed}");
+    assert!(last.starts_with("halter: 0 of 1 can run"), "{last}");
+}
