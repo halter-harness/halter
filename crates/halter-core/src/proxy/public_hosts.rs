@@ -66,3 +66,21 @@ impl PublicHosts {
             .public_hosts()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hosts_allowed_in_the_session_are_those_not_taken_back_in_their_order() {
+        let rule = HostRule::new(&[], &[]).unwrap();
+        let hosts = PublicHosts::of(Arc::new(RwLock::new(rule)));
+        for host in ["z.example", "back.example", "a.example"] {
+            hosts.rule.write().unwrap().allow(host).unwrap();
+        }
+
+        hosts.take_back("back.example");
+
+        assert_eq!(hosts.allowed_in_session(), ["z.example", "a.example"]);
+    }
+}

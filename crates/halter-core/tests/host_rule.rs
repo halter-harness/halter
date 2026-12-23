@@ -495,10 +495,14 @@ fn a_host_taken_back_is_not_let_through_again_by_an_older_record() {
     rule.allow("back.example").unwrap();
     rule.allow("left.example").unwrap();
     rule.take_back("back.example");
+    assert_eq!(reached(&rule), [false, false, true]);
     let recorded = ["back.example".to_owned(), "kept.example".to_owned()];
 
-    rule.allow_only(&recorded);
-    assert_eq!(reached(&rule), [false, true, false]);
+    // As often as the record is read.
+    for _ in 0..2 {
+        rule.allow_only(&recorded);
+        assert_eq!(reached(&rule), [false, true, false]);
+    }
 
     // Only another yes brings it back.
     rule.allow("back.example").unwrap();
