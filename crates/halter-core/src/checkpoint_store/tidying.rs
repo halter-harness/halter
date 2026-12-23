@@ -307,12 +307,9 @@ fn remove_loose_copies(git: &StoreGit, id: &str) -> Result<(), CheckpointFailure
         .lines()
         .filter_map(|line| line.split(' ').nth(1)?.split_at_checked(2));
     for (folder, name) in ids {
-        match fs::remove_file(objects.join(folder).join(name)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(cannot_pack(&error));
-            }
-            _ => {}
-        }
+        // Most have no file of their own. One that cannot be removed only takes up room, since
+        // the pack holds it too, and it must not keep the rest from being tidied.
+        let _ = fs::remove_file(objects.join(folder).join(name));
     }
     Ok(())
 }

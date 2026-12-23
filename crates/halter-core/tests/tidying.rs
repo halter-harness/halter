@@ -528,6 +528,28 @@ fn packing_beside_snapshots_leaves_the_folders_of_the_files_it_removes() {
 }
 
 #[test]
+fn a_loose_file_that_cannot_be_removed_does_not_stop_the_tidying() {
+    let project = Project::new();
+    project.write("a", "1");
+    let snapshot = project.snapshot("live", day(0));
+    assert!(project.packs_now());
+    // Nobody can remove a folder as a file, not even root.
+    let stays = loose(&project, &snapshot);
+    fs::create_dir_all(&stays).unwrap();
+    project.write("a", "2");
+    let dropped = project.snapshot("old", day(0));
+    project.write("a", "3");
+    let kept = project.snapshot("live", day(40));
+
+    assert_eq!(project.dropped(30, day(40)), 1);
+
+    assert!(!project.has(&dropped));
+    fs::remove_dir(stays).unwrap();
+    project.check(&snapshot);
+    project.check(&kept);
+}
+
+#[test]
 fn a_snapshot_taken_while_the_store_is_packed_keeps_its_files() {
     let project = Project::new();
     project.write("a", "back");
