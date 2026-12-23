@@ -199,6 +199,22 @@ fn approval_requested(question: &Question) -> String {
             }
             text
         }
+        Question::ToolCall {
+            name,
+            server,
+            findings,
+        } => {
+            let called = match server {
+                Some(server) => format!("{} {}", server.name, server.tool),
+                None => name.clone(),
+            };
+            let found: Vec<String> = findings.iter().map(finding_words).collect();
+            format!(
+                "  {} needs a decision: {}\n",
+                shown(&called),
+                found.join("; ")
+            )
+        }
         Question::Hosts { hosts } => {
             let hosts: Vec<String> = hosts.iter().map(|host| shown(host)).collect();
             format!(
@@ -226,6 +242,11 @@ fn finding_words(finding: &Finding) -> String {
             "shares {} with a command that was cut off",
             shown(&names.join(" "))
         ),
+        Finding::ToolAsks => "the policy marks it ask".to_owned(),
+        Finding::ToolAsksAfterOutsideText => {
+            "the policy marks it free, and the session has read text from outside".to_owned()
+        }
+        Finding::RepeatsUnanswered { .. } => "repeats a call that got no answer".to_owned(),
     }
 }
 
@@ -368,6 +389,7 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 #[cfg(test)]
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
+    use halter_core::event::CalledServer;
     use halter_core::model::ModelFailure;
     use halter_core::receipt::FilesUntouched;
     use jiff::Timestamp;
@@ -471,6 +493,30 @@ mod tests {
              \x20 runs Makefile\\u{7} (4096 bytes)\n\
              \x20 changed in this session beside them: scripts/helpers.sh, scripts/\\u{1b}x, 2 more\n\
              \x20 runs project code Halter can't show\n"
+        );
+    }
+
+    #[test]
+    fn a_question_about_a_call_names_the_server_and_the_tool() {
+        let question = Question::ToolCall {
+            name: "github__create_issue".to_owned(),
+            server: Some(CalledServer {
+                name: "github".to_owned(),
+                tool: "create_issue\u{1b}".to_owned(),
+            }),
+            findings: vec![
+                Finding::ToolAsks,
+                Finding::ToolAsksAfterOutsideText,
+                Finding::RepeatsUnanswered {
+                    started_at: "2027-01-10T09:00:00Z".parse().unwrap(),
+                },
+            ],
+        };
+        assert_eq!(
+            approval_requested(&question),
+            "  github create_issue\\u{1b} needs a decision: the policy marks it ask; the policy \
+             marks it free, and the session has read text from outside; repeats a call that got \
+             no answer\n"
         );
     }
 

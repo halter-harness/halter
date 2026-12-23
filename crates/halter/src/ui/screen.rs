@@ -743,12 +743,7 @@ fn question_lines(
     room: usize,
     theme: &Theme,
 ) -> QuestionView {
-    let command: Vec<String> = question
-        .command
-        .split('\n')
-        .flat_map(|line| pieces(line, width.saturating_sub(2).max(1)))
-        .map(|piece| format!("  {piece}"))
-        .collect();
+    let command = command_rows(question, width);
     let mut after: Vec<String> = Vec::new();
     for text in [&question.finding, &question.reach]
         .into_iter()
@@ -766,7 +761,7 @@ fn question_lines(
     {
         return tight_question_lines(question, command, after, width, room, theme);
     }
-    let heading = question_heading(question.first_line().to_owned(), question, theme);
+    let heading = question_heading(question.first_line.clone(), question, theme);
     let mut lines = vec![heading, Vec::new()];
     lines.extend(command.into_iter().map(|row| body_row(row, theme)));
     lines.push(Vec::new());
@@ -779,6 +774,58 @@ fn question_lines(
         shows_the_end: true,
         scrolls: false,
     }
+}
+
+/// The rows of what a question is about, each two columns in.
+fn command_rows(question: &GateQuestion, width: usize) -> Vec<String> {
+    let hanging = " ".repeat(question.hanging);
+    let room = width.saturating_sub(2 + question.hanging).max(1);
+    let mut rows = Vec::new();
+    for line in question.command.split('\n') {
+        let (mut start, rest) = split_at_column(line, question.hanging);
+        // A command's rows are cut at the last column, where a break can't be taken for one of its
+        // own. The rows of an argument stand under one another, so they can end with a word.
+        let pieces = if question.hanging == 0 {
+            pieces(rest, room)
+        } else {
+            pieces_of_words(rest, room)
+        };
+        for piece in pieces {
+            rows.push(format!("  {start}{piece}"));
+            start = &hanging;
+        }
+    }
+    rows
+}
+
+/// Text cut into pieces of at most `width` columns that hold every character of it, each ending
+/// with a word where it can.
+fn pieces_of_words(text: &str, width: usize) -> Vec<String> {
+    let mut cut = vec![String::new()];
+    for word in text.split_inclusive(' ') {
+        let row = cut.last_mut().expect("there is always one row");
+        // The space after a word may stand past the last column, where nothing shows it.
+        if display_width(row) + display_width(word.trim_end_matches(' ')) <= width {
+            row.push_str(word);
+        } else {
+            cut.extend(pieces(word, width));
+        }
+    }
+    cut.retain(|row| !row.is_empty());
+    if cut.is_empty() {
+        cut.push(String::new());
+    }
+    cut
+}
+
+/// The first `columns` columns of a line, and the rest of it.
+fn split_at_column(line: &str, columns: usize) -> (&str, &str) {
+    let end = line
+        .char_indices()
+        .map(|(start, character)| start + character.len_utf8())
+        .take_while(|end| display_width(&line[..*end]) <= columns)
+        .last();
+    line.split_at(end.unwrap_or_default())
 }
 
 /// The gate's question without empty rows, with the rows of its `command` from its
@@ -821,13 +868,13 @@ fn tight_question_lines(
     let first = if scrolls {
         format!(
             "{} (rows {} to {} of {}):",
-            question.first_line().trim_end_matches(':'),
+            question.first_line.trim_end_matches(':'),
             top + 1,
             top + command_rows,
             command.len()
         )
     } else {
-        question.first_line().to_owned()
+        question.first_line.clone()
     };
     let keys = if question.seen_all || shows_the_end {
         answer_keys
@@ -873,7 +920,7 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
 /// for hosts the proxy refused.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command => theme.red,
+        Asking::Command | Asking::ToolCall => theme.red,
         Asking::Hosts => theme.green,
     }
 }
@@ -1087,6 +1134,7 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
     StatusWords::Keys(if let Some(question) = &state.question {
         let more = match question.asking {
             Asking::Command => "show more of the command",
+            Asking::ToolCall => "show more of the arguments",
             Asking::Hosts => "show more of the hosts",
         };
         let mut keys = vec![stop()];
@@ -3141,7 +3189,10 @@ mod tests {
         let question = GateQuestion {
             call_id: "call_7".to_owned(),
             asking: Asking::Command,
+            first_line: STOPPED.to_owned(),
+            short: "bash deploy.sh".to_owned(),
             command: "bash deploy.sh".to_owned(),
+            hanging: 0,
             finding: "It matches an ask rule.".to_owned(),
             reach: "No sandbox holds it.".to_owned(),
             script_files: vec![
@@ -3206,6 +3257,67 @@ mod tests {
             rows.contains(&first),
             "the bar rows {rows:?} miss row {first}"
         );
+    }
+
+    /// A session waiting on the question about a call to a server's tool.
+    fn asked_about_a_call() -> State {
+        let mut state = waiting();
+        let body = "The uploader sends the same part again after a 413 and never gives up, so the \
+                    queue behind it stays full.\n\nrepo    acme/other";
+        let input = json!({
+            "repo": "acme/shop",
+            "title": "Uploader retries forever on 413",
+            "body": body,
+            "labels": ["bug"],
+        });
+        let call = ("call_7", "github__create_issue", input);
+        state.take_event(reply_with_calls(3, "00:01.000", "", &[call]));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "tool_call",
+                    "name": "github__create_issue",
+                    "server": {"name": "github", "tool": "create_issue"},
+                    "findings": [{"finding": "tool_asks"}]
+                }
+            }),
+        ));
+        state
+    }
+
+    #[test]
+    fn an_arguments_rows_end_with_words_and_lose_no_character() {
+        for (text, width, rows) in [
+            ("", 5, vec![""]),
+            ("one two three", 7, vec!["one two ", "three"]),
+            ("a  b", 2, vec!["a  ", "b"]),
+            ("abcdefgh ij", 6, vec!["abcdef", "gh ij"]),
+            ("x abcdefgh", 5, vec!["x ", "abcde", "fgh"]),
+            ("宽", 1, vec!["宽"]),
+        ] {
+            assert_eq!(pieces_of_words(text, width), rows, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_about_a_call_shows_each_argument_with_its_rows_under_its_value() {
+        let mut state = asked_about_a_call();
+
+        let buffer = drawn(&mut state, 100, 38, "00:03.000");
+
+        assert_fixture("tool-question", &buffer);
+        let first = writing_rows(&buffer)[0];
+        assert_eq!(colour_at(&buffer, 3, first), (DARK.red, DARK.writing_fill));
+
+        let mut state = asked_about_a_call();
+        let screen = text(&drawn(&mut state, 40, 12, "00:03.000"));
+        assert!(screen.contains("don't run it"), "{screen}");
+        assert!(!state.question.unwrap().seen_all);
     }
 
     #[test]

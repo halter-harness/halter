@@ -85,11 +85,12 @@ mod tests {
     use super::*;
     use crate::added_tool::{
         ANSWERED_WITH_NO_TEXT, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
-        REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP,
+        REFUSED_NOT_SET_UP,
     };
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::attached_files::{Attached, with_attached};
     use crate::call_gate::{
+        CALL_REFUSED_BY_A_STOP, CALL_REFUSED_BY_THE_USER, CALL_REFUSED_WITH_NOBODY_TO_ASK,
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
         REFUSED_BY_THE_USER, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPT_CHANGED,
         REFUSED_SCRIPT_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, REFUSED_UNKNOWN_GRANT,
@@ -264,7 +265,18 @@ mod tests {
                 "Line for a cleared answer that was not saved",
                 CLEARED_NOT_SAVED_LINE,
             ),
-            ("Refusal of a tool that needs a yes", REFUSED_NEEDS_A_YES),
+            (
+                "Refusal of a tool call with nobody to ask",
+                CALL_REFUSED_WITH_NOBODY_TO_ASK,
+            ),
+            (
+                "Refusal of a tool call by the user",
+                CALL_REFUSED_BY_THE_USER,
+            ),
+            (
+                "Refusal of a tool call after a stop",
+                CALL_REFUSED_BY_A_STOP,
+            ),
             (
                 "Refusal of a tool that is no longer set up",
                 REFUSED_NOT_SET_UP,

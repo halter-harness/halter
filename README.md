@@ -194,6 +194,8 @@ A project can keep rules of its own in `.halter/policy.toml` in its workspace. T
 
 The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
 
+A call to a tool of an MCP server stops for a decision too: always when your policy marks the tool `ask`, and when it marks it `free`, once the session has read text from a website or a server. Such text may hold instructions for the model that aren't yours. A call that was sent and got no answer may have been done, so the same call asks again before it is made a second time. A tool marked `read` never asks. The question shows every argument in full.
+
 With `--when-asked review`, a reviewer model answers the gate's questions in your place. Name its profile in `$HALTER_HOME/policy.toml`, outside the workspace:
 
 ```toml
@@ -201,7 +203,7 @@ With `--when-asked review`, a reviewer model answers the gate's questions in you
 profile = "~/.halter/reviewer.toml"
 ```
 
-The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model.
+The reviewer sees your prompts, the command and what Halter found, never the agent's own words, and answers allow or deny. A question it doesn't answer goes to you, or waits in a headless run; `--when-asked review,refuse` refuses it instead. Pick a reviewer at least as strong as the model doing the work: Halter warns when the two are the same model. It judges commands only: a question about a tool of an MCP server goes to you, waits or is refused in the same way.
 
 When the proxy refused a host while a command ran, the terminal UI asks whether to allow it. `y` allows it for the rest of the session. To allow it in every session, add it to `public_hosts` in the project's table of your policy file. A name there leads only to public addresses, as with `y`, unless `allowed_hosts` names it too. A host on a private network goes under `allowed_hosts`.
 

@@ -6,7 +6,8 @@
 use std::fmt::Display;
 
 use crate::receipt::{
-    FilesUntouched, NotTracked, OutsideAction, Receipt, RepositoryChange, RepositoryPlace,
+    CallOutcome, FilesUntouched, NotTracked, OutsideAction, OutsideCall, Receipt, RepositoryChange,
+    RepositoryPlace,
 };
 use crate::rewind::untouched_text;
 use crate::rewind_plan::ChangedBySession;
@@ -92,6 +93,10 @@ fn done_outside(receipt: &Receipt, commands: u32) -> Named {
     let unwatched = if receipt.network_known { 0 } else { commands };
     vec![
         ("outside", list(receipt.outside.iter().map(action), 0)),
+        (
+            "outside_calls",
+            list(receipt.outside_calls.iter().map(outside_call), 0),
+        ),
         ("unwatched_commands", count(unwatched, "command")),
     ]
 }
@@ -206,9 +211,21 @@ fn action(action: &OutsideAction) -> String {
     format!("{} ({})", quoted(command), facts.join(", "))
 }
 
+fn outside_call(call: &OutsideCall) -> String {
+    let named = quoted(format!("{} on {}", call.server.tool, call.server.name));
+    match call.outcome {
+        CallOutcome::NoAnswer => {
+            format!("{named} (got no answer, so it may or may not have been done)")
+        }
+        CallOutcome::Failed => format!("{named} (failed)"),
+        CallOutcome::Done => named,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event::CalledServer;
     use crate::receipt::{LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath};
     use crate::workspace_path::WorkspacePath;
 
@@ -242,6 +259,18 @@ mod tests {
             credentials: Vec::new(),
             allowed_when_asked: false,
             cut_off: false,
+        }
+    }
+
+    fn call(tool: &str, outcome: CallOutcome) -> OutsideCall {
+        OutsideCall {
+            call_seq: 1,
+            server: CalledServer {
+                name: "github".to_owned(),
+                tool: tool.to_owned(),
+            },
+            allowed_when_asked: false,
+            outcome,
         }
     }
 
@@ -289,6 +318,11 @@ mod tests {
                 },
                 command("npm publish"),
             ],
+            outside_calls: vec![
+                call("create_issue", CallOutcome::Done),
+                call("add_comment", CallOutcome::NoAnswer),
+                call("close_issue", CallOutcome::Failed),
+            ],
             calls_without_checkpoint: 2,
             network_known: false,
             ..Receipt::default()
@@ -306,6 +340,8 @@ The git repository was not taken back: it was on branch "main" at 1111 and is on
 2 calls ran after this point without a checkpoint, so anything changed then is still there.
 
 These commands ran after this point, and what they did outside the workspace is still done: "pip install x" (reached pypi.org, files.example, sent up to 4 requests to hosts that aren't named here), "./deploy" (was cut off, so the hosts it reached aren't known), "npm publish"
+
+These calls went to MCP servers after this point, and what they did is still done: "create_issue on github", "add_comment on github" (got no answer, so it may or may not have been done), "close_issue on github" (failed)
 
 1 command ran after this point with no sandbox, so what was done outside the workspace isn't known.
 

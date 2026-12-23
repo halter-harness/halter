@@ -634,11 +634,11 @@ impl State {
             self.session_totals = Some(session_totals(lines));
         }
         // The session asks about hosts again when a command reaches them, so only a question
-        // about a command is still open.
+        // about a command or a call is still open.
         let question = self
             .question
             .take()
-            .filter(|question| question.asking == Asking::Command);
+            .filter(|question| question.asking != Asking::Hosts);
         if self.activity != Activity::Idle {
             self.cut_off = self.cut_off_prompt(&path, question.as_ref());
             self.activity = Activity::CutOff;
@@ -676,7 +676,7 @@ impl State {
             .iter()
             .rfind(|item| !matches!(item, Item::Rewound { .. } | Item::Notice { .. }));
         let doing = match (question, last_item, self.activity) {
-            (Some(question), _, _) => Some(Doing::Question(question.command.clone())),
+            (Some(question), _, _) => Some(Doing::Question(question.short.clone())),
             (
                 None,
                 Some(Item::Command {
@@ -1446,8 +1446,12 @@ impl State {
             .calls
             .iter()
             .find(|call| call.id == call_id)
-            .map_or_else(String::new, |call| {
-                call.command.clone().unwrap_or_else(|| call.input.clone())
+            .map_or_else(String::new, |call| match (question, &call.command) {
+                // Another tool may have an argument that is called `command` too.
+                (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => {
+                    command.clone()
+                }
+                _ => call.input.clone(),
             });
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
@@ -4214,6 +4218,38 @@ mod tests {
 
     fn at(time: &str) -> Timestamp {
         format!("2027-01-10T09:{time}Z").parse().unwrap()
+    }
+
+    #[test]
+    fn a_question_about_a_call_shows_every_argument_also_one_named_command() {
+        let mut state = working();
+        let input = serde_json::json!({"command": "restart", "host": "web-1"});
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &[("call_7", "ops__run", input)],
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "tool_call",
+                    "name": "ops__run",
+                    "server": {"name": "ops", "tool": "run"},
+                    "findings": [{"finding": "tool_asks"}]
+                }
+            }),
+        ));
+
+        let question = state.question.as_ref().unwrap();
+        assert_eq!(question.asking, Asking::ToolCall);
+        assert_eq!(question.first_line, "ops wants to run run:");
+        assert_eq!(question.command, "command   restart\nhost      web-1");
     }
 
     #[test]

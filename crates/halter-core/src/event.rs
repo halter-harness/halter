@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
-use crate::extensions::{HookEnding, HookTime};
+use crate::extensions::{HookEnding, HookTime, OfferedServer};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
@@ -382,6 +382,12 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Checkpoints")]
         checkpoints: Option<Checkpoints>,
+        /// The MCP servers this process can use, each with the tools it can use and the user's
+        /// words on them now, when that differs from line 0. None when it is the same. The model
+        /// is offered what line 0 has all the same.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Vec<OfferedServer>")]
+        servers: Option<Vec<OfferedServer>>,
     },
     /// A prompt ended. The session can take another prompt after this.
     PromptEnded {

@@ -45,6 +45,7 @@ mod status_page;
 mod step_lines;
 mod terminal;
 mod theme;
+mod tool_question;
 
 use std::io::{IsTerminal, Write};
 use std::os::fd::AsFd;
