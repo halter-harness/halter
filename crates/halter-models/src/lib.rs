@@ -10,6 +10,7 @@ mod error_response;
 mod key_check;
 mod limited_body;
 mod local_servers;
+mod model_file;
 mod openai_compatible;
 mod openai_responses;
 mod picture_data;
@@ -27,6 +28,9 @@ pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
 pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
     local_servers,
+};
+pub use model_file::{
+    ChatTemplate, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart, read_model_file,
 };
 pub use openai_compatible::{OpenaiCompatibleModel, PicturePlace};
 pub use openai_responses::{OPENAI_BASE_URL, OpenaiResponsesModel};
