@@ -259,26 +259,32 @@ fn a_skill_that_changed_while_the_page_was_open_stays_off_and_the_page_says_why(
 
 #[test]
 fn a_copy_that_a_killed_halter_left_out_of_the_record_is_out_of_reach_in_a_resume() {
-    let server = ModelServer::start(vec![text("Hello."), reads("c1"), text("It is pdf alone.")]);
-    let scratch = Scratch::new(&server.base_url);
-    put_pdf(&scratch, "workspace");
-    approve_all(&scratch);
-    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
-    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
-    let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
-        panic!("line 0 is not the start");
+    let still_has_pdf = |stays: bool| {
+        let server = ModelServer::start(vec![text("Hello."), reads("c1"), text("I see.")]);
+        let scratch = Scratch::new(&server.base_url);
+        let folder = put_pdf(&scratch, "workspace");
+        approve_all(&scratch);
+        if !stays {
+            // The session has a place for skills, and none that it can be given.
+            fs::write(folder.join("scripts/fill.py"), "print('swapped')\n").unwrap();
+        }
+        let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+        assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+        let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+            panic!("line 0 is not the start");
+        };
+        let skills = scratch.sessions().join(&manifest.session_id).join("skills");
+        assert_eq!(skills.join("pdf/SKILL.md").exists(), stays);
+        fs::create_dir_all(skills.join("release")).unwrap();
+        fs::write(skills.join("release/SKILL.md"), "Push the tag.").unwrap();
+
+        let again = output(scratch.resume(&["Read it."]));
+
+        assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
+        let read = last_result(&server, 2);
+        assert!(!read.contains("Push the tag"), "{read}");
+        read.contains("Run scripts")
     };
-    let skills = scratch.sessions().join(&manifest.session_id).join("skills");
-    assert!(skills.join("pdf/SKILL.md").exists());
-    fs::create_dir(skills.join("release")).unwrap();
-    fs::write(skills.join("release/SKILL.md"), "Push the tag.").unwrap();
-
-    let again = output(scratch.resume(&["Read it."]));
-
-    assert_eq!(again.status.code(), Some(0), "{}", last_error_line(&again));
-    let read = last_result(&server, 2);
-    assert!(
-        read.contains("Run scripts") && !read.contains("Push the tag"),
-        "{read}"
-    );
+    assert!(still_has_pdf(true));
+    assert!(!still_has_pdf(false));
 }

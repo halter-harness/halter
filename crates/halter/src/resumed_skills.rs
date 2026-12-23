@@ -42,18 +42,21 @@ pub(crate) fn skills_for_a_resume(
     let offered = manifest.extensions.as_ref();
     let offered = offered.map_or(&[][..], |extensions| &extensions.skills);
     // Without a sandbox no skill was offered.
-    let Some(sandbox) = sandbox.filter(|_| !offered.is_empty()) else {
+    let Some(sandbox) = sandbox else {
         return Ok(ResumedSkills::default());
     };
     let copies = Copies::in_session(&sessions_dir.join(&manifest.session_id));
-    // With no home folder for Halter there is no yes either.
-    let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
-    let switched_off = recorded_skills_off(stopped.lines());
-    let is_off = |name| switched_off.contains(name) || policy.extensions.skills_off.contains(name);
     // A Halter that was killed after it copied a skill in may have left no line that names it.
     let named: Vec<&str> = offered.iter().map(|skill| &*skill.name).collect();
     let closed = copies.close_all_but(&named);
     closed.map_err(|error| format!("can't move a skill that the record does not name: {error}"))?;
+    if offered.is_empty() {
+        return Ok(ResumedSkills::default());
+    }
+    // With no home folder for Halter there is no yes either.
+    let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
+    let switched_off = recorded_skills_off(stopped.lines());
+    let is_off = |name| switched_off.contains(name) || policy.extensions.skills_off.contains(name);
     let mut usable = Vec::new();
     let mut notices = Vec::new();
     if let Err(error) = &pins {
