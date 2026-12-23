@@ -4,7 +4,7 @@ use halter_core::policy::PolicyChange;
 
 use super::joining::{ON_FROM_THE_NEXT_PROMPT, from_the_next_prompt, switched_at_the_next_prompt};
 use super::tool_permission::tool_row;
-use super::{InForce, OnReturn, Row, Sheet, Table};
+use super::{InForce, OnReturn, Removal, Row, Sheet, Table};
 use crate::additions::Addition;
 use crate::listed_servers::{ListedServer, ProblemKind, ServerProblem, past_a_limit};
 use crate::mcp_pages::tokens;
@@ -89,6 +89,13 @@ pub(super) fn here_and_in_new_sessions(here: bool, in_file: bool, is_usable: boo
     }
 }
 
+/// Whether return on the server reviews it. A session that was set up with the server keeps the
+/// version it has, so there its own sheet can still switch it.
+fn is_to_review(server: &ListedServer, in_force: &InForce) -> bool {
+    let kind = server.problem.as_ref().map(|problem| problem.kind);
+    kind == Some(ProblemKind::NeedsReview) && !in_force.servers.contains(&server.name)
+}
+
 /// The list of servers. There is at least one.
 pub(super) fn servers_table(servers: &[ListedServer], in_force: &InForce) -> Table {
     let row = |server: &ListedServer| {
@@ -99,14 +106,31 @@ pub(super) fn servers_table(servers: &[ListedServer], in_force: &InForce) -> Tab
             }
             (bytes, _) => format!("{} tokens", tokens(bytes)),
         };
+        let (then, does, removes) = if is_to_review(server, in_force) {
+            let off = OnReturn::Change(PolicyChange::Server {
+                name: server.name.clone(),
+                on: false,
+            });
+            (
+                OnReturn::ReadServer(server.name.clone()),
+                format!("review {}", server.name),
+                server.is_on.then(|| Removal::Unreviewed(Box::new(off))),
+            )
+        } else {
+            (
+                OnReturn::Open(Sheet::Server(server.name.clone())),
+                format!("open {}", server.name),
+                None,
+            )
+        };
         Row {
             name: server.name.clone(),
             value: status(server, in_force).to_owned(),
             more: vec![server.offered().count().to_string(), definitions],
             about: vec![standing(server, in_force)],
-            does: format!("open {}", server.name),
-            then: OnReturn::Open(Sheet::Server(server.name.clone())),
-            removes: None,
+            does,
+            then,
+            removes,
         }
     };
     Table {
@@ -494,7 +518,7 @@ pub(crate) mod tests {
         let asked = press(&mut on(server("docs", true), here()), RETURN);
         assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
         // One that can't be used can still be taken off the project.
-        let asked = press(&mut on(unreviewed("wiki", true), here()), RETURN);
+        let asked = press(&mut on(unusable("wiki", true), here()), RETURN);
         assert!(switches(&asked, "wiki", false), "{asked:?}");
         // This session has one that new ones can't use, on or off in it.
         let asked = press(&mut on(unreviewed("github", false), here()), RETURN);
@@ -601,10 +625,10 @@ pub(crate) mod tests {
 
     #[test]
     fn a_server_that_new_sessions_could_not_use_is_not_turned_on() {
-        let mut page = on(unreviewed("wiki", false), here());
+        let mut page = on(unusable("wiki", false), here());
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
         let shown = text(&page);
-        let why = "wiki can't be used: you have not approved it.";
+        let why = "wiki can't be used: policy.toml lists none of its tools.";
         assert!(shown.contains(why), "{shown}");
 
         let mut large = server("wiki", false);
@@ -619,6 +643,36 @@ pub(crate) mod tests {
         large.is_on = true;
         let asked = press(&mut on(large, here()), RETURN);
         assert!(switches(&asked, "wiki", false), "{asked:?}");
+    }
+
+    #[test]
+    fn return_on_a_server_that_waits_for_a_review_reviews_it_and_x_turns_it_off() {
+        const X: KeyCode = KeyCode::Char('x');
+        let listed = |server| {
+            let mut page = SettingsPage::new(with(vec![server]), here());
+            press(&mut page, RETURN);
+            page
+        };
+        let mut page = listed(unreviewed("wiki", true));
+        assert_eq!(
+            press(&mut page, RETURN),
+            Asked::ReadServer("wiki".to_owned())
+        );
+        let asked = press(&mut page, X);
+        assert!(switches(&asked, "wiki", false), "{asked:?}");
+        let mut page = listed(unreviewed("wiki", false));
+        assert_eq!(press(&mut page, X), Asked::Nothing, "it is off already");
+        assert_eq!(
+            press(&mut page, RETURN),
+            Asked::ReadServer("wiki".to_owned())
+        );
+        // A review would not put these right, or the session has the server as it was.
+        for server in [unusable("wiki", true), unreviewed("docs", true)] {
+            let mut page = listed(server);
+            assert_eq!(press(&mut page, X), Asked::Nothing);
+            assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+            assert!(text(&page).contains("Status"), "its own sheet is open");
+        }
     }
 
     #[test]
@@ -641,7 +695,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_the_switch_does_stays_in_sight_under_a_long_list_of_tools() {
-        let mut long = unreviewed("wiki", false);
+        let mut long = unusable("wiki", false);
         long.tools = (10..30)
             .map(|number| ListedTool {
                 name: format!("tool_{number}"),
@@ -690,8 +744,10 @@ pub(crate) mod tests {
         assert_eq!(row("create_issue"), "create_issue Ask Not reviewed yet");
         assert_eq!(row("get_issue"), "get_issue Always allow 212 tokens");
         assert!(shown.contains("You have not approved it"), "{shown}");
-        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
-        assert_eq!(text(&page), shown, "there is nothing to choose yet");
+        assert_eq!(
+            press(&mut page, RETURN),
+            Asked::ReadServer("github".to_owned())
+        );
         press(&mut page, KeyCode::Down);
         let shown = text(&page);
         assert!(

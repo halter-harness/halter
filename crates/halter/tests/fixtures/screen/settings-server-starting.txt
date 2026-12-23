@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Starting MCP server tracker
+
+      Halter asks tracker for its tools. This can take up to a minute.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   esc stop it                 context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

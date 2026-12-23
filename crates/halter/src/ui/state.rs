@@ -48,6 +48,7 @@ use serde_json::Value;
 use crate::additions::Addition;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
+use crate::server_review::ReadServer;
 use crate::skill_commands::SkillCommand;
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
@@ -64,7 +65,7 @@ use crate::ui::rewind_receipt;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::settings_page::{
-    self, Appearance, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
+    self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
 use crate::ui::slash_command::{self, Choice, SlashCommand, Then};
 use crate::ui::theme::marks;
@@ -331,11 +332,18 @@ pub(crate) enum SettingsAsk {
     SwitchSkill(String, bool),
     /// Show what this skill says to the model in the user's pager.
     ShowSkill(FoundSkill),
-    /// Show all of this in the pager, and then ask whether the user approves it, with
-    /// `ask_about`.
+    /// Show all of this in the pager, and then ask whether the user approves it.
     Review(ToReview),
     /// Keep the user's yes to this and turn it on.
     Approve(Reviewed),
+    /// Read the MCP server of this name and show it as the first step of its review.
+    ReadServer(String),
+    /// Start this server, with its credentials or without, and show the tools it has.
+    StartServer(Box<ReadServer>, bool),
+    /// Keep the user's yes to this server and turn it on.
+    ApproveServer(Box<ApprovedServer>),
+    /// Show this in the pager, which is all of what the page shows a part of.
+    ShowInFull(String),
     /// Show the script of a hook with this command in the user's pager.
     ShowScript(Vec<String>),
     /// Give the tool that the model calls by this name another word in the open session, and leave
@@ -1543,6 +1551,11 @@ impl State {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
                 return None;
             }
+            settings_page::Asked::NotRead => {
+                let how = "Not all of it is in sight. Make the window bigger, or press d first.";
+                self.note = Some(how.to_owned());
+                return None;
+            }
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
@@ -1550,6 +1563,12 @@ impl State {
             settings_page::Asked::ShowSkill(skill) => SettingsAsk::ShowSkill(skill),
             settings_page::Asked::Review(it) => SettingsAsk::Review(it),
             settings_page::Asked::Approve(reviewed) => SettingsAsk::Approve(reviewed),
+            settings_page::Asked::ReadServer(name) => SettingsAsk::ReadServer(name),
+            settings_page::Asked::StartServer(server, with_credentials) => {
+                SettingsAsk::StartServer(server, with_credentials)
+            }
+            settings_page::Asked::ApproveServer(server) => SettingsAsk::ApproveServer(server),
+            settings_page::Asked::ShowInFull(text) => SettingsAsk::ShowInFull(text),
             settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
             settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
@@ -1578,10 +1597,11 @@ impl State {
         }
     }
 
-    /// Asks on the settings page whether the user approves what they were just shown.
-    pub(crate) fn ask_about(&mut self, reviewed: Reviewed) {
-        if let Some(Page::Settings(page)) = &mut self.page {
-            page.ask_about(reviewed);
+    /// The settings page, while it is open.
+    pub(crate) fn settings_page(&mut self) -> Option<&mut SettingsPage> {
+        match &mut self.page {
+            Some(Page::Settings(page)) => Some(page),
+            _ => None,
         }
     }
 

@@ -129,7 +129,9 @@ fn switch_row(hook: &ListedHook, in_force: &InForce) -> Row {
         Some(in_file) => (
             OnReturn::Review(ToReview::Hook(in_file.pinned.clone())),
             format!("review {name}"),
-            in_file.is_on.then(|| Removal::Hook(Box::new(switches))),
+            in_file
+                .is_on
+                .then(|| Removal::Unreviewed(Box::new(switches))),
         ),
         None => (
             switches,

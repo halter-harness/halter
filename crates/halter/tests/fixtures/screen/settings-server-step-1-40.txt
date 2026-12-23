@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Review MCP server tracker, step 1
+
+      Command          /home/dev/.hal
+                       ter/servers/tr
+      y start tracker and list its tools
+      d show all of it
+      e open policy.toml in your editor
+
+   esc leave it off      cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

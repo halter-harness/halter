@@ -1,0 +1,165 @@
+//! The review of an MCP server on the settings page, in its two steps.
+
+use std::fs;
+
+use serde_json::json;
+
+use crate::mcp_review::{
+    NEVER_ANSWERS, SERVE, START, pins, says_it_runs, server_is_gone, wait_until, with_server,
+};
+use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, results, set_up, write_program};
+use crate::model_server::{ModelServer, text, tool_call};
+use crate::scratch::Scratch;
+use crate::screen::{Last, OnTerminal};
+
+const FIRST_STEP: &str = "step 1 of 2";
+const SECOND_STEP: &str = "step 2 of 2";
+
+/// A server that says the same of its tools with its key and without, and whose tool `look` says
+/// what key it has.
+fn looks_around() -> String {
+    let says = r#"*'"name":"look"'*) answer "{\"content\":[{\"type\":\"text\",\"text\":\"the key is $EXAMPLE_TRACKER_TOKEN\"}]}" ;;"#;
+    let serve = SERVE.replace("Looks with [$has$proxy].", "Looks around.");
+    let serve = serve.replacen(
+        "  *'\"tools/list\"'*)",
+        &format!("  {says}\n  *'\"tools/list\"'*)"),
+        1,
+    );
+    format!("{START}{serve}")
+}
+
+/// Opens a session and goes to the first step of the server's review.
+fn on_the_first_step(scratch: &Scratch) -> OnTerminal {
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("open the MCP servers");
+    halter.press("\r");
+    halter.written.wait_for_a_row("review tracker");
+    halter.press("\r");
+    halter.written.wait_for_a_row(FIRST_STEP);
+    halter
+}
+
+/// Presses `y` until a row says `then`, since a yes counts only once its question has been in
+/// sight for a moment.
+fn say_yes(halter: &mut OnTerminal, then: &str) {
+    halter.press_until_a_row("y", then);
+}
+
+/// Goes back to the session, which gets the server that was just approved.
+fn go_back(halter: &mut OnTerminal) {
+    halter.written.wait_for_a_row("On from the next prompt");
+    for shown in ["Approvals", "On in this session now: tracker."] {
+        halter.press("\u{1b}");
+        halter.written.wait_for_a_row(shown);
+    }
+}
+
+/// Closes Halter and checks that nothing of the server is left.
+fn leave(halter: OnTerminal, scratch: &Scratch) {
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    server_is_gone(scratch);
+    let left = fs::read_dir(scratch.path().join("home/.halter/temp")).unwrap();
+    let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_server_that_is_approved_on_the_page_is_there_from_the_next_prompt() {
+    let model = ModelServer::start(vec![
+        tool_call("c1", "tracker__look", &json!({})),
+        text("I looked."),
+    ]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    write_program(&scratch, &looks_around());
+    let mut halter = on_the_first_step(&scratch);
+    halter.written.wait_for_a_row("tracker.example");
+
+    say_yes(&mut halter, SECOND_STEP);
+    halter.written.wait_for_a_row("Fetches.");
+    assert_eq!(pins(&scratch), "", "nothing is approved yet");
+    say_yes(&mut halter, "tracker is approved.");
+    go_back(&mut halter);
+    halter.press("look at the tracker\r");
+    halter.written.wait_until("the answer in the record", || {
+        scratch.record().contains("prompt_ended")
+    });
+    leave(halter, &scratch);
+
+    let requests = model.requests();
+    let tools = ["tracker__fetch", "tracker__look"];
+    assert!(offered(&requests[0].body).ends_with(&tools));
+    let read = results(&requests[1].body);
+    assert!(read[0].contains("the key is [EXAMPLE_TRACKER_TOKEN]"));
+    assert!(!scratch.record().contains(TOKEN));
+    assert!(!pins(&scratch).contains(TOKEN));
+}
+
+#[test]
+fn a_server_that_changes_during_its_review_is_neither_started_nor_approved() {
+    let scratch = with_server(&format!("{START}{SERVE}"));
+    let mut halter = on_the_first_step(&scratch);
+    write_program(&scratch, NEVER_ANSWERS);
+    say_yes(&mut halter, "tracker has changed since you were shown it.");
+    assert!(!says_it_runs(&scratch));
+
+    write_program(&scratch, &format!("{START}{SERVE}"));
+    halter.press("\r");
+    halter.written.wait_for_a_row(FIRST_STEP);
+    say_yes(&mut halter, SECOND_STEP);
+    write_program(&scratch, NEVER_ANSWERS);
+    say_yes(&mut halter, "Your yes to tracker was not kept");
+    leave(halter, &scratch);
+    assert_eq!(pins(&scratch), "");
+}
+
+#[test]
+fn escape_ends_a_server_that_is_slow_to_list_its_tools() {
+    let scratch = with_server(NEVER_ANSWERS);
+    let mut halter = on_the_first_step(&scratch);
+    say_yes(&mut halter, "Halter asks tracker for its tools.");
+    wait_until("the server runs", || says_it_runs(&scratch));
+
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_a_row("tracker was stopped. Nothing was approved.");
+    server_is_gone(&scratch);
+    leave(halter, &scratch);
+    assert_eq!(pins(&scratch), "");
+}
+
+#[test]
+fn a_server_gets_its_credentials_in_a_review_only_after_a_yes_to_that() {
+    let needs = r#"[ -n "$has" ] || { echo "no key" >&2; exit 1; }"#;
+    let scratch = with_server(&format!("{START}{needs}{SERVE}"));
+    let mut halter = on_the_first_step(&scratch);
+    say_yes(&mut halter, "Start tracker with its credentials?");
+    halter.written.wait_for_a_row("no key");
+
+    say_yes(&mut halter, SECOND_STEP);
+    halter.written.wait_for_a_row("Looks with [key].");
+    say_yes(&mut halter, "tracker is approved.");
+    go_back(&mut halter);
+    leave(halter, &scratch);
+    assert!(pins(&scratch).contains("Looks with [key]."));
+    assert!(!pins(&scratch).contains(TOKEN));
+}
+
+#[test]
+fn a_server_that_does_not_list_its_tools_says_why_on_the_page() {
+    let scratch = with_server("#!/bin/bash\necho 'the disk is full' >&2\nexit 1\n");
+    let mut halter = on_the_first_step(&scratch);
+    say_yes(&mut halter, "Start tracker with its credentials?");
+    say_yes(&mut halter, "tracker can't be approved");
+    halter.written.wait_for_a_row("the disk is full");
+    leave(halter, &scratch);
+    assert_eq!(pins(&scratch), "");
+    let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
+    assert!(policy.contains("mcp = [\"tracker\"]"), "{policy}");
+}
