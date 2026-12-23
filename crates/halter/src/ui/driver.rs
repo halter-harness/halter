@@ -955,7 +955,7 @@ fn page_file(
 }
 
 /// What a switch did in the open session.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum SwitchedHere {
     /// The session has it as switched once it is told with this.
     Told(Action),
@@ -1275,10 +1275,13 @@ mod tests {
     use std::io::Write;
 
     use halter_core::extensions::{HookTime, SetHook};
+    use halter_core::pins::Pin;
+    use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
     use nix::pty::openpty;
 
     use super::*;
+    use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
     use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
     use crate::ui::settings_page::tests::in_force;
@@ -1309,6 +1312,42 @@ mod tests {
     fn hook(program: &str, on: bool) -> PolicyChange {
         let hook = [("command".to_owned(), serde_json::json!([program]))].into();
         PolicyChange::Hook { hook, on }
+    }
+
+    #[test]
+    fn a_yes_turns_on_the_hook_it_is_for_and_no_other() {
+        let settings = |program: &str, enabled| HookSettings {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec![program.to_owned()],
+            read: Vec::new(),
+            time_limit: Duration::from_secs(5),
+            enabled,
+        };
+        for (guard_is_on, other_is_on) in [(true, true), (true, false), (false, true)] {
+            let mut policy = Policy::default();
+            let guard = settings("/guard.sh", guard_is_on);
+            policy.extensions.hooks = vec![settings("/other.sh", other_is_on), guard.clone()];
+            let turns_on = PolicyChange::Hook {
+                hook: guard.pinned(),
+                on: true,
+            };
+            let reviewed = Reviewed::Hook {
+                hook: Box::new(ReadHook {
+                    settings: guard,
+                    pin: Pin::default(),
+                }),
+                is_on: guard_is_on,
+            };
+            match turn_on(&reviewed, policy) {
+                SettingsAsk::Show => assert!(guard_is_on),
+                SettingsAsk::Change(_, change) => {
+                    assert!(!guard_is_on);
+                    assert_eq!(change, turns_on);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]

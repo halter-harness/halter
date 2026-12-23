@@ -10,6 +10,7 @@ pub mod attached_files;
 pub mod boundary;
 pub mod call_gate;
 pub mod called_skill;
+pub mod changed_profile;
 pub mod checkpoint_store;
 pub mod checkpoints;
 pub mod clearing;

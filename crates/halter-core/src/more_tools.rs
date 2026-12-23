@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::changed_profile::{ChangedProfile, last_change};
 use crate::event::{Entry, Line};
 use crate::extensions::{Extensions, OfferedServer, SearchService};
 use crate::manifest::Manifest;
@@ -34,7 +35,7 @@ pub struct MoreTools {
 /// What each line of `lines` added. A rewind takes none of it back.
 pub(crate) fn added(lines: &[Line]) -> impl Iterator<Item = &MoreTools> {
     lines.iter().filter_map(|line| match &line.entry {
-        Entry::SessionChanged(change) => change.more_tools.as_ref(),
+        Entry::SessionChanged(change) => change.more_tools.as_deref(),
         _ => None,
     })
 }
@@ -57,8 +58,8 @@ pub(crate) fn system_prompt_now(manifest: &Manifest, lines: &[Line]) -> String {
         .collect()
 }
 
-/// The run manifest of the session of `lines`, with what the session was given since its start, or
-/// none when the first line holds none.
+/// The run manifest of the session of `lines`, with what the session was given since its start and
+/// the profile it goes by now, or none when the first line holds none.
 pub fn manifest_now(lines: &[Line]) -> Option<Manifest> {
     let Entry::SessionStarted(manifest) = &lines.first()?.entry else {
         return None;
@@ -68,10 +69,20 @@ pub fn manifest_now(lines: &[Line]) -> Option<Manifest> {
         manifest.add(more);
     }
     manifest.add_skills(recorded_skills(lines));
+    if let Some(change) = last_change(lines) {
+        manifest.take_profile(change);
+    }
     Some(manifest)
 }
 
 impl Manifest {
+    /// Takes in the profile that the session goes by in place of the one before.
+    pub(crate) fn take_profile(&mut self, change: &ChangedProfile) {
+        self.profile_sha256.clone_from(&change.sha256);
+        self.profile.clone_from(&change.settings);
+        self.profile_defaults.clone_from(&change.defaults);
+    }
+
     /// Takes in what the session was given after its start.
     pub(crate) fn add(&mut self, more: &MoreTools) {
         self.tools.extend_from_slice(&more.specs);

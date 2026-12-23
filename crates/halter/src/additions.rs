@@ -79,7 +79,7 @@ pub(crate) fn check(
         session_id: format!("{session_id}-trial"),
         ..manifest.clone()
     };
-    let checked = prepare(&trial, sessions_dir, granted).and_then(|(policy, sandbox)| {
+    let checked = prepare(&trial, &lines, sessions_dir, granted).and_then(|(policy, sandbox)| {
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;
         let person = &PersonAt::Terminal;
