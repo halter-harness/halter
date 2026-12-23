@@ -404,6 +404,29 @@ async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
 }
 
 #[tokio::test]
+async fn an_open_session_with_nobody_to_ask_about_a_host_keeps_it_refused_and_goes_on() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let model = ScriptedModel::new(vec![fetch("call_1", port()), done()]);
+        let mut setup = scratch.setup(Policy::default());
+        setup.asks_about_hosts = false;
+        let mut session = open(setup, model, None).expect("the session opens");
+        send(&session, Command::Message("fetch the page".to_owned())).await;
+
+        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        let lines = scratch.lines();
+        assert_eq!(results(&lines)[0].1, Some(HostRefusal::NotAllowed));
+        assert_eq!(decisions(&lines), []);
+        let asked = |line: &Line| matches!(line.entry, Entry::ApprovalRequested { .. });
+        assert!(!lines.iter().any(asked));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_stop_at_the_question_ends_the_prompt_after_the_calls_result() {
     within_3_seconds(async {
         let scratch = Scratch::new();

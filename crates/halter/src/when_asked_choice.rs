@@ -91,11 +91,11 @@ pub(crate) fn allow_warning(
 ) -> Option<&'static str> {
     match (when_asked, sandbox) {
         (WhenAsked::Allow, SandboxSetting::Os) => Some(
-            "halter: --when-asked allow: no command the gate stops will ask first; the sandbox, \
+            "--when-asked allow: no command the gate stops will ask first; the sandbox, \
              the hidden files and the refuse rules still apply",
         ),
         (WhenAsked::Allow, SandboxSetting::Outside) => Some(
-            "halter: --when-asked allow: no command the gate stops will ask first, and the \
+            "--when-asked allow: no command the gate stops will ask first, and the \
              sandbox is outside, so only the refuse rules are left",
         ),
         (WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Review, _) => None,
@@ -109,7 +109,7 @@ pub(crate) fn allow_warning(
 )]
 pub(crate) fn warn_of_allow(when_asked: WhenAsked, sandbox: SandboxSetting) {
     if let Some(warning) = allow_warning(when_asked, sandbox) {
-        eprintln!("{warning}");
+        eprintln!("halter: {warning}");
     }
 }
 
@@ -179,9 +179,32 @@ mod tests {
     }
 
     #[test]
+    fn an_editors_session_refuses_what_a_person_would_be_asked() {
+        for written in [None, Some(WhenAsked::Ask), Some(WhenAsked::Wait)] {
+            assert_eq!(
+                when_asked_setting(None, &policy(written), Answering::InAnEditor).ok(),
+                Some(WhenAsked::Refuse)
+            );
+        }
+        for flag in [WhenAskedChoice::Ask, WhenAskedChoice::Wait] {
+            let setting = when_asked_setting(Some(flag), &policy(None), Answering::InAnEditor);
+            assert!(setting.is_err());
+        }
+        let allow = policy(Some(WhenAsked::Allow));
+        assert_eq!(
+            when_asked_setting(None, &allow, Answering::InAnEditor).ok(),
+            Some(WhenAsked::Allow)
+        );
+    }
+
+    #[test]
     fn both_review_flags_set_review_anywhere() {
         for flag in [WhenAskedChoice::Review, WhenAskedChoice::ReviewRefuse] {
-            for answering in [Answering::AtTheTerminal, Answering::Later] {
+            for answering in [
+                Answering::AtTheTerminal,
+                Answering::Later,
+                Answering::InAnEditor,
+            ] {
                 assert_eq!(
                     when_asked_setting(Some(flag), &policy(Some(WhenAsked::Refuse)), answering)
                         .ok(),

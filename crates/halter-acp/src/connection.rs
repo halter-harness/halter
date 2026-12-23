@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::future::poll_fn;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
@@ -17,15 +19,21 @@ use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
     Agent, Client, Error, ErrorCode, on_receive_notification, on_receive_request,
 };
+use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::session::{Command, Event, OpenSessionHandle};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinSet;
 
 use crate::editor_lines::{Room, editor_lines};
 use crate::event_updates::{EventUpdates, Told, prompt_end};
 use crate::prompt_words::prompt_words;
+
+/// How long an editor that stops Halter, or closes its end, has to read the last answers. One
+/// that has gone without closing the connection must not keep Halter alive.
+const LAST_ANSWERS: Duration = Duration::from_secs(5);
 
 /// A session opened for the editor.
 #[derive(Debug)]
@@ -53,6 +61,8 @@ pub struct ConnectionError(String);
 /// A caller can rely on this:
 /// - Each prompt gets one answer, sent after everything the session did for it.
 /// - Updates wait for an editor that reads slowly, and then the session waits too.
+/// - A prompt that runs when the editor closes its end, or when `stop` resolves, is cancelled
+///   and still answered, unless the editor reads nothing for 5 seconds of `clock`.
 /// - Before this returns, on every path, each prompt that runs is cancelled and each session is
 ///   closed with a complete record. Dropping the future stops the sessions at once instead, as
 ///   dropping their handles does.
@@ -65,8 +75,9 @@ pub async fn serve<O, F>(
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin + Send + 'static,
     version: &str,
+    clock: impl Clock,
     open: O,
-    stop: impl Future<Output = ()>,
+    stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ConnectionError>
 where
     O: Fn(PathBuf) -> F + Send + Sync + 'static,
@@ -76,14 +87,17 @@ where
     let sessions = Arc::new(Sessions::new(room.clone()));
     let ended = {
         let served = connect(
-            editor_lines(input, output, room.clone()),
+            editor_lines(input, output, room.clone(), stop),
             version.to_owned(),
             Arc::clone(&sessions),
             open,
         );
         tokio::select! {
             ended = served => ended,
-            () = stop => Ok(()),
+            () = async {
+                sessions.leaving.notified().await;
+                clock.sleep(LAST_ANSWERS).await;
+            } => Ok(()),
         }
     };
     room.close();
@@ -105,7 +119,7 @@ where
     let greeted = Arc::clone(&sessions);
     let opening = Arc::clone(&sessions);
     let prompted = Arc::clone(&sessions);
-    let cancelled = sessions;
+    let cancelled = Arc::clone(&sessions);
     Agent
         .v1()
         .name("halter")
@@ -147,6 +161,12 @@ where
             },
             on_receive_notification!(),
         )
+        // What the sessions still say as they close is written before the connection ends.
+        .on_close(async move |_editor| {
+            sessions.leaving.notify_one();
+            sessions.close_all().await;
+            Ok(())
+        })
         .connect_to(lines)
         .await
 }
@@ -172,6 +192,10 @@ fn failed(problem: impl Into<String>) -> Error {
 /// The sessions one editor opened.
 struct Sessions {
     open: Mutex<HashMap<SessionId, Arc<OpenSession>>>,
+    /// Told once the editor has closed its end or Halter is to stop.
+    leaving: Notify,
+    /// Whether the sessions are being closed, so one that opens only now is closed too.
+    closing: AtomicBool,
     /// One task for each session, which tells the editor what the session does.
     tasks: Mutex<JoinSet<()>>,
     room: Room,
@@ -190,6 +214,8 @@ impl Sessions {
     fn new(room: Room) -> Sessions {
         Sessions {
             open: Mutex::default(),
+            leaving: Notify::new(),
+            closing: AtomicBool::new(false),
             tasks: Mutex::default(),
             room,
             shows_notices: AtomicBool::new(false),
@@ -216,6 +242,10 @@ impl Sessions {
             answer: Mutex::new(None),
         });
         locked(&self.open).insert(id.clone(), Arc::clone(&session));
+        if self.closing.load(Ordering::Relaxed) {
+            // There is room: nobody else has had this session to send it anything.
+            let _ = session.commands.try_send(Command::Close);
+        }
         // The id goes first, since an editor drops an update for a session it does not know.
         let answered = responder.respond(NewSessionResponse::new(id.clone()));
         let telling = Telling {
@@ -276,14 +306,17 @@ impl Sessions {
     }
 
     /// Cancels every prompt that runs, closes every session and waits until each has ended.
+    /// Dropping the future ends the wait and no session.
     async fn close_all(&self) {
+        // Before the sessions are taken, so each is either taken here or sees this as it begins.
+        self.closing.store(true, Ordering::Relaxed);
         let open = std::mem::take(&mut *locked(&self.open));
         for session in open.values() {
             // It fails only once the session has ended by itself.
             let _ = session.commands.send(Command::Close).await;
         }
-        let mut tasks = std::mem::take(&mut *locked(&self.tasks));
-        while let Some(ended) = tasks.join_next().await {
+        while let Some(ended) = poll_fn(|context| locked(&self.tasks).poll_join_next(context)).await
+        {
             if let Err(error) = ended
                 && error.is_panic()
             {

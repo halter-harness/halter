@@ -1,10 +1,11 @@
 //! The lines to and from the editor, and a wait that keeps a slow editor from filling memory.
 
+use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
 use agent_client_protocol::Lines;
-use futures_util::{Sink, Stream, sink, stream};
+use futures_util::{Sink, Stream, StreamExt as _, sink, stream};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::sync::Semaphore;
 
@@ -44,11 +45,13 @@ impl Room {
     }
 }
 
-/// The lines read from `input` and written to `output`, one JSON message in each.
+/// The lines read from `input` until `stop` resolves, and the lines written to `output`, one
+/// JSON message in each.
 pub(crate) fn editor_lines(
     input: impl AsyncRead + Unpin + Send + 'static,
     output: impl AsyncWrite + Unpin + Send + 'static,
     room: Room,
+    stop: impl Future<Output = ()> + Send + 'static,
 ) -> Lines<
     impl Sink<String, Error = io::Error> + Send + 'static,
     impl Stream<Item = io::Result<String>> + Send + 'static,
@@ -77,7 +80,7 @@ pub(crate) fn editor_lines(
             written.map(|()| (output, room))
         },
     );
-    Lines::new(outgoing, incoming)
+    Lines::new(outgoing, incoming.take_until(stop))
 }
 
 #[cfg(test)]

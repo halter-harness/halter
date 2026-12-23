@@ -5,6 +5,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use halter_acp::{ConnectionError, NewSession, serve};
+use halter_core::clock::SystemClock;
 use halter_core::session::open;
 use tokio::sync::oneshot;
 
@@ -58,6 +59,7 @@ async fn serve_editor(
         tokio::io::stdin(),
         tokio::io::stdout(),
         env!("CARGO_PKG_VERSION"),
+        SystemClock,
         move |workspace| new_session(Arc::clone(&args), workspace, Arc::clone(&opened)),
         async {
             // An error means the other end was dropped, which happens only as it is told to stop.

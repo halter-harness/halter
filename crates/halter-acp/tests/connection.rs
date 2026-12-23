@@ -215,9 +215,22 @@ impl Editor {
         O: Fn(PathBuf) -> F + Send + Sync + 'static,
         F: Future<Output = Result<NewSession, String>> + Send + 'static,
     {
+        Editor::with_clock(open, stop, clock())
+    }
+
+    /// As `new`, for a Halter whose own waits run on `clock`.
+    fn with_clock<O, F>(
+        open: O,
+        stop: impl Future<Output = ()> + Send + 'static,
+        clock: ManualClock,
+    ) -> Editor
+    where
+        O: Fn(PathBuf) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<NewSession, String>> + Send + 'static,
+    {
         let (to_halter, input) = tokio::io::duplex(64 * 1024);
         let (output, from_halter) = tokio::io::duplex(64 * 1024);
-        let served = tokio::spawn(serve(input, output, "0.0.1", open, stop));
+        let served = tokio::spawn(serve(input, output, "0.0.1", clock, open, stop));
         Editor {
             to_halter,
             from_halter: BufReader::new(from_halter).lines(),
@@ -472,25 +485,99 @@ async fn an_editor_that_leaves_or_a_stop_cancels_every_prompt_and_closes_every_s
             stopped.await.unwrap();
         });
         editor.open(&scratch).await;
-        editor.send("session/prompt", prompt("s1", "Wait.")).await;
+        let first_asked = editor.send("session/prompt", prompt("s1", "Wait.")).await;
         written(&first).await;
         let params = json!({"cwd": scratch.work(), "mcpServers": []});
         let new = editor.send("session/new", params).await;
         editor.answer(new).await;
-        editor.send("session/prompt", prompt("s2", "Wait.")).await;
+        let second_asked = editor.send("session/prompt", prompt("s2", "Wait.")).await;
         written(&second).await;
 
         if editor_leaves {
-            drop(editor.to_halter);
+            editor.to_halter.shutdown().await.unwrap();
         } else {
             stop.send(()).unwrap();
         }
+        let mut answered = Vec::new();
+        while answered.len() < 2 {
+            let message = editor.next().await;
+            if message.get("id").is_some() {
+                assert_eq!(message["result"]["stopReason"], "cancelled", "{message}");
+                answered.push(message["id"].clone());
+            }
+        }
+        answered.sort_by_key(Value::as_u64);
+        assert_eq!(answered, [first_asked, second_asked]);
         within_patience(editor.served).await.unwrap().unwrap();
 
         for session in ["s1", "s2"] {
             assert_eq!(scratch.last_end(session), Some(EndReason::Cancelled));
         }
     }
+}
+
+#[tokio::test]
+async fn a_session_that_opens_as_the_editor_leaves_is_closed_too() {
+    let scratch = Arc::new(Scratch::new());
+    let ready = scratch.pipe("ready");
+    let go_on = scratch.pipe("go-on");
+    // The first session keeps the connection open until the second one has opened.
+    let command = format!(
+        "trap 'echo > {0}; read line < {1}; exit' TERM; echo > {0}; while :; do sleep 0.01; done",
+        ready.display(),
+        go_on.display()
+    );
+    let model = ScriptedModel::new(vec![Ok(shell(&command))]);
+    let open = opener(&scratch, model);
+    let may_open = Arc::new(tokio::sync::Semaphore::new(1));
+    let gate = Arc::clone(&may_open);
+    let mut editor = Editor::new(
+        move |workspace| {
+            let opened = open(workspace);
+            let gate = Arc::clone(&gate);
+            async move {
+                gate.acquire().await.unwrap().forget();
+                opened.await
+            }
+        },
+        pending(),
+    );
+    editor.open(&scratch).await;
+    editor.send("session/prompt", prompt("s1", "Wait.")).await;
+    written(&ready).await;
+    let params = json!({"cwd": scratch.work(), "mcpServers": []});
+    let second = editor.send("session/new", params).await;
+
+    editor.to_halter.shutdown().await.unwrap();
+    written(&ready).await;
+    may_open.add_permits(1);
+    let (_, answer) = editor.answer(second).await;
+    assert_eq!(answer["result"]["sessionId"], "s2", "{answer}");
+    fs::write(&go_on, "\n").unwrap();
+
+    within_patience(editor.served).await.unwrap().unwrap();
+    assert_eq!(scratch.last_end("s1"), Some(EndReason::Cancelled));
+}
+
+#[tokio::test]
+async fn an_editor_that_reads_nothing_more_is_given_5_seconds() {
+    let scratch = Arc::new(Scratch::new());
+    // More than the pipe to the editor holds, so the last answers wait to be read.
+    let words = "word ".repeat(40_000);
+    let model = ScriptedModel::new(vec![Ok(done(&words))]);
+    let time = clock();
+    let mut editor = Editor::with_clock(opener(&scratch, model), pending(), time.clone());
+    editor.open(&scratch).await;
+    editor.send("session/prompt", prompt("s1", "Go on.")).await;
+    // The update has begun to arrive, and the rest of it stays unread.
+    let begun = editor.from_halter.get_mut().fill_buf();
+    assert_ne!(within_patience(begun).await.unwrap(), b"");
+
+    editor.to_halter.shutdown().await.unwrap();
+    within_patience(time.advance_through_sleep(Duration::from_secs(5))).await;
+
+    within_patience(editor.served).await.unwrap().unwrap();
+    assert_eq!(scratch.last_end("s1"), Some(EndReason::Completed));
 }
 
 #[tokio::test]
