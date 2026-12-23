@@ -17,6 +17,10 @@ const MOST_INSTALL_ENTRIES: usize = 50_000;
 /// The folder beside a Python module that holds it compiled.
 const PYTHON_CACHE: &str = "__pycache__";
 
+/// The most of those folders that are set aside in one install. The sandbox hides each by a rule
+/// of its own, and has room for about a thousand.
+const MOST_CACHES_SET_ASIDE: usize = 500;
+
 /// The most bytes the files of an install may hold.
 const MOST_INSTALL_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -89,7 +93,8 @@ impl PinnedFiles {
     }
 
     /// Replaces what lies in each `__pycache__` folder that is not as `approved` has it with what
-    /// was approved there, and returns those folders.
+    /// was approved there, and returns those folders. Changes nothing when there are more than
+    /// `MOST_CACHES_SET_ASIDE`.
     pub(crate) fn keep_approved_caches(&mut self, approved: &PinnedFiles) -> BTreeSet<PathBuf> {
         let caches = |pin: &PinnedFiles| {
             let mut caches: BTreeMap<PathBuf, BTreeMap<String, PinnedEntry>> = BTreeMap::new();
@@ -107,6 +112,9 @@ impl PinnedFiles {
             .filter(|folder| now.get(*folder) != approved.get(*folder))
             .cloned()
             .collect();
+        if changed.len() > MOST_CACHES_SET_ASIDE {
+            return BTreeSet::new();
+        }
         for folder in &changed {
             for path in now.get(folder).into_iter().flat_map(BTreeMap::keys) {
                 self.0.remove(path);

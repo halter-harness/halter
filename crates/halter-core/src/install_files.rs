@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::extension_files::system_folders;
 
 /// The folder npm and its relatives put packages in.
@@ -73,10 +74,15 @@ pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
 
 /// Whether `program` comes with the system, as `/bin/bash` does. Only an administrator can change
 /// such a program, and each update of the system does. What people install themselves goes to
-/// `/usr/local`.
+/// `/usr/local`. A name of the user's own that leads to one, as the `python` of a virtual
+/// environment does, is no part of the system.
 fn is_the_systems(program: &Path) -> bool {
-    let real = fs::canonicalize(program).unwrap_or_else(|_| program.to_owned());
-    system_folders().any(|folder| real.starts_with(folder)) && !real.starts_with("/usr/local")
+    let is_there = |path: &Path| {
+        system_folders().any(|folder| path.starts_with(folder)) && !path.starts_with("/usr/local")
+    };
+    is_there(program)
+        && links_on_the_way(program).iter().all(|link| is_there(link))
+        && fs::canonicalize(program).is_ok_and(|real| is_there(&real))
 }
 
 /// Whether the program `file` is Node, one of its relatives or Python, by its name or the name of
