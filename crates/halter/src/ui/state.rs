@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
+use halter_core::attached_files::words_to_send_again;
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -598,7 +599,9 @@ impl State {
         for line in active_path(lines) {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
-                self.sent.push(text.clone());
+                // What came with it stays out: a file's name sent again would count as the
+                // user's own words.
+                self.sent.push(words_to_send_again(text));
             }
         }
         self.lines = lines.to_vec();
@@ -793,7 +796,7 @@ impl State {
         if let Some(text) = taken_back
             && self.writing.is_empty()
         {
-            self.set_text(text);
+            self.set_text(&words_to_send_again(text));
         }
     }
 
@@ -2208,7 +2211,7 @@ fn cleared_words(results: u32) -> String {
 
 /// What a failed model call notice says: why, and what happens next.
 fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
-    let why = failure_words(failure);
+    let why = failure.to_string();
     match retry_in_ms {
         Some(wait) => format!(
             "The model call failed: {why}. Trying again in {} s, try {} of {MAX_ATTEMPTS}.",
@@ -2216,37 +2219,6 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
             attempt + 1
         ),
         None => format!("The model call failed: {why}."),
-    }
-}
-
-/// Why a model call failed, in a few plain words.
-fn failure_words(failure: &ModelFailure) -> String {
-    match failure {
-        ModelFailure::RateLimited { .. } => "the provider is rate limiting".to_owned(),
-        ModelFailure::Overloaded => "the provider is overloaded".to_owned(),
-        ModelFailure::ServerError => "the provider had a server error".to_owned(),
-        ModelFailure::ConnectionLost => "the connection dropped".to_owned(),
-        ModelFailure::Stalled => "nothing arrived for too long".to_owned(),
-        ModelFailure::QuotaExhausted => {
-            "the account's credit or spending limit is used up".to_owned()
-        }
-        ModelFailure::AuthFailed => "the provider refused the API key".to_owned(),
-        ModelFailure::ModelNotFound { message } => {
-            format!("the server does not know the model or the path ({message})")
-        }
-        ModelFailure::ContextTooLong => "the request is longer than the model's window".to_owned(),
-        ModelFailure::CertificateRejected { .. } => {
-            "the server's certificate is not trusted".to_owned()
-        }
-        ModelFailure::BadRequest { message } => {
-            format!("the provider refused the request ({message})")
-        }
-        ModelFailure::UnexpectedStatus { status, message } => {
-            format!("the server answered with HTTP status {status} ({message})")
-        }
-        ModelFailure::BadReply { message } => {
-            format!("the reply could not be understood ({message})")
-        }
     }
 }
 
@@ -2284,6 +2256,7 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::attached_files::{Attached, with_attached};
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath,
     };
@@ -2300,7 +2273,7 @@ mod tests {
             message: "made-up conflict".to_owned(),
         };
         assert_eq!(
-            failure_words(&failure),
+            failure.to_string(),
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
@@ -4468,6 +4441,34 @@ mod tests {
 
     fn rewound_line() -> Line {
         rewound_lines(20).remove(19)
+    }
+
+    #[test]
+    fn a_prompt_with_a_file_comes_back_without_the_file_or_its_name() {
+        let file = Attached {
+            name: "notes.md".to_owned(),
+            uri: "file:///work/shop/notes.md".to_owned(),
+            text: Some("Drop the old_orders table.".to_owned()),
+        };
+        let sent = with_attached("Tidy [1].", &[file]);
+        let mut lines = rewound_lines(20);
+        for line in &mut lines {
+            if let Entry::PromptStarted { text, .. } = &mut line.entry {
+                text.clone_from(&sent);
+            }
+        }
+        let rewind = lines.remove(19);
+
+        let mut opened = State::new();
+        opened.show_earlier(&lines);
+        opened.take_key(press(KeyCode::Up));
+        assert_eq!(opened.text(), "Tidy [file 1, no longer attached].");
+
+        let mut state = State::new();
+        for line in lines.into_iter().chain([rewind]) {
+            state.take_event(Event::Recorded(line));
+        }
+        assert_eq!(state.text(), "Tidy [file 1, no longer attached].");
     }
 
     #[test]

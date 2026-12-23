@@ -60,6 +60,24 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s` twice. The model, the sandbox and the workspace stay the session's own.
 
+## In an editor
+
+`halter acp` lets an editor run Halter, over the [Agent Client Protocol](https://agentclientprotocol.com). In Zed it is one entry in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Halter": { "type": "custom", "command": "halter", "args": ["acp"] }
+  }
+}
+```
+
+It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter` for the profile, the model, the sandbox and the caps. The variable that holds the model's key has to be in the environment the editor starts Halter with. Each conversation in the editor is a session of its own, with a record like any other: `halter --resume` opens it in the terminal, and `halter rewind` takes it back.
+
+The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. MCP servers the editor offers are named and not used, since you have not approved them.
+
+Nothing is asked in the editor yet. A host your policy does not allow is refused. So is a command that would stop for a decision, unless `when_asked` in your policy says `review`, or `--when-asked` says `review` or `allow`. The model is told, and goes on without it. With `--sandbox outside`, a conversation starts only when the policy says `review` or `refuse`, or the flag says `review`, `refuse` or `allow`: `refuse` and `allow` run a command Halter can't read before it runs, so that has to be your choice.
+
 ## Checkpoints
 
 Halter keeps a snapshot of the workspace before and after every command and edit, so the record says exactly which files each step changed. The snapshots live in a git store of Halter's own, one per project, under `~/.halter/checkpoints`. Your repository and its index are never touched, and a folder that is no git repository gets checkpoints too. Any git from 2.39.1 will do. An unchanged workspace of 15,000 files adds under a quarter of a second to a call. The first snapshot of a project stores every file. It runs in the background while the model starts to work, and the first command or edit waits for it.

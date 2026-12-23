@@ -50,7 +50,12 @@ const SHELL_END: &str = "The time limit is 120 seconds unless timeout_seconds se
 
 /// The tools a session in `sandbox` offers, in the order the model sees them.
 pub(crate) fn tool_specs(sandbox: SandboxSetting) -> Vec<ToolSpec> {
-    vec![shell_spec(sandbox), edit_spec()]
+    let mut specs = vec![shell_spec(sandbox), edit_spec()];
+    for spec in &mut specs {
+        // The specs' bytes are part of a request's hash, so their fields have one order.
+        spec.input_schema.sort_all_objects();
+    }
+    specs
 }
 
 fn shell_spec(sandbox: SandboxSetting) -> ToolSpec {

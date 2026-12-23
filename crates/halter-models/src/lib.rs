@@ -9,6 +9,7 @@ mod download;
 mod error_response;
 mod openai_compatible;
 mod openai_responses;
+mod request_text;
 mod setup_error;
 mod sse;
 mod tool_call_ids;

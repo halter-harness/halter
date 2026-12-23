@@ -48,7 +48,7 @@ fn begin(record: &mut Record, second: i64, before: &str) {
     let started = Entry::ToolCallStarted {
         call_id: "call".to_owned(),
         name: "shell".to_owned(),
-        input: serde_json::json!({}),
+        input: Box::new(serde_json::json!({})),
         before_sha256: None,
         after_sha256: None,
         workspace_before: Some(before.to_owned()),

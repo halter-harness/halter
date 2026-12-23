@@ -10,7 +10,11 @@ fn schema_path() -> PathBuf {
 }
 
 fn generated_schema() -> String {
-    let schema = schemars::schema_for!(halter_core::event::Line);
+    let mut fields = schemars::schema_for!(halter_core::event::Line).to_value();
+    // In name order, so a field that moves within its type changes nothing here. A schema writes
+    // its own keywords in a fixed order whatever this one is.
+    fields.sort_all_objects();
+    let schema = schemars::Schema::try_from(fields).expect("a sorted schema is still one");
     let mut text = serde_json::to_string_pretty(&schema)
         .expect("a schema is plain JSON values, which always serialize");
     text.push('\n');

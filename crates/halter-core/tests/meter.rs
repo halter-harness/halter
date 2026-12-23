@@ -78,10 +78,10 @@ impl Record {
             cost_usd,
             model: "example-model-1".to_owned(),
             backend: None,
-            provider_content: ProviderContent {
+            provider_content: Box::new(ProviderContent {
                 provider: Provider::OpenaiCompatible,
                 message: json!({"role": "assistant"}),
-            },
+            }),
         });
     }
 

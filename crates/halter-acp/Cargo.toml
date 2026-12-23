@@ -1,0 +1,22 @@
+[package]
+name = "halter-acp"
+description = "Lets an editor run Halter, an open-source agent harness, over the Agent Client Protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+agent-client-protocol.workspace = true
+futures-util = { workspace = true, features = ["sink", "std"] }
+halter-core = { path = "../halter-core" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync"] }
+
+[dev-dependencies]
+jiff.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util", "time"] }
+
+[lints]
+workspace = true
