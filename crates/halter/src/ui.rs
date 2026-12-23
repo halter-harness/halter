@@ -1096,7 +1096,7 @@ async fn run_both(
             event = handle.events.recv() => match event {
                 Some(event) => {
                     // The screen may have failed already, and then nobody draws the event.
-                    let _ = news.send(News::Session(event));
+                    let _ = news.send(News::Session(Box::new(event)));
                 }
                 None => break,
             },
