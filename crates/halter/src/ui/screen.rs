@@ -1506,6 +1506,7 @@ mod tests {
     use halter_core::sha256::sha256_hex;
     use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
+    use halter_models::KNOWN_PROVIDERS;
     use serde_json::json;
 
     fn facts() -> Facts {
@@ -3630,10 +3631,19 @@ mod tests {
         }
         state.take_paste("a-made-up-key-that-is-as-long-as-real-ones-are");
         press(&mut state, KeyCode::Enter);
-        let page = state.page_of_the_key_test().unwrap();
-        page.key_not_saved("OpenAI rejected this key, so it was not saved.".to_owned());
+        let why = "OpenAI rejected this key, so it was not saved.";
+        state.take_key_answer(&KNOWN_PROVIDERS[1], Err(why.to_owned()));
         for (size, columns, rows) in sizes {
             let name = format!("model-key-refused{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        press(&mut state, KeyCode::Esc);
+        for _ in 0..3 {
+            press(&mut state, KeyCode::Down);
+        }
+        press(&mut state, KeyCode::Enter);
+        for (size, columns, rows) in sizes {
+            let name = format!("model-replace-key{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }

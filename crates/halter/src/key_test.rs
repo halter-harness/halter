@@ -51,9 +51,19 @@ impl KeyTest {
         }
     }
 
+    /// A test that waits for its provider until it is dropped.
+    #[cfg(test)]
+    pub(crate) fn that_never_ends(runtime: &Handle) -> KeyTest {
+        let of = KeyToAdd {
+            provider: &halter_models::KNOWN_PROVIDERS[0],
+            is_stored: false,
+        };
+        KeyTest::with(runtime, of, PastedKey::default(), std::future::pending())
+    }
+
     /// The provider the key is for.
-    pub(crate) fn of(&self) -> KeyToAdd {
-        self.of
+    pub(crate) fn provider(&self) -> &'static KnownProvider {
+        self.of.provider
     }
 
     pub(crate) fn is_done(&self) -> bool {
@@ -64,7 +74,12 @@ impl KeyTest {
     /// sentences for the user, and then nothing was stored. It waits on `runtime`, so it can't be
     /// called from there.
     pub(crate) fn finish(mut self, runtime: &Handle, store: &KeyStore) -> Result<(), String> {
-        let KnownProvider { name, key_page, .. } = self.of.provider;
+        let KnownProvider {
+            name,
+            key_page,
+            key_names,
+            ..
+        } = self.of.provider;
         let verdict = runtime
             .block_on(&mut self.test)
             .unwrap_or_else(|stopped| Err(stopped.to_string()));
@@ -76,6 +91,14 @@ impl KeyTest {
             Ok(KeyVerdict::MayNotCallModels) => format!(
                 "This key is not allowed to call models, so it was not saved. Allow it at \
                  {key_page}, or make another."
+            ),
+            // A key with few rights may call models and not list them, and another try changes
+            // nothing.
+            Ok(KeyVerdict::Unclear { status: 403 }) => format!(
+                "{name} answered with status 403, so it was not saved: the key may lack a right \
+                 that the test needs, such as listing models. Allow that at {key_page}, or put the \
+                 key in {}.",
+                key_names.first().unwrap_or(&"an environment variable")
             ),
             Ok(KeyVerdict::Unclear { status }) => format!(
                 "{name} answered with status {status}, which says nothing about the key, so it was \
@@ -90,10 +113,9 @@ impl KeyTest {
     }
 
     fn store(&self, store: &KeyStore) -> Result<(), String> {
-        let stored = KeyAddress::of(self.of.provider.base_url)
-            .map_err(|error| error.to_string())
-            .and_then(|address| {
-                let owner = KeyOwner::Address(address);
+        let stored = owner_of(self.of.provider)
+            .ok_or_else(|| "its address can't be read".to_owned())
+            .and_then(|owner| {
                 let stored = if self.of.is_stored {
                     store.replace(&owner, self.key.expose())
                 } else {
@@ -106,6 +128,13 @@ impl KeyTest {
             format!("{name} takes this key, but it was not saved: {why}.")
         })
     }
+}
+
+/// Whom a key for `provider` is stored for.
+pub(crate) fn owner_of(provider: &KnownProvider) -> Option<KeyOwner> {
+    KeyAddress::of(provider.base_url)
+        .ok()
+        .map(KeyOwner::Address)
 }
 
 impl Drop for KeyTest {
@@ -163,7 +192,7 @@ mod tests {
     }
 
     fn owner() -> KeyOwner {
-        KeyOwner::Address(KeyAddress::of(KNOWN_PROVIDERS[0].base_url).unwrap())
+        owner_of(&KNOWN_PROVIDERS[0]).unwrap()
     }
 
     fn runtime() -> Runtime {
@@ -217,7 +246,11 @@ mod tests {
                 Ok(KeyVerdict::MayNotCallModels),
                 "https://platform.claude.com/settings/keys",
             ),
-            (Ok(KeyVerdict::Unclear { status: 503 }), "status 503"),
+            (Ok(KeyVerdict::Unclear { status: 503 }), "Try again"),
+            (
+                Ok(KeyVerdict::Unclear { status: 403 }),
+                "put the key in ANTHROPIC_API_KEY",
+            ),
             (
                 Ok(KeyVerdict::NoAnswer(ModelFailure::Stalled)),
                 "Anthropic could not be asked",
@@ -243,7 +276,7 @@ mod tests {
             std::future::pending().await
         });
         assert!(!test.is_done());
-        assert_eq!(test.of(), of(false));
+        assert_eq!(test.provider(), &KNOWN_PROVIDERS[0]);
         drop(test);
         assert!(runtime.block_on(stopped).is_err());
     }

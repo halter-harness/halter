@@ -352,34 +352,21 @@ fn do_with_models(
 }
 
 /// Stores the key that its provider has answered about, when it takes it, and shows that
-/// provider's models. Stops the test once the user has gone away from it. Returns whether the
-/// screen changed.
+/// provider's models. When something else came onto the screen meanwhile, a note says what became
+/// of the key. Returns whether the screen changed.
 fn take_tested_key(state: &mut State, facts: &Facts, handover: &Handover, now: Timestamp) -> bool {
-    let Some(test) = state.key_test.take() else {
+    let Some(test) = state.key_test.take_if(|test| test.is_done()) else {
         return false;
     };
-    if state.page_of_the_key_test().is_none() {
-        return false;
-    }
-    if !test.is_done() {
-        state.key_test = Some(test);
-        return false;
-    }
-    let name = test.of().provider.name;
+    let provider = test.provider();
     let saved = stored_keys(facts.in_force.sandbox)
         .ok_or_else(|| "Halter has no place to save a key in this session.".to_owned())
         .and_then(|store| test.finish(&handover.runtime, &store));
-    if let Err(why) = saved {
-        if let Some(page) = state.page_of_the_key_test() {
-            page.key_not_saved(why);
-        }
-        return true;
+    if let Some(said) = state.take_key_answer(provider, saved) {
+        find_models(state, facts, handover, now, None);
+        state.show_provider(provider.name);
+        state.note.get_or_insert(said);
     }
-    find_models(state, facts, handover, now, None);
-    state.show_provider(name);
-    state
-        .note
-        .get_or_insert_with(|| format!("The key for {name} is saved."));
     true
 }
 

@@ -169,6 +169,10 @@ impl AddKey {
         ));
         page.gap(1);
         let from = page.lines.len();
+        if of.is_stored {
+            page.sentence("It takes the place of the key that is saved now.");
+            page.gap(1);
+        }
         let hidden = "•".repeat(paste.key.length().min(page.room() - 1));
         let shown = (!self.is_testing()).then(cursor);
         page.written(&hidden, shown, "Paste the key");
@@ -183,10 +187,6 @@ impl AddKey {
         }
         page.chosen = from..page.lines.len();
         page.gap(1);
-        if of.is_stored {
-            page.sentence("It takes the place of the key that is saved now.");
-            page.gap(1);
-        }
         page.sentence(&format!(
             "The key is stored in {}. Commands the model runs can't read it.",
             self.place

@@ -103,7 +103,7 @@ use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{ProfilePlace, halter_home, home_folder, sessions_dir, ui_settings_path};
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
-use crate::model_change::{OpensWith, check_change, effort_words, make_change};
+use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
 use crate::model_choices::{Picked, PickedFor};
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
@@ -1052,9 +1052,15 @@ async fn started_again(
             Anew::OnAnotherModel(other) => {
                 make_change(&other.change, &sessions_folder, &session_id)?;
                 let mut says: Vec<String> = Vec::new();
-                says.extend(effort_words(&other.change, &before));
+                says.extend(words_on_the_same_model(&other.change, &before));
                 says.extend(other.says);
-                (BTreeSet::new(), other.model_from, says)
+                let is_as_before = other.change.settings.model == before;
+                let from = if is_as_before {
+                    model_from
+                } else {
+                    other.model_from
+                };
+                (BTreeSet::new(), from, says)
             }
         };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;

@@ -97,9 +97,15 @@ fn why_not(to: &Profile, manifest: &Manifest, has_cost_cap: bool) -> Option<Stri
 }
 
 /// What to say of a `change` that leaves the model `before` in place, or none for another model,
-/// which the conversation itself says.
-pub(crate) fn effort_words(change: &ChangedProfile, before: &ModelSettings) -> Option<String> {
+/// which the conversation itself says. One without any difference is made for a new API key.
+pub(crate) fn words_on_the_same_model(
+    change: &ChangedProfile,
+    before: &ModelSettings,
+) -> Option<String> {
     let now = &change.settings.model;
+    if is_one_model(now, before) && now.effort == before.effort {
+        return Some("This session uses the key that you saved.".to_owned());
+    }
     let effort = now.effort.filter(|_| is_one_model(now, before))?;
     Some(format!("The reasoning effort is {} now.", effort.name()))
 }
@@ -204,8 +210,17 @@ mod tests {
         let mut wanted = manifest.profile.clone();
         wanted.model.effort = Some(Effort::Low);
         assert_eq!(change.settings, wanted);
-        let words = effort_words(&change, &manifest.profile.model);
+        let words = words_on_the_same_model(&change, &manifest.profile.model);
         assert_eq!(words.as_deref(), Some("The reasoning effort is low now."));
+    }
+
+    #[test]
+    fn a_change_of_nothing_is_for_a_new_key_and_says_so() {
+        let manifest = manifest();
+        let change = filled(&manifest.profile, &manifest, at_noon());
+        let words = words_on_the_same_model(&change, &manifest.profile.model);
+        let said = "This session uses the key that you saved.";
+        assert_eq!(words.as_deref(), Some(said));
     }
 
     #[test]
@@ -215,7 +230,10 @@ mod tests {
         "example-model-2".clone_into(&mut to.model.id);
         let change = filled(&to, &manifest, at_noon());
         assert_eq!(change.settings, to);
-        assert_eq!(effort_words(&change, &manifest.profile.model), None);
+        assert_eq!(
+            words_on_the_same_model(&change, &manifest.profile.model),
+            None
+        );
     }
 
     #[test]

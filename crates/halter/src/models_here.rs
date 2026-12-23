@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use halter_core::changed_profile::profiles_so_far;
 use halter_core::event::Line;
-use halter_core::key_address::KeyAddress;
 use halter_core::key_store::KeyOwner;
 use halter_core::model_list::{AddedServer, ModelList};
 use halter_core::profile::Profile;
@@ -14,7 +13,7 @@ use jiff::Timestamp;
 use tokio::runtime::Handle;
 
 use crate::halter_home::{ProfilePlace, halter_home};
-use crate::key_test::KeyToAdd;
+use crate::key_test::{KeyToAdd, owner_of};
 use crate::local_models::program_name;
 use crate::model_catalog::listed_model;
 use crate::model_choices::{
@@ -229,13 +228,7 @@ fn looked(
 
 /// Where each provider's key is stored when it is.
 fn owners() -> Vec<KeyOwner> {
-    KNOWN_PROVIDERS.iter().filter_map(owner).collect()
-}
-
-fn owner(provider: &KnownProvider) -> Option<KeyOwner> {
-    KeyAddress::of(provider.base_url)
-        .ok()
-        .map(KeyOwner::Address)
+    KNOWN_PROVIDERS.iter().filter_map(owner_of).collect()
 }
 
 /// Where `provider`'s key comes from: the first of its variables that `is_set`, or else the
@@ -249,7 +242,7 @@ fn key_place(
     if let Some(name) = names.clone().find(|name| is_set(name)) {
         return Some(KeyPlace::Variable(name));
     }
-    let is_stored = owner(provider).is_some_and(|owner| stored.contains(&owner));
+    let is_stored = owner_of(provider).is_some_and(|owner| stored.contains(&owner));
     names.next().filter(|_| is_stored).map(KeyPlace::Stored)
 }
 
@@ -331,13 +324,13 @@ mod tests {
     fn a_stored_key_is_looked_for_at_the_address_of_every_provider() {
         let owners = owners();
         assert_eq!(owners.len(), KNOWN_PROVIDERS.len());
-        assert!(owners.contains(&owner(&KNOWN_PROVIDERS[0]).unwrap()));
+        assert!(owners.contains(&owner_of(&KNOWN_PROVIDERS[0]).unwrap()));
     }
 
     #[test]
     fn a_key_can_be_added_where_no_variable_is_set() {
         let (first, second) = (&KNOWN_PROVIDERS[0], &KNOWN_PROVIDERS[1]);
-        let stored = [owner(second).unwrap()];
+        let stored = [owner_of(second).unwrap()];
         let to_add = providers_to_add(|name| name == first.key_names[0], &stored);
         assert_eq!(to_add.len(), KNOWN_PROVIDERS.len() - 1);
         assert_eq!((to_add[0].provider, to_add[0].is_stored), (second, true));
@@ -351,14 +344,14 @@ mod tests {
             .find(|provider| provider.key_names.len() > 1)
             .unwrap();
         let (first, second) = (google.key_names[0], google.key_names[1]);
-        let stored = [owner(google).unwrap()];
+        let stored = [owner_of(google).unwrap()];
 
         let place = |set: &str, stored: &[KeyOwner]| key_place(google, |name| name == set, stored);
 
         assert_eq!(place(second, &stored), Some(KeyPlace::Variable(second)));
         assert_eq!(place("OTHER", &stored), Some(KeyPlace::Stored(first)));
         assert_eq!(place("OTHER", &[]), None);
-        let another = owner(&KNOWN_PROVIDERS[0]).unwrap();
+        let another = owner_of(&KNOWN_PROVIDERS[0]).unwrap();
         assert_eq!(place("OTHER", &[another]), None);
     }
 }
