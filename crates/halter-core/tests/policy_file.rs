@@ -5,6 +5,9 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "policy_file/extensions.rs"]
+mod extensions;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

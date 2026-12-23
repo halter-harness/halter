@@ -298,7 +298,10 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
     );
     let policy = scratch.path().join("home/.halter/policy.toml");
     fs::create_dir_all(policy.parent().unwrap()).unwrap();
-    fs::write(&policy, "sandbox = \"os\"\nwhen_asked = \"refuse\"\n").unwrap();
+    let with_a_hook = "sandbox = \"os\"\nwhen_asked = \"refuse\"\n\
+                       [[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\n\
+                       command = [\"/opt/guard\"]\n";
+    fs::write(&policy, with_a_hook).unwrap();
 
     let second = output(scratch.resume(&[SECOND]));
 
@@ -307,6 +310,11 @@ fn a_policy_changed_after_the_run_is_recorded_on_the_resume() {
         Some(0),
         "{}",
         last_error_line(&second)
+    );
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.contains("does not apply the policy's hooks\n"),
+        "{stderr}"
     );
     let boundaries = resumed_boundaries(&scratch);
     assert_eq!(boundaries.len(), 1);
