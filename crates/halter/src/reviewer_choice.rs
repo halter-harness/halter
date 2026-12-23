@@ -119,21 +119,17 @@ pub(crate) fn warn_about_reviewer<M>(reviewer: Option<&Reviewer<M>>, session_mod
     }
 }
 
-/// The key variables a sandboxed command must not see: the session model's, and the key of the
+/// The key variables a sandboxed command must not see: the session's own, and the key of the
 /// reviewer the policy names, whichever setting the session runs with. A reviewer profile that
 /// can't be read names no key here; a session set to `review` then fails to start on it.
-pub(crate) fn hidden_keys(session_key: Option<&String>, policy: &Policy) -> Vec<String> {
+pub(crate) fn hidden_keys(session_keys: Vec<String>, policy: &Policy) -> Vec<String> {
     let reviewer_key = policy
         .review
         .as_ref()
         .and_then(|review| std::fs::read_to_string(&review.profile).ok())
         .and_then(|text| Profile::from_toml(&text).ok())
         .and_then(|profile| profile.model.api_key_env);
-    session_key
-        .cloned()
-        .into_iter()
-        .chain(reviewer_key)
-        .collect()
+    session_keys.into_iter().chain(reviewer_key).collect()
 }
 
 #[cfg(test)]
@@ -282,16 +278,13 @@ mod tests {
         )
         .unwrap();
         let hidden = hidden_keys(
-            Some(&"EXAMPLE_SESSION_KEY".to_owned()),
+            vec!["EXAMPLE_SESSION_KEY".to_owned()],
             &policy_naming(Some(path.clone())),
         );
         std::fs::remove_file(&path).unwrap();
         assert_eq!(hidden, ["EXAMPLE_SESSION_KEY", "EXAMPLE_REVIEWER_KEY"]);
         assert_eq!(
-            hidden_keys(
-                Some(&"EXAMPLE_SESSION_KEY".to_owned()),
-                &policy_naming(None)
-            ),
+            hidden_keys(vec!["EXAMPLE_SESSION_KEY".to_owned()], &policy_naming(None)),
             ["EXAMPLE_SESSION_KEY"]
         );
     }

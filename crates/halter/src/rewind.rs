@@ -88,7 +88,7 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
             "line 0 is not the run manifest".to_owned(),
         ));
     };
-    let (policy, sandbox) = prepare(manifest, sessions_dir, &[])?;
+    let (policy, sandbox) = prepare(manifest, lines, sessions_dir, &[])?;
     let workspace = Path::new(&manifest.workspace);
     let (checkpoints, warning) = checkpoint_setup(false, &policy, workspace, sandbox.as_ref());
     warn_of_no_checkpoints(warning);
@@ -112,7 +112,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), sessions_dir, &[])?,
+        None => prepare(stopped.manifest(), stopped.lines(), sessions_dir, &[])?,
     };
     // As with a resume, another Halter can have removed the folder before the record was locked.
     if os_sandbox.is_some() {

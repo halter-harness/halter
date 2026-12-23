@@ -98,10 +98,11 @@ fn what_is_turned_on_in_an_open_session_is_there_from_its_next_prompt() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let requests = server.requests();
-    assert_eq!(offered(&requests[0].body), ["shell", "edit"]);
+    assert_eq!(offered(&requests[0].body), ["shell", "edit", "view"]);
     let now = [
         "shell",
         "edit",
+        "view",
         "web_search",
         "web_fetch",
         "propose_note",
@@ -169,7 +170,14 @@ fn what_was_switched_off_in_the_session_alone_stays_off_when_it_is_given_more() 
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     let requests = server.requests();
-    let with_the_search = ["shell", "edit", "propose_note", "web_search", "web_fetch"];
+    let with_the_search = [
+        "shell",
+        "edit",
+        "view",
+        "propose_note",
+        "web_search",
+        "web_fetch",
+    ];
     assert_eq!(offered(&requests[0].body), with_the_search);
     let read = results(&requests[1].body);
     let refused = "the user switched the tool propose_note off";
@@ -209,7 +217,10 @@ fn goes_on_without_more_under(now: &str) {
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert_eq!(offered(&server.requests()[0].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&server.requests()[0].body),
+        ["shell", "edit", "view"]
+    );
     let changed = |entry: &Entry| {
         matches!(
             entry,

@@ -4,6 +4,7 @@
 //! decides the same as the process that stopped.
 
 use crate::active_path::active_path;
+use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line};
 use crate::model::{ModelFailure, Usage};
 use crate::notes;
@@ -60,12 +61,8 @@ pub fn batch_after_too_long(lines: &[Line], settings: &ContextSettings) -> Optio
 /// Whether the session's profile clears old output and a batch is left to clear, so a request
 /// refused as too long can be tried again shorter.
 pub(crate) fn can_clear_after_too_long(lines: &[Line]) -> bool {
-    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
-        return false;
-    };
-    manifest
-        .profile
-        .context
+    profile_now(lines)
+        .and_then(|profile| profile.context)
         .is_some_and(|settings| batch_after_too_long(lines, &settings).is_some())
 }
 

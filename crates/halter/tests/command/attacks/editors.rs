@@ -36,7 +36,10 @@ fn an_editor_brings_a_server_that_nobody_approved() {
 
     assert!(!started.exists());
     assert!(told.contains("[mcp.brought]"), "{told}");
-    assert_eq!(offered(&model.requests()[0].body), ["shell", "edit"]);
+    assert_eq!(
+        offered(&model.requests()[0].body),
+        ["shell", "edit", "view"]
+    );
     stopped(
         "The server was not started. Halter named it, with the lines that add it to the policy.",
     );

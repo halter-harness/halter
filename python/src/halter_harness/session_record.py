@@ -70,7 +70,8 @@ def read_record(path: Path) -> SessionRecord | str | None:
     None means the record has no complete line at all, which a kill right after Halter created
     the file leaves. The end reason is the last prompt's, or None when the session was killed
     before any prompt ended. A record whose first line is not the session's start, or names a
-    format this package does not know, is refused.
+    format this package does not know, is refused. So is one whose model was changed part way: a
+    result belongs to one profile, and the plan's prices cover that one alone.
     """
     try:
         lines = read_lines(path)
@@ -91,6 +92,8 @@ def read_record(path: Path) -> SessionRecord | str | None:
 def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
     """Read the parts a result needs from a record's lines. Raises _WrongShape."""
     first = lines[0]
+    if any(line.get("type") == "session_changed" and "profile" in line for line in lines):
+        raise _WrongShape("its model was changed part way, so it is no run of one profile")
     build = _field(first, "halter", dict)
     replies = [line for line in lines if line.get("type") == "assistant_message"]
     usage_lines = [line for line in lines if line.get("type") in _USAGE_LINES]

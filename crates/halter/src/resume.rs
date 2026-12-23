@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use halter_core::added_tool::AddedTool;
 use halter_core::approval::Decision;
+use halter_core::changed_profile::key_variables;
 use halter_core::clock::SystemClock;
-use halter_core::event::Entry;
+use halter_core::event::{Entry, Line};
 use halter_core::extensions::OfferedSkill;
 use halter_core::manifest::Manifest;
 use halter_core::person_at::PersonAt;
@@ -49,6 +51,7 @@ use crate::session_hooks::hooks_for_a_session;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
@@ -216,7 +219,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), sessions_dir, granted)?,
+        None => prepare(stopped.manifest(), stopped.lines(), sessions_dir, granted)?,
     };
     let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox.as_ref())
         .map_err(Outcome::CannotRun)?;
@@ -249,13 +252,13 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         ),
         decision.as_ref(),
     );
-    let proposals = note_proposals_for_a_resume(
+    let own = own_tools(
         &policy,
         os_sandbox.as_ref(),
-        stopped.manifest(),
-        session_id,
+        &stopped,
+        sessions_dir,
         &person,
-    );
+    )?;
     let added = given(
         additions,
         &policy,
@@ -281,7 +284,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
             .tools
             .into_iter()
             .chain(web.tools)
-            .chain(proposals)
+            .chain(own)
             .chain(added.tools)
             .collect(),
         hooks,
@@ -303,6 +306,22 @@ fn recorded_model(
 ) -> Result<Adapter, Outcome> {
     let stored = stored_keys(setting_of(sandbox));
     Adapter::new(&manifest.profile.model, stored.as_ref()).map_err(Outcome::CannotRun)
+}
+
+/// Halter's own tools that the session can still use, but for those of the web.
+fn own_tools(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    stopped: &StoppedSession,
+    sessions_dir: &Path,
+    person: &PersonAt,
+) -> Result<Vec<AddedTool>, Outcome> {
+    let manifest = stopped.manifest();
+    let session_id = &manifest.session_id;
+    let folder = sessions_dir.join(session_id);
+    let view = view_for_a_resume(policy, sandbox, manifest, &folder)?;
+    let proposals = note_proposals_for_a_resume(policy, sandbox, manifest, session_id, person);
+    Ok(view.into_iter().chain(proposals).collect())
 }
 
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives
@@ -344,10 +363,12 @@ pub(crate) fn recorded_sandbox(manifest: &Manifest) -> SandboxSetting {
 }
 
 /// The policy for the session's workspace, and the checked sandbox with the credentials named
-/// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy now says, so a session never
-/// leaves its sandbox part way.
+/// in `granted` when line 0 records the `os` setting. The setting is line 0's, whatever the policy
+/// now says, so a session never leaves its sandbox part way. `lines` are the session's record, and
+/// no command sees a key variable of any model in it.
 pub(crate) fn prepare(
     manifest: &Manifest,
+    lines: &[Line],
     sessions_dir: &Path,
     granted: &[String],
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
@@ -379,7 +400,7 @@ pub(crate) fn prepare(
     if setting == SandboxSetting::Os {
         check_workspace_is_in_its_place(places.workspace)?;
     }
-    let hidden_env = hidden_keys(manifest.profile.model.api_key_env.as_ref(), &policy);
+    let hidden_env = hidden_keys(key_variables(lines), &policy);
     let sandbox = checked_sandbox(setting, &places, &policy, &hidden_env, granted)?;
     let at_start = manifest
         .boundary
@@ -441,7 +462,7 @@ pub(crate) fn prepare_before_opening(
         return Ok(None);
     };
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
-        return prepare(manifest, sessions_dir, granted).map(Some);
+        return prepare(manifest, &lines, sessions_dir, granted).map(Some);
     }
     Ok(None)
 }

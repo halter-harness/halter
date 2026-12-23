@@ -18,8 +18,8 @@ use crate::exit::Outcome;
 use crate::extensions_setup::extensions_setup;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
-use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::model_catalog::{self, ProviderList, Wanted};
+use crate::new_session::added_tools;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -32,11 +32,10 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
-use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::stored_keys;
-use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
+use crate::web_search_setup::AskingAboutSearch;
 use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
@@ -88,12 +87,15 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
     };
-    let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
+    let hidden_env = hidden_keys(profile.model.api_key_env.iter().cloned().collect(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
-    let hooks = hooks_for_a_session(&policy, os_sandbox.as_ref())?;
-    let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
-    let web =
-        web_tools_for_a_new_session(&policy, os_sandbox.as_ref(), AskingAboutSearch::NotPossible)?;
+    let added = added_tools(
+        &policy,
+        &places,
+        os_sandbox.as_ref(),
+        AskingAboutSearch::NotPossible,
+        &PersonAt::Nowhere,
+    )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
     if let Some(sandbox) = &os_sandbox {
@@ -114,8 +116,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &session_id,
     );
     warn_before_the_start(&about_extensions);
-    warn_before_the_start(&servers.notices);
-    warn_before_the_start(&web.notices);
+    warn_before_the_start(&added.notices);
     let setup = SessionSetup {
         limits: args.common.caps.limits(&profile.model),
         profile,
@@ -133,12 +134,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_hooks(
-            with_search(with_servers(extensions, servers.offered), web.service),
-            &hooks,
-        ),
-        added_tools: [servers.tools, web.tools].concat(),
-        hooks,
+        extensions: added.listed_in(extensions),
+        added_tools: added.tools,
+        hooks: added.hooks,
         person: PersonAt::Nowhere,
     };
     let folder = setup.sessions_dir.clone();
