@@ -911,7 +911,7 @@ fn show_session(facts: Facts, begins: Begins, mut drawn: Drawn, mouse: Mouse) ->
         begins.notes,
         &facts.workspace,
     );
-    drawn.state.in_place_of = begins.in_place_of;
+    drawn.state.start_says = begins.in_place_of;
     drawn.state.show_earlier(&begins.earlier);
     drawn.state.add_notices(begins.start_notices);
     let thread = thread::spawn(move || {

@@ -350,9 +350,8 @@ pub(crate) struct State {
     pub(crate) rewind_armed: bool,
     /// The rewind the user chose, until the session has done it or said why it can't.
     rewinding: Option<RewindTo>,
-    /// What to know about this session beside the one it took the place of, which the start
-    /// screen says.
-    pub(crate) in_place_of: Vec<String>,
+    /// What the start screen says under its table.
+    pub(crate) start_says: Vec<String>,
     /// Whether the user changed the policy file from the settings page, or opened it there, so
     /// that a new session may go by other settings than this one.
     pub(crate) settings_changed: bool,
@@ -519,7 +518,7 @@ impl State {
             screen_action: None,
             rewind_armed: false,
             rewinding: None,
-            in_place_of: Vec::new(),
+            start_says: Vec::new(),
             settings_changed: false,
             starting_new: false,
             after_rewind: None,
@@ -1835,10 +1834,14 @@ impl State {
     pub(crate) fn no_new_session(&mut self, why: &str) {
         self.starting_new = false;
         self.note = None;
-        self.notice(format!(
-            "The new session could not start, so you are still in this one: {why}"
-        ));
-        self.follow_the_newest();
+        let said = format!("The new session could not start, so you are still in this one: {why}");
+        if self.has_conversation() {
+            self.notice(said);
+            self.follow_the_newest();
+        } else {
+            // The start screen shows no notices.
+            self.start_says = vec![said];
+        }
     }
 
     /// The state for the session that takes this one's place: the look of the screen, the text
@@ -5001,6 +5004,14 @@ mod tests {
         assert_eq!(
             with_old_settings.take_key(enter()),
             Some(Action::NewSession)
+        );
+        with_old_settings.no_new_session("policy.toml has an error");
+        assert_eq!(
+            with_old_settings.start_says,
+            [
+                "The new session could not start, so you are still in this one: policy.toml has an \
+              error"
+            ]
         );
         assert!(!with_old_settings.for_the_next_session().settings_changed);
     }

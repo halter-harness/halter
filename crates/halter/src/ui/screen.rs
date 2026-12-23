@@ -597,13 +597,13 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     lines.push(table.rule('┼', theme));
     lines.extend(table.row("Checkpoints", checkpoints, &checkpoints_words, theme));
     lines.push(table.rule('┴', theme));
-    if !state.in_place_of.is_empty() {
+    if !state.start_says.is_empty() {
         lines.push(Line::default());
     }
-    for said in &state.in_place_of {
+    for said in &state.start_says {
         lines.push(Line::default());
         lines.extend(
-            wrap(said, table.right.saturating_sub(TABLE_LEFT))
+            wrap(&plain(said), table.right.saturating_sub(TABLE_LEFT))
                 .into_iter()
                 .map(|row| {
                     Line::from(vec![
@@ -1450,14 +1450,14 @@ mod tests {
     #[test]
     fn a_new_session_says_where_the_one_before_it_is() {
         let mut state = State::new();
-        state.in_place_of = vec![
+        state.start_says = vec![
             crate::ui::new_session_after("0193f2a1", None),
             crate::ui::NO_LONGER_READ_ONLY.to_owned(),
             crate::ui::NO_LONGER_IN_THE_SANDBOX.to_owned(),
         ];
         state.take_event(session_started());
         assert_fixture("new-session", &drawn(&mut state, 100, 38, "00:00.000"));
-        state.in_place_of.truncate(2);
+        state.start_says.truncate(2);
         let small = text(&drawn(&mut state, 40, 16, "00:00.000"));
         assert!(small.contains("This is a new session."), "{small}");
     }
