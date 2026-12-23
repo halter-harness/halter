@@ -106,8 +106,8 @@ impl ProjectNotes {
     }
 
     /// Keeps `edited`, what the user made of `note` at `now`, in its place. Returns whether it
-    /// says something else than before; when it does not, the note stays as it was. An edit that was not kept comes back as
-    /// a sentence on why.
+    /// says something else than before; when it does not, the note stays as it was. An edit that
+    /// was not kept comes back as a sentence on why.
     pub(crate) fn reword(&self, note: &Note, edited: &str, now: Timestamp) -> Result<bool, String> {
         let text = NoteText::new(edited).map_err(|why| format!("{NOT_CHANGED}: {why}."))?;
         if text == note.text {
