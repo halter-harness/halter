@@ -844,6 +844,7 @@ dependencies = [
 name = "halter-core"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "brush-parser",
  "command-fds",
  "httparse",
