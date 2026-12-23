@@ -588,6 +588,7 @@ fn resolve(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     const ENTRY: &str = "/nonexistent/bin/halter";
 
@@ -644,7 +645,7 @@ mod tests {
         );
         let profile = seatbelt.profile();
         let read_entry = profile
-            .find("(allow file-read* (literal (param \"ENTRY\")))")
+            .find("(allow file-read* process-exec (literal (param \"ENTRY\")))")
             .expect("the profile lets the binary be read");
         let last_hidden = profile
             .rfind("(deny file-read* file-write* (subpath")
@@ -937,6 +938,113 @@ mod tests {
         let work_at = position(profile, &format!("(subpath (param \"{work}\"))"));
         let hidden_at = position(profile, &format!("(subpath (param \"{hidden}\"))"));
         assert!(hidden_at > work_at);
+    }
+
+    /// The profile of a program that sees `/nonexistent/install` and, below it, not `private`.
+    fn extension(proxy_port: Option<u16>) -> Seatbelt {
+        let files = ExtensionFiles {
+            rules: FileRules {
+                workspace: "/nonexistent/home/.halter/own".into(),
+                temp: "/nonexistent/home/.halter/own".into(),
+                writable: Vec::new(),
+                readable: vec!["/nonexistent/install".into()],
+                protected: Vec::new(),
+                hidden: vec![
+                    "/nonexistent/home/.halter".into(),
+                    "/nonexistent/install/private".into(),
+                ],
+                ..rules()
+            },
+            links: BTreeMap::from([(
+                "/nonexistent/bin/serve".into(),
+                "/nonexistent/install".into(),
+            )]),
+        };
+        Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE).for_extension(&files, proxy_port)
+    }
+
+    /// Where the profile has `rule`, with the parameter for `path` where the rule says `PATH`.
+    fn rule_for(seatbelt: &Seatbelt, rule: &str, path: &str) -> Option<usize> {
+        parameter_for(seatbelt, path).iter().find_map(|name| {
+            let filter = format!("(param \"{name}\")");
+            seatbelt.profile().find(&rule.replace("PATH", &filter))
+        })
+    }
+
+    #[test]
+    fn a_program_reads_and_starts_only_its_files_and_the_systems() {
+        let seatbelt = extension(None);
+        let profile = seatbelt.profile();
+        assert!(!profile.contains("(allow file-read*)"), "{profile}");
+        assert!(!profile.contains("(allow process-exec)"), "{profile}");
+        let opened = "(allow file-read* process-exec (subpath PATH))";
+        for path in ["/nonexistent/install", "/nonexistent/home/.halter/own"] {
+            assert!(rule_for(&seatbelt, opened, path).is_some(), "{path}");
+        }
+        assert!(system_folders().count() > 3);
+        for folder in system_folders() {
+            let folder = folder.display().to_string();
+            assert!(rule_for(&seatbelt, opened, &folder).is_some(), "{folder}");
+        }
+        let data = position(
+            profile,
+            "(deny file-read* process-exec (subpath \"/System/Volumes/Data\"))",
+        );
+        assert!(rule_for(&seatbelt, opened, "/usr/bin") < Some(data));
+        assert!(rule_for(&seatbelt, opened, "/nonexistent/install") > Some(data));
+    }
+
+    #[test]
+    fn what_is_hidden_from_a_program_is_neither_read_nor_started() {
+        let seatbelt = extension(None);
+        let opened = "(allow file-read* process-exec (subpath PATH))";
+        let closed = "(deny file-read* process-exec file-write* (subpath PATH))";
+        let install = rule_for(&seatbelt, opened, "/nonexistent/install");
+        let private = rule_for(&seatbelt, closed, "/nonexistent/install/private");
+        assert!(private > install, "{}", seatbelt.profile());
+        // Its own folder lies in a hidden one.
+        let halter = rule_for(&seatbelt, closed, "/nonexistent/home/.halter");
+        let own = rule_for(&seatbelt, opened, "/nonexistent/home/.halter/own");
+        assert!(halter.is_some() && own > halter, "{}", seatbelt.profile());
+    }
+
+    #[test]
+    fn a_program_can_look_at_the_folders_above_its_files_and_read_the_links_to_them() {
+        let seatbelt = extension(None);
+        let looked_at = "(allow file-read-metadata (literal PATH))";
+        for folder in ["/", "/nonexistent", "/nonexistent/home", "/nonexistent/bin"] {
+            assert!(rule_for(&seatbelt, looked_at, folder).is_some(), "{folder}");
+        }
+        let link = "(allow file-read* (literal PATH))";
+        assert!(rule_for(&seatbelt, link, "/nonexistent/bin/serve").is_some());
+        // The rule that hides this one would close it again if it came later.
+        let hidden = seatbelt
+            .profile()
+            .rfind("(deny file-read* process-exec file-write*");
+        let shown = parameter_for(&seatbelt, "/nonexistent/home/.halter")
+            .iter()
+            .filter_map(|name| {
+                let rule = format!("(allow file-read-metadata (literal (param \"{name}\")))");
+                seatbelt.profile().find(&rule)
+            })
+            .max();
+        assert!(shown > hidden, "{}", seatbelt.profile());
+    }
+
+    #[test]
+    fn a_program_reaches_nothing_but_the_port_of_its_proxy() {
+        assert!(!extension(None).profile().contains("(remote ip"));
+        let with_proxy = extension(Some(4321));
+        let profile = with_proxy.profile();
+        assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4321\"))"));
+        assert_eq!(profile.matches(" ip \"").count(), 1, "{profile}");
+    }
+
+    #[test]
+    fn a_program_is_started_by_the_halter_binary() {
+        let arguments = extension(None).program_arguments();
+        assert!(arguments.ends_with(&[ENTRY.into(), PROGRAM_MODE.into(), "--".into()]));
+        assert_eq!(arguments[0], "-p");
     }
 
     fn pinned(seatbelt: &Seatbelt, path: &str) -> bool {

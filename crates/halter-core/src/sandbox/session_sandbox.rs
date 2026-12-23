@@ -546,6 +546,7 @@ fn path_text(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::ServerWorkspace;
 
     fn paths() -> SessionPaths {
         SessionPaths {
@@ -673,6 +674,75 @@ mod tests {
             shown.contains(&format!("writable: Some({writable:?})")),
             "{shown}"
         );
+    }
+
+    /// The sandbox of a server that may reach `hosts`, in a session under Seatbelt.
+    fn server_under_seatbelt(hosts: &[&str]) -> (ProgramSandbox, Seatbelt) {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let policy = Policy::default();
+        let session = SessionSandbox::new(
+            program,
+            &paths(),
+            &policy,
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
+        let settings = LocalServer {
+            command: vec!["/bin/sh".to_owned()],
+            credentials: Vec::new(),
+            hosts: hosts.iter().map(ToString::to_string).collect(),
+            workspace: ServerWorkspace::None,
+            read: Vec::new(),
+        };
+        let install = ExtensionInstall::read(&settings.command, &[], OsStr::new("")).unwrap();
+        let server = ServerProgram {
+            name: "example",
+            settings: &settings,
+            install: &install,
+            password: ProxyPassword::new([7; 16]),
+        };
+        let sandbox = session.for_server(server, &policy, []).unwrap();
+        let ProgramLauncher::Seatbelt(seatbelt, _) = &sandbox.launcher else {
+            panic!("the launcher is not Seatbelt");
+        };
+        let seatbelt = seatbelt.clone();
+        (sandbox, seatbelt)
+    }
+
+    #[test]
+    fn a_server_under_seatbelt_gets_the_one_port_its_profile_opens() {
+        use std::io::{Read, Write};
+
+        let (sandbox, seatbelt) = server_under_seatbelt(&["example.com"]);
+        let (_, address) = sandbox
+            .environment
+            .iter()
+            .find(|(name, _)| name == "https_proxy")
+            .unwrap();
+        let address = address.to_string_lossy();
+        let port = address.rsplit(':').next().unwrap();
+        let opened = format!("(remote ip \"localhost:{port}\")");
+        assert!(seatbelt.profile().contains(&opened), "{address}");
+
+        let mut client =
+            std::net::TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 407"), "{answer}");
+    }
+
+    #[test]
+    fn a_server_under_seatbelt_with_no_hosts_gets_no_proxy() {
+        let (sandbox, seatbelt) = server_under_seatbelt(&[]);
+        assert!(sandbox.proxy.is_none());
+        assert!(!seatbelt.profile().contains("(remote ip"));
     }
 
     #[test]

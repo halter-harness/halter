@@ -444,7 +444,6 @@ fn main() -> ExitCode {
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())
             }
-            #[cfg(target_os = "linux")]
             Some(Command::ProgramEntry(_)) => {
                 Outcome::Bug("the program mode is handled before this".to_owned())
             }
