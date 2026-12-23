@@ -222,4 +222,18 @@ mod tests {
         );
         assert_eq!(scratch.text(), "theirs");
     }
+
+    #[test]
+    fn what_cannot_be_read_in_the_files_place_is_left_alone() {
+        let scratch = Scratch::new("unread");
+        fs::remove_file(scratch.file()).unwrap();
+        let swap = FileSwap::prepare(&scratch.file(), "new").unwrap();
+        // A link that leads to itself can't be read by anyone.
+        std::os::unix::fs::symlink("file", scratch.file()).unwrap();
+
+        let swapped = swap.put_in_place(None);
+
+        assert!(matches!(swapped, Err(SwapError::Io(_))), "{swapped:?}");
+        assert!(scratch.file().is_symlink());
+    }
 }
