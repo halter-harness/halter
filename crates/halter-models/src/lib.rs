@@ -16,8 +16,8 @@ mod tool_call_ids;
 #[cfg(test)]
 mod turn_requests;
 
-pub use anthropic::AnthropicModel;
+pub use anthropic::{ANTHROPIC_BASE_URL, AnthropicModel};
 pub use download::{DownloadError, download_text};
 pub use openai_compatible::OpenaiCompatibleModel;
-pub use openai_responses::OpenaiResponsesModel;
+pub use openai_responses::{OPENAI_BASE_URL, OpenaiResponsesModel};
 pub use setup_error::SetupError;

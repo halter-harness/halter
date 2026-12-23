@@ -53,6 +53,7 @@ fn input(system: &str, messages: &[Message]) -> Vec<Value> {
             Message::Assistant {
                 blocks,
                 provider_content,
+                ..
             } => match (provider_content.provider, &provider_content.message) {
                 // Every item goes back exactly as it arrived, in order: a reasoning item sent
                 // without the item that followed it is refused, and a message's `phase` is
@@ -151,6 +152,7 @@ mod tests {
             is_error: false,
             cleared,
             cleared_line: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -250,6 +252,7 @@ mod tests {
                 provider: Provider::Anthropic,
                 message: json!({"role": "assistant", "content": [{"type": "thinking"}]}),
             },
+            earlier_changed: false,
         }]);
         assert_eq!(
             body("m", &asked)["input"],
@@ -281,6 +284,7 @@ mod tests {
                 provider: Provider::OpenaiResponses,
                 message: items.clone(),
             },
+            earlier_changed: false,
         }]);
         let input = body("m", &asked)["input"].clone();
         assert_eq!(
@@ -301,6 +305,7 @@ mod tests {
                 provider: Provider::OpenaiCompatible,
                 message: Value::Null,
             },
+            earlier_changed: false,
         }]);
         let input = body("m", &asked)["input"].clone();
         assert_eq!(input.as_array().map(Vec::len), Some(2));

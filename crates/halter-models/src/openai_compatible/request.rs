@@ -45,6 +45,7 @@ fn messages(system: &str, messages: &[Message]) -> Vec<Value> {
             Message::Assistant {
                 blocks,
                 provider_content,
+                ..
             } => written.push(match provider_content.provider {
                 // Sent back as it was rebuilt from the stream, reasoning fields included,
                 // because DeepSeek and others refuse a tool-using history without them.
@@ -224,6 +225,7 @@ mod tests {
                     is_error: false,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 },
                 ToolResult {
                     call_id: "call_b".to_owned(),
@@ -231,6 +233,7 @@ mod tests {
                     is_error: true,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 },
             ],
         }]);
@@ -253,6 +256,7 @@ mod tests {
                 is_error: false,
                 cleared: true,
                 cleared_line: None,
+                pictures: Vec::new(),
             }],
         }]);
         assert_eq!(
@@ -284,6 +288,7 @@ mod tests {
                 provider: Provider::Anthropic,
                 message: json!({"role": "assistant", "content": [{"type": "thinking"}]}),
             },
+            earlier_changed: false,
         }]);
         assert_eq!(
             body("m", &asked)["messages"][1],
@@ -322,6 +327,7 @@ mod tests {
                     is_error: false,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 }],
             },
             ask("Now commit."),
@@ -342,6 +348,7 @@ mod tests {
                 provider: Provider::Anthropic,
                 message: Value::Null,
             },
+            earlier_changed: false,
         }]);
         assert_eq!(
             body("m", &asked)["messages"][1],

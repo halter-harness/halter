@@ -17,8 +17,8 @@ use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
 
-/// Where the API is when the profile names no base URL.
-const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
+/// Where Anthropic's own API is, for a model with no base URL.
+pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 
 /// The API version every request asks for. A newer version can change what a request means, so
 /// it changes only with this line.
@@ -52,7 +52,7 @@ impl AnthropicModel {
         api_key.set_sensitive(true);
         Ok(Self {
             client: http_client()?,
-            url: endpoint(base_url.unwrap_or(DEFAULT_BASE_URL), "v1/messages")?,
+            url: endpoint(base_url.unwrap_or(ANTHROPIC_BASE_URL), "v1/messages")?,
             model: model.to_owned(),
             api_key,
             key_in_failures,
