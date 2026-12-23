@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Models in Ollama on this Mac
+
+   ┃   Type part of a name
+
+      Model                Size      Can Halter use it?
+
+      example-coder:35b    36.1 GB   yes
+      example-cloud:397b   cloud     yes, but it runs on Ollama's servers
+      example-old:8b       4.7 GB    no, it has no tool calling
+   ❯  example-small:35b    19.0 GB   no, its context window is too small
+      example-idle:9b      6.6 GB    no, load it in Ollama first
+
+      Halter needs a context window of at least 32K. example-small:35b is set
+      to 4K, and you may be able to raise it in Ollama. Halter never changes
+      Ollama's settings.
+
+      Halter can't verify the files of models that Ollama runs.
+
+
+   esc go back                           context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
