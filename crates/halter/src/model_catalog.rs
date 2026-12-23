@@ -3,15 +3,16 @@
 //!
 //! A catalog is models.dev's provider list in the shape its version 2 API serves one
 //! provider: `{"models": {"<id>": {"cost": {...}, "limit": {"context": N}, "modalities":
-//! {"input": ["text", ...]}}}}` for each provider id. Prices can depend on things Halter can't know ahead, such as the hour a call
+//! {"input": ["text", ...]}, "capabilities": {"tools": {"supported": true}, "reasoning": {"effort":
+//! ["low", ...]}}}}}` for each provider id. Prices can depend on things Halter can't know ahead, such as the hour a call
 //! is made. Those are read so the price is never lower than the one charged, since a cost
 //! cap counts against it.
 
 use halter_core::manifest::ProfileDefaults;
-use halter_core::model::Provider;
+use halter_core::model::{Effort, Provider};
 use halter_core::profile::{Prices, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::KnownProvider;
+use halter_models::{KnownProvider, SMALLEST_WINDOW};
 use serde_json::Value;
 
 /// The catalog built into Halter, used when no newer one is at hand.
@@ -62,6 +63,11 @@ pub(crate) fn built_in(provider: &str) -> ProviderList {
         download_failed: None,
     }
 }
+
+/// The settings that Halter fills, as the record names them.
+const PRICES: &str = "price_usd_per_million_tokens";
+const WINDOW: &str = "model.window_tokens";
+const READS_PICTURES: &str = "model.reads_pictures";
 
 /// What a catalog is asked for when a profile leaves it out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,9 +133,9 @@ pub(crate) fn fill_from(
 ) -> Option<ProfileDefaults> {
     let filled = fill(profile, &list.models, today, wanted);
     let names: Vec<String> = [
-        (filled.prices, "price_usd_per_million_tokens"),
-        (filled.window_tokens, "model.window_tokens"),
-        (filled.reads_pictures, "model.reads_pictures"),
+        (filled.prices, PRICES),
+        (filled.window_tokens, WINDOW),
+        (filled.reads_pictures, READS_PICTURES),
     ]
     .into_iter()
     .filter(|(done, _)| *done)
@@ -141,6 +147,98 @@ pub(crate) fn fill_from(
         filled: names,
         download_failed: list.download_failed.clone(),
     })
+}
+
+/// A model of a provider that Halter can work with, as a catalog lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListedModel {
+    /// The id a request names it by.
+    pub(crate) id: String,
+    /// The highest prices a call can be charged, or none when they are not known.
+    pub(crate) prices: Option<Prices>,
+    /// Its context window in tokens, if the catalog gives it.
+    pub(crate) window_tokens: Option<u64>,
+    /// The levels of reasoning effort it takes, the lowest first. Empty for a model without levels.
+    pub(crate) efforts: Vec<Effort>,
+    /// The most tokens one of its replies can hold, if the catalog gives it.
+    pub(crate) most_output_tokens: Option<u32>,
+}
+
+/// The models of `provider` in `list` that Halter can work with, as of `today` (`YYYY-MM-DD`), in
+/// the catalog's order. One that isn't said to have tool calling is left out, and so is one with a
+/// context window that is too small.
+pub(crate) fn listed_models(provider: &str, list: &ProviderList, today: &str) -> Vec<ListedModel> {
+    let models = list.models.as_object().into_iter().flatten();
+    let calls_tools = |model: &Value| {
+        model
+            .pointer("/capabilities/tools/supported")
+            .and_then(Value::as_bool)
+            == Some(true)
+    };
+    models
+        .filter(|(_, model)| calls_tools(model))
+        .map(|(id, model)| {
+            let facts = model_facts(model, today);
+            ListedModel {
+                id: id.clone(),
+                prices: facts.prices.filter(|_| !PASS_CALLS_ON.contains(&provider)),
+                window_tokens: facts.window_tokens,
+                efforts: efforts(model),
+                most_output_tokens: model
+                    .pointer("/limit/output")
+                    .and_then(Value::as_u64)
+                    .and_then(|tokens| u32::try_from(tokens).ok()),
+            }
+        })
+        .filter(|model| {
+            model
+                .window_tokens
+                .is_none_or(|window| window >= SMALLEST_WINDOW)
+        })
+        .collect()
+}
+
+/// What the lists that `at_hand` gives by provider say of the model of `profile`, or none when it
+/// is on none that Halter can work with.
+pub(crate) fn listed_model(
+    profile: &Profile,
+    at_hand: impl Fn(&'static str) -> ProviderList,
+    today: &str,
+) -> Option<ListedModel> {
+    let provider = catalog_provider(profile)?;
+    let mut models = listed_models(provider, &at_hand(provider), today).into_iter();
+    models.find(|model| model.id == profile.model.id)
+}
+
+/// `profile` as it was before Halter filled in what `defaults` names.
+pub(crate) fn as_written(profile: &Profile, defaults: Option<&ProfileDefaults>) -> Profile {
+    let mut profile = profile.clone();
+    for name in defaults.iter().flat_map(|defaults| &defaults.filled) {
+        match name.as_str() {
+            PRICES => profile.price_usd_per_million_tokens = None,
+            WINDOW => profile.model.window_tokens = None,
+            READS_PICTURES => profile.model.reads_pictures = None,
+            // Another build of Halter may fill more, and that stays as it was.
+            _ => {}
+        }
+    }
+    profile
+}
+
+/// The levels of effort in one model's catalog entry that Halter can ask for.
+fn efforts(model: &Value) -> Vec<Effort> {
+    let named = model
+        .pointer("/capabilities/reasoning/effort")
+        .and_then(Value::as_array);
+    let named: Vec<&str> = named
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    Effort::ALL
+        .into_iter()
+        .filter(|effort| named.contains(&effort.name()))
+        .collect()
 }
 
 /// What the catalog says about one model.
@@ -857,6 +955,17 @@ mod tests {
     }
 
     /// Whether the built-in catalog says that `id` at `base_url` reads pictures.
+    #[test]
+    fn a_model_is_found_on_the_list_of_the_provider_at_its_address() {
+        let levels = |url: &str| {
+            let found = listed_model(&deepseek(url), built_in, "2026-12-22");
+            found.map(|model| (model.id, model.efforts.contains(&Effort::Max)))
+        };
+        let found = Some(("deepseek-flash".to_owned(), true));
+        assert_eq!(levels("https://api.deepseek.com/v1"), found);
+        assert_eq!(levels("http://localhost:8080/v1"), None);
+    }
+
     fn reads_pictures(id: &str, base_url: &str) -> Option<bool> {
         let mut profile = profile(&format!(
             "[model]\nprovider = \"openai-compatible\"\nid = \"{id}\"\nbase_url = \"{base_url}\"\n"

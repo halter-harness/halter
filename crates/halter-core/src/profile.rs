@@ -12,7 +12,7 @@ use crate::unknown_key::first_unknown_key;
 const PROFILE_FORMAT: u32 = 1;
 
 /// The most tokens one reply may hold when the profile names no limit.
-const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 64_000;
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 64_000;
 
 /// The share of the window, in percent, a request reaches before old output is cleared, when
 /// the `[context]` table does not say.
