@@ -103,16 +103,19 @@ pub(crate) struct Written {
 }
 
 impl Written {
-    /// Waits until halter has written `wanted`.
+    /// Waits until halter has written `wanted`, or some row of the screen shows it.
+    ///
+    /// The screen library moves the cursor past the cells that already show the right character,
+    /// so words that are whole on the screen can be written in pieces. Words above the screen, or
+    /// written once it has closed, are in no row.
     pub(crate) fn wait_for(&mut self, wanted: &str) {
         self.wait_until(wanted, || false);
     }
 
-    /// Reads until halter has written `wanted` or `done` holds. Fails after 3 seconds with no
-    /// output instead of hanging.
+    /// Waits as `wait_for` does, or until `done` holds.
     fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
         self.wait_for_seen(wanted, |seen| {
-            String::from_utf8_lossy(seen).contains(wanted) || done()
+            String::from_utf8_lossy(seen).contains(wanted) || shows(seen, wanted) || done()
         });
     }
 
@@ -126,14 +129,12 @@ impl Written {
     /// Waits until some row of the screen shows `wanted`, for a text whose row depends on how
     /// what is above it wraps.
     fn wait_for_a_row(&mut self, wanted: &str) {
-        self.wait_for_seen(wanted, |seen| {
-            (1..=STATUS_ROW).any(|row| shown_row(seen, row).contains(wanted))
-        });
+        self.wait_for_seen(wanted, |seen| shows(seen, wanted));
     }
 
     /// Whether some row of the screen shows `wanted` now.
     fn has_a_row(&self, wanted: &str) -> bool {
-        (1..=STATUS_ROW).any(|row| shown_row(&self.seen, row).contains(wanted))
+        shows(&self.seen, wanted)
     }
 
     /// Waits until halter has written `wanted` after the first `from` bytes.
@@ -191,6 +192,11 @@ impl Written {
             self
         })
     }
+}
+
+/// Whether some row of the screen shows `wanted` once all that is `written` has arrived.
+fn shows(written: &[u8], wanted: &str) -> bool {
+    (1..=STATUS_ROW).any(|row| shown_row(written, row).contains(wanted))
 }
 
 /// The text that `written` leaves on row `row` of the screen, counted from 1. Follows cursor
