@@ -11,6 +11,8 @@ use crate::ui::theme::ThemeName;
 /// A command the writing area runs instead of sending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SlashCommand {
+    /// Starts a new session and closes this one.
+    New,
     /// Shows this view.
     View(View),
     /// Spaces the screen this way, whatever the window's size.
@@ -64,7 +66,12 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 7] = [
+static COMMANDS: [Choice; 8] = [
+    Choice {
+        label: Cow::Borrowed("/new"),
+        about: Cow::Borrowed("start a new session, and keep this one's record"),
+        then: Then::Run(SlashCommand::New),
+    },
     Choice {
         label: Cow::Borrowed("/rewind"),
         about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
@@ -124,7 +131,8 @@ static TYPED_COMMANDS: [Choice; 3] = [
 
 /// Names that other agents have for a command, which people type out of habit, each with the name
 /// it has here. The list never shows them.
-const OTHER_NAMES: [(&str, &str); 2] = [("/undo", "/rewind"), ("/exit", "/quit")];
+const OTHER_NAMES: [(&str, &str); 3] =
+    [("/clear", "/new"), ("/undo", "/rewind"), ("/exit", "/quit")];
 
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
@@ -351,6 +359,7 @@ mod tests {
         assert_eq!(
             labels("/"),
             [
+                "/new",
                 "/rewind",
                 "/status",
                 "/settings",
@@ -372,16 +381,18 @@ mod tests {
 
     #[test]
     fn names_from_other_agents_work_and_are_never_listed() {
+        assert_eq!(parse("/clear", &[]), Ok(SlashCommand::New));
         assert_eq!(parse("/undo", &[]), Ok(SlashCommand::Rewind));
         assert_eq!(parse("/exit", &[]), Ok(SlashCommand::Quit));
         assert_eq!(
             parse("/exit now", &[]),
             Err("/exit takes nothing after it.".to_owned())
         );
+        assert_eq!(labels("/c"), Vec::<String>::new());
         assert_eq!(labels("/u"), Vec::<String>::new());
+        assert_eq!(labels("/e"), Vec::<String>::new());
         assert!(["/undo", "/view", "/quit"].into_iter().all(is_built_in));
         assert!(!is_built_in("/pdf"));
-        assert_eq!(labels("/e"), Vec::<String>::new());
     }
 
     #[test]
@@ -414,6 +425,7 @@ mod tests {
             parse("/spacing compact", &[]),
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
+        assert_eq!(parse("/new", &[]), Ok(SlashCommand::New));
         assert_eq!(parse("/help", &[]), Ok(SlashCommand::Help));
         assert_eq!(parse("/status", &[]), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit", &[]), Ok(SlashCommand::Quit));
@@ -476,8 +488,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[6..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[7].about, "skill: Fills in forms.");
+        assert_eq!(last[7..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[8].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");

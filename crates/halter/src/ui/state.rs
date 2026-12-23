@@ -158,6 +158,9 @@ const WHEEL_ROWS: usize = 3;
 const NO_UNDO: &str = "No checkpoint could be taken after the rewind, so what it did to the files \
                        can't be undone.";
 
+/// What a key gets that must wait for the new session.
+const STARTING_NEW: &str = "Halter is starting a new session.";
+
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
 const QUICK_TURN: SignedDuration = SignedDuration::from_millis(500);
@@ -210,6 +213,8 @@ pub(crate) enum Action {
     ReadDifferences(RewindTo),
     /// Do this rewind.
     Rewind(RewindTo),
+    /// Start a new session, and close this one once that has started.
+    NewSession,
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -353,6 +358,13 @@ pub(crate) struct State {
     pub(crate) rewind_armed: bool,
     /// The rewind the user chose, until the session has done it or said why it can't.
     rewinding: Option<RewindTo>,
+    /// What the start screen says under its table.
+    pub(crate) start_says: Vec<String>,
+    /// Whether the user changed the policy file from the settings page, or opened it there, so
+    /// that a new session may go by other settings than this one.
+    pub(crate) settings_changed: bool,
+    // Whether a new session was asked for, until it takes this one's place or can't start.
+    starting_new: bool,
     /// The wait before the send key counts after a rewind.
     pub(crate) after_rewind: Option<AfterRewind>,
     /// Messages sent while Halter works that it has not read yet, oldest first.
@@ -515,6 +527,9 @@ impl State {
             screen_action: None,
             rewind_armed: false,
             rewinding: None,
+            start_says: Vec::new(),
+            settings_changed: false,
+            starting_new: false,
             after_rewind: None,
             note: None,
             storing: None,
@@ -1249,12 +1264,15 @@ impl State {
         }
     }
 
-    /// What keeps the session from being rewound now, in a sentence.
+    /// What keeps the session from being rewound or replaced now, in a sentence.
     fn busy_with(&self) -> Option<&'static str> {
         // The session starts a prompt from a message that came just as the last one ended.
         let about_to_run = self.waiting.iter().any(|message| !message.recorded);
         if self.runs() || about_to_run {
             return Some("Halter is still working. Press esc twice to stop it.");
+        }
+        if self.starting_new {
+            return Some(STARTING_NEW);
         }
         self.rewinding
             .is_some()
@@ -1794,9 +1812,10 @@ impl State {
                 }
             },
         };
-        if command == SlashCommand::Rewind
-            && let Some(busy) = self.busy_with()
-        {
+        // Called now, a skill would go to the session that is about to close.
+        let held = matches!(command, SlashCommand::Skill { .. }) && self.starting_new;
+        let waits = held || matches!(command, SlashCommand::New | SlashCommand::Rewind);
+        if waits && let Some(busy) = self.busy_with() {
             self.note = Some(busy.to_owned());
             self.command_held = true;
             return None;
@@ -1837,9 +1856,56 @@ impl State {
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
             }
+            SlashCommand::New => return self.start_new(),
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
+    }
+
+    /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
+    /// unless its settings may be old.
+    fn start_new(&mut self) -> Option<Action> {
+        if self.prompt_count() == 0 && !self.settings_changed {
+            self.note = Some("This session is new already: it has no prompt yet.".to_owned());
+            return None;
+        }
+        self.starting_new = true;
+        self.note = Some(STARTING_NEW.to_owned());
+        Some(Action::NewSession)
+    }
+
+    /// Says that no new session could start, since `why`, and that this one goes on.
+    pub(crate) fn no_new_session(&mut self, why: &str) {
+        self.starting_new = false;
+        self.note = None;
+        let said = format!("The new session could not start, so you are still in this one: {why}");
+        if self.has_conversation() {
+            self.notice(said);
+            self.follow_the_newest();
+        } else {
+            // The start screen shows no notices.
+            self.start_says = vec![said];
+        }
+    }
+
+    /// The state for the session that takes this one's place: the look of the screen, the text
+    /// being written and the texts sent before stay, and the conversation begins empty.
+    pub(crate) fn for_the_next_session(self) -> State {
+        State {
+            writing: self.writing,
+            sent: self.sent,
+            recall: self.recall,
+            chosen: self.chosen,
+            view: self.view,
+            theme: self.theme,
+            spacing: self.spacing,
+            colour_support: self.colour_support,
+            background: self.background,
+            glyphs: self.glyphs,
+            focus: self.focus,
+            clicks: self.clicks,
+            ..State::new()
+        }
     }
 
     /// Empties the writing area.
@@ -2206,6 +2272,11 @@ impl State {
     fn send(&mut self) -> Option<Action> {
         let text = self.text();
         if text.trim().is_empty() {
+            return None;
+        }
+        if self.starting_new {
+            // Sent now, it would go to the session that is about to close.
+            self.note = Some(STARTING_NEW.to_owned());
             return None;
         }
         self.clear_writing();
@@ -3803,10 +3874,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 7);
+        assert_eq!(choices.len(), 8);
         assert_eq!(chosen, 0);
 
-        for _ in 0..5 {
+        for _ in 0..6 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -4075,7 +4146,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 6);
+        assert_eq!(state.command_list().1, 7);
 
         typed(&mut state, "v");
 
@@ -5062,6 +5133,158 @@ mod tests {
         assert!(!state.rewind_armed);
         state.take_key(press(KeyCode::Esc));
         assert_eq!(state.page, None);
+    }
+
+    /// A session with a prompt that ended, where a new one was asked for.
+    fn starting_new() -> State {
+        let mut state = State::new();
+        for line in rewound_lines(18) {
+            state.take_event(Event::Recorded(line));
+        }
+        typed(&mut state, "/new");
+        assert_eq!(state.take_key(enter()), Some(Action::NewSession));
+        state
+    }
+
+    #[test]
+    fn while_a_new_session_starts_nothing_goes_to_the_one_about_to_close() {
+        let mut state = starting_new();
+        let said = Some("Halter is starting a new session.".to_owned());
+        assert_eq!(state.note, said);
+        state.skills = vec![SkillCommand::new("pdf", "Fills in forms.", "Run fill.py.")];
+        for text in [
+            "fix the time zones",
+            "/new",
+            "/rewind",
+            "/pdf fill in a.pdf",
+        ] {
+            state.clear_writing();
+            typed(&mut state, text);
+            assert_eq!(state.take_key(enter()), None);
+            assert_eq!((written(&state), &state.note), (text.to_owned(), &said));
+            assert_eq!(state.page, None);
+        }
+        state.clear_writing();
+        assert_eq!(state.take_key(control('d')), Some(Action::Quit));
+    }
+
+    #[test]
+    fn a_new_session_that_cannot_start_says_why_and_this_one_goes_on() {
+        let mut state = starting_new();
+        state.scrolled_to = Some(0);
+
+        state.no_new_session("no profile at ~/.halter/profile.toml");
+
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Notice {
+                text: "The new session could not start, so you are still in this one: no profile \
+                       at ~/.halter/profile.toml"
+                    .to_owned()
+            })
+        );
+        assert_eq!((&state.note, state.scrolled_to), (&None, None));
+        typed(&mut state, "go on");
+        let sent = Some(Action::Send("go on".to_owned()));
+        assert_eq!(state.take_key(enter()), sent);
+    }
+
+    #[test]
+    fn a_new_session_waits_for_the_prompt_to_end_and_needs_one_to_replace() {
+        let mut busy = working();
+        typed(&mut busy, "/new");
+        assert_eq!(busy.take_key(enter()), None);
+        assert_eq!(written(&busy), "/new", "the command stays to be run later");
+        assert_eq!(
+            busy.note.as_deref(),
+            Some("Halter is still working. Press esc twice to stop it.")
+        );
+
+        let mut unused = State::new();
+        unused.take_event(session_started());
+        typed(&mut unused, "/new");
+        assert_eq!(unused.take_key(enter()), None);
+        assert_eq!(
+            unused.note.as_deref(),
+            Some("This session is new already: it has no prompt yet.")
+        );
+        typed(&mut unused, "fix the dates");
+        let sent = Some(Action::Send("fix the dates".to_owned()));
+        assert_eq!(unused.take_key(enter()), sent);
+
+        let mut with_old_settings = State::new();
+        with_old_settings.take_event(session_started());
+        with_old_settings.settings_changed = true;
+        typed(&mut with_old_settings, "/new");
+        assert_eq!(
+            with_old_settings.take_key(enter()),
+            Some(Action::NewSession)
+        );
+        with_old_settings.no_new_session("policy.toml has an error");
+        assert_eq!(
+            with_old_settings.start_says,
+            [
+                "The new session could not start, so you are still in this one: policy.toml has an \
+              error"
+            ]
+        );
+        assert!(!with_old_settings.for_the_next_session().settings_changed);
+    }
+
+    #[test]
+    fn the_next_session_keeps_the_look_and_what_was_written_and_begins_empty() {
+        let mut state = starting_new();
+        state.sent = vec!["fix the dates".to_owned()];
+        state.view = View::Outline;
+        state.theme = ThemeName::Light;
+        state.spacing = Some(Spacing::Compact);
+        state.colour_support = ColourSupport::Sixteen;
+        state.background = Shade::Light;
+        state.glyphs = Glyphs::Plain;
+        state.focus = Focus::Out;
+        state.clicks = false;
+        typed(&mut state, "and the time zones");
+
+        let mut next = state.for_the_next_session();
+
+        assert_eq!(written(&next), "and the time zones");
+        assert_eq!(
+            (next.view, next.theme, next.spacing, next.colour_support),
+            (
+                View::Outline,
+                ThemeName::Light,
+                Some(Spacing::Compact),
+                ColourSupport::Sixteen
+            )
+        );
+        assert_eq!(
+            (next.background, next.glyphs, next.focus, next.clicks),
+            (Shade::Light, Glyphs::Plain, Focus::Out, false)
+        );
+        assert_eq!((next.items.len(), next.prompt_count()), (0, 0));
+        assert!(next.meter.is_none() && next.session_totals.is_none());
+        let sent = Some(Action::Send("and the time zones".to_owned()));
+        assert_eq!(next.take_key(enter()), sent);
+        next.activity = Activity::Idle;
+        next.take_key(press(KeyCode::Up));
+        next.take_key(press(KeyCode::Up));
+        assert_eq!(written(&next), "fix the dates");
+    }
+
+    #[test]
+    fn the_next_session_keeps_the_users_place_among_commands_and_earlier_texts() {
+        let mut state = starting_new();
+        state.sent = vec!["fix the dates".to_owned(), "add a test".to_owned()];
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "add a test");
+        let mut next = state.for_the_next_session();
+        next.take_key(press(KeyCode::Up));
+        assert_eq!(written(&next), "fix the dates");
+
+        let mut state = starting_new();
+        typed(&mut state, "/s");
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(state.for_the_next_session().command_list().1, 1);
     }
 
     #[test]
