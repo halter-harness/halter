@@ -53,6 +53,7 @@ fn begin(record: &mut Record, second: i64, before: &str) {
         after_sha256: None,
         workspace_before: Some(before.to_owned()),
         server: None,
+        cannot_write_workspace: false,
     };
     let written = record.append(at(second), started);
     written.expect("the scratch folder is writable");

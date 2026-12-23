@@ -102,6 +102,8 @@ pub struct PromptFacts {
     pub granted: Vec<String>,
     /// Whether commands and edits may change the workspace.
     pub workspace_access: WorkspaceAccess,
+    /// Whether the session has tools beyond the shell and the edit tool.
+    pub has_added_tools: bool,
 }
 
 /// Why a session's manifest could not be built.

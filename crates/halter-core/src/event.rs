@@ -236,6 +236,11 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "CalledServer")]
         server: Option<CalledServer>,
+        /// Whether the tool has no way to change the workspace, so the call has no snapshots and
+        /// a rewind has nothing of it to take back.
+        // Left out of the line when false, so a command or an edit writes the line as before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cannot_write_workspace: bool,
     },
     /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
     ToolCallFinished {
@@ -415,7 +420,8 @@ pub enum ToolStatus {
     NotRun,
     /// The call named no known tool, or its input did not fit the tool's schema. Nothing ran.
     Rejected,
-    /// The harness stopped while the tool ran, and nobody can tell how far it got.
+    /// Nobody can tell how far the tool got: the harness stopped while it ran, or the call was
+    /// sent to an MCP server or the web and no answer came.
     Unknown,
     /// The boundary refused the call before it ran, so nothing ran.
     // Not the end reason `Refused`, which is the model declining a task, so the code names

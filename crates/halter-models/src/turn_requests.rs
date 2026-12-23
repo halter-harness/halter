@@ -66,6 +66,7 @@ pub(crate) fn with_clears_of(before: &ModelRequest, after: &ModelRequest) -> Mod
         {
             for (result, other) in results.iter_mut().zip(cleared) {
                 result.cleared |= other.cleared;
+                result.cleared_line.clone_from(&other.cleared_line);
             }
         }
     }

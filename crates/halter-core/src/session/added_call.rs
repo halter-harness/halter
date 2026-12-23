@@ -1,0 +1,189 @@
+//! Runs a call to a tool beyond the shell and the edit tool.
+
+use std::time::Duration;
+
+use tokio::sync::oneshot;
+
+use super::{Before, Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
+use crate::added_tool::{
+    ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES,
+    REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
+};
+use crate::clock::Clock;
+use crate::event::{EndReason, Entry, ToolStatus};
+use crate::model::ModelClient;
+use crate::tool_word::ToolWord;
+
+impl<C: Clock, M: ModelClient> Session<C, M> {
+    /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call
+    /// that can't run gets only its result line. Only a call that may write in the workspace
+    /// gets a snapshot before and after it. Returns the reason the prompt ends, if it was
+    /// stopped.
+    pub(super) async fn run_added(
+        &mut self,
+        call_id: String,
+        name: String,
+        input: serde_json::Value,
+    ) -> Result<Option<EndReason>, SessionError> {
+        let tool = match self.tool_to_run(&name, &input) {
+            Ok(tool) => tool,
+            Err((status, text)) => {
+                self.write(finished(call_id, status, text)).await?;
+                return Ok(None);
+            }
+        };
+        let mut before = None;
+        if tool.writes_workspace {
+            before = match self.checkpoint_before(&call_id).await? {
+                Before::Ready(snapshot) => snapshot,
+                Before::Ended(end) => return self.end_before(call_id, end).await,
+            };
+        }
+        self.write(Entry::ToolCallStarted {
+            call_id: call_id.clone(),
+            name: name.clone(),
+            input: input.clone(),
+            before_sha256: None,
+            after_sha256: None,
+            workspace_before: before,
+            server: tool.server.clone(),
+            cannot_write_workspace: !tool.writes_workspace,
+        })
+        .await?;
+        let seq = self.last_seq();
+        let began = self.clock.now();
+        let (answer, asked_to_stop) = self.answer_of(&tool, &name, &input).await?;
+        let lasted = self.since(began);
+        let answered = matches!(answer.ending, CallEnding::Answered { .. });
+        if asked_to_stop && answered {
+            // It ended before the cancel reached it, so the cancel is for the next step.
+            self.inbox.cancel_waiting = true;
+        }
+        let mut ends = (asked_to_stop && !answered).then_some(EndReason::Cancelled);
+        let mut after = None;
+        if tool.writes_workspace {
+            let taken = self.checkpoint_after(&call_id).await?;
+            after = taken.snapshot;
+            if taken.stopped {
+                ends = Some(EndReason::Cancelled);
+            }
+        }
+        let line = self.answer_line(call_id, seq, answer, asked_to_stop, lasted, after);
+        self.write(line).await?;
+        Ok(ends)
+    }
+
+    /// The result line of a call that was made, whose `tool_call_started` line is `seq`. Its text
+    /// is shortened as a command's output is, and saved whole.
+    fn answer_line(
+        &mut self,
+        call_id: String,
+        seq: u64,
+        answer: ToolAnswer,
+        asked_to_stop: bool,
+        lasted: Duration,
+        workspace_after: Option<String>,
+    ) -> Entry {
+        let (status, text) = ended_as(answer.ending, asked_to_stop);
+        let mut network = answer.network;
+        if let Some(network) = &mut network {
+            self.mask.network(network);
+        }
+        let kept = self.shell.keep_answer(&text, seq);
+        Entry::ToolCallFinished {
+            call_id,
+            status,
+            output: kept.text,
+            exit_code: None,
+            duration_ms: Some(millis(lasted)),
+            bytes_left_out: kept.bytes_left_out,
+            output_file: kept.output_file,
+            network: network.map(Box::new),
+            workspace_after,
+            closed_late: false,
+            outside_text: answer.outside_text,
+            addresses: answer.addresses,
+        }
+    }
+
+    /// The tool beyond the two that a call to `name` with `input` runs, or the status and the
+    /// text of its result when it can't run.
+    fn tool_to_run(
+        &self,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Result<AddedTool, (ToolStatus, String)> {
+        let offered = match self.log.lines.first().map(|line| &line.entry) {
+            Some(Entry::SessionStarted(manifest)) => manifest.tools.as_slice(),
+            Some(_) | None => &[],
+        };
+        if !offered.iter().any(|spec| spec.name == name) {
+            let tools = listed_names(offered);
+            let text = format!("there is no tool named {name:?}; the tools are {tools}");
+            return Err((ToolStatus::Rejected, text));
+        }
+        if !input.is_object() {
+            let text = format!("the input does not fit the {name} tool: it is not a JSON object");
+            return Err((ToolStatus::Rejected, text));
+        }
+        let refused = |text: &str| Err((ToolStatus::RefusedByBoundary, text.to_owned()));
+        match self.added_tools.iter().find(|tool| tool.spec.name == name) {
+            None => refused(REFUSED_NOT_SET_UP),
+            Some(tool) => match tool.word {
+                ToolWord::Read => Ok(tool.clone()),
+                ToolWord::Ask | ToolWord::Free => refused(REFUSED_NEEDS_A_YES),
+            },
+        }
+    }
+
+    /// Makes one call and waits for its answer. A cancel asks it to stop, and a message that
+    /// comes meanwhile is written at once. Returns the answer, and whether it was asked to stop.
+    async fn answer_of(
+        &mut self,
+        tool: &AddedTool,
+        name: &str,
+        input: &serde_json::Value,
+    ) -> Result<(ToolAnswer, bool), SessionError> {
+        let limit = tool.limit.min(self.limits.time_left(self.prompt_time()));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let running = tool
+            .runner
+            .run(name, input, limit, Box::pin(only_when_sent(stopped)));
+        until_done(
+            running,
+            stop,
+            Watched::nothing(),
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await
+    }
+}
+
+/// The status and the text of a call to a tool beyond the two that ended as `ending`. One that
+/// was sent and got no answer is `unknown` whatever stopped it, since it may have been done.
+fn ended_as(ending: CallEnding, asked_to_stop: bool) -> (ToolStatus, String) {
+    match ending {
+        CallEnding::Answered { text, is_error } => {
+            let status = if is_error {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Completed
+            };
+            // A provider may refuse a request that holds a failed result with no text.
+            let text = if text.trim().is_empty() {
+                ANSWERED_WITH_NO_TEXT.to_owned()
+            } else {
+                text
+            };
+            (status, text)
+        }
+        CallEnding::NotSent { why } if asked_to_stop => (ToolStatus::Cancelled, why),
+        CallEnding::NotSent { why } => (ToolStatus::Failed, why),
+        CallEnding::NoAnswer { why } => {
+            (ToolStatus::Unknown, format!("{why} {MAY_HAVE_BEEN_DONE}"))
+        }
+    }
+}

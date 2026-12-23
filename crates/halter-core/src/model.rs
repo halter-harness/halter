@@ -217,6 +217,14 @@ pub enum Message {
 pub const CLEARED_LINE: &str =
     "[Old tool output cleared to save context. Run the command again if you need it.]";
 
+/// The line in place of a cleared result of a tool beyond the two whose output was saved.
+/// `{file}` stands for the file's name.
+pub(crate) const CLEARED_SAVED_LINE: &str = "[Old tool output cleared to save context. What was \
+    saved of it is in $HALTER_OUTPUTS/{file}]";
+
+/// The line in place of a cleared result of a tool beyond the two with no saved output.
+pub(crate) const CLEARED_NOT_SAVED_LINE: &str = "[Old tool output cleared to save context.]";
+
 /// What one tool call gave back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolResult {
@@ -232,14 +240,18 @@ pub struct ToolResult {
     // before clearing existed.
     #[serde(skip_serializing_if = "is_false")]
     pub cleared: bool,
+    /// The line shown in place of a cleared output when it is not `CLEARED_LINE`: running the
+    /// call again may repeat what it did, so the line says where the output was saved instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleared_line: Option<String>,
 }
 
 impl ToolResult {
     /// The text an adapter that replaces cleared output itself shows the model: the output, or
-    /// `CLEARED_LINE` once cleared.
+    /// once cleared its own line or `CLEARED_LINE`.
     pub fn shown(&self) -> &str {
         if self.cleared {
-            CLEARED_LINE
+            self.cleared_line.as_deref().unwrap_or(CLEARED_LINE)
         } else {
             &self.output
         }

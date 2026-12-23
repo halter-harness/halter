@@ -331,12 +331,7 @@ impl Shell {
             return None;
         }
         // A command can put a granted value in a host name.
-        for host in &mut seen.reached {
-            *host = self.mask.host(host);
-        }
-        for refused in &mut seen.refused {
-            refused.host = self.mask.host(&refused.host);
-        }
+        self.mask.network(&mut seen);
         Some(seen)
     }
 
@@ -511,10 +506,7 @@ impl Shell {
         // counts as no time.
         let duration = Duration::try_from(clock.now().duration_since(started)).unwrap_or_default();
         self.outputs.count(&capped.saved);
-        let output_file = match &capped.saved {
-            Saved::File { name, .. } => Some(format!("{OUTPUTS_FOLDER}/{name}")),
-            Saved::NoNeed | Saved::Not(_) => None,
-        };
+        let output_file = path_in_session(&capped.saved);
         let network = self.take_network_use();
         let mut output = model_text(&ending, &capped.text);
         if let Some(network) = &network
@@ -533,6 +525,24 @@ impl Shell {
             duration,
             output_file,
             network,
+        }
+    }
+
+    /// Shortens the answer of a tool beyond the shell and the edit tool as a command's output is
+    /// shortened, with granted credentials masked, and saves it to the same folder. Unlike a
+    /// command's output it is saved however short it is, since the call may not be one to make
+    /// again. `seq` is the record number of the call's `tool_call_started` line.
+    pub(crate) fn keep_answer(&mut self, text: &str, seq: u64) -> KeptAnswer {
+        let mut cap = OutputCap::new(self.outputs.saver(seq), self.mask.fresh());
+        cap.push(text.as_bytes());
+        let held = cap.mask.end();
+        cap.keep(&held);
+        let capped = cap.finish();
+        self.outputs.count(&capped.saved);
+        KeptAnswer {
+            output_file: path_in_session(&capped.saved),
+            text: capped.text,
+            bytes_left_out: capped.bytes_left_out,
         }
     }
 
@@ -1074,6 +1084,23 @@ fn send(group: Pid, signal: Signal) {
     // The one error that can come back is ESRCH: no process is left in the group, which is
     // what the signal was for. Halter started the group as its own user, so it is not refused.
     let _ = killpg(group, signal);
+}
+
+/// The answer of a tool beyond the shell and the edit tool, as the model reads it.
+#[derive(Debug)]
+pub(crate) struct KeptAnswer {
+    pub(crate) text: String,
+    pub(crate) bytes_left_out: u64,
+    /// Where it was saved, as a path inside the session folder.
+    pub(crate) output_file: Option<String>,
+}
+
+/// Where a saved output is, as a path inside the session folder.
+fn path_in_session(saved: &Saved) -> Option<String> {
+    match saved {
+        Saved::File { name, .. } => Some(format!("{OUTPUTS_FOLDER}/{name}")),
+        Saved::NoNeed | Saved::Not(_) => None,
+    }
 }
 
 /// A command's output with its middle cut out, and what was saved of it.

@@ -45,6 +45,11 @@ pub(crate) enum Checked {
         /// The edit asked for.
         edit: EditInput,
     },
+    /// A call to a tool beyond the two. The session knows whether it has one by that name.
+    Other {
+        /// The input as the model wrote it.
+        input: serde_json::Value,
+    },
     /// Nothing runs, for the reason given, which the model is shown.
     Rejected(String),
 }
@@ -119,8 +124,8 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
                 edit,
             },
         },
-        _ => Checked::Rejected(format!(
-            "there is no tool named {name:?}; the tools are shell and edit"
-        )),
+        _ => Checked::Other {
+            input: input.clone(),
+        },
     }
 }

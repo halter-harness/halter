@@ -454,6 +454,8 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         os_sandbox,
         credential_files,
         checkpoints,
+        extensions: None,
+        added_tools: Vec::new(),
     };
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
