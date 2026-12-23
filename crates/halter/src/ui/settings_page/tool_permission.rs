@@ -426,6 +426,12 @@ mod tests {
             press(&mut page, RETURN),
             Asked::SetToolHere(name.clone(), ToolWord::Ask)
         );
+        // It runs fewer calls unasked here than the word that holds now, and as many as in the file.
+        let mut page = sheet(ToolWord::Free, Some(ToolWord::Read), ToolWord::Free);
+        assert_eq!(
+            press(&mut page, RETURN),
+            Asked::SetToolHere(name.clone(), ToolWord::Free)
+        );
         let mut page = sheet(ToolWord::Read, Some(ToolWord::Ask), ToolWord::Read);
         assert_eq!(press(&mut page, RETURN), Asked::Nothing);
         assert_eq!(
