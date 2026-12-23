@@ -10,11 +10,11 @@
       ⌃J             start a new line                             step
       ⇧return        start a new line, if your     trackpad       scroll
                      terminal supports it          fn↑ fn↓        scroll by a page
-      ↑ ↓            bring back an earlier prompt  fn→            go to the newest line
+      ↑ ↓            recall an earlier prompt      fn→            go to the newest line
       ⌃G             write in your editor          ⌃T             open the conversation in
       /              list the commands                            your pager
       tab            complete a command            ⌃Y             copy the latest reply
-      esc esc        rewind, if nothing is typed   drag           select text, which copies it
+      esc esc        rewind, if nothing is typed   drag           select and copy text
                                                    ⧉              click it to copy the text
                                                                   beside it
       While Halter works                           ⌃L             redraw the screen

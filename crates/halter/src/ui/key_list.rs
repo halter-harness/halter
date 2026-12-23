@@ -15,7 +15,7 @@ const COLUMN_WIDTH: usize = 45;
 
 /// The columns that stay empty at the end of a side-by-side list, so its words never touch the
 /// keys of the next.
-const COLUMN_GAP: usize = 2;
+const COLUMN_GAP: usize = 3;
 
 /// A heading and the keys under it.
 struct Section {
@@ -35,7 +35,7 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                     keys.shift_send.to_owned(),
                     "start a new line, if your terminal supports it",
                 ),
-                ("↑ ↓".to_owned(), "bring back an earlier prompt"),
+                ("↑ ↓".to_owned(), "recall an earlier prompt"),
                 (keys.editor.to_owned(), "write in your editor"),
                 ("/".to_owned(), "list the commands"),
                 ("tab".to_owned(), "complete a command"),
@@ -68,7 +68,7 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.newest.to_owned(), "go to the newest line"),
                 (keys.pager.to_owned(), "open the conversation in your pager"),
                 (keys.copy.to_owned(), "copy the latest reply"),
-                ("drag".to_owned(), "select text, which copies it"),
+                ("drag".to_owned(), "select and copy text"),
                 ("⧉".to_owned(), "click it to copy the text beside it"),
                 (keys.redraw.to_owned(), "redraw the screen"),
                 ("?".to_owned(), "show this list"),
