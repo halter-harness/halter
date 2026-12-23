@@ -596,7 +596,7 @@ async fn a_host_is_kept_for_a_project_whatever_its_folder_is_called() {
     .unwrap();
     assert_eq!(outcome, ChangeOutcome::Written(scratch.read_in(&folder)));
     assert_eq!(scratch.read_in(&folder).own_public_hosts, ["pypi.org"]);
-    assert!(scratch.read().reachable_hosts().is_empty());
+    assert_eq!(scratch.read().own_public_hosts, [""; 0]);
 }
 
 #[tokio::test]
