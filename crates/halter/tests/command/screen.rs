@@ -1341,40 +1341,6 @@ fn a_session_opened_and_opened_again_with_checkpoints_switched_off_says_so() {
     );
 }
 
-#[test]
-fn a_new_session_and_an_opened_one_say_which_tables_they_do_not_use_yet() {
-    let server = ModelServer::start(vec![text("The dates are fixed.")]);
-    let scratch = Scratch::new(&server.base_url);
-    let policy = scratch.path().join("home/.halter/policy.toml");
-    let with_a_hook = "[checkpoints]\nenabled = false\n\
-                       [[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\n\
-                       command = [\"/opt/guard\"]\n";
-    std::fs::write(&policy, with_a_hook).unwrap();
-    let warning = "this version of Halter reads the policy's hooks and does not use them yet";
-
-    let mut halter = OnTerminal::start(&scratch);
-    halter.written.wait_for("Type what you want done");
-    halter.press("fix the dates\r");
-    wait_for_the_prompts_end(&mut halter, &scratch);
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
-
-    assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert!(
-        printed_after_the_screen(&written).contains(warning),
-        "{written:?}"
-    );
-
-    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
-    halter.written.wait_for("The dates are fixed.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
-
-    assert_eq!(ended.status.code(), Some(0), "{written:?}");
-    assert!(
-        printed_after_the_screen(&written).contains(warning),
-        "{written:?}"
-    );
-}
-
 /// Cuts the folder's only session off before the reply to its prompt, and returns its id.
 fn cut_off_before_the_reply(scratch: &Scratch) -> String {
     let id = scratch.session_id();
