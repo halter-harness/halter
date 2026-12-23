@@ -107,16 +107,15 @@ impl Written {
     ///
     /// The screen library moves the cursor past the cells that already show the right character,
     /// so words that are whole on the screen can be written in pieces. Words above the screen, or
-    /// written once it has closed, are in no row.
+    /// written once it has closed, are in no row. Words that have gone from the screen since they
+    /// were written count too: use `wait_for_a_row` for what it has to show now.
     pub(crate) fn wait_for(&mut self, wanted: &str) {
         self.wait_until(wanted, || false);
     }
 
     /// Waits as `wait_for` does, or until `done` holds.
     fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
-        self.wait_for_seen(wanted, |seen| {
-            String::from_utf8_lossy(seen).contains(wanted) || shows(seen, wanted) || done()
-        });
+        self.wait_for_seen(wanted, |seen| written_or_shown(seen, wanted) || done());
     }
 
     /// Waits until row `row` of the screen, counted from 1, shows `wanted`. Unlike the written
@@ -126,8 +125,8 @@ impl Written {
         self.wait_for_seen(wanted, |seen| shown_row(seen, row).contains(wanted));
     }
 
-    /// Waits until some row of the screen shows `wanted`, for a text whose row depends on how
-    /// what is above it wraps.
+    /// Waits until some row of the screen shows `wanted` now. Unlike `wait_for`, this does not
+    /// hold for words that were written before and have gone.
     fn wait_for_a_row(&mut self, wanted: &str) {
         self.wait_for_seen(wanted, |seen| shows(seen, wanted));
     }
@@ -192,6 +191,11 @@ impl Written {
             self
         })
     }
+}
+
+/// Whether `wanted` is in what was `written`, or some row of the screen shows it.
+fn written_or_shown(written: &[u8], wanted: &str) -> bool {
+    String::from_utf8_lossy(written).contains(wanted) || shows(written, wanted)
 }
 
 /// Whether some row of the screen shows `wanted` once all that is `written` has arrived.
@@ -462,6 +466,18 @@ fn printed_after_the_screen(written: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn words_written_in_pieces_are_found_where_the_screen_shows_them_whole() {
+    let pieces = b"\x1b[7;5Hnote and\x1b[7;1HThe \x1b[7;10His here";
+    assert!(!String::from_utf8_lossy(pieces).contains("The note is here"));
+    assert!(written_or_shown(pieces, "The note is here"));
+    assert!(!written_or_shown(pieces, "The note and"));
+
+    let gone = b"\x1b[7;1HThe note is here\x1b[2J";
+    assert!(written_or_shown(gone, "The note is here"));
+    assert!(!shows(gone, "The note is here"));
 }
 
 #[test]
