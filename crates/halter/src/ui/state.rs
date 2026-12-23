@@ -1209,14 +1209,20 @@ impl State {
         }
     }
 
+    /// What keeps the session from being rewound now, in a sentence.
+    fn busy_with(&self) -> Option<&'static str> {
+        if self.runs() {
+            return Some("Halter is still working. Press esc twice to stop it.");
+        }
+        self.rewinding
+            .is_some()
+            .then_some("Halter is still busy with the last rewind.")
+    }
+
     /// Shows the places the session can be rewound to, or says why there is none.
     fn open_rewind(&mut self) {
-        if self.runs() {
-            self.note = Some("You can rewind once Halter has stopped.".to_owned());
-            return;
-        }
-        if self.rewinding.is_some() {
-            self.note = Some("Halter is still busy with the last rewind.".to_owned());
+        if let Some(busy) = self.busy_with() {
+            self.note = Some(busy.to_owned());
             return;
         }
         match rewind_targets(&self.lines) {
@@ -1740,6 +1746,12 @@ impl State {
                 }
             },
         };
+        if command == SlashCommand::Rewind
+            && let Some(busy) = self.busy_with()
+        {
+            self.note = Some(busy.to_owned());
+            return None;
+        }
         self.clear_writing();
         self.run_command(command)
     }
@@ -3574,10 +3586,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 10);
+        assert_eq!(choices.len(), 7);
         assert_eq!(chosen, 0);
 
-        for _ in 0..8 {
+        for _ in 0..5 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -3846,7 +3858,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 9);
+        assert_eq!(state.command_list().1, 6);
 
         typed(&mut state, "v");
 
@@ -4846,10 +4858,12 @@ mod tests {
             rewind(&mut State::new()),
             "There is no prompt to go back to yet."
         );
+        let mut busy = working();
         assert_eq!(
-            rewind(&mut working()),
-            "You can rewind once Halter has stopped."
+            rewind(&mut busy),
+            "Halter is still working. Press esc twice to stop it."
         );
+        assert_eq!(busy.text(), "/rewind", "the command stays to be run later");
 
         let mut old = State::new();
         let mut lines = rewound_lines(18);

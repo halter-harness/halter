@@ -54,21 +54,11 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 10] = [
+static COMMANDS: [Choice; 7] = [
     Choice {
-        label: "/view",
-        about: "choose how much of each step to show",
-        then: Then::Fill("/view "),
-    },
-    Choice {
-        label: "/spacing",
-        about: "choose roomy or compact spacing",
-        then: Then::Fill("/spacing "),
-    },
-    Choice {
-        label: "/theme",
-        about: "choose the colour theme",
-        then: Then::Fill("/theme "),
+        label: "/rewind",
+        about: "rewind the files and the conversation to an earlier prompt",
+        then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
         label: "/status",
@@ -76,24 +66,19 @@ static COMMANDS: [Choice; 10] = [
         then: Then::Run(SlashCommand::Status),
     },
     Choice {
-        label: "/rewind",
-        about: "rewind the files and the conversation to an earlier prompt",
-        then: Then::Run(SlashCommand::Rewind),
-    },
-    Choice {
         label: "/settings",
         about: "change checkpoints, approvals and appearance",
         then: Then::Run(SlashCommand::Settings),
     },
     Choice {
-        label: "/notes",
-        about: "read, answer and change your notes about this project",
-        then: Then::Run(SlashCommand::Notes),
-    },
-    Choice {
         label: REMEMBER,
         about: "add a note about this project that new sessions get",
         then: Then::Fill("/remember "),
+    },
+    Choice {
+        label: "/notes",
+        about: "read, answer and change your notes about this project",
+        then: Then::Run(SlashCommand::Notes),
     },
     Choice {
         label: "/help",
@@ -106,6 +91,30 @@ static COMMANDS: [Choice; 10] = [
         then: Then::Run(SlashCommand::Quit),
     },
 ];
+
+/// The commands the list shows once a letter of their names is typed. The settings page has each
+/// of them too.
+static TYPED_COMMANDS: [Choice; 3] = [
+    Choice {
+        label: "/view",
+        about: "choose how much of each step to show",
+        then: Then::Fill("/view "),
+    },
+    Choice {
+        label: "/theme",
+        about: "choose the colour theme",
+        then: Then::Fill("/theme "),
+    },
+    Choice {
+        label: "/spacing",
+        about: "choose roomy or compact spacing",
+        then: Then::Fill("/spacing "),
+    },
+];
+
+/// Names that other agents have for a command, which people type out of habit, each with the name
+/// it has here. The list never shows them.
+const OTHER_NAMES: [(&str, &str); 2] = [("/undo", "/rewind"), ("/exit", "/quit")];
 
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
@@ -170,8 +179,8 @@ pub(crate) fn is_command(text: &str) -> bool {
     text.starts_with('/')
 }
 
-/// The rows the list shows for what has been typed: the commands whose names start with it,
-/// or once a command and a space are typed, that command's choices that start with what
+/// The rows the list shows for what has been typed: after a slash alone the commands of the menu,
+/// then every command whose name starts with it, or once a command and a space are typed, that command's choices that start with what
 /// follows. Nothing is listed past that, or for text that is not a command.
 pub(crate) fn choices(text: &str) -> Vec<Choice> {
     if !is_command(text) {
@@ -180,7 +189,11 @@ pub(crate) fn choices(text: &str) -> Vec<Choice> {
     // No label holds a space or a line break, so text with more of them than this matches
     // nothing.
     match text.split_once(' ') {
-        None => starting_with(&COMMANDS, text),
+        None if text == "/" => COMMANDS.to_vec(),
+        None => [&COMMANDS[..], &TYPED_COMMANDS]
+            .into_iter()
+            .flat_map(|commands| starting_with(commands, text))
+            .collect(),
         Some((name, typed)) => starting_with(arguments(name), typed),
     }
 }
@@ -220,7 +233,15 @@ pub(crate) fn parse(text: &str) -> Result<SlashCommand, String> {
     let Some((name, rest)) = words.split_first() else {
         return Err(format!("{text} is not a command."));
     };
-    let Some(command) = COMMANDS.iter().find(|command| command.label == *name) else {
+    let known_as = OTHER_NAMES
+        .iter()
+        .find_map(|(other, name_here)| (other == name).then_some(name_here))
+        .unwrap_or(name);
+    let command = COMMANDS
+        .iter()
+        .chain(&TYPED_COMMANDS)
+        .find(|command| command.label == *known_as);
+    let Some(command) = command else {
         return Err(format!(
             "{name} is not a command. To send it as text, type a space before it."
         ));
@@ -266,18 +287,15 @@ mod tests {
     }
 
     #[test]
-    fn a_slash_alone_lists_every_command() {
+    fn a_slash_alone_lists_the_menu() {
         assert_eq!(
             labels("/"),
             [
-                "/view",
-                "/spacing",
-                "/theme",
-                "/status",
                 "/rewind",
+                "/status",
                 "/settings",
-                "/notes",
                 "/remember",
+                "/notes",
                 "/help",
                 "/quit"
             ]
@@ -285,10 +303,23 @@ mod tests {
     }
 
     #[test]
-    fn the_list_keeps_the_commands_that_start_with_what_is_typed() {
-        assert_eq!(labels("/s"), ["/spacing", "/status", "/settings"]);
-        assert_eq!(labels("/sp"), ["/spacing"]);
+    fn a_letter_also_lists_the_commands_the_menu_leaves_out() {
+        assert_eq!(labels("/s"), ["/status", "/settings", "/spacing"]);
+        assert_eq!(labels("/v"), ["/view"]);
+        assert_eq!(labels("/theme"), ["/theme"]);
         assert_eq!(labels("/x"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn names_from_other_agents_work_and_are_never_listed() {
+        assert_eq!(parse("/undo"), Ok(SlashCommand::Rewind));
+        assert_eq!(parse("/exit"), Ok(SlashCommand::Quit));
+        assert_eq!(
+            parse("/exit now"),
+            Err("/exit takes nothing after it.".to_owned())
+        );
+        assert_eq!(labels("/u"), Vec::<&str>::new());
+        assert_eq!(labels("/e"), Vec::<&str>::new());
     }
 
     #[test]
