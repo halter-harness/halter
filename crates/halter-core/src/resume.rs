@@ -490,7 +490,6 @@ fn take_over<C: Clock, M, T>(
         sandbox,
         gate,
         limits: setup.limits,
-        prices: manifest.profile.price_usd_per_million_tokens,
         clock: setup.clock,
         model,
         review,

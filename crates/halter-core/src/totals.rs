@@ -1,5 +1,6 @@
 //! What replies cost, and what a prompt and its session have used, counted from the record.
 
+use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line, Totals};
 use crate::model::Usage;
 use crate::profile::Prices;
@@ -21,100 +22,147 @@ pub(crate) fn cost_usd(usage: &Usage, prices: Option<&Prices>) -> Option<f64> {
 }
 
 /// What the whole session has used, counted from its whole record, a prompt that never ended
-/// included. The prices are the ones its first line names, and without them the cost is none.
+/// included. See [`RunningCost`] for when the cost is none.
 pub fn session_totals(lines: &[Line]) -> Totals {
-    let prices = match lines.first().map(|line| &line.entry) {
-        Some(Entry::SessionStarted(manifest)) => {
-            manifest.profile.price_usd_per_million_tokens.as_ref()
-        }
-        _ => None,
-    };
-    prompt_and_session_totals(lines, prices).1
+    prompt_and_session_totals(lines).1
 }
 
 /// What the latest prompt and the whole session have used, from every reply, every failed or
 /// stopped attempt and every review in `lines`. A review adds tokens and cost but no turn.
 ///
-/// `lines` are the whole record: a branch that a rewind left was paid for too.
-///
-/// With prices, a prompt with no reply cost 0, and a reply whose tokens were not reported makes
-/// the cost unknown from then on. An attempt that failed or was stopped with no tokens reported
-/// adds nothing: it may have cost nothing, such as a refused request. Without prices, every cost
-/// is none.
-pub(crate) fn prompt_and_session_totals(
-    lines: &[Line],
-    prices: Option<&Prices>,
-) -> (Totals, Totals) {
-    let empty = Totals {
-        turns: 0,
-        usage: Usage::default(),
-        cost_usd: prices.map(|_| 0.0),
-    };
-    let mut prompt = empty;
-    let mut session = empty;
+/// `lines` are the whole record: a branch that a rewind left was paid for too. Each call counts at
+/// the cost its line names, which is the price of the model that answered it.
+pub(crate) fn prompt_and_session_totals(lines: &[Line]) -> (Totals, Totals) {
+    let has_prices =
+        profile_now(lines).is_some_and(|profile| profile.price_usd_per_million_tokens.is_some());
+    let mut prompt = Counted::default();
+    let mut session = Counted::default();
     for line in lines {
-        match &line.entry {
-            Entry::PromptStarted { .. } => prompt = empty,
-            Entry::AssistantMessage {
-                usage, cost_usd, ..
-            } => {
-                for totals in [&mut prompt, &mut session] {
-                    totals.turns = totals.turns.saturating_add(1);
-                    match usage {
-                        Some(usage) => add(totals, usage, *cost_usd),
-                        None => totals.cost_usd = None,
-                    }
-                }
-            }
-            Entry::ModelCallFailed {
-                usage, cost_usd, ..
-            }
-            | Entry::ModelCallStopped {
-                usage, cost_usd, ..
-            } => {
-                if let Some(usage) = usage {
-                    add(&mut prompt, usage, *cost_usd);
-                    add(&mut session, usage, *cost_usd);
-                }
-            }
-            // A review is a model call too, so it counts against the prompt's cost and the cap.
-            // Without its cost the total is no longer known.
-            Entry::ApprovalReviewed {
-                usage, cost_usd, ..
-            } => {
-                for totals in [&mut prompt, &mut session] {
-                    add(totals, usage, *cost_usd);
-                    if cost_usd.is_none() {
-                        totals.cost_usd = None;
-                    }
-                }
-            }
-            Entry::SessionStarted(_)
-            | Entry::UserMessage { .. }
-            | Entry::GuardMessage { .. }
-            | Entry::TurnStarted { .. }
-            | Entry::ToolCallStarted { .. }
-            | Entry::ToolCallFinished { .. }
-            | Entry::CheckpointFailed { .. }
-            | Entry::SessionChanged(_)
-            | Entry::HookFinished { .. }
-            | Entry::RewindStarted { .. }
-            | Entry::Rewound { .. }
-            | Entry::ContextCleared { .. }
-            | Entry::PicturesMissing { .. }
-            | Entry::SessionResumed { .. }
-            | Entry::ApprovalRequested { .. }
-            | Entry::ApprovalDecided { .. }
-            | Entry::PromptEnded { .. } => {}
+        if let Entry::PromptStarted { .. } = line.entry {
+            prompt = Counted::default();
+        }
+        for counted in [&mut prompt, &mut session] {
+            counted.take_in(&line.entry);
         }
     }
-    (prompt, session)
+    (prompt.totals(has_prices), session.totals(has_prices))
 }
 
-/// Adds one attempt's tokens and cost.
-fn add(totals: &mut Totals, usage: &Usage, cost_usd: Option<f64>) {
+/// The cost of a session's calls up to some point.
+///
+/// It is unknown from the first call on whose cost is: one to a model without prices, or a reply
+/// whose tokens went unreported. A failed or stopped call with no tokens adds nothing: it may have
+/// cost nothing, such as a refused request.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RunningCost {
+    known_usd: f64,
+    has_calls: bool,
+    is_unknown: bool,
+}
+
+impl RunningCost {
+    /// Counts the call that `entry` ends, if it ends one.
+    pub(crate) fn take_in(&mut self, entry: &Entry) {
+        let Some(call) = call_ended_by(entry) else {
+            return;
+        };
+        match (call.usage, call.cost_usd) {
+            (Some(_), Some(cost)) => {
+                self.known_usd += cost;
+                self.has_calls = true;
+            }
+            (Some(_), None) => self.is_unknown = true,
+            (None, _) => self.is_unknown |= call.is_reply,
+        }
+    }
+
+    /// The cost in US dollars, or none when it is unknown. Before the first call that cost
+    /// something it is 0 for a model that `has_prices`, and none for one without.
+    pub(crate) fn usd(self, has_prices: bool) -> Option<f64> {
+        (!self.is_unknown && (self.has_calls || has_prices)).then_some(self.known_usd)
+    }
+}
+
+/// What the calls of a prompt or a session used.
+#[derive(Default)]
+struct Counted {
+    turns: u32,
+    usage: Usage,
+    cost: RunningCost,
+}
+
+impl Counted {
+    fn take_in(&mut self, entry: &Entry) {
+        self.cost.take_in(entry);
+        let Some(call) = call_ended_by(entry) else {
+            return;
+        };
+        self.turns = self.turns.saturating_add(u32::from(call.is_reply));
+        if let Some(usage) = call.usage {
+            add(&mut self.usage, usage);
+        }
+    }
+
+    fn totals(&self, has_prices: bool) -> Totals {
+        Totals {
+            turns: self.turns,
+            usage: self.usage,
+            cost_usd: self.cost.usd(has_prices),
+        }
+    }
+}
+
+/// What a line says about the model call that it ends.
+struct EndedCall<'a> {
+    is_reply: bool,
+    usage: Option<&'a Usage>,
+    cost_usd: Option<f64>,
+}
+
+fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
+    let (is_reply, usage, cost_usd) = match entry {
+        Entry::AssistantMessage {
+            usage, cost_usd, ..
+        } => (true, usage.as_ref(), cost_usd),
+        Entry::ModelCallFailed {
+            usage, cost_usd, ..
+        }
+        | Entry::ModelCallStopped {
+            usage, cost_usd, ..
+        } => (false, usage.as_ref(), cost_usd),
+        // A review is a model call too, so it counts against the prompt's cost and the cap.
+        Entry::ApprovalReviewed {
+            usage, cost_usd, ..
+        } => (false, Some(usage), cost_usd),
+        Entry::SessionStarted(_)
+        | Entry::PromptStarted { .. }
+        | Entry::UserMessage { .. }
+        | Entry::GuardMessage { .. }
+        | Entry::TurnStarted { .. }
+        | Entry::ToolCallStarted { .. }
+        | Entry::ToolCallFinished { .. }
+        | Entry::CheckpointFailed { .. }
+        | Entry::SessionChanged(_)
+        | Entry::HookFinished { .. }
+        | Entry::RewindStarted { .. }
+        | Entry::Rewound { .. }
+        | Entry::ContextCleared { .. }
+        | Entry::PicturesMissing { .. }
+        | Entry::SessionResumed { .. }
+        | Entry::ApprovalRequested { .. }
+        | Entry::ApprovalDecided { .. }
+        | Entry::PromptEnded { .. } => return None,
+    };
+    Some(EndedCall {
+        is_reply,
+        usage,
+        cost_usd: *cost_usd,
+    })
+}
+
+/// Adds one attempt's tokens.
+fn add(sum: &mut Usage, usage: &Usage) {
     // The counts come from a provider, so a wild one saturates rather than panics.
-    let sum = &mut totals.usage;
     sum.input_tokens = sum.input_tokens.saturating_add(usage.input_tokens);
     sum.cache_read_tokens = sum
         .cache_read_tokens
@@ -123,9 +171,6 @@ fn add(totals: &mut Totals, usage: &Usage, cost_usd: Option<f64>) {
         .cache_write_tokens
         .saturating_add(usage.cache_write_tokens);
     sum.output_tokens = sum.output_tokens.saturating_add(usage.output_tokens);
-    if let (Some(total), Some(cost)) = (&mut totals.cost_usd, cost_usd) {
-        *total += cost;
-    }
 }
 
 #[cfg(test)]
@@ -140,15 +185,6 @@ mod tests {
             .lines()
             .map(|text| serde_json::from_str(text).unwrap())
             .collect()
-    }
-
-    fn prices() -> Prices {
-        Prices {
-            input: 0.4,
-            output: 2.0,
-            cache_read: 0.04,
-            cache_write: 0.5,
-        }
     }
 
     fn written_totals(lines: &[Line]) -> Totals {
@@ -167,7 +203,7 @@ mod tests {
             .collect();
         // Two replies each for prompts 1 and 2, one for prompt 3 on the branch that was left,
         // and two for prompt 4.
-        let (prompt, session) = prompt_and_session_totals(&lines, None);
+        let (prompt, session) = prompt_and_session_totals(&lines);
         assert_eq!((prompt.turns, session.turns), (2, 7));
         let input_of_every_reply: u64 = lines
             .iter()
@@ -182,8 +218,7 @@ mod tests {
     #[test]
     fn a_review_counts_its_tokens_and_cost_but_no_turn() {
         let lines = lines();
-        let (prompt, session) =
-            prompt_and_session_totals(&lines[..lines.len() - 1], Some(&prices()));
+        let (prompt, session) = prompt_and_session_totals(&lines[..lines.len() - 1]);
         let written = written_totals(&lines);
         assert_eq!((prompt.turns, prompt.usage), (written.turns, written.usage));
         let difference = prompt.cost_usd.unwrap() - written.cost_usd.unwrap();
@@ -199,7 +234,7 @@ mod tests {
                 *cost_usd = None;
             }
         }
-        let (prompt, session) = prompt_and_session_totals(&lines, Some(&prices()));
+        let (prompt, session) = prompt_and_session_totals(&lines);
         assert_eq!((prompt.cost_usd, session.cost_usd), (None, None));
         assert_eq!(prompt.usage.input_tokens, 8_800);
     }
