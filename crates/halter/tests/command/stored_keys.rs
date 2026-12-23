@@ -4,7 +4,7 @@ use halter_core::key_address::KeyAddress;
 use halter_core::key_store::{KeyOwner, KeyStore};
 
 use crate::model_server::{ModelServer, text};
-use crate::scratch::{KEY, Scratch, last_error_line, output};
+use crate::scratch::{Scratch, last_error_line, output};
 
 const TASK: &str = "Say done.";
 const STORED: &str = "stored-key-not-real";
@@ -41,6 +41,8 @@ fn key_sent(variable: Option<&str>) -> Option<String> {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stored_key_is_used_only_when_the_variable_holds_none() {
+    use crate::scratch::KEY;
+
     let stored = Some(format!("Bearer {STORED}"));
     assert_eq!(key_sent(None), stored);
     assert_eq!(key_sent(Some("")), stored);
