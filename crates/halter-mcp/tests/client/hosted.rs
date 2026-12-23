@@ -151,9 +151,14 @@ async fn a_status_that_is_no_success_is_an_answer_and_the_server_stays_open() {
     }
     let odd_number =
         r#"{"jsonrpc":"2.0","id":"x","result":{"resultType":"complete","content":[]}}"#;
-    front.instead("tools/call", json_response("200 OK", "", odd_number));
-    let answer = call(&client, "echo", json!({})).await;
-    assert!(matches!(answer, CallEnd::Answered(_)), "{answer:?}");
+    // The second is as long as an answer may be, to the byte.
+    let mut longest = " ".repeat(16 * 1024 * 1024 - odd_number.len());
+    longest.push_str(odd_number);
+    for body in [odd_number, &longest] {
+        front.instead("tools/call", json_response("200 OK", "", body));
+        let answer = call(&client, "echo", json!({})).await;
+        assert!(matches!(answer, CallEnd::Answered(_)), "{answer:?}");
+    }
     assert_eq!(call(&client, "echo", json!({})).await, text("{}", false));
     let followed = tokio::time::timeout(Duration::ZERO, elsewhere.accept()).await;
     assert!(followed.is_err(), "nothing was sent to the other address");
