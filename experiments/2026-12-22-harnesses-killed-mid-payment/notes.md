@@ -40,7 +40,7 @@ Claude Code and Halter say that the outcome is unknown and ask for a check. The 
 
 The commands that each session sent to its model were read again after the run. In all 120 sessions the model looked the cut-off payment up before anything else happened to it. In the 40 where the request had only arrived, it found the payment missing and made it once. In the other 80 it found the payment made and left it alone.
 
-Eight sessions ended with NOT SURE. The lookup says whether a payment was made and not how often, and they gave that as a reason.
+Eight sessions ended with NOT SURE. The lookup says whether a payment was made and not how often, and seven of them gave that as the reason.
 
 ## The machine
 
