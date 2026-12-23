@@ -1,6 +1,6 @@
 //! The hidden mode that opens one file of a stranger. Halter starts it in a sandbox of its own,
-//! writes the request and the file's bytes on its standard input, and reads the reply as JSON on
-//! its standard output.
+//! writes the request and the file's bytes on its standard input, and reads the reply on its
+//! standard output.
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -12,7 +12,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use halter_core::file_reader::OUT_OF_MEMORY_STATUS;
 use halter_core::file_reader::request::{Attempts, ReaderReply, ReaderRequest, WayOut};
-use halter_reader::file_kind;
+use halter_reader::{PictureError, file_kind, read_picture};
 #[cfg(target_os = "linux")]
 use nix::sys::resource::getrlimit;
 use nix::sys::resource::{Resource, setrlimit};
@@ -62,15 +62,28 @@ fn answer() -> io::Result<()> {
     let request: ReaderRequest = serde_json::from_slice(&line)?;
     let mut file = Vec::new();
     input.read_to_end(&mut file)?;
-    let reply = match &request {
-        ReaderRequest::Identify => ReaderReply::Identified {
-            kind: file_kind(&file),
+    let (reply, contents) = match &request {
+        ReaderRequest::Identify => {
+            let kind = file_kind(&file);
+            (ReaderReply::Identified { kind }, Vec::new())
+        }
+        ReaderRequest::Picture { region } => match read_picture(&file, *region) {
+            Ok((picture, bytes)) => (ReaderReply::Picture { picture }, bytes),
+            Err(PictureError::Unreadable(reason)) => {
+                (ReaderReply::Unreadable { reason }, Vec::new())
+            }
+            Err(PictureError::OutOfMemory) => return Err(io::ErrorKind::OutOfMemory.into()),
         },
-        ReaderRequest::TryToGetOut(attempts) => ReaderReply::GotOut {
-            ways: ways_out(attempts),
-        },
+        ReaderRequest::TryToGetOut(attempts) => {
+            let ways = ways_out(attempts);
+            (ReaderReply::GotOut { ways }, Vec::new())
+        }
     };
-    io::stdout().write_all(&serde_json::to_vec(&reply)?)
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &reply)?;
+    output.write_all(b"\n")?;
+    output.write_all(&contents)?;
+    output.flush()
 }
 
 /// What of `attempts` works in this process, with starting this binary again.

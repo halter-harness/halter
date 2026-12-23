@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::clock::Clock;
-use crate::file_reader::request::{Attempts, ReaderReply, ReaderRequest};
+use crate::file_reader::request::{Attempts, PictureFormat, ReaderReply, ReaderRequest};
 use crate::sandbox::reader_sandbox::{in_bubblewrap, under_seatbelt};
 use crate::sandbox::session_sandbox::SandboxProgram;
 use crate::tool::shell::entry_process::EntryProcess;
@@ -56,6 +56,18 @@ enum Launcher {
     Sandboxed(SandboxProgram),
     /// With no sandbox but the one Halter itself is in, by the halter binary at this path.
     Outside(PathBuf),
+}
+
+/// What a reader answered.
+///
+/// A file made to break a decoder can have taken the reader over. Then all of this is that file's
+/// word: the text of a problem, the sizes and the bytes, of which only the first are checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// What it found.
+    pub reply: ReaderReply,
+    /// The bytes of the picture it wrote, and nothing for any other reply.
+    pub contents: Vec<u8>,
 }
 
 /// Why a file was not read.
@@ -133,7 +145,7 @@ impl FileReader {
         request: &ReaderRequest,
         file: &[u8],
         clock: &impl Clock,
-    ) -> Result<ReaderReply, ReadFailure> {
+    ) -> Result<Answer, ReadFailure> {
         let mut reader = self.start().map_err(ReadFailure::NotStarted)?;
         let process = reader.child.id();
         let answered = tokio::select! {
@@ -144,9 +156,9 @@ impl FileReader {
             failure = memory_trouble(process, clock) => Err(NoAnswer::Because(failure)),
         };
         match answered {
-            Ok(reply) => {
+            Ok(answer) => {
                 reader.end_what_is_left().await;
-                Ok(reply)
+                Ok(answer)
             }
             Err(NoAnswer::Because(failure)) => {
                 // It gives nothing worth waiting for, so it gets no time to end by itself.
@@ -184,13 +196,15 @@ impl FileReader {
             port,
         };
         let request = ReaderRequest::TryToGetOut(attempts);
-        match self.read(&request, &[], clock).await? {
+        match self.read(&request, &[], clock).await?.reply {
             ReaderReply::GotOut { ways } if ways.is_empty() => Ok(()),
             ReaderReply::GotOut { ways } => {
                 let ways: Vec<String> = ways.iter().map(ToString::to_string).collect();
                 Err(ReaderCheckError::DoesNotHold(ways.join(", ")))
             }
-            ReaderReply::Identified { .. } => {
+            ReaderReply::Identified { .. }
+            | ReaderReply::Picture { .. }
+            | ReaderReply::Unreadable { .. } => {
                 let problem = "it answered another question".to_owned();
                 Err(ReadFailure::NoAnswer(problem).into())
             }
@@ -227,7 +241,7 @@ async fn answer(
     reader: &mut EntryProcess,
     request: &ReaderRequest,
     file: &[u8],
-) -> Result<ReaderReply, NoAnswer> {
+) -> Result<Answer, NoAnswer> {
     let pipes = reader.child.stdin.take().zip(reader.child.stdout.take());
     let (mut input, output) = pipes.expect("the reader was started with both on pipes");
     let mut line = serde_json::to_vec(request).expect("a request is plain data");
@@ -238,19 +252,41 @@ async fn answer(
             let _ = input.write_all(file).await;
         }
     };
-    let mut answer = Vec::new();
+    let mut written = Vec::new();
     // A failed read shows as an answer that cannot be read.
     let mut output = output.take(MOST_ANSWER + 1);
-    let _ = tokio::join!(send, output.read_to_end(&mut answer));
-    if answer.len() as u64 > MOST_ANSWER {
+    let _ = tokio::join!(send, output.read_to_end(&mut written));
+    if written.len() as u64 > MOST_ANSWER {
         return Err(NoAnswer::Because(ReadFailure::TooLong));
     }
     // The wait fails only for a process that has been waited for already.
     let status = reader.child.wait().await.ok();
-    match serde_json::from_slice(&answer) {
-        Ok(reply) if status.is_some_and(|status| status.success()) => Ok(reply),
+    match split_answer(&written) {
+        Some(answer) if status.is_some_and(|status| status.success()) => Ok(answer),
         _ => Err(NoAnswer::Ended(status.and_then(|status| status.code()))),
     }
+}
+
+/// The reply and the bytes that a reader wrote. None when bytes follow a reply that has none, or
+/// do not start as the picture they are said to be. A file can have taken the reader over, so the
+/// rest of a picture, and the sizes given for it, can still be wrong.
+fn split_answer(written: &[u8]) -> Option<Answer> {
+    let end = written.iter().position(|&byte| byte == b'\n')?;
+    let reply = serde_json::from_slice(&written[..end]).ok()?;
+    let contents = &written[end + 1..];
+    let is_sound = match &reply {
+        ReaderReply::Picture { picture } => {
+            matches!(picture.format, PictureFormat::Png | PictureFormat::Jpeg)
+                && picture.format.starts(contents)
+        }
+        ReaderReply::Identified { .. }
+        | ReaderReply::Unreadable { .. }
+        | ReaderReply::GotOut { .. } => contents.is_empty(),
+    };
+    is_sound.then(|| Answer {
+        reply,
+        contents: contents.to_owned(),
+    })
 }
 
 /// Waits until the reader uses more memory than it may, or Halter cannot see how much it uses.

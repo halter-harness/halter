@@ -20,6 +20,8 @@ futures-util = { version = "0.3", default-features = false }
 http = "1.4"
 # Reads the first lines of the requests the proxy answers.
 httparse = "1.10"
+# Decodes and writes pictures, with only the formats Halter reads.
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 nix = { version = "0.32", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
@@ -51,6 +53,9 @@ toml = "1.2"
 toml_edit = { version = "0.25", features = ["serde"] }
 url = "2.5"
 uuid = { version = "1.29", default-features = false }
+# The JPEG decoder inside `image`, used on its own to learn of the errors that one passes over.
+zune-core = { version = "0.5", default-features = false }
+zune-jpeg = { version = "0.5", default-features = false }
 
 # A panic's backtrace still names each file and line. Leaving out what only a debugger reads makes
 # every build and test link faster.
