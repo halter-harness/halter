@@ -160,7 +160,8 @@ struct Opening {
     start: Box<dyn FnOnce() -> Result<OpenSessionHandle, SessionError> + Send>,
     shown: Shown,
     begins: Begins,
-    /// The skills line 0 offers the model.
+    /// The skills that commands can read, which the user can call: line 0's, without those that
+    /// were taken away since.
     offered: Vec<OfferedSkill>,
     /// The credentials the session is granted.
     granted: GrantedValues,

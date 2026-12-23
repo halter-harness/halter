@@ -390,7 +390,8 @@ pub enum Entry {
         #[schemars(with = "Vec<OfferedServer>")]
         servers: Option<Vec<OfferedServer>>,
         /// The skills whose files commands can read in this process, when some of line 0's were
-        /// taken from them. None when it is all of them. The model's list still names each.
+        /// taken from them. None when it is all of them, or when the process ran no command, as in
+        /// a rewind. The model's list still names each.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Vec<OfferedSkill>")]
         skills: Option<Vec<OfferedSkill>>,

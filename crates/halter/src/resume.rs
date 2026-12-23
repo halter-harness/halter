@@ -166,6 +166,8 @@ pub(crate) fn get_ready(
         Some(prepared) => prepared,
         None => prepare(stopped.manifest(), sessions_dir, granted)?,
     };
+    let skills = skills_for_a_resume(stopped.manifest(), sessions_dir, os_sandbox.as_ref())
+        .map_err(Outcome::CannotRun)?;
     // A Halter that was closing the session can have removed the folder after the sandbox was
     // checked and before the record was locked.
     if os_sandbox.is_some() {
@@ -183,8 +185,6 @@ pub(crate) fn get_ready(
         Path::new(&stopped.manifest().workspace),
         os_sandbox.as_ref(),
     );
-    let skills = skills_for_a_resume(stopped.manifest(), sessions_dir, os_sandbox.as_ref())
-        .map_err(Outcome::CannotRun)?;
     let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
     let web = web_tools_for_a_resume(
         &policy,

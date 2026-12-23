@@ -313,6 +313,26 @@ fn a_resume_keeps_from_its_commands_a_skill_that_no_yes_covers_any_more() {
 }
 
 #[test]
+fn a_session_is_not_opened_again_when_a_skill_can_not_be_taken_away() {
+    let server = ModelServer::start(vec![text("Hello."), text("Hello again.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let run = output(scratch.run("Say hello.", &["--sandbox", "os"]));
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    fs::remove_file(pins_file(&scratch)).unwrap();
+    let in_the_way = scratch.sessions().join(scratch.session_id());
+    fs::write(in_the_way.join("closed-skills"), "").unwrap();
+
+    let again = output(scratch.resume(&["Say it again."]));
+
+    assert_ne!(again.status.code(), Some(0));
+    let error = last_error_line(&again);
+    assert!(error.contains("can't move the skill pdf"), "{error}");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
 fn a_resume_keeps_the_other_skills_when_one_was_approved_anew() {
     let command = "cat $HALTER_SKILLS/*/SKILL.md";
     let server = ModelServer::start(vec![

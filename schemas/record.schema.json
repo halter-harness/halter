@@ -842,7 +842,7 @@
           }
         },
         "skills": {
-          "description": "The skills whose files commands can read in this process, when some of line 0's were\ntaken from them. None when it is all of them. The model's list still names each.",
+          "description": "The skills whose files commands can read in this process, when some of line 0's were\ntaken from them. None when it is all of them, or when the process ran no command, as in\na rewind. The model's list still names each.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/OfferedSkill"
