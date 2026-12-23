@@ -61,3 +61,47 @@ async fn a_server_lists_and_starts_nothing_outside_its_files() {
     assert!(started.contains(NOT_SEEN), "{started}");
     server.end().await;
 }
+
+#[tokio::test]
+async fn zz_try_real_runtimes() {
+    use std::process::Command;
+    let sh = |line: &str| {
+        let out = Command::new("bash").args(["-c", line]).output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    eprintln!("{}", sh("for p in node python3 python3.13 python3.14; do for q in $(which -a $p); do echo \"== $q -> $(realpath $q)\"; otool -L $(realpath $q) | head -40; done; done; xcode-select -p; ls -l /var/db/xcode_select_link /var/select; ls /opt/homebrew/opt | head -100 | tr '\\n' ' '; ls -ld /opt/homebrew/Cellar/node*/*; ls -ld /usr/local /usr/local/bin /opt /opt/homebrew"));
+    for (name, script, code) in [
+        ("node", "s.js", "const os=require('os');console.error('NODE UP',process.version,os.tmpdir(),require('crypto').randomUUID());process.stdin.on('end',()=>{}).resume();"),
+        ("python3", "s.py", "import sys,ssl,json,tempfile,uuid\nprint('PY UP',sys.version,tempfile.gettempdir(),file=sys.stderr)\n"),
+    ] {
+        for program in sh(&format!("which -a {name}")).lines() {
+            let place = Place::new();
+            fs::write(place.path(&format!("home/server/{script}")), code).unwrap();
+            for read in [vec![], vec!["/opt/homebrew"], vec!["/Applications/Xcode.app/Contents/Developer"]] {
+                let mut settings = place.settings();
+                settings.command = vec![program.to_owned(), place.path(&format!("home/server/{script}")).display().to_string()];
+                if read.first().is_some_and(|r| *r == "/opt/homebrew") {
+                    settings.read = sh("for p in /opt/homebrew/opt/*; do realpath $p; done").lines().map(Into::into).filter(|p: &std::path::PathBuf| p.exists()).take(60).collect();
+                } else {
+                    settings.read = read.iter().map(Into::into).collect();
+                }
+                let settings2 = settings.clone();
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| place.sandbox(&settings2)));
+                match made {
+                    Ok(Ok(sandbox)) => {
+                        match sandbox.start() {
+                            Ok((running, pipes)) => {
+                                drop(pipes);
+                                let said = crate::support::within_3_seconds(running.end(&crate::support::clock())).await;
+                                eprintln!("#### {program} read {read:?}: {said}");
+                            }
+                            Err(e) => eprintln!("#### {program} {read:?}: start {e}"),
+                        }
+                    }
+                    Ok(Err(e)) => eprintln!("#### {program} {read:?}: sandbox {e}"),
+                    Err(_) => eprintln!("#### {program} {read:?}: install"),
+                }
+            }
+        }
+    }
+}
