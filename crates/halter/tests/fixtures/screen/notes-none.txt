@@ -2,7 +2,7 @@
    ◆ halter   ~/code/dates · main          deepseek-flash
 
 
-      Notes about this project
+      Notes on this project
 
       There are no notes yet. Halter sends the ones you
       keep to every new session.

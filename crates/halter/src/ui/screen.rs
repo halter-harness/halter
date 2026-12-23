@@ -2607,7 +2607,7 @@ mod tests {
             state.take_key(KeyEvent::from(KeyCode::Up));
         }
         let back = text(&drawn(&mut state, 60, 18, "00:50.000"));
-        assert!(back.contains("Notes about this project"), "{back}");
+        assert!(back.contains("Notes on this project"), "{back}");
         state.show_notes(Vec::new());
         assert_fixture("notes-none", &drawn(&mut state, 60, 14, "00:50.000"));
     }
