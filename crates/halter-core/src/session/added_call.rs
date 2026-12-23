@@ -138,19 +138,22 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if self.mask.finds_a_value_in(input) {
             return refused(REFUSED_HOLDS_A_CREDENTIAL);
         }
-        match self.added_tools.iter().find(|tool| tool.spec.name == name) {
-            None => refused(REFUSED_NOT_SET_UP),
-            Some(AddedTool {
-                server: Some(server),
-                ..
-            }) if recorded_servers_off(&self.log.lines).contains(&server.name) => {
-                refused(&switched_off(&server.name))
-            }
-            Some(tool) => match tool.word {
-                ToolWord::Read => Ok(tool.clone()),
-                ToolWord::Ask | ToolWord::Free => refused(REFUSED_NEEDS_A_YES),
-                ToolWord::Off => refused(REFUSED_NOT_SET_UP),
-            },
+        let Some(tool) = self.added_tools.iter().find(|tool| tool.spec.name == name) else {
+            return refused(REFUSED_NOT_SET_UP);
+        };
+        if let Some(server) = &tool.server
+            && recorded_servers_off(&self.log.lines).contains(&server.name)
+        {
+            return refused(&switched_off(&server.name));
+        }
+        match tool.word {
+            ToolWord::Read => {}
+            ToolWord::Ask | ToolWord::Free => return refused(REFUSED_NEEDS_A_YES),
+            ToolWord::Off => return refused(REFUSED_NOT_SET_UP),
+        }
+        match tool.web.and_then(|web| web.refusal(input, &self.log.lines)) {
+            Some(refusal) => Err(refusal),
+            None => Ok(tool.clone()),
         }
     }
 

@@ -122,14 +122,19 @@ impl Reviewed {
         let install = install.map_err(|why| cannot_approve(name, &why))?;
         let projects = place.policy.extensions.projects_with(name);
         let projects = projects.map(Path::to_owned).collect();
-        let mut pins = read_pins()?;
+        let approved = read_pins()?.servers.remove(name);
+        // The page, the start and the new pin all go by this one, as a session does.
+        let install = match &approved {
+            Some(approved) => install.with_approved_caches(&approved.pin.files),
+            None => install,
+        };
         Ok(Reviewed {
             name: name.to_owned(),
             settings: settings.clone(),
             local: local.clone(),
             projects,
             install,
-            approved: pins.servers.remove(name),
+            approved,
         })
     }
 
@@ -144,11 +149,15 @@ impl Reviewed {
             .collect();
         let sizes = files.iter().filter_map(|(path, _)| fs::metadata(path).ok());
         let places = self.install.places().into_iter();
+        let libraries = self.install.library_folders().into_iter();
         FilesPage {
             name: self.name.clone(),
             standing: self.standing(),
             command: self.local.command.clone(),
             places: places.map(|path| path.display().to_string()).collect(),
+            libraries: libraries
+                .map(|(folder, count)| (folder.display().to_string(), count))
+                .collect(),
             files: files.len(),
             bytes: sizes.map(|metadata| metadata.len()).sum(),
             sha256: match files.as_slice() {

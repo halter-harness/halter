@@ -26,6 +26,7 @@ use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings}
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
 use crate::skills_setup::FoundAndApproved;
+use crate::web_search_setup::{web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{
     Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
 };
@@ -91,6 +92,7 @@ pub(crate) fn ready_to_start(
     let hidden_env = hidden_keys(profile.model.api_key_env.as_ref(), &policy);
     let os_sandbox = checked_sandbox(sandbox, &places, &policy, &hidden_env, &args.grant)?;
     let servers = servers_for_a_new_session(&policy, os_sandbox.as_ref())?;
+    let web = web_tools_for_a_new_session(&policy, os_sandbox.as_ref())?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
     notices.extend(unapplied_settings_warnings(sandbox, &policy));
@@ -114,6 +116,7 @@ pub(crate) fn ready_to_start(
     );
     notices.extend(about_extensions);
     notices.extend(servers.notices);
+    notices.extend(web.notices);
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -131,8 +134,8 @@ pub(crate) fn ready_to_start(
         os_sandbox,
         credential_files,
         checkpoints,
-        extensions: with_servers(extensions, servers.offered),
-        added_tools: servers.tools,
+        extensions: with_search(with_servers(extensions, servers.offered), web.service),
+        added_tools: [servers.tools, web.tools].concat(),
         asks_about_hosts: match answering {
             Answering::AtTheTerminal => true,
             Answering::Later | Answering::InAnEditor => false,

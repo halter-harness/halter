@@ -65,6 +65,7 @@ mod start_warnings;
 mod text_log;
 mod typed_answer;
 mod ui;
+mod web_search_setup;
 mod when_asked_choice;
 
 use std::path::PathBuf;

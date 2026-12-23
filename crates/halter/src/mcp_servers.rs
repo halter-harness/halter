@@ -319,7 +319,7 @@ pub(crate) fn usable<'a>(
 }
 
 /// What is wrong with `value` as the credential in the variable `name`.
-fn credential_problem(name: &str, value: &OsStr) -> Option<CredentialProblem> {
+pub(crate) fn credential_problem(name: &str, value: &OsStr) -> Option<CredentialProblem> {
     let bytes = value.as_encoded_bytes();
     if bytes.is_empty() {
         Some(CredentialProblem::NotSet(name.to_owned()))
@@ -382,7 +382,7 @@ impl Servers {
         let life: Arc<dyn RunTool> = Arc::new(ServerLife::new(
             name.to_owned(),
             listed.iter().map(|(tool, _)| pinned(tool)).collect(),
-            approved.opening,
+            Some(approved.opening),
             starter,
             SystemClock,
         ));
@@ -412,6 +412,7 @@ impl Servers {
                     name: name.to_owned(),
                     tool,
                 }),
+                web: None,
                 word: *word,
                 writes_workspace,
                 limit: settings.time_limit,

@@ -583,6 +583,35 @@ public_hosts = ["docs.example"]
     }
 
     #[test]
+    fn return_with_no_host_typed_says_and_asks_nothing() {
+        let mut page = on_hosts(here(), 6);
+        press(&mut page, RETURN);
+        let empty = text(&page);
+
+        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+
+        assert_eq!(text(&page), empty);
+    }
+
+    #[test]
+    fn a_page_says_which_line_its_first_row_is_on() {
+        for page in [SettingsPage::new(file(HOSTS), here()), on_hosts(here(), 0)] {
+            let (_, in_sight, first_row) = page.lines(LOOK, 100, &crate::ui::theme::DARK);
+            assert_eq!(in_sight.start, first_row, "the first row is chosen");
+        }
+    }
+
+    #[test]
+    fn a_row_of_the_list_is_cut_at_the_margin() {
+        let mut here = here();
+        here.session_hosts = vec!["aaaaaaaaaaaa.example".to_owned()];
+        let page = on_hosts(here, 0);
+        let (lines, _, _) = page.lines(LOOK, 40, &crate::ui::theme::DARK);
+        let host = lines.iter().find(|line| line.to_string().contains("aaa"));
+        assert_eq!(host.unwrap().width(), 40 - crate::ui::item_lines::MARGIN);
+    }
+
+    #[test]
     fn a_long_name_shows_its_end_while_it_is_typed() {
         let mut page = on_hosts(here(), 6);
         press(&mut page, RETURN);

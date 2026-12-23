@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::extension_install::ExtensionInstall;
-use crate::pinned_files::PinnedEntry;
 use crate::policy::ServerWorkspace;
 use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::file_rules::{FileRules, FileRulesError, WorkspaceAccess};
@@ -115,7 +114,14 @@ pub(crate) fn extension_files(
         seen.push(&session.workspace);
     }
     let links = links_outside(install, &seen);
-    refuse_too_many(shown.len() + links.len())?;
+    // One that is a link leads to what is not shown, so only a folder has to be hidden.
+    let left_out: Vec<PathBuf> = install
+        .left_out
+        .iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()))
+        .cloned()
+        .collect();
+    refuse_too_many(shown.len() + links.len() + left_out.len())?;
     let in_shown_workspace = |path: &Path| access.is_some() && path.starts_with(&session.workspace);
     // What commands may write is no part of what the user approved, wherever it lies.
     let written_by_commands = session
@@ -128,6 +134,7 @@ pub(crate) fn extension_files(
         .iter()
         .cloned()
         .chain(written_by_commands)
+        .chain(left_out)
         .filter(|path| is_inside(path, &seen))
         .collect();
     let protected = match access {
@@ -207,11 +214,7 @@ fn shown_paths(
     for root in &install.roots {
         shown.push(checked(session, root)?);
     }
-    for entry in install.pinned.entries().values() {
-        let PinnedEntry::Link(target) = entry else {
-            continue;
-        };
-        let target = Path::new(target);
+    for (_, target) in install.links() {
         // One that leads nowhere has nothing to show.
         if is_inside(target, &shown) || !target.exists() {
             continue;
@@ -245,7 +248,8 @@ fn refuse_links_through_writable(
         link.parent()
             .is_some_and(|folder| session.is_written_by_commands(folder))
     };
-    let links = pinned_links(install).filter(|link| !in_their_reach(link));
+    let links = install.links().map(|(link, _)| link);
+    let links = links.filter(|link| !in_their_reach(link));
     for path in install.roots.iter().map(PathBuf::as_path).chain(links) {
         if let Some(place) = session.place_commands_reach(path) {
             return Err(FileRulesError::InstallLeadsThroughWritable {
@@ -255,13 +259,6 @@ fn refuse_links_through_writable(
         }
     }
     Ok(())
-}
-
-/// The links among the install's files.
-fn pinned_links(install: &ExtensionInstall) -> impl Iterator<Item = &Path> {
-    install.pinned.entries().iter().filter_map(|(path, entry)| {
-        matches!(entry, PinnedEntry::Link(_)).then_some(Path::new(path.as_str()))
-    })
 }
 
 /// The real path of `path`, one of the install's. Fails when commands may write there, or when
@@ -299,7 +296,7 @@ fn links_outside(install: &ExtensionInstall, seen: &[&Path]) -> BTreeMap<PathBuf
         .roots
         .iter()
         .map(PathBuf::as_path)
-        .chain(pinned_links(install))
+        .chain(install.links().map(|(link, _)| link))
     {
         for link in links_on_the_way(path) {
             if is_inside(&link, seen) || links.contains_key(&link) {
@@ -562,6 +559,8 @@ mod tests {
         for root in ["/"].iter().chain(NEVER_SHOWN) {
             let install = ExtensionInstall {
                 roots: vec![(*root).into()],
+                left_out: Vec::new(),
+                libraries: Vec::new(),
                 pinned: crate::pinned_files::PinnedFiles::default(),
                 certificate_check: crate::extension_install::CertificateCheck::Program,
             };
@@ -693,6 +692,32 @@ mod tests {
         fs::write(&git, "").unwrap();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
         assert!(is_refused(), "an empty file that will go");
+    }
+
+    #[test]
+    fn packages_a_virtual_environment_passes_over_are_hidden_from_it() {
+        let scratch = Scratch::new("shared");
+        let library = scratch.path("python/lib/python3.13");
+        for folder in ["site-packages", "json"] {
+            fs::create_dir_all(library.join(folder)).unwrap();
+        }
+        fs::create_dir_all(scratch.path("python/bin")).unwrap();
+        fs::create_dir_all(scratch.path("own/bin")).unwrap();
+        fs::write(library.join("os.py"), "").unwrap();
+        fs::write(scratch.path("python/bin/python3.13"), "").unwrap();
+        let settings = "home = elsewhere\ninclude-system-site-packages = false\n";
+        fs::write(scratch.path("own/pyvenv.cfg"), settings).unwrap();
+        let python = scratch.path("own/bin/python");
+        symlink("../../python/bin/python3.13", python).unwrap();
+        let shared = library.join("site-packages");
+        let files = || scratch.files("own/bin/python", &[], ServerWorkspace::None);
+        let found = files().unwrap();
+        assert!(found.rules.readable.contains(&library));
+        assert!(found.rules.hidden.contains(&shared));
+        // Homebrew's leads out of the library, to a folder that nothing shows.
+        fs::remove_dir(&shared).unwrap();
+        symlink("../../../cache", &shared).unwrap();
+        assert!(!files().unwrap().rules.hidden.contains(&shared));
     }
 
     #[test]

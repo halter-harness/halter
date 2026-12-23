@@ -14,6 +14,13 @@ use crate::sha256::{sha256_hex, sha256_hex_read};
 /// The most files, links and folders an install may hold.
 const MOST_INSTALL_ENTRIES: usize = 50_000;
 
+/// The folder beside a Python module that holds it compiled.
+const PYTHON_CACHE: &str = "__pycache__";
+
+/// The most of those folders that are set aside in one install. The sandbox hides each by a rule
+/// of its own, and has room for about a thousand.
+const MOST_CACHES_SET_ASIDE: usize = 500;
+
 /// The most bytes the files of an install may hold.
 const MOST_INSTALL_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -85,6 +92,43 @@ impl PinnedFiles {
         &self.0
     }
 
+    /// Replaces what lies in each `__pycache__` folder that is not as `approved` has it with what
+    /// was approved there, and returns those folders. One that `can_be_hidden` is not true for
+    /// stays as it is. Changes nothing when there are more than `MOST_CACHES_SET_ASIDE`.
+    pub(crate) fn keep_approved_caches(
+        &mut self,
+        approved: &PinnedFiles,
+        can_be_hidden: impl Fn(&Path) -> bool,
+    ) -> BTreeSet<PathBuf> {
+        let caches = |pin: &PinnedFiles| {
+            let mut caches: BTreeMap<PathBuf, BTreeMap<String, PinnedEntry>> = BTreeMap::new();
+            for (path, entry) in &pin.0 {
+                if let Some(folder) = cache_folder(path) {
+                    let cache = caches.entry(folder).or_default();
+                    cache.insert(path.clone(), entry.clone());
+                }
+            }
+            caches
+        };
+        let (now, approved) = (caches(self), caches(approved));
+        let folders = now.keys().chain(approved.keys());
+        let changed: BTreeSet<PathBuf> = folders
+            .filter(|folder| now.get(*folder) != approved.get(*folder) && can_be_hidden(folder))
+            .cloned()
+            .collect();
+        if changed.len() > MOST_CACHES_SET_ASIDE {
+            return BTreeSet::new();
+        }
+        for folder in &changed {
+            for path in now.get(folder).into_iter().flat_map(BTreeMap::keys) {
+                self.0.remove(path);
+            }
+            self.0
+                .extend(approved.get(folder).cloned().unwrap_or_default());
+        }
+        changed
+    }
+
     /// The path of every file and link that this pin covers, and where each link leads. A folder
     /// is not among them, though a new file in one changes the pin too.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -98,7 +142,18 @@ impl PinnedFiles {
     }
 }
 
-/// Pins `roots`, each an absolute path to a file or a folder with all it holds.
+/// The folder that `path` lies in with modules that Python compiled, if it does.
+fn cache_folder(path: &str) -> Option<PathBuf> {
+    let folders = Path::new(path).ancestors().skip(1);
+    // The topmost one holds the others.
+    folders
+        .filter(|folder| folder.ends_with(PYTHON_CACHE))
+        .last()
+        .map(Path::to_owned)
+}
+
+/// Pins `roots`, each an absolute path to a file or a folder with all it holds but the paths in
+/// `left_out`.
 ///
 /// Links are followed: a link is pinned with the path it leads to, and so is what lies there,
 /// even outside the roots. A link that leads nowhere is pinned as one, so whatever appears
@@ -108,14 +163,19 @@ impl PinnedFiles {
 ///
 /// The files are read one after another, so the pin says what each held at the moment it was
 /// read. Only paths that nothing can write meanwhile are safe to use on its word.
-pub fn pin_install(roots: &[PathBuf]) -> Result<PinnedFiles, PinError> {
+pub fn pin_install(roots: &[PathBuf], left_out: &[PathBuf]) -> Result<PinnedFiles, PinError> {
     pin_within(
         roots,
+        left_out,
         Allowance::new(MOST_INSTALL_ENTRIES, MOST_INSTALL_BYTES),
     )
 }
 
-fn pin_within(roots: &[PathBuf], mut left: Allowance) -> Result<PinnedFiles, PinError> {
+fn pin_within(
+    roots: &[PathBuf],
+    left_out: &[PathBuf],
+    mut left: Allowance,
+) -> Result<PinnedFiles, PinError> {
     let mut pinned = BTreeMap::new();
     let mut folders = BTreeSet::new();
     let mut waiting: Vec<PathBuf> = Vec::new();
@@ -148,7 +208,8 @@ fn pin_within(roots: &[PathBuf], mut left: Allowance) -> Result<PinnedFiles, Pin
             };
             pinned.insert(name, PinnedEntry::Link(text(&target)?));
         } else if found.is_dir() {
-            waiting.append(&mut children(&path, &left)?);
+            let inside = children(&path, &left)?;
+            waiting.extend(inside.into_iter().filter(|path| !left_out.contains(path)));
             folders.insert(path);
         } else {
             let (file, opened) = open_file(&path, &found)?;
@@ -342,6 +403,7 @@ mod tests {
         fn pin(&self, entries: usize, bytes: u64) -> Result<PinnedFiles, PinError> {
             pin_within(
                 std::slice::from_ref(&self.0),
+                &[],
                 Allowance::new(entries, bytes),
             )
         }
@@ -378,9 +440,9 @@ mod tests {
     fn a_file_found_twice_does_not_hide_that_the_limit_is_passed() {
         let install = Install::new("halter-file-found-twice");
         let roots = [install.0.clone(), install.0.join("a")];
-        assert!(pin_within(&roots, Allowance::new(4, 6)).is_ok());
+        assert!(pin_within(&roots, &[], Allowance::new(4, 6)).is_ok());
         assert!(matches!(
-            pin_within(&roots, Allowance::new(2, 6)),
+            pin_within(&roots, &[], Allowance::new(2, 6)),
             Err(PinError::TooManyEntries(2))
         ));
     }

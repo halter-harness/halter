@@ -11,6 +11,7 @@ use crate::event::CalledServer;
 use crate::network_use::NetworkUse;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
+use crate::web_tools::WebTool;
 
 /// The result of a call to a tool that needs the user's yes, which nothing asks for.
 pub(crate) const REFUSED_NEEDS_A_YES: &str = "Halter refused this call: the user has not marked \
@@ -53,6 +54,9 @@ pub struct AddedTool {
     pub spec: ToolSpec,
     /// The MCP server it belongs to and its name there, or none for a tool of Halter's own.
     pub server: Option<CalledServer>,
+    /// Which of Halter's web tools it is, or none for any other tool. The session limits how
+    /// often those are called, and which addresses they open.
+    pub web: Option<WebTool>,
     /// Whether a call runs without a question.
     pub word: ToolWord,
     /// Whether a call may change the workspace, so a snapshot is taken before and after it.
