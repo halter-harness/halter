@@ -233,8 +233,8 @@ mod tests {
         WebTool::Search.refusal(&json!({ "query": query }), lines)
     }
 
-    fn refused(text: &str) -> Option<(ToolStatus, String)> {
-        Some((ToolStatus::RefusedByBoundary, text.to_owned()))
+    fn refused(text: &str) -> (ToolStatus, String) {
+        (ToolStatus::RefusedByBoundary, text.to_owned())
     }
 
     #[test]
@@ -275,7 +275,7 @@ mod tests {
         ] {
             assert_eq!(
                 fetch(address, &lines),
-                refused(REFUSED_ADDRESS),
+                Some(refused(REFUSED_ADDRESS)),
                 "{address}"
             );
         }
@@ -292,7 +292,7 @@ mod tests {
 
         assert_eq!(
             fetch("https://found.example/a", &lines),
-            refused(REFUSED_ADDRESS)
+            Some(refused(REFUSED_ADDRESS))
         );
         assert_eq!(calls_made(&lines), (0, 1));
     }
@@ -312,14 +312,14 @@ mod tests {
         assert_eq!(search("rust", &one_prompt(29)), None);
         assert_eq!(
             search("rust", &one_prompt(30)),
-            refused(REFUSED_PROMPT_LIMIT)
+            Some(refused(REFUSED_PROMPT_LIMIT))
         );
 
         let session = |count| record(web(count).chain([prompt("https://a.example")]));
         assert_eq!(fetch("https://a.example", &session(99)), None);
         assert_eq!(
             fetch("https://a.example", &session(100)),
-            refused(REFUSED_SESSION_LIMIT)
+            Some(refused(REFUSED_SESSION_LIMIT))
         );
     }
 
