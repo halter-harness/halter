@@ -1,0 +1,382 @@
+//! Reads the tables that set up servers, hooks, the web search and notes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use halter_core::extensions::{HookTime, SearchService};
+use halter_core::policy::{
+    ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
+    ServerSettings, ServerWorkspace, offered_tool_name,
+};
+use halter_core::tool_word::ToolWord;
+
+use super::*;
+
+fn words(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+/// What stops the session for this user file: the key and what is wrong with it.
+fn bad_value(text: &str) -> (String, String) {
+    let scratch = Scratch::new();
+    scratch.write_user(text);
+    match scratch.read() {
+        Err(PolicyError::BadValue { key, problem, .. }) => (key, problem),
+        other => panic!("{text}\ngave {other:?}"),
+    }
+}
+
+#[test]
+fn every_key_of_the_tables_is_read() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        r#"
+[mcp.github]
+command = ["/usr/local/bin/github-mcp-server", "stdio", "~/github.json", "~"]
+tools = { get_issue = "read", create_issue = "ask", add_comment = "free" }
+credentials = ["GITHUB_PERSONAL_ACCESS_TOKEN"]
+hosts = ["api.github.example", "*.pages.example:443"]
+workspace = "read"
+read = ["~/.local/node", "/opt/data"]
+timeout_s = 90
+
+[mcp.issue-tracker_2]
+url = "https://tracker.example/mcp?team=shop"
+token = "TRACKER_KEY"
+tools = ["list", "close"]
+
+[search]
+provider = "parallel"
+key = "PARALLEL_API_KEY"
+
+[notes]
+propose = false
+
+[[hooks]]
+when = "before_call"
+tools = ["shell", "github__create_issue"]
+command = ["~/hooks/no-publish.sh", "--strict"]
+timeout_s = 3600
+
+[[project]]
+path = "~/code/shop"
+mcp = ["issue-tracker_2", "github"]
+hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"] }]
+"#,
+    );
+    let home = |path: &str| scratch.home().join(path).to_str().unwrap().to_owned();
+
+    let read = scratch.read().unwrap().extensions;
+
+    let github = ServerSettings {
+        place: ServerPlace::Local(LocalServer {
+            command: vec![
+                "/usr/local/bin/github-mcp-server".to_owned(),
+                "stdio".to_owned(),
+                home("github.json"),
+                // Only a path under the home folder is expanded in an argument.
+                "~".to_owned(),
+            ],
+            credentials: words(&["GITHUB_PERSONAL_ACCESS_TOKEN"]),
+            hosts: words(&["api.github.example", "*.pages.example:443"]),
+            workspace: ServerWorkspace::Read,
+            read: vec![
+                scratch.home().join(".local/node"),
+                PathBuf::from("/opt/data"),
+            ],
+        }),
+        tools: BTreeMap::from([
+            ("get_issue".to_owned(), ToolWord::Read),
+            ("create_issue".to_owned(), ToolWord::Ask),
+            ("add_comment".to_owned(), ToolWord::Free),
+        ]),
+        time_limit: Duration::from_secs(90),
+    };
+    let tracker = ServerSettings {
+        place: ServerPlace::Hosted {
+            url: "https://tracker.example/mcp?team=shop".parse().unwrap(),
+            token: Some("TRACKER_KEY".to_owned()),
+        },
+        // A name with no word beside it asks.
+        tools: BTreeMap::from([
+            ("list".to_owned(), ToolWord::Ask),
+            ("close".to_owned(), ToolWord::Ask),
+        ]),
+        time_limit: Duration::from_secs(60),
+    };
+    let expected = ExtensionSettings {
+        servers: BTreeMap::from([
+            ("github".to_owned(), github),
+            ("issue-tracker_2".to_owned(), tracker),
+        ]),
+        project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
+        hooks: vec![
+            HookSettings {
+                when: HookTime::BeforeCall,
+                tools: words(&["shell", "github__create_issue"]),
+                command: vec![home("hooks/no-publish.sh"), "--strict".to_owned()],
+                time_limit: Duration::from_secs(3600),
+            },
+            HookSettings {
+                when: HookTime::AfterCall,
+                tools: words(&["edit"]),
+                command: words(&["/opt/hooks/format.sh"]),
+                time_limit: Duration::from_secs(10),
+            },
+        ],
+        search: Some(SearchSettings {
+            provider: SearchService::Parallel,
+            key: Some("PARALLEL_API_KEY".to_owned()),
+        }),
+        notes: NoteSettings { propose: false },
+    };
+    assert_eq!(read, expected);
+}
+
+#[test]
+fn another_projects_servers_and_hooks_stay_out() {
+    let scratch = Scratch::new();
+    scratch.write_user(
+        r#"
+[mcp.github]
+command = ["/opt/github"]
+
+[[project]]
+path = "~/code/shop2"
+mcp = ["github"]
+hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/format"] }]
+"#,
+    );
+    let here = scratch.read().unwrap().extensions;
+    assert_eq!(here.project_servers, BTreeSet::new());
+    assert_eq!(here.hooks, []);
+    // The server itself is known everywhere, so it can be reviewed from any folder.
+    let ServerPlace::Local(github) = &here.servers["github"].place else {
+        panic!("a command makes a local server");
+    };
+    assert_eq!(github.workspace, ServerWorkspace::None);
+
+    let there = scratch
+        .read_for(&scratch.home().join("code/shop2"))
+        .unwrap()
+        .extensions;
+    assert_eq!(there.project_servers, BTreeSet::from(["github".to_owned()]));
+    assert_eq!(there.hooks.len(), 1);
+}
+
+#[test]
+fn a_repository_cannot_add_a_server_a_hook_a_search_or_a_note_setting() {
+    for (key, text) in [
+        ("mcp", "[mcp.github]\ncommand = [\"/opt/github\"]\n"),
+        (
+            "hooks",
+            "[[hooks]]\nwhen = \"after_call\"\ntools = [\"shell\"]\ncommand = [\"/opt/x\"]\n",
+        ),
+        ("search", "[search]\nprovider = \"parallel\"\n"),
+        ("notes", "[notes]\npropose = true\n"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write_project(text);
+        assert!(
+            matches!(
+                scratch.read(),
+                Err(PolicyError::ProjectFileAllows { key: found, .. }) if found == key
+            ),
+            "{key} was taken"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_downloads_what_it_runs_is_refused_with_what_to_do() {
+    for command in [
+        r#"["npx", "-y", "made-up-server"]"#,
+        r#"["/usr/bin/npx", "made-up-server"]"#,
+        r#"["uvx", "made-up-server"]"#,
+        r#"["npm", "--yes", "exec", "made-up-server"]"#,
+        r#"["/usr/bin/pnpm", "dlx", "made-up-server"]"#,
+        r#"["uv", "tool", "run", "made-up-server"]"#,
+        r#"["pipx", "run", "made-up-server"]"#,
+        r#"["yarn", "dlx", "made-up-server"]"#,
+        // What this starts is named in another file, which no yes covers.
+        r#"["/usr/bin/npm", "start"]"#,
+        r#"["/opt/bun", "--silent", "x", "made-up-server"]"#,
+    ] {
+        let (key, problem) = bad_value(&format!("[mcp.made-up]\ncommand = {command}\n"));
+        assert_eq!(key, "mcp.made-up.command[0]");
+        assert!(problem.contains("downloads the code it runs"), "{problem}");
+        assert!(
+            problem.contains("install the package at a fixed version"),
+            "{problem}"
+        );
+    }
+    for command in [
+        r#"["docker", "run", "-i", "ghcr.example/server"]"#,
+        r#"["/usr/bin/podman", "run", "server"]"#,
+    ] {
+        let (_, problem) = bad_value(&format!("[mcp.made-up]\ncommand = {command}\n"));
+        assert!(problem.contains("in a container"), "{problem}");
+    }
+    let (_, problem) = bad_value("[mcp.made-up]\ncommand = [\"/usr/bin/env\", \"npx\"]\n");
+    assert!(problem.contains("give the path of that one"), "{problem}");
+
+    let scratch = Scratch::new();
+    scratch.write_user("[mcp.made-up]\ncommand = [\"/opt/bun\", \"/srv/x\", \"x\"]\n");
+    assert!(scratch.read().is_ok());
+}
+
+#[test]
+fn a_credential_of_a_server_or_the_search_is_never_passed_to_commands() {
+    for table in [
+        "[mcp.made-up]\ncommand = [\"/opt/server\"]\ncredentials = [\"OTHER\", \"TRACKER_LOGIN\"]\n",
+        "[mcp.made-up]\nurl = \"https://tracker.example\"\ntoken = \"TRACKER_LOGIN\"\n",
+        "[search]\nprovider = \"parallel\"\nkey = \"TRACKER_LOGIN\"\n",
+    ] {
+        let pass = "[environment]\npass = [\"LANG\", \"TRACKER_LOGIN\"]\n";
+        let (key, problem) = bad_value(&format!("{pass}{table}"));
+        assert_eq!(key, "environment.pass[1]");
+        assert!(problem.contains("commands never get those"), "{problem}");
+    }
+}
+
+#[test]
+fn a_server_needs_one_place_and_only_the_keys_that_go_with_it() {
+    let start = "[mcp.made-up]\n";
+    let local = "command = [\"/opt/server\"]\n";
+    let hosted = "url = \"https://made-up.example\"\n";
+    for (lines, key) in [
+        (String::new(), "command"),
+        (format!("{local}{hosted}"), "command"),
+        ("command = []\n".to_owned(), "command"),
+        (format!("{local}token = \"KEY\"\n"), "token"),
+        (format!("{hosted}credentials = []\n"), "credentials"),
+        (format!("{hosted}hosts = []\n"), "hosts"),
+        (format!("{hosted}workspace = \"none\"\n"), "workspace"),
+        (format!("{hosted}read = []\n"), "read"),
+    ] {
+        let (found, _) = bad_value(&format!("{start}{lines}"));
+        assert_eq!(found, format!("mcp.made-up.{key}"), "{lines}");
+    }
+}
+
+#[test]
+fn a_value_no_server_can_use_is_refused_by_its_key() {
+    let local = "command = [\"/opt/server\"]\n";
+    for (lines, key) in [
+        ("command = [\"server\"]\n".to_owned(), "command[0]"),
+        (
+            "command = [\"/opt/server\", \"a\\u0000b\"]\n".to_owned(),
+            "command[1]",
+        ),
+        (
+            format!("{local}credentials = [\"FINE\", \"not-a-name\"]\n"),
+            "credentials[1]",
+        ),
+        (
+            format!("{local}hosts = [\"https://x.example\"]\n"),
+            "hosts[0]",
+        ),
+        (format!("{local}read = [\"data\"]\n"), "read[0]"),
+        (format!("{local}timeout_s = 0\n"), "timeout_s"),
+        (format!("{local}timeout_s = 3601\n"), "timeout_s"),
+        ("url = \"http://made-up.example\"\n".to_owned(), "url"),
+        ("url = \"https://user@made-up.example\"\n".to_owned(), "url"),
+        ("url = \"https://:pw@made-up.example\"\n".to_owned(), "url"),
+        ("url = \"https://made-up.example#key\"\n".to_owned(), "url"),
+        (
+            "url = \"https://made-up.example?team=shop&api_key=1\"\n".to_owned(),
+            "url",
+        ),
+        ("url = \"made-up.example\"\n".to_owned(), "url"),
+        (
+            "url = \"https://made-up.example\"\ntoken = \"sk-1\"\n".to_owned(),
+            "token",
+        ),
+    ] {
+        let (found, _) = bad_value(&format!("[mcp.made-up]\n{lines}"));
+        assert_eq!(found, format!("mcp.made-up.{key}"), "{lines}");
+    }
+}
+
+#[test]
+fn a_credential_pasted_where_a_name_belongs_is_not_printed() {
+    let pasted = "ghp_madeupmadeupmadeupmadeupmadeup12";
+    for text in [
+        format!("[mcp.x]\ncommand = [\"/opt/x\"]\ncredentials = [\"{pasted}\"]\n"),
+        format!("[mcp.x]\nurl = \"https://x.example\"\ntoken = \"{pasted}\"\n"),
+        format!("[mcp.x]\nurl = \"https://{pasted}@x.example\"\n"),
+        format!("[search]\nprovider = \"parallel\"\nkey = \"{pasted}\"\n"),
+        format!("[search]\nprovider = \"{pasted}\"\n"),
+        format!("[mcp.x]\ncommand = [\"/opt/x\"]\ntools = {{ get = \"{pasted}\" }}\n"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write_user(&text);
+        let error = scratch.read().unwrap_err().to_string();
+        assert!(!error.contains("madeup"), "{error}");
+    }
+}
+
+#[test]
+fn names_are_refused_when_two_tools_could_share_one_or_a_provider_would_refuse_it() {
+    for name in [
+        "a__b", "a_", "_a", "-a", "a-", "A", "a.b", "\"\"", "\"a b\"",
+    ] {
+        let (key, _) = bad_value(&format!("[mcp.{name}]\ncommand = [\"/opt/x\"]\n").replace(
+            // A dot makes a table in a table unless the name is quoted.
+            "a.b", "\"a.b\"",
+        ));
+        assert_eq!(key, "mcp, entry 0", "{name}");
+    }
+
+    let longest = "t".repeat(64 - "made-up__".len());
+    let with_tool =
+        |tool: &str| format!("[mcp.made-up]\ncommand = [\"/opt/x\"]\ntools = [\"{tool}\"]\n");
+    for tool in ["", "a.b", "a b", "é", &format!("{longest}t")] {
+        let (key, _) = bad_value(&with_tool(tool));
+        assert_eq!(key, "mcp.made-up.tools, entry 0", "{tool}");
+    }
+    let scratch = Scratch::new();
+    scratch.write_user(&with_tool(&longest));
+    assert!(scratch.read().is_ok());
+    assert_eq!(offered_tool_name("made-up", &longest).len(), 64);
+}
+
+#[test]
+fn a_hook_must_name_tools_that_exist_and_a_program() {
+    let hook = |tools: &str, command: &str| {
+        format!(
+            "[mcp.github]\ncommand = [\"/opt/github\"]\ntools = [\"get_issue\"]\n\
+             [[hooks]]\nwhen = \"before_call\"\ntools = {tools}\ncommand = {command}\n"
+        )
+    };
+    let fine = r#"["/opt/guard"]"#;
+    for (tools, command, key) in [
+        ("[]", fine, "hooks[0].tools"),
+        (r#"["shell", "Shell"]"#, fine, "hooks[0].tools[1]"),
+        (r#"["github__get_isue"]"#, fine, "hooks[0].tools[0]"),
+        (r#"["gitlab__get_issue"]"#, fine, "hooks[0].tools[0]"),
+        (r#"["shell"]"#, "[]", "hooks[0].command"),
+        (r#"["shell"]"#, r#"["guard.sh"]"#, "hooks[0].command[0]"),
+        (r#"["shell"]"#, r#"["npx", "guard"]"#, "hooks[0].command[0]"),
+    ] {
+        assert_eq!(bad_value(&hook(tools, command)).0, key);
+    }
+
+    let scratch = Scratch::new();
+    scratch.write_user(&hook(
+        r#"["edit", "web_search", "web_fetch", "propose_note", "github__get_issue"]"#,
+        fine,
+    ));
+    assert_eq!(scratch.read().unwrap().extensions.hooks.len(), 1);
+}
+
+#[test]
+fn a_project_table_that_does_not_apply_is_still_checked() {
+    let project = "[[project]]\npath = \"~/elsewhere\"\n";
+    let (key, _) = bad_value(&format!("{project}mcp = [\"github\"]\n"));
+    assert_eq!(key, "project[0].mcp[0]");
+    let (key, _) = bad_value(&format!(
+        "{project}hooks = [{{ when = \"after_call\", tools = [\"edit\"], command = [] }}]\n"
+    ));
+    assert_eq!(key, "project[0].hooks[0].command");
+}
