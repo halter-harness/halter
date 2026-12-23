@@ -345,7 +345,7 @@ fn a_store_is_packed_after_its_first_snapshot_and_then_only_with_many_loose_obje
     let second = project.snapshot("s", day(0));
     assert!(!project.packs_now());
 
-    // Git takes only names of 38 digits for objects, so it leaves these alone.
+    // Every file in such a folder counts, whatever its name.
     let folder = project.store().join("objects/00");
     fs::create_dir_all(&folder).unwrap();
     let there_already = project
@@ -555,15 +555,26 @@ fn a_damaged_loose_file_that_nothing_holds_goes_and_does_not_stop_the_tidying() 
     let project = Project::new();
     project.write("a", "1");
     let kept = project.snapshot("live", day(0));
-    let damaged = ["0", "1"].map(|digit| loose(&project, &digit.repeat(40)));
-    for (file, text) in damaged.iter().zip(["", "half"]) {
+    let [empty, half, stays] = ["0", "1", "2"].map(|digit| loose(&project, &digit.repeat(40)));
+    let unfinished = empty.with_file_name("tmp_obj_AbCdEf");
+    for (file, text) in [(&empty, ""), (&half, "half"), (&unfinished, "half")] {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
     }
+    // Nobody can remove a folder as a file, not even root.
+    fs::create_dir_all(&stays).unwrap();
 
-    assert!(project.packs_now());
+    // Not every version of git stops at a damaged file. This one does.
+    assert!(
+        project
+            .tidy_with(project.git_failing_at("prune "), 30, day(0))
+            .unwrap()
+            .packed
+    );
 
-    assert!(!damaged.iter().any(|file| file.exists()));
+    assert!(![empty, half, unfinished].iter().any(|file| file.exists()));
+    // Git's own check stops at the folder.
+    fs::remove_dir(stays).unwrap();
     project.check(&kept);
     assert!(!project.packs_now());
 }
@@ -577,17 +588,22 @@ fn a_loose_file_that_a_snapshot_or_the_index_holds_stays_when_no_pack_has_it() {
     project.write("a", "2");
     let kept = project.snapshot("live", day(40));
     let git = project.root.join("git-packs-nothing");
+    let packs_nothing = |days| project.tidy_with(git.clone(), 30, day(days)).unwrap();
     let real = project.git.display();
     let script = format!(
         "#!/bin/sh\ncase \"$1\" in pack-objects|repack) exit 0;; esac\nexec '{real}' \"$@\"\n"
     );
     write_program(&git, &script);
 
-    assert!(project.tidy_with(git, 30, day(40)).unwrap().packed);
-
-    assert_eq!(project.packs(), 0);
+    assert!(packs_nothing(40).packed);
     assert!(!project.has(&dropped));
     project.check(&kept);
+
+    // No session holds the files of the last snapshot now, and the next one counts on them.
+    assert_eq!(packs_nothing(80).dropped_sessions, 1);
+    assert!(!project.has(&kept));
+    project.check(&project.snapshot("new", day(80)));
+    assert_eq!(project.packs(), 0);
 }
 
 #[test]

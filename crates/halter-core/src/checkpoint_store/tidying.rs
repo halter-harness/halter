@@ -341,7 +341,8 @@ fn remove_what_it_replaces(git: &StoreGit, pack: Option<&str>) -> Result<(), Che
     fs::remove_file(git.store().join(TO_PACK_FILE)).map_err(|error| cannot_pack(&error))
 }
 
-/// Removes each loose object that no snapshot holds and the index doesn't either.
+/// Removes each loose object that no snapshot holds and the index doesn't either, and with them
+/// the files that a killed git had not finished.
 ///
 /// `git prune` reads every loose object first in newer versions of git, and stops at one that
 /// is damaged, such as the empty file that a power cut can leave. The store would then never be
