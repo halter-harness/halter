@@ -343,6 +343,8 @@ pub(crate) struct State {
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
     pub(crate) stop_armed: bool,
+    /// Whether the last key asked for the command that is written, which can't run yet.
+    command_held: bool,
     /// Whether Esc was pressed once with nothing running or typed, so a second press shows the
     /// places to rewind to.
     pub(crate) rewind_armed: bool,
@@ -496,6 +498,7 @@ impl State {
             meter: None,
             quit_armed: false,
             stop_armed: false,
+            command_held: false,
             question: None,
             cut_off: None,
             session_id: String::new(),
@@ -822,7 +825,7 @@ impl State {
             _ => None,
         });
         if let Some(text) = taken_back
-            && self.writing.is_empty()
+            && (self.writing.is_empty() || std::mem::take(&mut self.command_held))
         {
             self.set_text(&words_to_send_again(text));
         }
@@ -1211,6 +1214,7 @@ impl State {
         self.selection = None;
         let quit_armed = std::mem::take(&mut self.quit_armed);
         let stop_armed = std::mem::take(&mut self.stop_armed);
+        let command_held = std::mem::take(&mut self.command_held);
         let rewind_armed = std::mem::take(&mut self.rewind_armed);
         self.note = None;
         if let Some(cut_off) = &mut self.cut_off {
@@ -1222,6 +1226,10 @@ impl State {
         if key.code == KeyCode::Esc && !self.runs() && self.writing.is_empty() {
             self.escape_at_rest(rewind_armed);
             return None;
+        }
+        // The note under a command that has to wait says to stop Halter this way.
+        if key.code == KeyCode::Esc && self.runs() && (command_held || stop_armed) {
+            return self.escape(stop_armed);
         }
         self.key_in_writing(key, quit_armed, stop_armed)
     }
@@ -1236,14 +1244,22 @@ impl State {
         }
     }
 
+    /// What keeps the session from being rewound now, in a sentence.
+    fn busy_with(&self) -> Option<&'static str> {
+        // The session starts a prompt from a message that came just as the last one ended.
+        let about_to_run = self.waiting.iter().any(|message| !message.recorded);
+        if self.runs() || about_to_run {
+            return Some("Halter is still working. Press esc twice to stop it.");
+        }
+        self.rewinding
+            .is_some()
+            .then_some("Halter is still busy with the last rewind.")
+    }
+
     /// Shows the places the session can be rewound to, or says why there is none.
     fn open_rewind(&mut self) {
-        if self.runs() {
-            self.note = Some("You can rewind once Halter has stopped.".to_owned());
-            return;
-        }
-        if self.rewinding.is_some() {
-            self.note = Some("Halter is still busy with the last rewind.".to_owned());
+        if let Some(busy) = self.busy_with() {
+            self.note = Some(busy.to_owned());
             return;
         }
         match rewind_targets(&self.lines) {
@@ -1767,6 +1783,13 @@ impl State {
                 }
             },
         };
+        if command == SlashCommand::Rewind
+            && let Some(busy) = self.busy_with()
+        {
+            self.note = Some(busy.to_owned());
+            self.command_held = true;
+            return None;
+        }
         self.clear_writing();
         self.run_command(command)
     }
@@ -2016,6 +2039,7 @@ impl State {
         if self.question.is_some() || matches!(self.page, Some(Page::Settings(_))) {
             return;
         }
+        self.command_held = false;
         self.recall = None;
         self.chosen = 0;
         self.writing
@@ -2886,6 +2910,9 @@ mod tests {
         typed(&mut state, "now the docs");
         state.take_key(press(KeyCode::Enter));
         state.take_event(prompt_ended(3, "00:04.000"));
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.page, None, "Halter is about to work on it");
 
         state.take_event(prompt_started(4, "00:05.000", "now the docs"));
 
@@ -3693,10 +3720,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 10);
+        assert_eq!(choices.len(), 7);
         assert_eq!(chosen, 0);
 
-        for _ in 0..8 {
+        for _ in 0..5 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -3965,7 +3992,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 9);
+        assert_eq!(state.command_list().1, 6);
 
         typed(&mut state, "v");
 
@@ -4965,10 +4992,16 @@ mod tests {
             rewind(&mut State::new()),
             "There is no prompt to go back to yet."
         );
+        let mut busy = working();
         assert_eq!(
-            rewind(&mut working()),
-            "You can rewind once Halter has stopped."
+            rewind(&mut busy),
+            "Halter is still working. Press esc twice to stop it."
         );
+        assert_eq!(busy.text(), "/rewind", "the command stays to be run later");
+        assert_eq!(busy.take_key(press(KeyCode::Esc)), None);
+        assert!(busy.stop_armed);
+        assert_eq!(busy.take_key(press(KeyCode::Esc)), Some(Action::Cancel));
+        assert_eq!(busy.text(), "/rewind");
 
         let mut old = State::new();
         let mut lines = rewound_lines(18);
@@ -5342,6 +5375,27 @@ mod tests {
             .iter()
             .filter(|item| matches!(item, Item::Notice { text } if text == "The sandbox is off."));
         assert_eq!(notices.count(), 1);
+    }
+
+    #[test]
+    fn a_command_that_waits_for_a_rewind_makes_room_for_the_prompt_that_was_taken_back() {
+        let mut state = before_the_rewind(&[]);
+        state.rewinding = Some(TO_PROMPT_2);
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(written(&state), "/rewind");
+
+        state.take_event(Event::Recorded(rewound_line()));
+
+        assert_eq!(written(&state), "also handle leap years");
+
+        let mut state = before_the_rewind(&[]);
+        state.rewinding = Some(TO_PROMPT_2);
+        typed(&mut state, "/rewind");
+        assert_eq!(state.take_key(enter()), None);
+        state.take_paste(" and more");
+        state.take_event(Event::Recorded(rewound_line()));
+        assert_eq!(written(&state), "/rewind and more", "pasted text stays");
     }
 
     #[test]
