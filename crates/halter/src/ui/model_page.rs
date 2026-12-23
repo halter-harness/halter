@@ -1152,6 +1152,7 @@ mod tests {
             panic!("a yes uses the model");
         };
         assert_eq!(picked.agreed, None);
+        assert_eq!(picked.counts, PickedFor::ThisSession);
     }
 
     #[test]

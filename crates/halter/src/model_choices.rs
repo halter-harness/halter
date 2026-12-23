@@ -161,8 +161,14 @@ impl ProviderChoice {
 }
 
 impl ModelChoice {
-    /// The choice as the user makes it when there is nothing to ask first.
+    /// The choice as the user makes it when there is nothing to ask first. A model that Halter asks
+    /// about each time is for one session, since a new session would start on it with no question.
     pub(crate) fn picked(&self, counts: PickedFor) -> Picked {
+        let asks = self.on_this_machine.as_ref().map(|here| &here.asks);
+        let counts = match asks {
+            Some(Asks::EachTime) => PickedFor::ThisSession,
+            Some(Asks::Once(_) | Asks::No) | None => counts,
+        };
         Picked {
             profile: self.profile.clone(),
             agreed: None,

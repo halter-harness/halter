@@ -95,7 +95,7 @@ impl Question {
             (Some(false), _) => {}
             (Some(true), program) => words.push(format!(
                 "{id} runs on {}'s servers, so the conversation leaves this machine. Halter asks \
-                 each time you change to such a model.",
+                 each time you change to such a model, and new sessions don't start with it.",
                 program.unwrap_or("another company")
             )),
             (None, _) => words.push(
