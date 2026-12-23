@@ -12,9 +12,10 @@ use crate::sandbox::changeable_link::links_on_the_way;
 use crate::sandbox::file_rules::{FileRules, FileRulesError, WorkspaceAccess};
 use crate::sandbox::stand_in::is_left_stand_in;
 
-/// The folders of a Linux system that hold its programs, their libraries and their settings.
-/// Only an administrator changes them, so a program may load from them what no pin covers.
-const SYSTEM_FOLDERS: [&str; 8] = [
+/// The folders of a system that hold its programs, their libraries and their settings. Only an
+/// administrator changes them, so a program may load from them what no pin covers.
+#[cfg(not(target_os = "macos"))]
+const SYSTEM_FOLDERS: &[&str] = &[
     "/usr",
     "/bin",
     "/sbin",
@@ -23,6 +24,26 @@ const SYSTEM_FOLDERS: [&str; 8] = [
     "/lib64",
     "/etc",
     "/nix/store",
+];
+
+/// As on Linux. `/usr/local`, `/opt/homebrew` and `/Library/Frameworks` are left out: the user can
+/// change them without a password, so what a program loads from there has to be pinned.
+#[cfg(target_os = "macos")]
+const SYSTEM_FOLDERS: &[&str] = &[
+    "/System",
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/usr/sbin",
+    "/usr/share",
+    "/private/etc",
+    "/private/var/db/dyld",
+    "/private/var/db/timezone",
+    "/private/var/select",
+    "/Library/Apple",
+    "/Library/Developer/CommandLineTools",
 ];
 
 /// Folders the sandbox fills itself. The real ones hold other programs' memory and the sockets
@@ -635,12 +656,17 @@ mod tests {
         );
         // One inside it only disappears from the program's view.
         let rules = FileRules {
-            writable: vec!["/usr/made-up".into()],
+            writable: vec!["/usr/lib/made-up".into()],
             ..scratch.rules()
         };
         let files = scratch
             .files_under(&rules, "install/serve", &[], ServerWorkspace::None)
             .unwrap();
-        assert!(files.rules.hidden.contains(&PathBuf::from("/usr/made-up")));
+        assert!(
+            files
+                .rules
+                .hidden
+                .contains(&PathBuf::from("/usr/lib/made-up"))
+        );
     }
 }
