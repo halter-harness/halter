@@ -4,11 +4,13 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::host_rule::HostRule;
 
-/// The `public_hosts` of a running session. Every clone changes the same session.
+/// The `public_hosts` of a running session and the hosts that the user allowed for it alone.
+/// Every clone changes the same session.
 ///
 /// A change holds from the next connection on, also in the middle of a command. A connection
-/// that is open already goes on. Nothing is written to the policy file or the session's record.
-/// Once the session has ended, a change does nothing.
+/// that is open already goes on. Nothing is written to the policy file, and the session writes
+/// the change to its record once `Command::RecordHosts` tells it of one. Once the session has
+/// ended, a change does nothing.
 #[derive(Debug, Clone)]
 pub struct PublicHosts {
     rule: Arc<RwLock<HostRule>>,
@@ -39,7 +41,24 @@ impl PublicHosts {
             .clone()
     }
 
-    /// The hosts as they were written.
+    /// Stops commands from reaching `host`, one of `allowed_in_session`, by the user's yes for the
+    /// session. A list of the policy that names it too still lets them.
+    pub fn take_back(&self, host: &str) {
+        self.rule
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_back(host);
+    }
+
+    /// The hosts that the user allowed for the session, in the order of their answers.
+    pub fn allowed_in_session(&self) -> Vec<String> {
+        self.rule
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hosts_allowed_in_session()
+    }
+
+    /// The `public_hosts` as they were written.
     pub fn as_written(&self) -> Vec<String> {
         self.rule
             .read()

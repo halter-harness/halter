@@ -51,6 +51,7 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::ApprovalDecided { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::HookFinished { .. }
+        | Entry::SessionChanged { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }

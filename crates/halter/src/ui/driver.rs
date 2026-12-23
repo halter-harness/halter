@@ -38,7 +38,9 @@ use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
-use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved};
+use crate::ui::settings_page::{
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, taken_back,
+};
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
@@ -243,7 +245,13 @@ fn do_screen_action(
             },
         },
         ScreenAction::Settings(ask) => match &handover.policy {
-            Some(policy) => do_with_settings(screen, state, facts, handover, policy, clock, ask)?,
+            Some(policy) => {
+                let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
+                if let Some(action) = changed {
+                    // The send fails only once the session has ended, as in `run_screen`.
+                    let _ = actions.blocking_send(action);
+                }
+            }
             None => {
                 state.note = Some(
                     "Halter has no settings to show: neither HALTER_HOME nor HOME is set."
@@ -371,8 +379,8 @@ fn do_with_notes(
     Ok(())
 }
 
-/// Does what a key asked of the user's policy file, and shows on the settings page what came of
-/// it.
+/// Does what a key asked on the settings page, and shows there what came of it. Returns what the
+/// session is to write to its record.
 fn do_with_settings(
     screen: &mut Screen,
     state: &mut State,
@@ -381,10 +389,11 @@ fn do_with_settings(
     settings: &PolicySettings,
     clock: &impl Clock,
     ask: SettingsAsk,
-) -> io::Result<()> {
+) -> io::Result<Option<Action>> {
     let mut said = None;
+    let mut changed = None;
     let mut policy = None;
-    let mut in_force = in_force_now(facts, handover, state);
+    let mut in_force = in_force_now(facts, handover);
     match ask {
         SettingsAsk::Show => {}
         SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
@@ -393,8 +402,12 @@ fn do_with_settings(
                     (&change, &handover.public_hosts)
                 {
                     hosts.update(host, &new.public_hosts);
-                    in_force = in_force_now(facts, handover, state);
+                    in_force = in_force_now(facts, handover);
                     state.policy_hosts_are(in_force.policy_hosts.clone());
+                    changed = Some(Action::RecordHosts {
+                        public_hosts: Some(hosts.as_written()),
+                        taken_back: Vec::new(),
+                    });
                 }
                 said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
@@ -406,6 +419,17 @@ fn do_with_settings(
             }
             Err(why) => said = Some(format!("Nothing was saved: {why}.")),
         },
+        SettingsAsk::TakeBack(host) => {
+            if let Some(hosts) = &handover.public_hosts {
+                hosts.take_back(&host);
+                in_force = in_force_now(facts, handover);
+                said = Some(taken_back(&host, &in_force));
+                changed = Some(Action::RecordHosts {
+                    public_hosts: None,
+                    taken_back: vec![host],
+                });
+            }
+        }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
             state.settings_changed = true;
@@ -422,18 +446,17 @@ fn do_with_settings(
         leads_to: settings.leads_to(),
     };
     state.show_settings(file, in_force, said);
-    Ok(())
+    Ok(changed)
 }
 
 /// What the open session goes by now, with the hosts that were allowed since it started.
-fn in_force_now(facts: &Facts, handover: &Handover, state: &State) -> InForce {
+fn in_force_now(facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
-    let public = handover.public_hosts.iter();
-    in_force
-        .policy_hosts
-        .extend(public.flat_map(PublicHosts::as_written));
-    in_force.host_rule = handover.public_hosts.as_ref().map(PublicHosts::rule);
-    in_force.session_hosts = state.session_hosts();
+    if let Some(hosts) = &handover.public_hosts {
+        in_force.policy_hosts.extend(hosts.as_written());
+        in_force.host_rule = Some(hosts.rule());
+        in_force.session_hosts = hosts.allowed_in_session();
+    }
     in_force
 }
 

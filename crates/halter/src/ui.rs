@@ -1215,6 +1215,7 @@ fn in_place_of(
             | Action::PreviewRewind(_)
             | Action::ReadDifferences(_)
             | Action::ReadChanges
+            | Action::RecordHosts { .. }
             | Action::Rewind(_)
             | Action::Quit,
         )
@@ -1300,6 +1301,13 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
         Some(Action::ReadDifferences(to)) => Command::ReadDifferences(to),
         Some(Action::ReadChanges) => Command::ReadChanges,
+        Some(Action::RecordHosts {
+            public_hosts,
+            taken_back,
+        }) => Command::RecordHosts {
+            public_hosts,
+            taken_back,
+        },
         Some(Action::Rewind(to)) => Command::Rewind(to),
         // A session that takes this one's place closes it.
         Some(Action::NewSession | Action::OpenSession(_) | Action::Quit) | None => Command::Close,
@@ -1342,6 +1350,16 @@ mod tests {
             (Action::ReadDifferences(to), Command::ReadDifferences(to)),
             (Action::ReadChanges, Command::ReadChanges),
             (Action::Rewind(to), Command::Rewind(to)),
+            (
+                Action::RecordHosts {
+                    public_hosts: Some(vec!["pypi.org".to_owned()]),
+                    taken_back: vec!["files.example".to_owned()],
+                },
+                Command::RecordHosts {
+                    public_hosts: Some(vec!["pypi.org".to_owned()]),
+                    taken_back: vec!["files.example".to_owned()],
+                },
+            ),
         ] {
             assert_eq!(session_command(Some(action)), command);
         }

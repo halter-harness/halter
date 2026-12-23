@@ -61,6 +61,10 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
         // The call's result says that a hook refused the call or failed after it.
         Entry::HookFinished { .. } => return None,
+        Entry::SessionChanged {
+            public_hosts,
+            hosts_taken_back,
+        } => hosts_changed(public_hosts.as_deref(), hosts_taken_back),
         Entry::ToolCallFinished {
             status,
             output,
@@ -103,6 +107,19 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         } => prompt_ended(*prompt, end, prompt_totals),
     };
     Some(text)
+}
+
+fn hosts_changed(public_hosts: Option<&[String]>, taken_back: &[String]) -> String {
+    let listed = |hosts: &[String]| match hosts {
+        [] => "none".to_owned(),
+        hosts => hosts.join(", "),
+    };
+    let now = public_hosts.map(|hosts| format!("public_hosts changed to: {}\n", listed(hosts)));
+    let back = (!taken_back.is_empty()).then(|| {
+        let hosts = listed(taken_back);
+        format!("hosts allowed for the session taken back: {hosts}\n")
+    });
+    now.into_iter().chain(back).collect()
 }
 
 fn rewound(target: u64, receipt: &Receipt) -> String {
@@ -485,6 +502,28 @@ mod tests {
         assert_eq!(
             approval_requested(&question),
             "  needs a decision on refused hosts: metrics.example.net, cdn.example.org\n"
+        );
+    }
+
+    #[test]
+    fn a_change_of_hosts_says_what_is_allowed_now_and_what_was_taken_back() {
+        let hosts = |hosts: &[&str]| {
+            hosts
+                .iter()
+                .map(|&host| host.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            hosts_changed(Some(&hosts(&["pypi.org", "api.example:8443"])), &[]),
+            "public_hosts changed to: pypi.org, api.example:8443\n"
+        );
+        assert_eq!(
+            hosts_changed(Some(&[]), &[]),
+            "public_hosts changed to: none\n"
+        );
+        assert_eq!(
+            hosts_changed(None, &hosts(&["cdn.example"])),
+            "hosts allowed for the session taken back: cdn.example\n"
         );
     }
 

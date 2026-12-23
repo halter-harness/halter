@@ -214,6 +214,7 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }
+        | Entry::SessionChanged { .. }
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }

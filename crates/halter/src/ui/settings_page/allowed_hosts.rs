@@ -1,12 +1,12 @@
 //! The settings page's list of hosts that commands may reach, and the text field that adds one.
 
 use halter_core::host_rule::{HostProblem, HostReach, HostRule};
-use halter_core::policy::{Policy, PolicyChange};
+use halter_core::policy::Policy;
 use halter_core::sandbox::session_sandbox::commands_host_rule;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::unseen_characters::with_unseen_written_out;
 
-use super::{InForce, OnReturn, Question, Row, Sheet};
+use super::{InForce, OnReturn, Question, Removal, Row, Sheet};
 
 /// A host that commands may reach, and where that holds.
 #[derive(Debug, PartialEq, Eq)]
@@ -190,10 +190,11 @@ fn host_row(ListedHost { host, scope }: ListedHost, policy: &Policy, in_force: &
         about,
         does: "allow it for this project".to_owned(),
         then,
-        removes: (scope == Scope::ThisProject).then_some(PolicyChange::Host {
-            host,
-            allowed: false,
-        }),
+        removes: match scope {
+            Scope::ThisProject => Some(Removal::ProjectHost(host)),
+            Scope::ThisSession => Some(Removal::SessionHost(host)),
+            Scope::AllProjects | Scope::ThisProjectByHand | Scope::SinceTheStart => None,
+        },
     }
 }
 
@@ -279,14 +280,30 @@ pub(super) fn saved_host(host: &str, allowed: bool, policy: &Policy, in_force: &
         (false, _) if in_new_sessions => {
             format!("Another entry in policy.toml still allows {host}.")
         }
+        (false, true) if in_force.session_hosts.iter().any(|allowed| allowed == host) => {
+            format!("You also allowed {host} for this session, so it can still reach it.")
+        }
         (false, true) => format!("This session can still reach {host} until it ends."),
         (false, false) => format!("Commands in {project} can't reach {host} any more."),
     };
     format!("{done} {now}")
 }
 
+/// What the page says once `host`, which the user had allowed for the session, is taken back.
+pub(crate) fn taken_back(host: &str, in_force: &InForce) -> String {
+    match in_force.reach_of(host) {
+        HostReach::Nothing => {
+            format!("This session can't reach {host} without asking any more.")
+        }
+        HostReach::Whole | HostReach::SomePorts => {
+            format!("The settings this session started with still let it reach {host}.")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use halter_core::policy::PolicyChange;
     use ratatui::crossterm::event::KeyCode;
 
     use super::super::tests::{LOOK, file, in_force, press, press_all, text};
@@ -370,7 +387,7 @@ public_hosts = ["docs.example"]
                 ("staging.example", "This project", false),
                 ("api.example", "This project", true),
                 ("docs.example", "This project", false),
-                ("new.example", "This session", false),
+                ("new.example", "This session", true),
                 ("old.example", "This session", false),
             ]
         );
@@ -381,7 +398,7 @@ public_hosts = ["docs.example"]
     }
 
     #[test]
-    fn a_host_of_this_project_leaves_with_x_and_no_other_does() {
+    fn x_takes_away_a_host_of_this_project_or_this_session_and_no_other() {
         for down in 0..7 {
             let asked = press(&mut on_hosts(here(), down), KeyCode::Char('x'));
             if down == 2 {
@@ -389,10 +406,27 @@ public_hosts = ["docs.example"]
                     panic!("{asked:?}");
                 };
                 assert_eq!((host.as_str(), allowed), ("api.example", false));
+            } else if down == 4 {
+                assert_eq!(asked, Asked::TakeBack("new.example".to_owned()));
             } else {
                 assert_eq!(asked, Asked::Nothing, "row {down}");
             }
         }
+    }
+
+    #[test]
+    fn a_host_taken_back_is_said_to_need_a_question_unless_the_policy_allows_it() {
+        let mut here = here();
+        here.session_hosts.clear();
+        here.host_rule = Some(allowing(&here.policy_hosts, &[]));
+        assert_eq!(
+            taken_back("new.example", &here),
+            "This session can't reach new.example without asking any more."
+        );
+        assert_eq!(
+            taken_back("old.example", &here),
+            "The settings this session started with still let it reach old.example."
+        );
     }
 
     #[test]
@@ -593,7 +627,13 @@ public_hosts = ["docs.example"]
                 "new.example",
                 false,
                 here(),
-                "can still reach new.example until it ends",
+                "You also allowed new.example for this session",
+            ),
+            (
+                "old.example",
+                false,
+                here(),
+                "can still reach old.example until it ends",
             ),
             (
                 "docs.example",

@@ -268,9 +268,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// conversation the session has left. The next command that does asks again.
     fn forget_hosts_left_behind(&mut self) {
         self.shell.forget_allowed_hosts();
-        if let Some(review) = &mut self.review {
-            review.hosts_allowed_since.clear();
-        }
         self.allow_recorded_hosts();
     }
 
