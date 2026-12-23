@@ -110,3 +110,35 @@ impl Drop for KeptOutput {
         self.reading.abort();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncWriteExt, duplex};
+
+    use super::*;
+    use crate::clock::ManualClock;
+
+    #[tokio::test]
+    async fn only_a_character_that_the_limit_cut_is_left_out_and_not_what_follows_a_broken_byte() {
+        for (written, most, text, left_out) in [
+            ("caf\u{e9}".as_bytes(), 4, "caf", 2),
+            (b"caf\xe9 is open".as_slice(), 64, "caf\u{fffd} is open", 0),
+        ] {
+            let mut kept = KeptOutput::start_of(written, most, Mask::default());
+            let part = kept
+                .end(&ManualClock::new(jiff::Timestamp::UNIX_EPOCH))
+                .await;
+            let text = text.to_owned();
+            assert_eq!(part, OutputPart { text, left_out });
+        }
+    }
+
+    #[tokio::test]
+    async fn an_output_that_is_dropped_is_read_no_further() {
+        let (mut program, output) = duplex(1);
+        let kept = KeptOutput::end_of(output, 64, Mask::default());
+        drop(kept);
+        tokio::task::yield_now().await;
+        assert!(program.write_all(b"more").await.is_err());
+    }
+}
