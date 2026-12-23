@@ -3,6 +3,7 @@
 use crate::file_reader::request::{PictureFormat, WrittenPicture};
 use crate::grant::Mask;
 use crate::picture::SavedPicture;
+use crate::picture_clearing::{Held, IN_ONE_STEP};
 use crate::sha256::sha256_hex;
 use crate::tool::output_file::NotSaved;
 use crate::view_input::ViewInput;
@@ -45,11 +46,10 @@ impl Told {
 /// be saved is not shown, since the next request is built from what is saved.
 ///
 /// `save` gets the ending of a file's name and its bytes, and returns where it is, as a path inside
-/// the session folder. A picture is saved only for a model that reads pictures, as `reads_pictures`
-/// says. The text of a PDF is masked with `mask`, and saved only when it is long.
+/// the session folder. With a `no_picture`, a picture is not saved, and the model reads that instead. The text of a PDF is masked with `mask`, and saved only when it is long.
 pub(crate) fn told_of_file(
     viewed: Viewed,
-    reads_pictures: Option<bool>,
+    no_picture: Option<&str>,
     mask: &Mask,
     save: impl FnOnce(&str, &[u8]) -> Result<String, NotSaved>,
 ) -> Told {
@@ -60,8 +60,8 @@ pub(crate) fn told_of_file(
     } = viewed;
     match made {
         Made::Picture { picture, bytes } => {
-            if let Some(why_not) = not_for_the_model(&asked, &picture, reads_pictures) {
-                return Told::why_not(why_not);
+            if let Some(instead) = no_picture {
+                return Told::why_not(words_without_picture(&asked, &picture, instead));
             }
             let file = match save(ending(picture.format), &bytes) {
                 Ok(file) => file,
@@ -121,22 +121,35 @@ pub(crate) fn for_the_model(file: &str) -> String {
     format!("$HALTER_OUTPUTS/{name}")
 }
 
-/// What is said in place of `picture` to a model that may not read it, or none when it does.
-fn not_for_the_model(
-    asked: &ViewInput,
-    picture: &WrittenPicture,
+/// Why what `made` holds can't be shown as a picture, or none when it can or is none.
+///
+/// It can't for a model that may not read it, as `reads_pictures` says. Nor can it once `held`, the
+/// pictures that are new in the same step, leaves no room, for which `too_many` is the reason. The
+/// first one always has room.
+pub(crate) fn why_no_picture(
+    made: &Made,
     reads_pictures: Option<bool>,
-) -> Option<String> {
-    let instead = match reads_pictures {
-        Some(true) => return None,
-        Some(false) => READS_NO_PICTURES,
-        None => MAY_READ_NO_PICTURES,
+    held: Held,
+    too_many: &'static str,
+) -> Option<&'static str> {
+    let Made::Picture { bytes, .. } = made else {
+        return None;
     };
+    let with_this = held.and_one_of(bytes.len() as u64);
+    match reads_pictures {
+        Some(true) => (held.pictures > 0 && !IN_ONE_STEP.hold(with_this)).then_some(too_many),
+        Some(false) => Some(READS_NO_PICTURES),
+        None => Some(MAY_READ_NO_PICTURES),
+    }
+}
+
+/// What is said of `picture` to a model that gets the words `instead` of it.
+fn words_without_picture(asked: &ViewInput, picture: &WrittenPicture, instead: &str) -> String {
     let what = match asked.page {
         Some(_) => "a page is shown as a picture".to_owned(),
         None => format!("picture, {}", picture.original),
     };
-    Some(format!("{}: {what}. {instead}", asked.named()))
+    format!("{}: {what}. {instead}", asked.named())
 }
 
 fn ending(format: PictureFormat) -> &'static str {
@@ -145,5 +158,35 @@ fn ending(format: PictureFormat) -> &'static str {
         PictureFormat::Jpeg => "jpg",
         PictureFormat::Gif => "gif",
         PictureFormat::WebP => "webp",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_reader::request::PixelSize;
+
+    #[test]
+    fn the_first_picture_of_a_step_is_shown_however_large_and_the_next_only_with_room() {
+        let size = PixelSize {
+            width: 8,
+            height: 8,
+        };
+        let picture = |bytes: u64| Made::Picture {
+            picture: WrittenPicture {
+                format: PictureFormat::Png,
+                size,
+                original: size,
+                is_flawed: false,
+            },
+            bytes: vec![0; usize::try_from(bytes).unwrap()],
+        };
+        let none = Held::default();
+        let shown = |bytes, held| why_no_picture(&picture(bytes), Some(true), held, "full");
+
+        assert_eq!(shown(IN_ONE_STEP.bytes + 1, none), None);
+        let one = none.and_one_of(1);
+        assert_eq!(shown(IN_ONE_STEP.bytes - 1, one), None);
+        assert_eq!(shown(IN_ONE_STEP.bytes, one), Some("full"));
     }
 }

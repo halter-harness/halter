@@ -40,6 +40,17 @@ pub(crate) const MAY_READ_NO_PICTURES: &str = "Nobody has said whether this mode
     pictures, so it was not sent. If it can, the user can set reads_pictures = true under [model] \
     in the profile.";
 
+/// What the model reads in place of a picture when its reply asked for too many.
+pub(crate) const TOO_MANY_IN_STEP: &str = "It is not shown, since one step holds at most 20 pictures \
+    and 10 MB of them. Open the rest in your next step.";
+
+/// What the model reads in place of a picture when a message brought too many.
+pub(crate) const TOO_MANY_IN_MESSAGE: &str = "It was not sent, since one message holds at most 20 \
+    pictures and 10 MB of them.";
+
+/// The line after that, when its file was saved.
+pub(crate) const VIEW_LINE: &str = "View {file} if you need it.";
+
 /// The line under a picture that came with a message, whose file was saved.
 pub(crate) const REGION_LINE: &str = "For a part of it at full size, view {file} with a region.";
 

@@ -448,6 +448,15 @@ pub enum Entry {
         /// How many bytes of output those results held.
         bytes: u64,
     },
+    /// Old pictures were cleared, since there were too many for one conversation. From here on, each
+    /// picture of a line up to `through_seq` is replaced in each request by a line that names its
+    /// saved copy.
+    PicturesCleared {
+        /// The `seq` of the newest line whose pictures are cleared.
+        through_seq: u64,
+        /// How many pictures this line clears that were not cleared before.
+        pictures: u32,
+    },
     /// Saved copies of pictures are gone or changed. From here on, each request has a line in the
     /// place of each such picture.
     PicturesMissing {
