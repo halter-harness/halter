@@ -33,7 +33,8 @@ jobs:
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Keeps the compiled dependencies between runs, so a run compiles only Halter's own crates.
       # A new toolchain or a changed Cargo.lock starts a new entry from the closest older one.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -46,6 +47,13 @@ jobs:
         env:
           # Incremental files help only a person rebuilding the same code, and would fill the cache.
           CARGO_INCREMENTAL: "0"
+      # Every run compiles Halter's own crates again, since a checkout gives their files a new time.
+      # Saved with the dependencies, they would add gigabytes to each new entry. An entry that was
+      # found under its exact key is not saved again.
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo clean --workspace
+          cargo clean --workspace --target-dir target/build-info-check
 
   macos:
     # Halter starts and stops processes, which differs between Linux and macOS. GitHub runs few
