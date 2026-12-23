@@ -7,7 +7,9 @@ use serde_json::json;
 use crate::mcp_review::{
     NEVER_ANSWERS, SERVE, START, pins, says_it_runs, server_is_gone, wait_until, with_server,
 };
-use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, results, set_up, write_program};
+use crate::mcp_servers::{
+    TOKEN, TOKEN_NAME, offered, results, set_up, write_program, write_script,
+};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::Scratch;
 use crate::screen::{Last, OnTerminal};
@@ -28,8 +30,8 @@ fn looks_around() -> String {
     format!("{START}{serve}")
 }
 
-/// Opens a session and goes to the first step of the server's review.
-fn on_the_first_step(scratch: &Scratch) -> OnTerminal {
+/// Opens a session and goes to the list of servers, whose first one waits for a review.
+fn on_the_list_of_servers(scratch: &Scratch) -> OnTerminal {
     let profile = scratch.path().join("profile.toml");
     let flags = ["--profile", profile.to_str().unwrap()];
     let mut halter = OnTerminal::start_with_env(scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
@@ -38,6 +40,12 @@ fn on_the_first_step(scratch: &Scratch) -> OnTerminal {
     halter.written.wait_for_a_row("open the MCP servers");
     halter.press("\r");
     halter.written.wait_for_a_row("review tracker");
+    halter
+}
+
+/// Opens a session and goes to the first step of the server's review.
+fn on_the_first_step(scratch: &Scratch) -> OnTerminal {
+    let mut halter = on_the_list_of_servers(scratch);
     halter.press("\r");
     halter.written.wait_for_a_row(FIRST_STEP);
     halter
@@ -162,4 +170,22 @@ fn a_server_that_does_not_list_its_tools_says_why_on_the_page() {
     assert_eq!(pins(&scratch), "");
     let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
     assert!(policy.contains("mcp = [\"tracker\"]"), "{policy}");
+}
+
+#[test]
+fn a_server_that_commands_of_the_open_session_could_change_is_not_reviewed() {
+    let scratch = with_server(&format!("{START}{SERVE}"));
+    let inside = scratch.workspace().join("serve");
+    write_script(&inside, &format!("{START}{SERVE}"));
+    let path = scratch.path().join("home/.halter/policy.toml");
+    let policy = fs::read_to_string(&path).unwrap();
+    let outside = scratch.path().join("home/tracker/serve");
+    let policy = policy.replace(outside.to_str().unwrap(), inside.to_str().unwrap());
+    // No project has the server, so the policy file names no folder that commands write.
+    let policy = policy.split("[[project]]").next().unwrap();
+    fs::write(&path, policy).unwrap();
+    let mut halter = on_the_list_of_servers(&scratch);
+    halter.press("\r");
+    halter.written.wait_for_a_row("tracker can't be approved: ");
+    leave(halter, &scratch);
 }

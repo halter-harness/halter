@@ -101,7 +101,7 @@ pub(crate) fn calls_shell(id: &str, command: &str) -> crate::model_server::Reply
 }
 
 /// Checks that no session starts, and returns why not.
-pub(crate) fn why_no_session_starts(scratch: &Scratch) -> String {
+fn why_no_session_starts(scratch: &Scratch) -> String {
     let ended = run(scratch);
     assert_eq!(ended.status.code(), Some(2), "{ended:?}");
     assert!(!scratch.sessions().exists() || fs::read_dir(scratch.sessions()).unwrap().count() == 0);

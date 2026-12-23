@@ -65,34 +65,45 @@ pub(crate) struct ReadHook {
 }
 
 impl ReadHook {
-    /// Reads the hook of the policy file with these `settings`, with all that there is to show of
-    /// it in rows of at most `width` columns. Says why where there is nothing to approve.
+    /// Reads the hook of the policy file with these `settings` for the project in `workspace`, with
+    /// all that there is to show of it in rows of at most `width` columns. Says why where there is
+    /// nothing to approve.
     pub(crate) fn read(
         settings: &PinnedSettings,
+        workspace: &Path,
         width: usize,
     ) -> Result<(ReadHook, String), String> {
-        let read = wait_here(read_hook(&pinned_key(settings), width))?;
+        let read = wait_here(read_hook(&pinned_key(settings), workspace, width))?;
         read.map_err(|outcome| outcome.status_and_last_line().1)
     }
 
-    /// Keeps the user's yes to it, given at the time of `clock`.
-    pub(crate) fn approve(&self, clock: &impl Clock) -> Result<(), String> {
+    /// Keeps the user's yes to it for the project in `workspace`, given at the time of `clock`.
+    /// Fails with the reason when it can't be kept, also when the hook is no longer as it was
+    /// shown.
+    pub(crate) fn approve(&self, workspace: &Path, clock: &impl Clock) -> Result<(), String> {
+        let (now, _) = ReadHook::read(&self.settings.pinned(), workspace, 80)?;
+        if now.pin != self.pin {
+            return Err("it has changed since you were shown it".to_owned());
+        }
         let kept = approve(&self.settings, self.pin.clone(), clock);
         kept.map_err(|outcome| outcome.status_and_last_line().1)
     }
 }
 
-async fn read_hook(key: &str, width: usize) -> Result<(ReadHook, String), Outcome> {
+async fn read_hook(
+    key: &str,
+    workspace: &Path,
+    width: usize,
+) -> Result<(ReadHook, String), Outcome> {
     let place = ReviewPlace::new()?;
-    let mut hooks = listed(&place.policy.extensions);
-    hooks.retain(|hook| hook_key(&hook.settings) == key);
-    // Of tables that say the same, one that is on makes the hook run.
-    hooks.sort_by_key(|hook| !hook.settings.enabled);
+    let hooks = listed(&place.policy.extensions);
     let cannot = |why: &str| Outcome::CannotRun(why.to_owned());
-    let hook = hooks.first();
+    let hook = hooks.iter().find(|hook| hook_key(&hook.settings) == key);
     let hook = hook.ok_or_else(|| cannot("policy.toml doesn't have it any more"))?;
     let pins = read_pins()?;
-    let install = place.hook_install(&place.sandbox()?, &hook.settings).await;
+    let install = place
+        .hook_install(&place.sandbox()?, &hook.settings, Some(workspace))
+        .await;
     match state(hook, pins.hooks.get(key), install) {
         State::Waiting(page, pin) => {
             let settings = hook.settings.clone();
@@ -117,7 +128,7 @@ async fn list_and_ask(width: usize) -> Result<Ending, Outcome> {
     let mut can_run = 0;
     for hook in &hooks {
         let approved = pins.hooks.get(&hook_key(&hook.settings));
-        let install = place.hook_install(&sandbox, &hook.settings).await;
+        let install = place.hook_install(&sandbox, &hook.settings, None).await;
         let state = (hook.settings.enabled).then(|| state(hook, approved, install));
         groups.push((
             program(&hook.settings).to_owned(),

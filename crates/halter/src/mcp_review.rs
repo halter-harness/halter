@@ -42,7 +42,7 @@ use crate::typed_answer::{ask, is_yes};
 /// to that. One at an address gets its key with the first yes, which the page before it says.
 /// Dropping this ends the review, with the server it runs.
 pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> {
-    let server = Reviewed::read(name).await?;
+    let server = Reviewed::read(name, None).await?;
     if !is_yes(&ask(&server.first_page(width)).await?) {
         return Ok(nothing_approved(name));
     }
@@ -114,14 +114,14 @@ pub(crate) enum Reachable {
 
 impl Reviewed {
     /// Reads all that the first page shows. Fails when the server can't be approved whatever its
-    /// tools are.
-    pub(crate) async fn read(name: &str) -> Result<Reviewed, Outcome> {
+    /// tools are, or not for a session in the project `open_in` when there is one.
+    pub(crate) async fn read(name: &str, open_in: Option<&Path>) -> Result<Reviewed, Outcome> {
         let place = ReviewPlace::new()?;
         let settings = settings(&place.policy, name)?;
         let approved = read_pins()?.servers.remove(name);
         let reachable = match &settings.place {
             ServerPlace::Local(local) => {
-                let install = place.install(&place.sandbox()?, name, local).await;
+                let install = place.install(&place.sandbox()?, name, local, open_in).await;
                 let install = install.map_err(|why| cannot_approve(name, &why))?;
                 // The page, the start and the new pin all go by this one, as a session does.
                 let install = match &approved {

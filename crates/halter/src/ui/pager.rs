@@ -2,6 +2,7 @@
 
 use std::io;
 use std::os::fd::BorrowedFd;
+use std::process::ExitStatus;
 
 use crate::ui::foreground::{self, OpenProgram};
 
@@ -17,14 +18,14 @@ const LESS_OPTIONS: &str = "R";
 ///
 /// The caller gives the terminal back first and takes it again afterwards, and the terminal's
 /// settings come back as they were. A pager closed before it read all the text is no failure,
-/// and neither is one ended through `open`. Fails when the shell cannot be started, or says it
-/// could not find or run the pager.
+/// and neither is one ended through `open`. Returns how the pager ended. Fails when the shell cannot
+/// be started, or says it could not find or run the pager.
 pub(crate) fn show(
     pager: &str,
     text: &str,
     terminal: BorrowedFd,
     open: &OpenProgram,
-) -> io::Result<()> {
+) -> io::Result<ExitStatus> {
     // The shell itself passes over the keys that send signals, so it waits for the whole
     // pager even when that is a pipeline whose first part dies of Ctrl-C.
     let mut command = foreground::shell_command(&format!("trap '' INT QUIT TSTP\n{pager}"));
@@ -32,7 +33,7 @@ pub(crate) fn show(
         command.env("LESS", LESS_OPTIONS);
     }
     let status = foreground::run(command, Some(text), terminal, open)?;
-    foreground::shell_failure(status).map_or(Ok(()), Err)
+    foreground::shell_failure(status).map_or(Ok(status), Err)
 }
 
 #[cfg(test)]
@@ -53,7 +54,7 @@ mod tests {
         folder
     }
 
-    fn show_on_a_terminal(pager: &str, text: &str) -> io::Result<()> {
+    fn show_on_a_terminal(pager: &str, text: &str) -> io::Result<ExitStatus> {
         let terminal = openpty(None, None).unwrap();
         show(pager, text, terminal.slave.as_fd(), &OpenProgram::default())
     }

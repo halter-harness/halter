@@ -1,6 +1,7 @@
 //! The two steps in which the settings page shows an MCP server before the user approves it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use halter_core::clock::Clock;
 use halter_core::pins::{Opening, Pin, PinnedTool};
@@ -28,6 +29,8 @@ pub(crate) struct ReadServer {
     pub(crate) next: String,
     /// All that there is to show of it, as text.
     pub(crate) in_full: String,
+    /// The project of the session that it is reviewed in.
+    workspace: PathBuf,
     /// Its settings and its files.
     pin: Pin,
 }
@@ -68,12 +71,12 @@ pub(crate) enum Started {
 }
 
 impl ReadServer {
-    /// Reads the server `name` of the policy file and starts nothing, with all that there is to
-    /// show of it in rows of at most `width` columns. Fails with a sentence on why it can't be
-    /// approved.
-    pub(crate) fn read(name: &str, width: usize) -> Result<ReadServer, String> {
-        let read = wait_here(Reviewed::read(name))?;
-        read.map(|server| of(&server, width))
+    /// Reads the server `name` of the policy file for the project in `workspace` and starts nothing,
+    /// with all that there is to show of it in rows of at most `width` columns. Fails with a
+    /// sentence on why it can't be approved.
+    pub(crate) fn read(name: &str, workspace: &Path, width: usize) -> Result<ReadServer, String> {
+        let read = wait_here(Reviewed::read(name, Some(workspace)))?;
+        read.map(|server| of(&server, workspace, width))
             .map_err(|outcome| sentence(&outcome))
     }
 
@@ -91,7 +94,7 @@ impl ReadServer {
     }
 
     async fn started(self, with_credentials: bool, width: usize) -> Result<Started, Outcome> {
-        let server = Reviewed::read(&self.name).await?;
+        let server = Reviewed::read(&self.name, Some(&self.workspace)).await?;
         if pin_of(&server) != self.pin {
             return Err(Outcome::CannotRun(format!(
                 "{}. Review it again",
@@ -143,7 +146,7 @@ impl OfferingServer {
         tools: &BTreeSet<String>,
         clock: &impl Clock,
     ) -> Result<(), String> {
-        let now = wait_here(Reviewed::read(&self.read.name))?
+        let now = wait_here(Reviewed::read(&self.read.name, Some(&self.read.workspace)))?
             .map_err(|outcome| outcome.status_and_last_line().1)?;
         if pin_of(&now) != self.read.pin {
             return Err(self.read.changed());
@@ -177,7 +180,7 @@ fn pin_of(server: &Reviewed) -> Pin {
 }
 
 /// What the first step shows of `server`.
-fn of(server: &Reviewed, width: usize) -> ReadServer {
+fn of(server: &Reviewed, workspace: &Path, width: usize) -> ReadServer {
     let name = &server.name;
     let mut notes: Vec<String> = since(name, &server.standing()).into_iter().collect();
     let (facts, next) = match &server.place {
@@ -221,6 +224,7 @@ fn of(server: &Reviewed, width: usize) -> ReadServer {
         notes,
         next,
         in_full: server.first_page_text(width),
+        workspace: workspace.to_owned(),
         pin: pin_of(server),
     }
 }
@@ -371,6 +375,7 @@ pub(crate) mod tests {
             ],
             next: "start tracker and list its tools".to_owned(),
             in_full: "all of tracker".to_owned(),
+            workspace: PathBuf::from("/home/dev/code/dates"),
             pin: Pin::default(),
         }
     }

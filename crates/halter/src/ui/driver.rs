@@ -5,6 +5,7 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -424,7 +425,7 @@ fn do_with_settings(
     ask: SettingsAsk,
 ) -> io::Result<Option<Action>> {
     let mut in_force = in_force_now(state, facts, handover);
-    let (ask, approved) = once_approved(ask, settings, &in_force, clock);
+    let (ask, approved) = once_approved(ask, settings, &facts.workspace, &in_force, clock);
     let (ask, mut said) = unless_the_hook_cannot_start(ask, &handover.hooks);
     let mut changed = None;
     let mut policy = None;
@@ -538,7 +539,8 @@ fn show_from_the_page(
         SettingsAsk::ShowInFull(text) => text,
         _ => return Ok(None),
     };
-    let was_shown = show_in_pager(screen, state, handover, &state.glyphs.text(text))?;
+    let ended = show_in_pager(screen, state, handover, &state.glyphs.text(text))?;
+    let was_shown = ended.is_some_and(|status| status.success());
     if let Some(page) = state.settings_page().filter(|_| was_shown) {
         page.was_read();
     }
@@ -571,7 +573,7 @@ fn step_of_a_review(
             shown_whole(screen, state, facts, handover, it)?.map(|shown| shown.map(Step::Question))
         }
         SettingsAsk::ReadServer(name) => {
-            ReadServer::read(&name, width).map(|server| Some(Step::First(server)))
+            ReadServer::read(&name, &facts.workspace, width).map(|server| Some(Step::First(server)))
         }
         SettingsAsk::StartServer(server, with_credentials) => {
             let stopped = format!("{} was stopped. Nothing was approved.", server.name);
@@ -637,6 +639,9 @@ fn is_told_to_stop() -> io::Result<bool> {
     }
     Ok(stops)
 }
+/// What the page says when a pager that was to show something for a review ended with a failure.
+const PAGER_FAILED: &str = "Your pager ended with an error, so it may not have shown you \
+    everything. Nothing was approved. Check what PAGER is set to.";
 
 /// Shows all of `it` in the user's pager and returns it as it was shown, or none when the pager
 /// could not start. The inner failure says why it can't be shown.
@@ -652,14 +657,18 @@ fn shown_whole(
         Ok(read) => read,
         Err(why) => return Ok(Err(why)),
     };
-    let was_shown = show_in_pager(screen, state, handover, &state.glyphs.text(page))?;
-    Ok(Ok(was_shown.then_some(reviewed)))
+    let ended = show_in_pager(screen, state, handover, &state.glyphs.text(page))?;
+    Ok(match ended {
+        Some(status) if !status.success() => Err(PAGER_FAILED.to_owned()),
+        Some(_) => Ok(Some(reviewed)),
+        None => Ok(None),
+    })
 }
 
 /// What came of the user's yes to what a review showed them.
 enum Approval {
-    /// The yes to what has this name is kept.
-    Kept(String),
+    /// The yes to what has this name is kept, with what there is to say where nothing is left to do.
+    Kept(String, &'static str),
     /// It is not, as this sentence says.
     NotKept(String),
 }
@@ -668,8 +677,8 @@ impl Approval {
     /// What the page says of it, with what it `said` of turning it on.
     fn said_with(self, said: Option<&str>) -> String {
         match self {
-            Approval::Kept(name) => {
-                format!("{name} is approved. {}", said.unwrap_or(NEW_ONES_RUN_IT))
+            Approval::Kept(name, then) => {
+                format!("{name} is approved. {}", said.unwrap_or(then))
             }
             Approval::NotKept(why) => why,
         }
@@ -681,11 +690,12 @@ impl Approval {
 fn once_approved(
     ask: SettingsAsk,
     settings: &PolicySettings,
+    workspace: &Path,
     in_force: &InForce,
     clock: &impl Clock,
 ) -> (SettingsAsk, Option<Approval>) {
     let (name, kept) = match &ask {
-        SettingsAsk::Approve(reviewed) => (reviewed.name(), reviewed.approve(clock)),
+        SettingsAsk::Approve(reviewed) => (reviewed.name(), reviewed.approve(workspace, clock)),
         SettingsAsk::ApproveServer(yes) => {
             let name = yes.server.read.name.clone();
             (name, yes.server.approve(&yes.tools, clock))
@@ -696,11 +706,24 @@ fn once_approved(
         let why = format!("Your yes to {name} was not kept: {why}.");
         return (SettingsAsk::Show, Some(Approval::NotKept(why)));
     }
-    // The page says what is wrong with a file that can't be read.
-    let then = settings
-        .read()
-        .map_or(SettingsAsk::Show, |policy| turn_on(&ask, policy, in_force));
-    (then, Some(Approval::Kept(name)))
+    let (left, then) = match settings.read() {
+        Ok(policy) => (turn_on(&ask, policy, in_force), new_ones_have_it(&ask)),
+        // The page says what is wrong with the file.
+        Err(_) => (SettingsAsk::Show, NOT_TURNED_ON),
+    };
+    (left, Some(Approval::Kept(name, then)))
+}
+
+/// What the page says once something is approved and the policy file can't be read.
+const NOT_TURNED_ON: &str = "Halter can't read policy.toml now, so it could not turn it on.";
+
+/// What the page says once something is approved that the policy file has on and the open session
+/// does without.
+fn new_ones_have_it(yes: &SettingsAsk) -> &'static str {
+    match yes {
+        SettingsAsk::ApproveServer(_) => "New sessions get its tools, such as the one /new starts.",
+        _ => NEW_ONES_RUN_IT,
+    }
 }
 
 /// What turns on what the user approved with this yes, as `policy` has it and where the open session
@@ -716,11 +739,13 @@ fn turn_on(yes: &SettingsAsk, policy: Policy, in_force: &InForce) -> SettingsAsk
             }
             PolicyChange::Skill { name, on }
         }
-        SettingsAsk::Approve(Reviewed::Hook(hook)) if !hook.settings.enabled => {
-            PolicyChange::Hook {
-                hook: hook.settings.pinned(),
-                on,
+        SettingsAsk::Approve(Reviewed::Hook { hook, .. }) => {
+            let hook = hook.settings.pinned();
+            let mut hooks = extensions.hooks.iter();
+            if hooks.any(|other| other.enabled && other.pinned() == hook) {
+                return SettingsAsk::Show;
             }
+            PolicyChange::Hook { hook, on }
         }
         SettingsAsk::ApproveServer(yes) => {
             let name = yes.server.read.name.clone();
@@ -1145,13 +1170,13 @@ fn edited(
 }
 
 /// Hands the terminal to the user's pager showing `text`, and takes it back once the pager
-/// closes. A pager that could not start leaves a note.
+/// closes. Returns how the pager ended, or none when it could not start, which leaves a note.
 fn show_in_pager(
     screen: &mut Screen,
     state: &mut State,
     handover: &Handover,
     text: &str,
-) -> io::Result<bool> {
+) -> io::Result<Option<ExitStatus>> {
     terminal::give_back();
     let shown = pager::show(
         &handover.pager,
@@ -1161,10 +1186,13 @@ fn show_in_pager(
     );
     terminal::take_back(handover.mouse)?;
     redraw_everything(screen)?;
-    if let Err(error) = &shown {
-        state.note = Some(format!("The pager could not start: {error}"));
+    match shown {
+        Ok(status) => Ok(Some(status)),
+        Err(error) => {
+            state.note = Some(format!("The pager could not start: {error}"));
+            Ok(None)
+        }
     }
-    Ok(shown.is_ok())
 }
 
 /// Clears the terminal and makes the next frame draw every cell.

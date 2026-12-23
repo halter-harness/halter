@@ -80,7 +80,7 @@ async fn state(
     let approved = usable(settings, approved).map_err(off)?;
     match &settings.place {
         ServerPlace::Local(local) => {
-            let install = place.install(sandbox, name, with_credentials(local).map_err(off)?);
+            let install = place.install(sandbox, name, with_credentials(local).map_err(off)?, None);
             let install = install.await.map_err(|why| format!("{why}."))?;
             let install = install.with_approved_caches(&approved.pin.files);
             if let Some(change) = first_changed_file(&install, &approved.pin) {

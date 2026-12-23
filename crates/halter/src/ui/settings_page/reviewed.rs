@@ -15,8 +15,11 @@ use crate::skills_review::ReadSkill;
 pub(crate) enum ToReview {
     /// The skill that was found there.
     Skill(FoundSkill),
-    /// The hook with these settings.
-    Hook(PinnedSettings),
+    /// The hook with these settings, which is on in the project or not.
+    Hook {
+        settings: PinnedSettings,
+        is_on: bool,
+    },
 }
 
 impl ToReview {
@@ -30,10 +33,11 @@ impl ToReview {
                 let (skill, page) = read.map_err(|why| skills::skill_not_shown(&name, &why))?;
                 Ok((Reviewed::Skill(Box::new(skill)), page))
             }
-            ToReview::Hook(settings) => {
-                let read = ReadHook::read(&settings, width);
+            ToReview::Hook { settings, is_on } => {
+                let read = ReadHook::read(&settings, workspace, width);
                 let (hook, page) = read.map_err(|why| hooks::hook_not_shown(&settings, &why))?;
-                Ok((Reviewed::Hook(Box::new(hook)), page))
+                let hook = Box::new(hook);
+                Ok((Reviewed::Hook { hook, is_on }, page))
             }
         }
     }
@@ -43,7 +47,11 @@ impl ToReview {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reviewed {
     Skill(Box<ReadSkill>),
-    Hook(Box<ReadHook>),
+    Hook {
+        hook: Box<ReadHook>,
+        /// Whether it is on in the project already.
+        is_on: bool,
+    },
 }
 
 impl Reviewed {
@@ -51,7 +59,7 @@ impl Reviewed {
     pub(crate) fn name(&self) -> String {
         match self {
             Reviewed::Skill(skill) => skills::shown_name(&skill.found.name),
-            Reviewed::Hook(hook) => hooks::name(&hook.settings.command),
+            Reviewed::Hook { hook, .. } => hooks::name(&hook.settings.command),
         }
     }
 
@@ -63,15 +71,15 @@ impl Reviewed {
     pub(super) fn words(&self) -> String {
         match self {
             Reviewed::Skill(_) => skills::APPROVE_WORDS.to_owned(),
-            Reviewed::Hook(hook) => hooks::approve_words(&hook.settings),
+            Reviewed::Hook { hook, .. } => hooks::approve_words(&hook.settings),
         }
     }
 
     /// What `y` does.
     pub(super) fn yes(&self) -> &'static str {
         match self {
-            Reviewed::Hook(hook) if hook.settings.enabled => "approve it",
-            Reviewed::Skill(_) | Reviewed::Hook(_) => "approve it and turn it on",
+            Reviewed::Hook { is_on: true, .. } => "approve it",
+            Reviewed::Skill(_) | Reviewed::Hook { is_on: false, .. } => "approve it and turn it on",
         }
     }
 
@@ -79,15 +87,15 @@ impl Reviewed {
     pub(super) fn no(&self) -> &'static str {
         match self {
             Reviewed::Skill(_) => "leave it out",
-            Reviewed::Hook(_) => "leave it as it is",
+            Reviewed::Hook { .. } => "leave it as it is",
         }
     }
 
-    /// Keeps the user's yes to it, given at the time of `clock`.
-    pub(crate) fn approve(&self, clock: &impl Clock) -> Result<(), String> {
+    /// Keeps the user's yes to it for the project in `workspace`, given at the time of `clock`.
+    pub(crate) fn approve(&self, workspace: &Path, clock: &impl Clock) -> Result<(), String> {
         match self {
             Reviewed::Skill(skill) => skill.approve(clock),
-            Reviewed::Hook(hook) => hook.approve(clock),
+            Reviewed::Hook { hook, .. } => hook.approve(workspace, clock),
         }
     }
 }
