@@ -605,6 +605,8 @@ async fn the_files_of_an_answer_are_saved_and_the_model_reads_where() {
         files: vec![
             file("image/png", b"\x89PNG\0\xff"),
             file("../../x", note.as_bytes()),
+            // The kind is cut in the middle of the credential.
+            file(&format!("{}{TOKEN}", "k".repeat(50)), b""),
         ],
         ..text("Two files.")
     }]);
@@ -625,7 +627,9 @@ async fn the_files_of_an_answer_are_saved_and_the_model_reads_where() {
         format!(
             "Two files.\n\
              [A file of 6 bytes, image/png, is in $HALTER_OUTPUTS/{seq}-1.png]\n\
-             [A file of 28 bytes, ../../x, is in $HALTER_OUTPUTS/{seq}-2.bin]"
+             [A file of 28 bytes, ../../x, is in $HALTER_OUTPUTS/{seq}-2.bin]\n\
+             [A file of 0 bytes, {}[CI_TOKEN], is in $HALTER_OUTPUTS/{seq}-3.bin]",
+            "k".repeat(50)
         )
     );
     let outputs = scratch.path(&format!("halter/sessions/{SESSION}/outputs"));

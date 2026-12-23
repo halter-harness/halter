@@ -41,7 +41,9 @@ pub(crate) fn save_files(
         .enumerate()
         .map(|(index, file)| {
             let name = format!("{seq}-{}.{}", index + 1, ending(&file.mime_type));
-            let kind: String = file.mime_type.chars().take(LONGEST_KIND).collect();
+            // Masked before the cut, which could leave part of a value that nothing finds.
+            let kind = mask.text(&file.mime_type);
+            let kind: String = kind.chars().take(LONGEST_KIND).collect();
             let bytes = file.bytes.len();
             match folder.save_file(&name, &mask.whole(&file.bytes)) {
                 Ok(()) => {

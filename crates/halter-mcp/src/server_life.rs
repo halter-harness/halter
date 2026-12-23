@@ -34,7 +34,7 @@ const MOST_FAILURES: u32 = 2;
 /// Carries out the calls to one MCP server's tools, and owns the server's program.
 ///
 /// The program starts at the first call, not before, and runs until [`RunTool::end`] or until
-/// this is dropped. A call never goes to a server that offers another tool than the user
+/// this is dropped. No call goes to a server whose tools, when it started, were not those the user
 /// approved, and no call is sent twice.
 #[derive(Debug)]
 pub struct ServerLife<C> {
@@ -43,7 +43,7 @@ pub struct ServerLife<C> {
     /// The tools the session offers, by the server's own names, as the user approved them.
     tools: BTreeMap<String, PinnedTool>,
     /// The opening that worked when the user approved the server.
-    opening: Option<Opening>,
+    opening: Opening,
     starter: Box<dyn StartServer>,
     clock: C,
     /// Taken out while a call runs, so a call that is dropped takes the program with it. The
@@ -99,8 +99,8 @@ impl Patience<'_> {
 
 /// Why a server is not ready for a call.
 enum NotReady {
-    /// The call was asked to stop. That says nothing about the server.
-    Stopped,
+    /// The call was cut short, as the sentence says. That says nothing about the server.
+    CutShort(String),
     /// It is not what the user approved.
     Changed(String),
     /// It did not start, for the reason in the sentence.
@@ -111,11 +111,11 @@ impl<C: Clock> ServerLife<C> {
     /// The life of the server that the policy file names `server`, which `starter` starts.
     ///
     /// `tools` are those the session offers, by the server's own names and as the user approved
-    /// them. `opening` is the one that worked at the approval, if that is known.
+    /// them. `opening` is the one that worked at the approval.
     pub fn new(
         server: String,
         tools: BTreeMap<String, PinnedTool>,
-        opening: Option<Opening>,
+        opening: Opening,
         starter: Box<dyn StartServer>,
         clock: C,
     ) -> Self {
@@ -195,10 +195,8 @@ impl<C: Clock> ServerLife<C> {
             Some(running) => running,
             None => match self.start(&mut state.network, patience).await {
                 Ok(running) => running,
-                Err(NotReady::Stopped) => {
-                    return Err(format!(
-                        "The call was stopped before {server} was ready, so it was never sent."
-                    ));
+                Err(NotReady::CutShort(why)) => {
+                    return Err(format!("{why} The call was never sent."));
                 }
                 Err(NotReady::Changed(change)) => {
                     let why = format!(
@@ -230,8 +228,8 @@ impl<C: Clock> ServerLife<C> {
         let started = tokio::select! {
             biased;
             started = self.starter.start() => started,
-            cut = patience.run_out() => return Err(self.not_in_time(cut)),
-            () = &mut too_slow => return Err(self.not_in_time(Cut::TimeUp(START_LIMIT))),
+            cut = patience.run_out() => return Err(self.cut_short(cut)),
+            () = &mut too_slow => return Err(NotReady::Failed(self.not_started_in(START_LIMIT))),
         };
         let started = started.map_err(|problem| match problem {
             NotStarted::Changed(change) => NotReady::Changed(change),
@@ -242,8 +240,8 @@ impl<C: Clock> ServerLife<C> {
         let opened = tokio::select! {
             biased;
             opened = self.open(started.output, started.input) => opened,
-            cut = patience.run_out() => Err(self.not_in_time(cut)),
-            () = &mut too_slow => Err(self.not_in_time(Cut::TimeUp(START_LIMIT))),
+            cut = patience.run_out() => Err(self.cut_short(cut)),
+            () = &mut too_slow => Err(NotReady::Failed(self.not_started_in(START_LIMIT))),
         };
         // A file can have been replaced while it started.
         let opened = opened.and_then(|client| match started.program.first_opened_path() {
@@ -263,21 +261,25 @@ impl<C: Clock> ServerLife<C> {
                 let words = started.program.end().await;
                 Err(match problem {
                     NotReady::Failed(why) => NotReady::Failed(with_last_words(&why, &words)),
-                    NotReady::Stopped | NotReady::Changed(_) => problem,
+                    NotReady::CutShort(_) | NotReady::Changed(_) => problem,
                 })
             }
         }
     }
 
-    fn not_in_time(&self, cut: Cut) -> NotReady {
-        match cut {
-            Cut::Stopped => NotReady::Stopped,
-            Cut::TimeUp(limit) => NotReady::Failed(format!(
-                "{} did not start within {} seconds.",
-                self.server,
-                limit.as_secs()
-            )),
-        }
+    fn cut_short(&self, cut: Cut) -> NotReady {
+        NotReady::CutShort(match cut {
+            Cut::Stopped => format!("The call was stopped before {} was ready.", self.server),
+            Cut::TimeUp(limit) => self.not_started_in(limit),
+        })
+    }
+
+    fn not_started_in(&self, limit: Duration) -> String {
+        format!(
+            "{} did not start within {} seconds.",
+            self.server,
+            limit.as_secs()
+        )
     }
 
     /// Opens the connection and compares the server's tools with those the user approved.
@@ -291,7 +293,7 @@ impl<C: Clock> ServerLife<C> {
         // Boxed as a plain type, since the compiler cannot see through the library's future that
         // it is `Send`.
         let opening: Pin<Box<dyn Future<Output = _> + Send>> =
-            Box::pin(Client::open(output, input, self.opening));
+            Box::pin(Client::open(output, input, Some(self.opening)));
         let client = opening.await.map_err(failed)?;
         let offered = client.tools().await.map_err(failed)?;
         match self.first_change(&offered) {
@@ -358,7 +360,10 @@ impl<C: Clock> ServerLife<C> {
             return why;
         }
         let words = end(running, &mut state.network).await;
-        self.count_a_failure(state);
+        // A server that does one thing at a time is no failure when the user stops a slow call.
+        if cut != Cut::Stopped {
+            self.count_a_failure(state);
+        }
         with_last_words(&format!("{why} It was stuck, so Halter ended it."), &words)
     }
 
@@ -428,8 +433,9 @@ impl<C: Clock + Debug> RunTool for ServerLife<C> {
                 .keys()
                 .find(|tool| offered_tool_name(&self.server, tool) == name);
             let mut network = None;
-            let (ending, files) = match (own_name, self.take_state()) {
-                (Some(tool), Some(mut state)) => {
+            let known = own_name.map(|tool| (tool, self.take_state()));
+            let (ending, files) = match known {
+                Some((tool, Some(mut state))) => {
                     let patience = Patience {
                         stop,
                         time: Box::pin(self.clock.sleep(limit)),
@@ -444,8 +450,8 @@ impl<C: Clock + Debug> RunTool for ServerLife<C> {
                     self.put_back(state);
                     ended
                 }
-                (Some(_), None) => not_sent(format!("{} is not running any more.", self.server)),
-                (None, _) => not_sent(format!("{} has no tool {name:?}.", self.server)),
+                Some((_, None)) => not_sent(format!("{} is not running any more.", self.server)),
+                None => not_sent(format!("{} has no tool {name:?}.", self.server)),
             };
             ToolAnswer {
                 ending,

@@ -187,7 +187,7 @@ impl Life {
         let server = ServerLife::new(
             "github".to_owned(),
             tools,
-            Some(Opening::Initialize),
+            Opening::Initialize,
             Box::new(starter.clone()),
             clock.clone(),
         );
@@ -416,16 +416,20 @@ async fn a_server_gets_30_seconds_to_start() {
 
 #[tokio::test(start_paused = true)]
 async fn a_start_takes_no_longer_than_the_call_may() {
-    let life = Life::new([Start::Never]);
+    let life = Life::new([Start::Never, Start::Never]);
     let limit = Duration::from_secs(10);
     let input = json!({});
-    let stop = Box::pin(std::future::pending());
-    let call = life.server.run("github__echo", &input, limit, stop);
-    let (answer, ()) = tokio::join!(call, life.clock.advance_through_sleep(limit));
-    assert_eq!(
-        not_sent(answer),
-        "github did not start within 10 seconds. The call was never sent."
-    );
+    for _ in 0..2 {
+        let stop = Box::pin(std::future::pending());
+        let call = life.server.run("github__echo", &input, limit, stop);
+        let (answer, ()) = tokio::join!(call, life.clock.advance_through_sleep(limit));
+        assert_eq!(
+            not_sent(answer),
+            "github did not start within 10 seconds. The call was never sent."
+        );
+    }
+    // A call with little time says nothing about the server.
+    assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);
 }
 
 #[tokio::test(start_paused = true)]
@@ -497,6 +501,23 @@ async fn a_stopped_call_may_have_been_done_and_the_server_is_kept() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_that_is_stuck_after_a_stop_is_ended_and_that_is_no_failure() {
+    let life = Life::new([]);
+    let five_seconds = Duration::from_secs(5);
+    for _ in 0..3 {
+        life.call("echo", json!({})).await;
+        let call = life.stopped_by("hang", json!({}), settle());
+        let (answer, ()) = tokio::join!(call, life.clock.advance_through_sleep(five_seconds));
+        let why = no_answer(answer);
+        assert!(
+            why.starts_with("The call was stopped before github answered. It was stuck"),
+            "{why}"
+        );
+    }
+    assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_call_stopped_during_the_start_was_not_sent_and_is_no_failure_of_the_server() {
     let mute = Start::Runs(Speaks::Mute, json!([]));
     let life = Life::new([Start::Never, mute.clone(), mute]);
@@ -504,7 +525,7 @@ async fn a_call_stopped_during_the_start_was_not_sent_and_is_no_failure_of_the_s
         let answer = life.stopped_by("echo", json!({}), settle()).await;
         assert_eq!(
             not_sent(answer),
-            "The call was stopped before github was ready, so it was never sent."
+            "The call was stopped before github was ready. The call was never sent."
         );
     }
     assert_eq!(
@@ -613,4 +634,9 @@ async fn a_tool_the_session_does_not_have_is_not_called() {
         "github has no tool \"github__delete_repo\"."
     );
     assert_eq!(life.starter.events(), [""; 0]);
+    // The others are there all the same.
+    assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);
+    not_sent(life.call("delete_repo", json!({})).await);
+    assert_eq!(answered(life.call("echo", json!({})).await), ECHOED);
+    assert_eq!(life.starter.events(), ["start"]);
 }
