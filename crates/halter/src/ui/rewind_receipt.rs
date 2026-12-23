@@ -4,7 +4,7 @@ use halter_core::active_path::active_path;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction, Receipt,
-    RepositoryChange, RepositoryPlace, RestoreAction, RewindKind,
+    RepositoryChange, RepositoryPlace, RestoreAction, RestoredPath, RewindKind,
 };
 use halter_core::rewind::untouched_text;
 use ratatui::style::{Modifier, Style};
@@ -26,6 +26,9 @@ const ROWS_BETWEEN_PARTS: usize = 2;
 
 /// How many characters of a commit's id are shown, as Git's own short form.
 const COMMIT_SHOWN: usize = 7;
+
+/// What becomes of a file that is there again after the rewind.
+pub(crate) const BROUGHT_BACK: &str = "brought back, because it was deleted since";
 
 /// The place before a session's first prompt, when no prompt names it.
 const THE_START: &str = "the start";
@@ -85,16 +88,44 @@ pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> Strin
             untouched_words(why)
         );
     }
-    let restored = receipt.restored.len() as u64 + receipt.more_restored;
+    let named = receipt.restored.len() as u64;
+    let deleted = receipt.restored.iter().filter(|path| is_deleted(path));
+    let deleted = deleted.count() as u64;
     let left = receipt.left_alone.len() as u64 + receipt.more_left_alone;
-    let restored = match restored {
-        0 => "no file back".to_owned(),
-        1 => "1 file back".to_owned(),
-        more => format!("{more} files back"),
+    let files = |count: u64| match count {
+        0 => "no file".to_owned(),
+        1 => "1 file".to_owned(),
+        more => format!("{more} files"),
     };
-    match left {
-        0 => format!("{start} Halter put {restored}."),
-        left => format!("{start} Halter put {restored} and left {left} alone."),
+    let mut did = Vec::new();
+    if receipt.more_restored > 0 {
+        // What became of the ones the receipt only counts is not known.
+        let all = files(named + receipt.more_restored);
+        did.push(format!("put back or deleted {all}"));
+    } else {
+        if named > deleted || deleted == 0 {
+            did.push(format!("put {} back", files(named - deleted)));
+        }
+        if deleted > 0 {
+            did.push(format!("deleted {}", files(deleted)));
+        }
+    }
+    if left > 0 {
+        did.push(format!("left {left} alone"));
+    }
+    let last = did.pop().unwrap_or_default();
+    let did = match did.join(", ") {
+        first if first.is_empty() => last,
+        first => format!("{first} and {last}"),
+    };
+    format!("{start} Halter {did}.")
+}
+
+/// Whether the rewind deletes the file, since it wasn't there at the place it goes back to.
+fn is_deleted(path: &RestoredPath) -> bool {
+    match path.action {
+        RestoreAction::Removed => true,
+        RestoreAction::ContentsPutBack | RestoreAction::BroughtBack => false,
     }
 }
 
@@ -138,11 +169,28 @@ pub(crate) fn rows(
         // The line that sums the rewind up has said it.
         (Tense::Past, _) | (_, None) => Vec::new(),
     };
-    let restored = receipt.restored.iter().map(|restored| {
-        let words = restored_words(restored.action)
-            .map_or_else(|| format!("to how it was {}", when(place)), str::to_owned);
-        Item::new(&restored.path, words)
-    });
+    let (deleted, put_back): (Vec<&RestoredPath>, Vec<&RestoredPath>) =
+        receipt.restored.iter().partition(|path| is_deleted(path));
+    let place_words = when(place);
+    let item = |path: &RestoredPath| {
+        let words = match path.action {
+            RestoreAction::ContentsPutBack => format!("to how it was {place_words}"),
+            RestoreAction::Removed => format!("it wasn't there {place_words}"),
+            RestoreAction::BroughtBack => BROUGHT_BACK.to_owned(),
+        };
+        Item::new(&path.path, words)
+    };
+    let mut deleted: Vec<Item> = deleted.into_iter().map(item).collect();
+    let mut put_back: Vec<Item> = put_back.into_iter().map(item).collect();
+    if receipt.more_restored > 0 {
+        let more = format!("and {} more put back or deleted", receipt.more_restored);
+        let last = if deleted.is_empty() {
+            &mut put_back
+        } else {
+            &mut deleted
+        };
+        last.push(Item::new("", more));
+    }
     let left_alone = receipt.left_alone.iter().map(left_item);
     let parts = [
         ("Halter can't put the files back", untouched),
@@ -151,7 +199,14 @@ pub(crate) fn rows(
                 "Halter will put these files back",
                 "Halter put these files back",
             ),
-            restored.chain(Item::more(receipt.more_restored)).collect(),
+            put_back,
+        ),
+        (
+            said(
+                "Halter will delete these files",
+                "Halter deleted these files",
+            ),
+            deleted,
         ),
         (
             said(
@@ -246,16 +301,6 @@ fn when(place: &str) -> String {
     match place {
         THE_START => format!("at {THE_START}"),
         place => place.to_owned(),
-    }
-}
-
-/// What became, or would become, of a file that is there on one side only, and nothing for one
-/// that is there on both.
-pub(crate) fn restored_words(action: RestoreAction) -> Option<&'static str> {
-    match action {
-        RestoreAction::ContentsPutBack => None,
-        RestoreAction::Removed => Some("deleted, because it wasn't there then"),
-        RestoreAction::BroughtBack => Some("brought back, because it was deleted since"),
     }
 }
 
@@ -471,13 +516,25 @@ mod tests {
         receipt.restored = vec![path("a")];
         assert_eq!(
             said(&receipt, RewindKind::Files),
-            "Rewound the files to before prompt 2. Halter put 1 file back."
+            "Rewound the files to before prompt 2. Halter deleted 1 file."
         );
-        receipt.more_restored = 4;
+        for action in [RestoreAction::ContentsPutBack, RestoreAction::BroughtBack] {
+            let path = "b".to_owned();
+            receipt.restored.push(RestoredPath { path, action });
+        }
+        assert_eq!(
+            said(&receipt, both),
+            "Rewound to before prompt 2. Halter put 2 files back and deleted 1 file."
+        );
         receipt.more_left_alone = 2;
         assert_eq!(
             said(&receipt, both),
-            "Rewound to before prompt 2. Halter put 5 files back and left 2 alone."
+            "Rewound to before prompt 2. Halter put 2 files back, deleted 1 file and left 2 alone."
+        );
+        receipt.more_restored = 4;
+        assert_eq!(
+            said(&receipt, both),
+            "Rewound to before prompt 2. Halter put back or deleted 7 files and left 2 alone."
         );
         assert_eq!(
             said(&receipt, RewindKind::Conversation),
@@ -550,8 +607,12 @@ mod tests {
                 "Halter will put these files back",
                 "",
                 "   changed    to how it was before prompt 1",
-                "   new        deleted, because it wasn't there then",
                 "   old        brought back, because it was deleted since",
+                "",
+                "",
+                "Halter will delete these files",
+                "",
+                "   new    it wasn't there before prompt 1",
                 "",
                 "",
                 "Halter will leave these files alone",
@@ -627,9 +688,13 @@ mod tests {
                 "Halter put these files back",
                 "",
                 "   src/dates.py    to how it was before prompt 2",
-                "   src/leap.py     deleted, because it wasn't there then",
                 "   tests/old.py    brought back, because it was deleted since",
-                "   and 5 more",
+                "",
+                "",
+                "Halter deleted these files",
+                "",
+                "   src/leap.py    it wasn't there before prompt 2",
+                "   and 5 more put back or deleted",
                 "",
                 "",
                 "Halter left these files alone",

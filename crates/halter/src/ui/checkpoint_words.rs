@@ -50,19 +50,25 @@ impl Checkpoints<'_> {
         match self.store {
             Ok(None) => ("On", WHAT_THEY_DO.to_owned()),
             Err(failure) => {
-                let value = match failure {
-                    CheckpointFailure::OverLimit { .. } => "Off",
+                let why = shown(&failure.to_string());
+                match failure {
+                    CheckpointFailure::OverLimit { .. } => (
+                        "Off",
+                        format!("Halter can't save your files, because {why}. {NO_FILES_BACK}"),
+                    ),
                     CheckpointFailure::DiskFull
                     | CheckpointFailure::LockBusy
                     | CheckpointFailure::TimedOut
                     | CheckpointFailure::Stopped
-                    | CheckpointFailure::GitFailed { .. } => "Not working",
-                };
-                let why = shown(&failure.to_string());
-                (
-                    value,
-                    format!("Halter can't save your files, because {why}. {NO_FILES_BACK}"),
-                )
+                    | CheckpointFailure::GitFailed { .. } => (
+                        "Not working",
+                        format!(
+                            "Halter couldn't save your files, because {why}. It tries again \
+                             before the next command or edit. Until that works, /rewind can't \
+                             undo new changes."
+                        ),
+                    ),
+                }
             }
             Ok(Some(store)) => ("On", format!("{WHAT_THEY_DO}{}", left_out_words(store))),
         }
@@ -334,8 +340,9 @@ mod tests {
         assert_eq!(off.paragraphs(NOW), [format!("Checkpoints are off. {why}")]);
 
         let full = || Err(CheckpointFailure::DiskFull);
-        let why = "Halter can't save your files, because the disk is full. /rewind can't put files \
-                   back.";
+        let why = "Halter couldn't save your files, because the disk is full. It tries again \
+                   before the next command or edit. Until that works, /rewind can't undo new \
+                   changes.";
         assert_eq!(row(full()), ("Not working", why.to_owned()));
         assert_eq!(
             paragraphs(full()),
@@ -345,7 +352,9 @@ mod tests {
             files: 400_000,
             bytes: 1,
         });
-        assert_eq!(row(too_large).0, "Off");
+        let why = "Halter can't save your files, because the project has 400000 files, which is \
+                   over the limit. /rewind can't put files back.";
+        assert_eq!(row(too_large), ("Off", why.to_owned()));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use ratatui_textarea::WrapMode;
 use crate::meter_line::grouped;
 use crate::text_log::shown;
 use crate::ui::checkpoint_words::Checkpoints;
+use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, pieces, plain, wrap,
@@ -41,8 +42,8 @@ const SMALLEST: (u16, u16) = (40, 12);
 /// How many rows a window has when each key of a page gets a row of its own.
 const ROOM_FOR_KEY_ROWS: u16 = 30;
 
-/// The smallest window with room for the rewind page's empty rows and for its keys in full
-/// sentences.
+/// The smallest window with room for empty rows between the parts of a page and for keys that are
+/// explained in full sentences.
 const ROOM_FOR_SENTENCES: (u16, u16) = (76, 20);
 
 /// The rows above the conversation: an empty row, the header and an empty row.
@@ -166,7 +167,7 @@ fn draw_everything(
         .spacing
         .unwrap_or_else(|| Spacing::for_rows(area.height));
     let pad = spacing.padding();
-    let writing_rows = writing_rows(state, area, spacing);
+    let writing_rows = writing_rows(state, area, spacing, look);
     // The writing area sits above an empty row, when there is room for one, and the status
     // line.
     let writing_top = area.height - 1 - pad - writing_rows;
@@ -227,7 +228,7 @@ fn draw_everything(
         .collect();
     state.set_copy_rows(copy_rows);
     note_drawn(state, bar_seen_since, now);
-    draw_writing(frame, state, writing_top, writing_rows, pad, now, look);
+    draw_writing(frame, state, writing_top, writing_rows, spacing, now, look);
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
@@ -600,29 +601,40 @@ impl Table {
     }
 }
 
-/// The rows of the bar about a prompt that was cut off, where it is spaced roomily: what was cut
-/// off, an empty row and each of the three keys.
-const CUT_OFF_ROWS: u16 = 5;
-
-/// The rows of the same bar in a low window: what was cut off and the keys side by side.
-const CUT_OFF_COMPACT_ROWS: u16 = 2;
+/// The keys of the bar about a prompt that was cut off, under what it says: each explained in a
+/// row of its own after an empty one, or in as few rows as they take where that has no room.
+fn cut_off_keys(
+    cut_off: &CutOffPrompt,
+    area: Rect,
+    spacing: Spacing,
+    look: &Look,
+) -> Vec<Vec<Span<'static>>> {
+    let width = writing_text_width(usize::from(area.width));
+    let explained = one_to_a_row(&cut_off.keys(&look.keys), &look.theme);
+    let fits = |row: &Vec<Span>| row.iter().map(Span::width).sum::<usize>() <= width;
+    if spacing == Spacing::Roomy
+        && area.height >= ROOM_FOR_SENTENCES.1
+        && explained.iter().all(fits)
+    {
+        return std::iter::once(Vec::new()).chain(explained).collect();
+    }
+    side_by_side(&cut_off.short_keys(&look.keys), width, &look.theme)
+}
 
 /// How many rows the writing area takes: what is written plus an empty row above and below,
 /// up to a third of the window.
-fn writing_rows(state: &State, area: Rect, spacing: Spacing) -> u16 {
+fn writing_rows(state: &State, area: Rect, spacing: Spacing, look: &Look) -> u16 {
     let text_width = writing_text_width(usize::from(area.width)).max(1);
     if let Some(question) = &state.question {
-        let theme = &state.colours();
-        let rows = question_lines(question, text_width, question_room(area, spacing), theme)
+        let room = question_room(area, spacing);
+        let rows = question_lines(question, text_width, room, &look.theme)
             .lines
             .len();
         return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
     }
-    if state.cut_off.is_some() {
-        return match spacing {
-            Spacing::Roomy => CUT_OFF_ROWS + 2 * spacing.padding(),
-            Spacing::Compact => CUT_OFF_COMPACT_ROWS,
-        };
+    if let Some(cut_off) = &state.cut_off {
+        let rows = 1 + cut_off_keys(cut_off, area, spacing, look).len();
+        return u16::try_from(rows).unwrap_or(u16::MAX) + 2 * spacing.padding();
     }
     let wrapped: usize = state
         .writing
@@ -814,12 +826,13 @@ fn draw_writing(
     state: &mut State,
     top: u16,
     rows: u16,
-    pad: u16,
+    spacing: Spacing,
     now: Timestamp,
     look: &Look,
 ) {
     let theme = &look.theme;
     let area = frame.area();
+    let pad = spacing.padding();
     let fill = Style::new().bg(theme.writing_fill);
     let bar = match state.activity {
         // A question waits for the user: red for a command the gate stopped, green for hosts
@@ -874,12 +887,7 @@ fn draw_writing(
             Style::new().fg(theme.red).add_modifier(Modifier::BOLD),
         );
         let mut lines = vec![vec![said]];
-        if text.height == CUT_OFF_ROWS {
-            lines.push(Vec::new());
-            lines.extend(one_to_a_row(&cut_off.keys(&look.keys), theme));
-        } else {
-            lines.extend(side_by_side(&cut_off.short_keys(&look.keys), width, theme));
-        }
+        lines.extend(cut_off_keys(cut_off, area, spacing, look));
         put_in_writing_area(buffer, text, lines);
         return;
     }
@@ -1227,7 +1235,6 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
-    use crate::ui::cut_off_bar::CutOffPrompt;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::sample::{
@@ -3092,6 +3099,14 @@ mod tests {
         let asked_row = u16::try_from(asked_row).unwrap();
         let start = u16::try_from(TEXT_START).unwrap();
         assert_eq!(colour_at(&buffer, start, asked_row).0, DARK.green);
+
+        // The longest key and its words take 31 columns, and 10 stay free beside them.
+        let mut shows = |width, key: &str| {
+            let screen = text(&drawn(&mut state, width, 80, "00:03.000"));
+            screen.contains(key)
+        };
+        assert!(shows(41, "y   allow them for this session"));
+        assert!(shows(40, "y allow them for this session"));
     }
 
     #[test]
@@ -3259,6 +3274,8 @@ mod tests {
                 assert!(screen.contains(wanted), "{width}x{height}:\n{screen}");
             }
             assert!(screen.contains("halter"), "{width}x{height}:\n{screen}");
+            // The command is all there, so there are no rows to count.
+            assert!(!screen.contains("(rows"), "{width}x{height}:\n{screen}");
             let y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
             assert_eq!(state.take_key(y), None);
         }
@@ -3316,8 +3333,8 @@ mod tests {
         assert_eq!(question.shown_at, Some(at("00:30.000")));
     }
 
-    #[test]
-    fn a_compact_window_gives_the_cut_off_bar_its_two_rows_alone() {
+    /// A session whose first prompt was cut off.
+    fn cut_off() -> State {
         let mut state = questioned("true");
         state.question = None;
         state.cut_off = Some(CutOffPrompt {
@@ -3329,6 +3346,45 @@ mod tests {
             shown_at: None,
             stop_armed: false,
         });
+        state
+    }
+
+    #[test]
+    fn a_small_window_shows_each_key_of_the_cut_off_bar() {
+        let (width, height) = SMALLEST;
+        for spacing in [Spacing::Roomy, Spacing::Compact] {
+            for (stop_armed, keys) in [
+                (false, ["return carry on   s end it", "r rewind"]),
+                (true, ["return carry on", "s again to end it   r rewind"]),
+            ] {
+                let mut state = cut_off();
+                state.spacing = Some(spacing);
+                state.cut_off.as_mut().unwrap().stop_armed = stop_armed;
+                let shown = text(&drawn(&mut state, width, height, "00:30.000"));
+                for key in keys {
+                    assert!(shown.contains(key), "{spacing:?} {key:?}\n{shown}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cut_off_bar_explains_its_keys_only_where_they_fit() {
+        let explained = |width, height| {
+            let mut state = cut_off();
+            state.spacing = Some(Spacing::Roomy);
+            let shown = text(&drawn(&mut state, width, height, "00:30.000"));
+            shown.contains("return   carry on from here")
+        };
+        assert!(explained(100, 20));
+        assert!(!explained(100, 19));
+        assert!(explained(55, 20));
+        assert!(!explained(54, 20));
+    }
+
+    #[test]
+    fn a_compact_window_gives_the_cut_off_bar_its_two_rows_alone() {
+        let mut state = cut_off();
         for (spacing, rows, key) in [
             (Spacing::Roomy, 7, "return   carry on from here"),
             (Spacing::Compact, 2, "return carry on   s end it   r rewind"),
@@ -3460,9 +3516,9 @@ mod tests {
             rows_of(&preview, 3..11),
             [
                 "      Rewind to before prompt 4",
-                "      Halter will put these files",
-                "      back",
+                "      Halter will delete these files",
                 "         src/leap.py",
+                "            it wasn't there before",
                 "      return rewind   f only files",
                 "      c only conversation   d changes",
                 "      i also the cut-off files",

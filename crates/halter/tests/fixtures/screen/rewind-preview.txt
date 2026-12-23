@@ -6,9 +6,9 @@
       run the tests once more
 
 
-      Halter will put these files back
+      Halter will delete these files
 
-         src/leap.py    deleted, because it wasn't there then
+         src/leap.py    it wasn't there before prompt 4
 
 
       Halter will leave these files alone

@@ -1,6 +1,5 @@
 //! Draws what a rewind would change in each file, for the pager.
 
-use halter_core::receipt::RestoreAction;
 use halter_core::rewind::differences::{FileContents, FileDifference, FileDifferences, HeldFile};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -9,7 +8,7 @@ use crate::meter_line::grouped;
 use crate::ui::edit_diff::whole_file_diff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::layout::View;
-use crate::ui::rewind_receipt::restored_words;
+use crate::ui::rewind_receipt::BROUGHT_BACK;
 use crate::ui::step_lines::diff_lines;
 use crate::ui::theme::{Theme, marks};
 
@@ -47,18 +46,14 @@ pub(crate) fn difference_lines(
     lines
 }
 
-/// The file's name and what becomes of it, as the preview has it.
+/// The file's name and what becomes of it, where it is there on one side only.
 fn heading(file: &FileDifference) -> String {
-    let action = match (&file.now, &file.then) {
-        (_, None) => RestoreAction::Removed,
-        (None, Some(_)) => RestoreAction::BroughtBack,
-        (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
-    };
     // A line break in a name could pass for a row of Halter's own.
     let path = file.path.replace('\n', "\\n");
-    match restored_words(action) {
-        Some(words) => format!("{path}   {words}"),
-        None => path,
+    match (&file.now, &file.then) {
+        (_, None) => format!("{path}   deleted, because it wasn't there then"),
+        (None, Some(_)) => format!("{path}   {BROUGHT_BACK}"),
+        (Some(_), Some(_)) => path,
     }
 }
 
