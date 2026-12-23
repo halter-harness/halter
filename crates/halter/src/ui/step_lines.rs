@@ -410,12 +410,7 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
             format!("failed with exit code {code}"),
             theme.red,
         ),
-        (ToolStatus::TimedOut, _) => (marks::FAILED, TIMED_OUT.to_owned(), theme.red),
-        _ => (
-            marks::FAILED,
-            plain(end.output.lines().next().unwrap_or_default()),
-            theme.red,
-        ),
+        _ => (marks::FAILED, reason(&end.output), theme.red),
     };
     let took = took(end, &words);
     vec![
@@ -424,8 +419,21 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
     ]
 }
 
-/// How a command that ran past its time limit ended, before how long it ran.
-pub(crate) const TIMED_OUT: &str = "timed out";
+/// Why a command did not exit on its own, from the first line of its `output`, with a time
+/// written as the rest of the screen writes one: `12s` for `12 s`.
+pub(crate) fn reason(output: &str) -> String {
+    let line = plain(output.lines().next().unwrap_or_default());
+    let mut reason = String::with_capacity(line.len());
+    let mut after_number = false;
+    for (index, word) in line.split(' ').enumerate() {
+        if index > 0 && !(after_number && word == "s") {
+            reason.push(' ');
+        }
+        reason.push_str(word);
+        after_number = word.parse::<f64>().is_ok();
+    }
+    reason
+}
 
 /// How long a step took, to follow the `words` on how it ended: ` in 0.8s` for one that
 /// passed and ` after 0.8s` for one that did not. Nothing when that is not known or the words
@@ -768,10 +776,23 @@ mod tests {
         let timed_out = rows(&ended(
             ToolStatus::TimedOut,
             None,
-            "timed out after 0.8 s and was stopped\nslow",
+            "timed out after 30 s and was stopped\nslow",
         ));
         assert_eq!(timed_out[1], "   │  slow");
-        assert_eq!(timed_out.last().unwrap(), "   │  ✗ timed out after 0.8s");
+        assert_eq!(
+            timed_out.last().unwrap(),
+            "   │  ✗ timed out after 30s and was stopped"
+        );
+
+        let out_of_time = rows(&ended(
+            ToolStatus::TimedOut,
+            None,
+            "stopped after 0.5 s because the prompt's time ran out\n(no output)",
+        ));
+        assert_eq!(
+            out_of_time.last().unwrap(),
+            "   │  ✗ stopped after 0.5s because the prompt's time ran out"
+        );
 
         let killed = rows(&ended(
             ToolStatus::Completed,

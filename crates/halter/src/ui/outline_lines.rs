@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::ui::edit_diff::EditDiff;
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, plain};
 use crate::ui::state::{StepEnd, seconds_between};
-use crate::ui::step_lines::{CUT_OFF, TIMED_OUT, Unended, cut, passed, took};
+use crate::ui::step_lines::{CUT_OFF, Unended, cut, passed, reason, took};
 use crate::ui::theme::{Theme, marks};
 
 /// The columns kept free between a step's text and its result.
@@ -125,17 +125,12 @@ fn command_result(end: &StepEnd, theme: &Theme) -> Vec<Span<'static>> {
         (format!("{} finished", marks::PASSED), theme.green)
     } else if end.status == ToolStatus::Completed {
         (format!("{} failed", marks::FAILED), theme.red)
-    } else if end.status == ToolStatus::TimedOut {
-        (format!("{} {TIMED_OUT}", marks::FAILED), theme.red)
     } else {
         (
             format!(
                 "{} {}",
                 marks::FAILED,
-                cut(
-                    &plain(end.output.lines().next().unwrap_or_default()),
-                    REASON_WIDTH
-                )
+                cut(&reason(&end.output), REASON_WIDTH)
             ),
             theme.red,
         )
@@ -285,7 +280,10 @@ mod tests {
         )
         .to_string();
 
-        assert!(line.ends_with("✗ timed out after 30s"), "{line}");
+        assert!(
+            line.ends_with("✗ timed out after 30s and was stopped"),
+            "{line}"
+        );
     }
 
     #[test]
