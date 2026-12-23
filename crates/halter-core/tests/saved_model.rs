@@ -297,3 +297,14 @@ fn a_save_waits_two_seconds_for_another_halter_and_then_gives_up() {
     assert!(matches!(failed, Err(SaveModelError::Busy)));
     assert_eq!(folder.text(), PROFILE);
 }
+
+#[test]
+fn a_file_that_cannot_be_read_as_text_is_left_as_it_was() {
+    let folder = Folder::new();
+    fs::write(folder.file(), b"\xff\xfe made up").unwrap();
+
+    let saved = block_on(save_model(&folder.file(), &claude(), None, &clock()));
+
+    assert!(matches!(saved, Err(SaveModelError::NotWritten { .. })));
+    assert_eq!(fs::read(folder.file()).unwrap(), b"\xff\xfe made up");
+}
