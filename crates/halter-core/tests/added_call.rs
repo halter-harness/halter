@@ -1,6 +1,11 @@
 //! Runs whole sessions whose model calls a tool beyond the shell and the edit tool, with a
 //! stand-in that answers its calls.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
+)]
+
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -654,7 +659,7 @@ async fn a_tool_that_needs_a_yes_is_refused_and_never_called() {
         assert_eq!(*status, ToolStatus::RefusedByBoundary);
         assert!(text.contains("the user has not marked this tool"), "{text}");
         assert_eq!(started(&lines), 0);
-        assert!(runner.calls().is_empty());
+        assert_eq!(runner.calls(), []);
     }
 }
 
@@ -800,7 +805,7 @@ async fn a_tool_that_is_no_longer_set_up_is_refused_and_a_new_one_is_not_called(
     assert_eq!(results[0].0, ToolStatus::RefusedByBoundary);
     assert!(results[0].1.contains("is not set up now"), "{results:?}");
     assert_eq!(results[1].0, ToolStatus::Rejected);
-    assert!(new.calls().is_empty());
+    assert_eq!(new.calls(), []);
 }
 
 #[tokio::test]
