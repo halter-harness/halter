@@ -7,6 +7,7 @@ mod checkpoint_setup;
 mod closed_session;
 mod credential_warning;
 mod drive;
+mod earlier_session;
 mod edit_entry;
 mod editor_questions;
 mod environment_names;

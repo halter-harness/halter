@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::record::Record;
-use halter_core::session_list::{SessionList, SessionSummary, Standing, sessions_of};
+use halter_core::session_list::{
+    Conversation, SessionList, SessionSummary, Standing, conversations, sessions_of,
+};
 
 /// A session of four prompts, rewound after the second and rewound again after the third.
 const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
@@ -162,6 +164,52 @@ fn only_this_workspaces_sessions_with_a_prompt_are_listed() {
 
     assert_eq!(ids(&list), ["ours"]);
     assert_eq!(list.unreadable, 0);
+}
+
+#[test]
+fn conversations_are_those_of_one_workspace_or_of_every_one() {
+    let sessions = Sessions::new();
+    sessions.write("ours", 35, &[]);
+    sessions.write("other-folder", 9, &[(WORKSPACE, "/home/dev/shop")]);
+    sessions.write("no-prompt", 1, &[]);
+    sessions.write(
+        "newer",
+        35,
+        &[(r#""schema_version":3"#, r#""schema_version":9"#)],
+    );
+    let found = |workspace: Option<&str>| conversations(&sessions.0, workspace.map(Path::new));
+
+    let ours = Conversation {
+        session_id: "ours".to_owned(),
+        workspace: PathBuf::from(WORKSPACE),
+        prompt: "run the tests once more".to_owned(),
+        last_used: "2027-01-12T09:14:01Z".parse().unwrap(),
+    };
+    let every_one = found(None).unwrap();
+    let ids: Vec<_> = every_one
+        .iter()
+        .map(|one| one.session_id.as_str())
+        .collect();
+    assert_eq!(ids, ["ours", "other-folder"]);
+    assert_eq!(every_one[0], ours);
+    assert_eq!(every_one[1].workspace, Path::new("/home/dev/shop"));
+    assert_eq!(found(Some(WORKSPACE)).unwrap(), [ours]);
+}
+
+#[test]
+fn conversations_are_found_without_a_lock_on_any_session() {
+    let sessions = Sessions::new();
+    sessions.write("one", 35, &[]);
+    let lock = sessions.0.join("one/lock");
+
+    assert_eq!(conversations(&sessions.0, None).unwrap().len(), 1);
+    assert!(
+        !lock.exists(),
+        "a lock would be taken on {}",
+        lock.display()
+    );
+    let _open = Record::open(&sessions.0, "one").unwrap();
+    assert!(lock.exists());
 }
 
 #[test]

@@ -12,6 +12,7 @@ use halter_core::event::{Entry, ToolStatus};
 use halter_core::gate_environment::GateEnvironment;
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::CheckpointSettings;
 use halter_core::policy::Policy;
 use halter_core::receipt::{Receipt, RestoreAction, RewindKind};
@@ -136,6 +137,7 @@ async fn rewound(
         os_sandbox: Some(sandbox(scratch)),
         checkpoints: CheckpointSetup::On(Box::new(store)),
         skills: None,
+        person: PersonAt::Terminal,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

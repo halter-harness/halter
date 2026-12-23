@@ -76,7 +76,9 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 }
 ```
 
-It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter` for the profile, the model, the sandbox and the caps. The variable that holds the model's key has to be in the environment the editor starts Halter with. Each conversation in the editor is a session of its own, with a record like any other: `halter --resume` opens it in the terminal, and `halter rewind` takes it back.
+It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter` for the profile, the model, the sandbox and the caps. The variable that holds the model's key has to be in the environment the editor starts Halter with.
+
+Each conversation in the editor is a session of its own, with a record like any other. The editor lists your earlier sessions and opens them again, those you started in the terminal too, and `halter --resume` opens one from the editor in the terminal. A session opens only in the project it works in, and in one place at a time. It keeps its own model, sandbox and record, and everything you approved is checked again. When its last prompt was cut off, your next message carries it on, and a question that was open is asked again. `halter rewind` takes a session back once it is closed.
 
 The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. Halter does not use the MCP servers an editor offers, since you have not approved them. It names each one with the lines that add it to your policy, or says why your policy can't take it. A server started with `npx`, for example, has to be installed first.
 

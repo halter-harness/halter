@@ -192,6 +192,7 @@ impl Scratch {
             os_sandbox: Some(self.sandbox()),
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
             skills: None,
+            person: PersonAt::Terminal,
             decision: None,
             added_tools,
             hooks: Vec::new(),
