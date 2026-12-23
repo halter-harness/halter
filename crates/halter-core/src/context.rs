@@ -7,12 +7,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::active_path::active_path;
-use crate::changed_profile::profile_now;
+use crate::changed_profile::{RepliesNow, profile_now};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::model::{
     Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE, Message, ModelRequest,
-    StopReason, ToolResult,
+    ProviderContent, StopReason, ToolResult, UNREADABLE_PICTURE_LINE,
 };
 use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
@@ -78,6 +78,11 @@ pub enum ContextError {
 ///   reply that was cut off or refused is left out, and so is one with no text and no call,
 ///   which both API formats refuse in the middle of a history. Lines that are not messages,
 ///   such as `turn_started`, are left out too.
+/// - A reply of another model than the one in force keeps its text and its calls and loses that
+///   model's own copy, with the reasoning in it. Its calls get ids made from their place in the
+///   conversation, since some models use one id twice and some providers refuse the form of another's.
+/// - After a change to a model that isn't known to read pictures, a line that names the saved copy
+///   stands in place of each one. They are back once a model that reads them is in force.
 /// - Results are paired with calls only within the reply they follow, so a call id that a
 ///   provider reuses in a later reply cannot pick up an earlier result.
 /// - A result is marked as an error unless its status is `completed`.
@@ -109,6 +114,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         before_words: told_before_words(lines, &path),
         missing_pictures: missing_pictures(rest),
         offered: &tools,
+        replies: RepliesNow::of(lines),
         ..Messages::default()
     };
     for line in rest {
@@ -196,21 +202,69 @@ struct Messages<'a> {
     cleared_through: Option<u64>,
     /// The saved pictures that are gone or changed, each with the line that says so.
     missing_pictures: HashMap<&'a str, u64>,
+    /// Whether a result so far has a picture that isn't missing, shown or left out.
+    has_pictures: bool,
     /// The newest line that changed a message which is built already. The replies before that line
     /// were given when the message was as it had been.
     changed_by: Option<u64>,
     /// The tools the model is offered.
     offered: &'a [ToolSpec],
+    /// How the replies stand to the model the request is for.
+    replies: RepliesNow,
+    /// How many calls have a new id so far.
+    renamed: u32,
 }
 
 struct OpenCall {
+    /// The id in the record, which its result names.
     id: String,
+    /// The id the model is shown.
+    shown_id: String,
     /// Whether it calls a tool beyond the shell and the edit tool.
     to_added_tool: bool,
     result: Option<ToolResult>,
 }
 
 impl Messages<'_> {
+    /// Gives each call in `blocks` an id made from its place among the renamed calls. It has nine
+    /// letters and digits, the one form that every provider takes.
+    fn rename_calls(&mut self, blocks: &mut [Block]) {
+        for block in blocks {
+            if let Block::ToolCall { id, .. } | Block::MalformedToolCall { id, .. } = block {
+                self.renamed += 1;
+                *id = format!("h{:08}", self.renamed);
+            }
+        }
+    }
+
+    /// Adds the reply of line `seq` and opens its calls.
+    fn add_reply(&mut self, seq: u64, blocks: &[Block], provider_content: &ProviderContent) {
+        let is_own = !self.replies.of_other_models.contains(&seq);
+        let mut shown = blocks.to_vec();
+        if !is_own {
+            self.rename_calls(&mut shown);
+        }
+        self.open = blocks
+            .iter()
+            .zip(&shown)
+            .filter_map(|(block, shown)| {
+                let (id, name) = id_and_name(block)?;
+                Some(OpenCall {
+                    id: id.to_owned(),
+                    shown_id: id_and_name(shown)?.0.to_owned(),
+                    to_added_tool: is_added_tool(name, self.offered),
+                    result: None,
+                })
+            })
+            .collect();
+        self.done.push(Message::Assistant {
+            blocks: shown,
+            provider_content: is_own.then(|| provider_content.clone()),
+            earlier_changed: self.changed_by.is_some_and(|by| seq < by)
+                || (self.has_pictures && self.replies.with_other_pictures.contains(&seq)),
+        });
+    }
+
     fn add(&mut self, line: &Line) -> Result<(), ContextError> {
         match &line.entry {
             Entry::PromptStarted { text, .. } => {
@@ -250,20 +304,7 @@ impl Messages<'_> {
             } => {
                 self.close_reply()?;
                 if is_complete(*stop) && !blocks.is_empty() {
-                    self.open = blocks
-                        .iter()
-                        .filter_map(id_and_name)
-                        .map(|(id, name)| OpenCall {
-                            id: id.to_owned(),
-                            to_added_tool: is_added_tool(name, self.offered),
-                            result: None,
-                        })
-                        .collect();
-                    self.done.push(Message::Assistant {
-                        blocks: blocks.clone(),
-                        provider_content: provider_content.as_ref().clone(),
-                        earlier_changed: self.changed_by.is_some_and(|by| line.seq < by),
-                    });
+                    self.add_reply(line.seq, blocks, provider_content);
                 }
                 if self.open.is_empty() {
                     self.end_turn();
@@ -318,8 +359,8 @@ impl Messages<'_> {
         self.before_words.remove(&seq).unwrap_or_default() + words
     }
 
-    /// The output of a result with a line for each of its pictures that is missing, and the
-    /// pictures that are not.
+    /// The output of a result with a line for each of its pictures that is missing or that the
+    /// model can't read, and the pictures that are left.
     fn with_lines_for_missing(
         &mut self,
         output: &str,
@@ -332,6 +373,13 @@ impl Messages<'_> {
                 self.changed_by = self.changed_by.max(Some(by));
                 output.push('\n');
                 output.push_str(MISSING_PICTURE_LINE);
+                continue;
+            }
+            self.has_pictures = true;
+            if self.replies.leaves_pictures_out {
+                output.push('\n');
+                let name = saved.file.rsplit('/').next().unwrap_or(&saved.file);
+                output.push_str(&UNREADABLE_PICTURE_LINE.replace("{file}", name));
             } else {
                 there.push(Picture {
                     saved: saved.clone(),
@@ -360,6 +408,7 @@ impl Messages<'_> {
             })?;
         result.cleared_line =
             (result.cleared && call.to_added_tool).then(|| cleared_line(output_file));
+        result.call_id.clone_from(&call.shown_id);
         call.result = Some(result);
         if self.open.iter().all(|call| call.result.is_some()) {
             self.close_reply()?;

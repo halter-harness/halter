@@ -1,5 +1,7 @@
 //! The profile that an open session goes by, which the user can change after its start.
 
+use std::collections::HashSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +32,14 @@ impl ChangedProfile {
             settings,
             defaults,
         }
+    }
+
+    /// The same change with limits that fit the window of its model, when that is known. A reply
+    /// may hold a quarter of it at most.
+    pub(crate) fn fitted(&self) -> ChangedProfile {
+        let mut settings = self.settings.clone();
+        settings.fit_to_window();
+        ChangedProfile::new(settings, self.defaults.clone())
     }
 }
 
@@ -71,4 +81,65 @@ pub fn key_variables(lines: &[Line]) -> Vec<String> {
         }
     }
     names
+}
+
+/// Whether two profiles name the same model at the same address, so what one gave is the other's
+/// own: its cache and its reasoning.
+pub(crate) fn is_same_model(one: &Profile, other: &Profile) -> bool {
+    let (one, other) = (&one.model, &other.model);
+    (one.provider, &one.id, &one.base_url) == (other.provider, &other.id, &other.base_url)
+}
+
+/// How the replies of a record stand to the profile in force after it.
+#[derive(Debug, Default)]
+pub(crate) struct RepliesNow {
+    /// The `seq` of each reply that another model gave.
+    pub(crate) of_other_models: HashSet<u64>,
+    /// The `seq` of each reply whose request showed pictures where one of now leaves them out, or
+    /// left them out where one of now shows them.
+    pub(crate) with_other_pictures: HashSet<u64>,
+    /// Whether a request of now leaves the pictures out.
+    pub(crate) leaves_pictures_out: bool,
+}
+
+impl RepliesNow {
+    /// Goes through `lines`, the whole record, whose changes hold for every branch.
+    pub(crate) fn of(lines: &[Line]) -> RepliesNow {
+        let mut replies = RepliesNow::default();
+        let Some(now) = profile_now(lines) else {
+            return replies;
+        };
+        replies.leaves_pictures_out = last_change(lines).is_some_and(leaves_pictures_out);
+        let mut is_other = false;
+        let mut left_out = false;
+        for line in lines {
+            match &line.entry {
+                Entry::SessionStarted(manifest) => {
+                    is_other = !is_same_model(&manifest.profile, now);
+                }
+                Entry::SessionChanged(change) => {
+                    if let Some(change) = &change.profile {
+                        is_other = !is_same_model(&change.settings, now);
+                        left_out = leaves_pictures_out(change);
+                    }
+                }
+                Entry::AssistantMessage { .. } => {
+                    if is_other {
+                        replies.of_other_models.insert(line.seq);
+                    }
+                    if left_out != replies.leaves_pictures_out {
+                        replies.with_other_pictures.insert(line.seq);
+                    }
+                }
+                _ => {}
+            }
+        }
+        replies
+    }
+}
+
+/// Whether requests leave out the pictures so far after `change`: its model isn't known to read
+/// any. The model of line 0 needs no such rule, since it was shown only what it reads.
+fn leaves_pictures_out(change: &ChangedProfile) -> bool {
+    change.settings.model.reads_pictures != Some(true)
 }

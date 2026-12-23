@@ -1,6 +1,8 @@
 //! Writes a model request as the body of a Messages API call.
 
-use halter_core::model::{Block, Effort, Message, ModelRequest, Provider, ToolResult};
+use halter_core::model::{
+    Block, Effort, Message, ModelRequest, Provider, ProviderContent, ToolResult,
+};
 use halter_core::picture::Picture;
 use halter_core::tool::ToolSpec;
 use serde_json::{Map, Value, json};
@@ -90,17 +92,13 @@ fn messages(messages: &[Message]) -> Vec<Value> {
                 blocks,
                 provider_content,
                 earlier_changed,
-            } => match provider_content.provider {
+            } => match own(provider_content.as_ref()) {
                 // Sent back exactly as it arrived, thinking blocks and their signatures included,
                 // because the API refuses a history whose reasoning was changed. It refuses thinking
                 // that came after something that has changed too, so that is left out whole.
-                Provider::Anthropic if *earlier_changed => {
-                    without_thinking(provider_content.message.clone())
-                }
-                Provider::Anthropic => provider_content.message.clone(),
-                Provider::OpenaiCompatible | Provider::OpenaiResponses => {
-                    assistant_from_blocks(blocks)
-                }
+                Some(message) if *earlier_changed => without_thinking(message.clone()),
+                Some(message) => message.clone(),
+                None => assistant_from_blocks(blocks),
             },
             Message::ToolResults { results } => user(results.iter().map(tool_result).collect()),
         };
@@ -110,6 +108,13 @@ fn messages(messages: &[Message]) -> Vec<Value> {
         }
     }
     written
+}
+
+/// The model's own copy of a reply, when it came in this format.
+fn own(content: Option<&ProviderContent>) -> Option<&Value> {
+    content
+        .filter(|content| content.provider == Provider::Anthropic)
+        .map(|content| &content.message)
 }
 
 /// An assistant message with none of its thinking, which leaves its text and its tool calls.
@@ -161,7 +166,7 @@ fn picture(picture: &Picture) -> Value {
     }})
 }
 
-/// An assistant message rebuilt from the plain blocks, for a reply that another provider wrote.
+/// An assistant message rebuilt from the plain blocks, for a reply that another model wrote.
 fn assistant_from_blocks(blocks: &[Block]) -> Value {
     let content: Vec<Value> = blocks
         .iter()
@@ -186,7 +191,6 @@ mod tests {
     use crate::picture_data::made_up_picture;
     use crate::turn_requests::{turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
-    use halter_core::model::ProviderContent;
 
     /// Each content block of a body's messages with its role, as the bytes the API reads. Two
     /// user messages in a row are sent as one, so the blocks, not the messages, are what must
@@ -380,10 +384,10 @@ mod tests {
             blocks: vec![Block::Text {
                 text: "something else".to_owned(),
             }],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::Anthropic,
                 message: stored.clone(),
-            },
+            }),
             earlier_changed: false,
         };
         let written = body("m", &request(vec![user_text("hi"), reply]));
@@ -402,10 +406,10 @@ mod tests {
         ]});
         let reply = Message::Assistant {
             blocks: Vec::new(),
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::Anthropic,
                 message: stored,
-            },
+            }),
             earlier_changed: true,
         };
         let written = body("m", &request(vec![user_text("hi"), reply]));
@@ -434,10 +438,10 @@ mod tests {
                     error: "EOF while parsing".to_owned(),
                 },
             ],
-            provider_content: ProviderContent {
+            provider_content: Some(ProviderContent {
                 provider: Provider::OpenaiCompatible,
                 message: json!({"role": "assistant", "reasoning_content": "hidden"}),
-            },
+            }),
             earlier_changed: false,
         };
         let written = body("m", &request(vec![user_text("hi"), reply]));

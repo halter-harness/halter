@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use crate::changed_profile::profile_now;
+use crate::changed_profile::{is_same_model, profile_now};
 use crate::event::{Entry, Line};
 use crate::model::Usage;
 use crate::profile::Profile;
@@ -207,15 +207,6 @@ pub fn meter_now(lines: &[Line]) -> Option<MeterRow> {
         row.window_share = window_share(row.request_tokens, Some(now));
     }
     Some(row)
-}
-
-/// Whether two profiles name the same model at the same address, so one cache serves both.
-fn is_same_model(one: &Profile, other: &Profile) -> bool {
-    let place = |profile: &Profile| {
-        let model = &profile.model;
-        (model.provider, model.id.clone(), model.base_url.clone())
-    };
-    place(one) == place(other)
 }
 
 /// The profile that `entry` changes the session to, if it does.
