@@ -60,18 +60,25 @@ fn broken(problem: &ServerProblem) -> &'static str {
 
 /// Whether the server is on in the open session, and in new ones where that differs.
 fn status(server: &ListedServer, in_force: &InForce) -> &'static str {
+    let here = in_force.uses(&server.name);
     let problem = server.problem.as_ref().map(|problem| problem.kind);
-    match (in_force.uses(&server.name), server.is_on, problem) {
-        (true, true, None) => "On",
-        (true, true, Some(ProblemKind::NeedsReview | ProblemKind::LeftOut)) => {
-            "On. New sessions can't use it."
-        }
+    match (here, server.is_on, problem) {
         (true, true, Some(ProblemKind::StopsSessions)) => "On here. Stops new sessions.",
-        (true, false, _) => "On. Off in new sessions.",
-        (false, true, Some(ProblemKind::NeedsReview)) => "Needs review",
-        (false, true, Some(ProblemKind::LeftOut)) => "Can't be used",
         (false, true, Some(ProblemKind::StopsSessions)) => "Stops new sessions",
-        (false, true, None) => "Off here. On in new sessions.",
+        (false, true, Some(ProblemKind::NeedsReview)) => "Needs review",
+        (_, is_on, problem) => here_and_in_new_sessions(here, is_on, problem.is_none()),
+    }
+}
+
+/// Whether something is on in the open session, and in new ones where that differs. It is on in
+/// the policy file or off, and new sessions can use it or not.
+pub(super) fn here_and_in_new_sessions(here: bool, in_file: bool, is_usable: bool) -> &'static str {
+    match (here, in_file, is_usable) {
+        (true, true, true) => "On",
+        (true, true, false) => "On. New sessions can't use it.",
+        (true, false, _) => "On. Off in new sessions.",
+        (false, true, false) => "Can't be used",
+        (false, true, true) => "Off here. On in new sessions.",
         (false, false, _) => "Off",
     }
 }
@@ -156,7 +163,7 @@ pub(super) fn server_tables(
 
 /// The switch of a server. Return turns it off where the open session or new ones have it, and on
 /// where neither does. One that only new sessions have is turned on here first, where this session
-/// started with its tools.
+/// started with its tools. One that new sessions could not use is turned on here alone.
 fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForce) -> Row {
     let name = &server.name;
     let here = in_force.uses(name);
@@ -179,14 +186,14 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
     } else {
         None
     };
-    let (about, then) = match (blocked, turns_on, has_it) {
-        (Some(why), _, _) => (why, OnReturn::Nothing),
-        (None, true, true) => (
+    let (about, then) = match (&blocked, turns_on, has_it) {
+        (Some(why), _, false) => (why.clone(), OnReturn::Nothing),
+        (Some(_), _, true) | (None, true, true) => (
             format!(
                 "Turning {name} on takes effect now and costs nothing. Its tools are still in the \
                  prompt, and Halter connects to it at the first call."
             ),
-            if server.is_on {
+            if server.is_on || blocked.is_some() {
                 OnReturn::SwitchServer(name.clone(), true)
             } else {
                 in_file(true)
@@ -216,6 +223,8 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
     let mut about = vec![about];
     if server.problem.is_some() && server.is_on {
         about.insert(0, standing(server, in_force));
+    } else if has_it && let Some(why) = blocked {
+        about.insert(0, format!("{why} It can be on in this session alone."));
     }
     Row {
         name: "Status".to_owned(),
@@ -228,7 +237,7 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
     }
 }
 
-fn on_or_off(on: bool) -> &'static str {
+pub(super) fn on_or_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
@@ -456,6 +465,12 @@ pub(crate) mod tests {
         let asked = press(&mut on(unreviewed("github", false), here()), RETURN);
         assert_eq!(asked, Asked::SwitchServer("github".to_owned(), false));
         let asked = press(&mut on(unreviewed("docs", true), here()), RETURN);
+        assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
+        let mut page = on(unreviewed("docs", false), here());
+        let shown = text(&page);
+        assert!(shown.contains("you have not approved it."), "{shown}");
+        assert!(shown.contains("in this session alone"), "{shown}");
+        let asked = press(&mut page, RETURN);
         assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
     }
 

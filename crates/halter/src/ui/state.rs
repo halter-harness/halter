@@ -32,7 +32,7 @@ use halter_core::session::{
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
-use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call};
+use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -314,6 +314,10 @@ pub(crate) enum SettingsAsk {
     /// Give the tool that the model calls by this name another word in the open session, and leave
     /// the file as it is.
     SetToolHere(String, ToolWord),
+    /// Turn the web search on or off in the open session, and leave the file as it is.
+    SwitchSearch(bool),
+    /// Lets the model propose notes or not in the open session alone, as the policy file has it.
+    SwitchProposals(bool),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -1494,6 +1498,8 @@ impl State {
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
+            settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
+            settings_page::Asked::SwitchProposals(on) => SettingsAsk::SwitchProposals(on),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -1541,7 +1547,12 @@ impl State {
         })
     }
 
-    /// The words that the user gave tools of MCP servers in the open session, by the name the
+    /// What the user said in the session when they were asked whether the web search is on.
+    pub(crate) fn search_choice(&self) -> Option<Decision> {
+        search_choice(&self.lines)
+    }
+
+    /// The words that the user gave tools in the open session, by the name the
     /// model calls each tool by.
     pub(crate) fn words_given(&self) -> BTreeMap<String, ToolWord> {
         let mut words = recorded_tool_words(&self.lines);
@@ -1549,10 +1560,9 @@ impl State {
         words
     }
 
-    /// Takes in that the user gave the tool that the model calls by `name` this word, and returns
-    /// what tells the session.
-    pub(crate) fn give_word(&mut self, name: &str, word: ToolWord) -> Action {
-        let tools = BTreeMap::from([(name.to_owned(), word)]);
+    /// Takes in that the user gave these words to tools, by the names the model calls them by, and
+    /// returns what tells the session.
+    pub(crate) fn give_words(&mut self, tools: BTreeMap<String, ToolWord>) -> Action {
         self.tools_given.extend(tools.clone());
         Action::Change(SessionChange {
             tools,
@@ -6904,6 +6914,21 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn the_last_answer_about_the_web_search_is_the_records() {
+        let mut state = opened_again(vec![session_started()]);
+        assert_eq!(state.search_choice(), None);
+        for (seq, word, choice) in [
+            (1, "off", Decision::Refused),
+            (2, "read", Decision::Allowed),
+        ] {
+            let switched = serde_json::json!({ "tools": { "web_search": word } });
+            state.take_event(line(seq, "00:00.000", "session_changed", switched));
+            assert_eq!(state.search_choice(), Some(choice));
+        }
+    }
+
     #[test]
     fn the_words_on_the_tools_are_the_records_with_what_was_given_since() {
         let given = |tools: Value| serde_json::json!({ "tools": tools });
@@ -6917,7 +6942,7 @@ mod tests {
             ),
         ]);
 
-        let told = state.give_word("github__get_issue", ToolWord::Read);
+        let told = state.give_words([("github__get_issue".to_owned(), ToolWord::Read)].into());
 
         let words: Vec<_> = state.words_given().into_iter().collect();
         let expected = [

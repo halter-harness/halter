@@ -219,6 +219,11 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             PolicyChange::Search(false),
             "[files]\nhidden = [] # none\n\n[search]\nenabled = false\n",
         ),
+        (
+            "[notes]\npropose = true # at most three\n",
+            PolicyChange::NoteProposals(false),
+            "[notes]\npropose = false # at most three\n",
+        ),
     ] {
         assert_change(before, change, after).await;
     }

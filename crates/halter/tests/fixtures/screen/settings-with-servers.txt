@@ -10,6 +10,8 @@
 
 
       All projects    Now
+      Web search      Off here. New sessions ask first.
+      Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       Appearance      Auto theme, spacing by window height
@@ -17,8 +19,6 @@
 
       Programs and services that give the model more tools, over the Model Context Protocol. A
       program runs in a sandbox of its own.
-
-
 
 
 

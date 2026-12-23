@@ -3035,7 +3035,28 @@ mod tests {
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));
         assert_fixture("settings-80", &drawn(&mut state, 80, 24, "00:50.000"));
         assert_fixture("settings-40", &drawn(&mut state, 40, 12, "00:50.000"));
-        press(&mut state, &[DOWN, DOWN, ENTER]);
+        press(&mut state, &[DOWN, DOWN]);
+        assert_fixture("settings-search", &drawn(&mut state, 100, 30, "00:50.000"));
+        assert_fixture(
+            "settings-search-80",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-search-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-search-question",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-search-question-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[KeyCode::Esc, DOWN]);
+        assert_fixture("settings-notes", &drawn(&mut state, 80, 24, "00:50.000"));
+        press(&mut state, &[DOWN, ENTER]);
         assert_fixture(
             "settings-checkpoints",
             &drawn(&mut state, 80, 24, "00:50.000"),
@@ -3182,7 +3203,7 @@ mod tests {
     #[test]
     fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, ENTER, ENTER]);
+        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         let yes = KeyEvent::from(KeyCode::Char('y'));
         assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
@@ -3192,7 +3213,7 @@ mod tests {
         assert_eq!(state.page, None);
 
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, ENTER, ENTER]);
+        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         state.take_key_at(yes, at("00:55.000"));
         assert!(matches!(
@@ -3222,7 +3243,7 @@ mod tests {
     #[test]
     fn a_change_on_the_settings_page_is_asked_for_and_a_paste_there_changes_nothing() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, DOWN, DOWN, ENTER, DOWN]);
+        press(&mut state, &[DOWN, DOWN, DOWN, DOWN, DOWN, ENTER, DOWN]);
         state.take_paste("\ny\n");
         assert_eq!(state.screen_action, None);
         press(&mut state, &[ENTER]);
