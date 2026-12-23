@@ -310,6 +310,7 @@ class _TraceBuilder:
                 "bytes_left_out",
                 "outside_text",
                 "addresses",
+                "pictures",
             )
             if line.get(key) is not None
         }

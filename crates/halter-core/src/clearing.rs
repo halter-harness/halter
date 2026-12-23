@@ -139,6 +139,7 @@ fn retry_promised(path: &[&Line]) -> bool {
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
+            | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -198,6 +199,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -245,6 +247,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }

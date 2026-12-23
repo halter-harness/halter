@@ -484,6 +484,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesMissing { .. }
         | Entry::PromptEnded { .. } => false,
     };
     if holds_checkpoints {

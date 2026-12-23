@@ -331,6 +331,7 @@ async fn the_reply_goes_back_as_its_own_items_with_the_tool_results_after() {
         Message::Assistant {
             blocks: first.blocks,
             provider_content: first.provider_content,
+            earlier_changed: false,
         },
         Message::ToolResults {
             results: vec![
@@ -340,6 +341,7 @@ async fn the_reply_goes_back_as_its_own_items_with_the_tool_results_after() {
                     is_error: false,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 },
                 ToolResult {
                     call_id: "call_example_b".to_owned(),
@@ -347,6 +349,7 @@ async fn the_reply_goes_back_as_its_own_items_with_the_tool_results_after() {
                     is_error: false,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 },
             ],
         },

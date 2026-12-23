@@ -84,6 +84,11 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::ContextCleared { results, bytes, .. } => {
             format!("old tool output cleared: {results} results, {bytes} bytes\n")
         }
+        Entry::PicturesMissing { files } => format!(
+            "saved pictures gone or changed: {}. The model gets a line that says so in their \
+             place\n",
+            files.join(", ")
+        ),
         Entry::CheckpointFailed { failure, .. } => format!(
             "no checkpoint: {}\n",
             json_of(failure)["kind"].as_str().unwrap_or("unknown")
@@ -789,6 +794,25 @@ mod tests {
         assert_eq!(
             render(&line).as_deref(),
             Some("old tool output cleared: 3 results, 12288 bytes\n")
+        );
+    }
+
+    #[test]
+    fn a_missing_picture_is_named_with_what_the_model_gets() {
+        let line = Line {
+            seq: 9,
+            parent: Some(8),
+            ts: "2027-01-10T09:00:00Z".parse().unwrap(),
+            entry: Entry::PicturesMissing {
+                files: vec!["outputs/4-1.png".to_owned(), "outputs/6-1.jpg".to_owned()],
+            },
+        };
+        assert_eq!(
+            render(&line).as_deref(),
+            Some(
+                "saved pictures gone or changed: outputs/4-1.png, outputs/6-1.jpg. The model gets a \
+                 line that says so in their place\n"
+            )
         );
     }
 

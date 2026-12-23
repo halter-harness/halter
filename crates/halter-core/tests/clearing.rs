@@ -99,6 +99,7 @@ impl Record {
             closed_late: false,
             outside_text: false,
             addresses: Vec::new(),
+            pictures: Vec::new(),
         })
     }
 
