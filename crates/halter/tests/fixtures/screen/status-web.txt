@@ -14,8 +14,8 @@
 
       ● The prompt cache is working, so repeated input tokens cost less.
 
-      The model made 1 web search and opened 1 web page so far, 2 of the 100 web calls a session
-      can make. The cost shown is the model's alone.
+      The model made 1 web search and asked for 1 web page so far, 2 of the 100 web calls a
+      session can make. The cost shown is the model's alone.
 
       Checkpoints are on and cover 1,240 files. All checkpoints of this project take 7.0 MB on
       disk. The oldest is from 2 days ago.

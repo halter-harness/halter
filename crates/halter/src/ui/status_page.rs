@@ -43,8 +43,8 @@ pub(crate) struct Session<'a> {
     pub(crate) prices_known: bool,
     /// The searches the model made on the web.
     pub(crate) searches: usize,
-    /// The times the model opened a web page.
-    pub(crate) pages_opened: usize,
+    /// The times the model asked for a web page, those that could not be read too.
+    pub(crate) pages_asked_for: usize,
     /// What there is to say about the session's checkpoints, a paragraph each.
     pub(crate) checkpoints: &'a [String],
 }
@@ -163,19 +163,19 @@ fn paragraph(text: &str, words: usize, style: Style) -> impl Iterator<Item = Lin
 /// What to say about the calls to the web, which are in no row of the table. None when there were
 /// none.
 fn web_calls(session: &Session) -> Option<String> {
-    let (searches, pages_opened) = (session.searches, session.pages_opened);
+    let (searches, pages_asked_for) = (session.searches, session.pages_asked_for);
     let looked_up = format!(
         "made {}",
         counted_as(searches, "web search", "web searches")
     );
-    let opened = format!("opened {}", counted(pages_opened, "web page"));
-    let did = match (searches, pages_opened) {
+    let read = format!("asked for {}", counted(pages_asked_for, "web page"));
+    let did = match (searches, pages_asked_for) {
         (0, 0) => return None,
         (_, 0) => looked_up,
-        (0, _) => opened,
-        (_, _) => format!("{looked_up} and {opened}"),
+        (0, _) => read,
+        (_, _) => format!("{looked_up} and {read}"),
     };
-    let calls = searches + pages_opened;
+    let calls = searches + pages_asked_for;
     let cost = if session.prices_known {
         " The cost shown is the model's alone."
     } else {
@@ -402,7 +402,7 @@ mod tests {
         clicks: true,
         prices_known: true,
         searches: 0,
-        pages_opened: 0,
+        pages_asked_for: 0,
         checkpoints: &[],
     };
 
@@ -724,11 +724,11 @@ mod tests {
 
     #[test]
     fn the_calls_to_the_web_are_counted_only_when_there_are_some() {
-        let shown = |searches, pages_opened, prices_known| {
+        let shown = |searches, pages_asked_for, prices_known| {
             let session = Session {
                 prices_known,
                 searches,
-                pages_opened,
+                pages_asked_for,
                 ..SESSION
             };
             let lines = text(&status_page_lines(&session, &session_rows(), 200, &DARK).0);
@@ -742,12 +742,16 @@ mod tests {
             shown(1, 0, false),
             Some(told("made 1 web search so far, 1"))
         );
-        for (searches, pages_opened, did) in [
-            (0, 1, "opened 1 web page so far, 1"),
-            (3, 2, "made 3 web searches and opened 2 web pages so far, 5"),
+        for (searches, pages_asked_for, did) in [
+            (0, 1, "asked for 1 web page so far, 1"),
+            (
+                3,
+                2,
+                "made 3 web searches and asked for 2 web pages so far, 5",
+            ),
         ] {
             assert_eq!(
-                shown(searches, pages_opened, true),
+                shown(searches, pages_asked_for, true),
                 Some(told(did) + " The cost shown is the model's alone.")
             );
         }

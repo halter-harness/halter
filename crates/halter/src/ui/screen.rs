@@ -316,7 +316,7 @@ fn status_rows(
         clicks: state.clicks,
         prices_known: facts.prices_known,
         searches: state.web_calls(WebTool::Search),
-        pages_opened: state.web_calls(WebTool::Fetch),
+        pages_asked_for: state.web_calls(WebTool::Fetch),
         checkpoints: &checkpoints(state, facts).paragraphs(now),
     };
     let rows = state.meter_rows();

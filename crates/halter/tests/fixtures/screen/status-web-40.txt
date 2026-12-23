@@ -19,9 +19,9 @@
         less.
 
       The model made 1 web search and
-      opened 1 web page so far, 2 of
-      the 100 web calls a session can
-      make. The cost shown is the
+      asked for 1 web page so far, 2
+      of the 100 web calls a session
+      can make. The cost shown is the
       model's alone.
 
       Checkpoints are on and cover
