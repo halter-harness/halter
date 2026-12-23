@@ -6,7 +6,7 @@ use halter_core::event::Entry;
 use serde_json::json;
 
 use crate::mcp_servers::results;
-use crate::model_server::{ModelServer, text, tool_call};
+use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::Scratch;
 use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
 
@@ -121,4 +121,51 @@ fn a_model_that_cannot_be_used_leaves_the_session_as_it_was() {
             .filter(|line| matches!(line.entry, Entry::SessionChanged(_)));
         assert_eq!(changes.count(), 0);
     }
+}
+
+#[test]
+fn a_model_server_on_this_machine_is_found_asked_about_and_remembered() {
+    let hosted = ModelServer::start(Vec::new());
+    let models = json!({"data": [
+        {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
+    ]});
+    // It is asked whether it is Ollama, then for its models, and then to answer the prompt.
+    let here = ModelServer::start(vec![
+        Reply::Status(404, json!({})),
+        Reply::Status(200, models),
+        text("The dates are fixed."),
+    ]);
+    let scratch = Scratch::on_disk(&hosted.base_url);
+    let home = scratch.path().join("home/.halter");
+    fs::create_dir_all(&home).unwrap();
+    let list = home.join("models.toml");
+    // Another path on the same port makes Halter look there, and is no yes to this server.
+    let added = here.base_url.replace("/v1", "/other");
+    let servers = format!(
+        "version = 1\n[[servers]]\nbase_url = \"{added}\"\nname = \"Made up\"\n\
+         provider = \"openai-compatible\"\n"
+    );
+    fs::write(&list, servers).unwrap();
+    let mut halter = start(&scratch, &[], &[]);
+
+    halter.press("/model example-here\r");
+    halter
+        .written
+        .wait_for_a_row("Send this session to vLLM on");
+    // A yes that comes too soon doesn't count, so it is pressed until it does.
+    let kept = format!("\"{}\"", here.base_url);
+    halter.press_until("y", || fs::read_to_string(&list).unwrap().contains(&kept));
+    halter.written.wait_for_a_row("Chosen with /model.");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = here.requests();
+    assert_eq!(requests[2].body["model"], "example-here");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.authorization.is_none())
+    );
 }

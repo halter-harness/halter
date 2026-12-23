@@ -347,8 +347,8 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
     match &mut state.page {
         Some(Page::Notes(page)) => page.drawn_at(now, whole),
         Some(Page::Settings(page)) => page.drawn_at(now, whole),
-        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Models(_) | Page::Changes(_))
-        | None => {}
+        Some(Page::Models(page)) => page.drawn_at(now, whole),
+        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_)) | None => {}
     }
 }
 
@@ -1451,7 +1451,8 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
-    use crate::model_choices::tests::made_up_choices;
+    use crate::model_choices::ModelChoices;
+    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
     use crate::skill_commands::SkillCommand;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
@@ -3506,6 +3507,11 @@ mod tests {
 
     /// The page of the made-up models, opened with `command`.
     fn on_the_model_page(command: &str) -> State {
+        on_the_page_of(made_up_choices(), command)
+    }
+
+    /// The page of `choices`, opened with `command`.
+    fn on_the_page_of(choices: ModelChoices, command: &str) -> State {
         let mut state = finished();
         let mut settings = made_up_choices().used[0].profile.clone();
         settings.model.window_tokens = Some(1_000_000);
@@ -3515,7 +3521,7 @@ mod tests {
         let Some(ScreenAction::Models(name)) = state.screen_action.take() else {
             panic!("{command} asks for the models");
         };
-        state.show_models(made_up_choices(), name.as_deref());
+        state.show_models(choices, name.as_deref());
         state
     }
 
@@ -3542,6 +3548,47 @@ mod tests {
             let page = text(&drawn(&mut state, columns, 24, "00:55.000"));
             let says_all = page.contains("use this model in this session");
             assert_eq!(says_all, whole, "{columns}: {page}");
+        }
+    }
+
+    #[test]
+    fn a_server_on_this_machine_has_its_list_its_question_and_what_was_looked_at() {
+        let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
+        let mut state = on_the_page_of(made_up_choices_with_servers(), "/model");
+        state.take_key(KeyEvent::from(KeyCode::Char('w')));
+        for (size, columns, rows) in sizes {
+            let name = format!("model-looked{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        // All of it can be read in a small window, and no further.
+        for _ in 0..60 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+            drawn(&mut state, 40, 12, "00:55.000");
+        }
+        let end = text(&drawn(&mut state, 40, 12, "00:55.000"));
+        assert!(end.contains("12434."), "{end}");
+        state.take_key(KeyEvent::from(KeyCode::Up));
+        let above = text(&drawn(&mut state, 40, 12, "00:55.000"));
+        assert_ne!(above, end);
+        state.take_key(KeyEvent::from(KeyCode::Esc));
+        for _ in 0..6 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        for _ in 0..3 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        for (size, columns, rows) in sizes {
+            let name = format!("model-server{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        for _ in 0..2 {
+            state.take_key(KeyEvent::from(KeyCode::Up));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        for (size, columns, rows) in sizes {
+            let name = format!("model-question{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }
 

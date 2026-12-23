@@ -71,7 +71,9 @@ In the terminal UI, `/model` lists the models you used before and every provider
 
 Halter closes the session and opens it again with the new model, under the same id. The new model reads the whole conversation, which none of its prompt cache holds yet, so the first call costs more. Reasoning that belongs to the old model is left out. Each call is priced with the model that made it, and a rewind keeps the new model. When the model can't be used, for example because its key is missing or the session has a cost cap and the model has no known price, Halter says why and the session stays as it was.
 
-The page shows only models with tool calling, since Halter needs it. It looks at your environment variables, the keys Halter stored and the price lists it kept. It sends nothing. `~/.halter/models.toml` holds which models you used last, and never a key.
+A model server that runs on your machine stands on the page too: Ollama, LM Studio, llama.cpp, vLLM or Docker Model Runner on its usual port, or on the ports in `HALTER_MODEL_PORTS`, such as `8000,11500`. Its list says which models Halter can work with and why not the others. A model needs tool calling and a context window of at least 32K. Ollama and LM Studio often set a smaller one than the model allows, so raise it there. Any program can answer on such a port, so Halter asks before the first conversation goes to one and remembers your yes for that address. It asks each time about a model that Ollama runs in its cloud.
+
+From hosted providers the page shows only models with tool calling, since Halter needs it. `w` shows what Halter looked at: your environment variables, the keys Halter stored and those ports. Nothing it finds leaves your machine. `~/.halter/models.toml` holds which models you used last, and never a key.
 
 ## In an editor
 

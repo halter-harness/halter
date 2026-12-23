@@ -146,9 +146,13 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Request {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
+    let body = match length {
+        0 => Value::Null,
+        _ => serde_json::from_slice(&body).unwrap(),
+    };
     Request {
         authorization,
-        body: serde_json::from_slice(&body).unwrap(),
+        body,
     }
 }
 

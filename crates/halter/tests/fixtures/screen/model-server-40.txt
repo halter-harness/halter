@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+
+   ❯  example-small:35b
+      example-idle:9b
+
+      Halter needs a context window
+      of at least 32K.
+      example-small:35b is set to 4K,
+
+   esc go back           cost $0.0041
+--- fills
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
