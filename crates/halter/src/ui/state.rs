@@ -1219,8 +1219,7 @@ impl State {
             }
             notes_page::Asked::Edit(note) => self.ask_of_notes(NotesAsk::Edit(note)),
             notes_page::Asked::NotInSight => {
-                self.note =
-                    Some("a bigger window shows the whole note, and then y works".to_owned());
+                self.note = Some("Make the window bigger to keep this note.".to_owned());
             }
         }
     }
@@ -1245,7 +1244,7 @@ impl State {
     pub(crate) fn not_kept(&mut self, text: &str, why: &str) {
         self.page = None;
         self.set_text(&format!("/remember {text}"));
-        self.note = Some(format!("not kept: {why}"));
+        self.note = Some(format!("The note was not kept: {why}."));
     }
 
     /// Takes a key while the rewind page is shown.
@@ -3720,7 +3719,7 @@ mod tests {
         assert_eq!(state.text(), "/remember The PIN is 4711.");
         assert_eq!(
             state.note.as_deref(),
-            Some("not kept: it holds a credential")
+            Some("The note was not kept: it holds a credential.")
         );
     }
 

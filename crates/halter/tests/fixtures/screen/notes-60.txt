@@ -2,15 +2,15 @@
    ◆ halter   ~/code/dates · main          deepseek-flash
 
 
+      The API client is generated. Edit openapi.yaml
+      instead.
+        The model proposed this on 20 Dec 2026, and you
+        kept it.
 
-      Halter sends these to every new session
-
-      20 Dec 2026   The API client is generated.
-                    Edit openapi.yaml instead.
-   ❯  11 Dec 2025   src/legacy/ is frozen until    by you
-                    the March release.
-                    not sent, because src/legacy
-                    no longer exists
+   ❯  src/legacy/ is frozen until the March release.
+        You wrote this on 11 Dec 2025.
+        Halter leaves this one out, because src/legacy no
+        longer exists.
 
       e   change this note in your editor
       x   delete it

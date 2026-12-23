@@ -2,20 +2,20 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
 
-      Notes on this project                                                           2 to answer
+      Notes on this project
 
-      Halter won't send these until you keep them
+      Halter won't send these until you keep them.
 
    ❯  Tests need `docker compose up db` first, or they hang.
-        proposed 22 Dec 2026, about tests/conftest.py
+        The model proposed this on 22 Dec 2026. It is about tests/conftest.py.
 
       Dates are stored in UTC and shown in the shop's zone.
-        proposed 22 Dec 2026, about src/dates.py, src/zone\u{202e}s.py
+        The model proposed this on 22 Dec 2026. It is about src/dates.py and
+        src/zone\u{202e}s.py.
 
 
-      Halter sends these to every new session
+      Halter sends these to every new session.
 
-      20 Dec 2026   The API client is generated. Edit openapi.yaml instead.
 
       y   keep this note
       n   discard it

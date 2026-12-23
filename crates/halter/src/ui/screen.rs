@@ -2621,7 +2621,7 @@ mod tests {
         state.take_key(y);
         assert_eq!(state.screen_action, None);
         let screen = text(&drawn(&mut state, SMALLEST.0, SMALLEST.1, "00:50.000"));
-        assert!(screen.contains("a bigger window"), "{screen}");
+        assert!(screen.contains("Make the window bigger"), "{screen}");
 
         drawn(&mut state, 60, 18, "00:50.000");
         state.take_key(y);
