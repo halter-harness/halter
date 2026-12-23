@@ -8,6 +8,8 @@ mod https_front;
 mod life;
 #[path = "client/server.rs"]
 mod server;
+#[path = "client/web_search.rs"]
+mod web_search;
 
 use std::time::Duration;
 

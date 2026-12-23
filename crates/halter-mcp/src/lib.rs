@@ -12,6 +12,7 @@ mod posted_messages;
 mod server_life;
 mod server_start;
 mod watched;
+mod web_search;
 
 pub use answer::{Answer, AnswerPart};
 pub use client::{CallEnd, Client, Opening, ServerTool};
@@ -22,3 +23,4 @@ pub use server_start::{
     EndingProgram, Input, NotStarted, Output, ServerProgram, StartServer, StartedServer,
     StartingServer,
 };
+pub use web_search::{WebSearch, search_server};

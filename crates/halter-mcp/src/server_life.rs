@@ -45,8 +45,8 @@ pub struct ServerLife<C> {
     server: String,
     /// The tools the session offers, by the server's own names, as the user approved them.
     tools: BTreeMap<String, PinnedTool>,
-    /// The opening that worked when the user approved the server.
-    opening: Opening,
+    /// The opening that worked when the user approved the server, or none when nobody knows.
+    opening: Option<Opening>,
     starter: Box<dyn StartServer>,
     clock: C,
     /// Taken out while a call runs, so a call that is dropped takes the program with it. The
@@ -130,11 +130,11 @@ impl<C: Clock> ServerLife<C> {
     /// The life of the server that the policy file names `server`, which `starter` starts.
     ///
     /// `tools` are those the session offers, by the server's own names and as the user approved
-    /// them. `opening` is the one that worked at the approval.
+    /// them. `opening` is the one that worked at the approval, or none when nobody knows.
     pub fn new(
         server: String,
         tools: BTreeMap<String, PinnedTool>,
-        opening: Opening,
+        opening: Option<Opening>,
         starter: Box<dyn StartServer>,
         clock: C,
     ) -> Self {
@@ -159,6 +159,33 @@ impl<C: Clock> ServerLife<C> {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
     }
 
+    /// Makes one call to the server's own `tool` and returns its answer, or how the call ended
+    /// without one, and the hosts the server asked for.
+    pub(crate) async fn ask(
+        &self,
+        tool: &str,
+        input: &Value,
+        limit: Duration,
+        stop: StopCall<'_>,
+    ) -> (Result<Answer, CallEnding>, Option<NetworkUse>) {
+        let Some(mut state) = self.take_state() else {
+            let why = format!("{} is not running any more.", self.server);
+            return (Err(CallEnding::NotSent { why }), None);
+        };
+        let patience = Patience {
+            stop,
+            time: Box::pin(self.clock.sleep(limit)),
+            limit,
+        };
+        let ended = self.call(&mut state, tool, input, patience).await;
+        if let Some(running) = &state.running {
+            state.network.add(running.take_network_use());
+        }
+        let used = std::mem::take(&mut state.network);
+        self.put_back(state);
+        (ended, (used != NetworkUse::default()).then_some(used))
+    }
+
     /// Makes one call to the server's own `tool`, starting the server when it does not run.
     async fn call(
         &self,
@@ -166,12 +193,12 @@ impl<C: Clock> ServerLife<C> {
         tool: &str,
         input: &Value,
         mut patience: Patience<'_>,
-    ) -> (CallEnding, Vec<AnsweredFile>) {
+    ) -> Result<Answer, CallEnding> {
         let mut opened_again = false;
         loop {
             let running = match self.ready(state, &mut patience).await {
                 Ok(running) => running,
-                Err(why) => return (CallEnding::NotSent { why }, Vec::new()),
+                Err(why) => return Err(CallEnding::NotSent { why }),
             };
             let arguments = input.as_object().cloned().unwrap_or_default();
             let sent = tokio::select! {
@@ -180,13 +207,13 @@ impl<C: Clock> ServerLife<C> {
                 cut = patience.run_out() => Err(cut),
             };
             let why = match sent {
-                Ok(CallEnd::Answered(answer)) => return self.read(answer),
+                Ok(CallEnd::Answered(answer)) => return Ok(answer),
                 // It is gone since the last call, or has forgotten it.
                 Ok(CallEnd::NeverSent(fault)) => {
                     let why = self.give_up(state, fault).await;
                     if opened_again {
                         let why = format!("{why} The call was never sent.");
-                        return (CallEnding::NotSent { why }, Vec::new());
+                        return Err(CallEnding::NotSent { why });
                     }
                     opened_again = true;
                     continue;
@@ -194,7 +221,7 @@ impl<C: Clock> ServerLife<C> {
                 Ok(CallEnd::Unanswered(fault)) => self.give_up(state, fault).await,
                 Err(cut) => self.after_a_cut(state, cut).await,
             };
-            return (CallEnding::NoAnswer { why }, Vec::new());
+            return Err(CallEnding::NoAnswer { why });
         }
     }
 
@@ -262,7 +289,7 @@ impl<C: Clock> ServerLife<C> {
                 NotReady::Failed(format!("{server} could not be started: {why}."))
             }
         })?;
-        let known = Some(self.opening);
+        let known = self.opening;
         // Each is boxed as a plain type, since the compiler cannot see through the library's
         // future that it is `Send`.
         let (opening, program): (Opened, _) = match started {
@@ -476,31 +503,19 @@ impl<C: Clock + Debug> RunTool for ServerLife<C> {
         stop: StopCall<'a>,
     ) -> RunningCall<'a> {
         Box::pin(async move {
-            let not_sent = |why| (CallEnding::NotSent { why }, Vec::new());
             let own_name = self
                 .tools
                 .keys()
                 .find(|tool| offered_tool_name(&self.server, tool) == name);
-            let mut network = None;
-            let known = own_name.map(|tool| (tool, self.take_state()));
-            let (ending, files) = match known {
-                Some((tool, Some(mut state))) => {
-                    let patience = Patience {
-                        stop,
-                        time: Box::pin(self.clock.sleep(limit)),
-                        limit,
-                    };
-                    let ended = self.call(&mut state, tool, input, patience).await;
-                    if let Some(running) = &state.running {
-                        state.network.add(running.take_network_use());
-                    }
-                    let used = std::mem::take(&mut state.network);
-                    network = (used != NetworkUse::default()).then_some(used);
-                    self.put_back(state);
-                    ended
-                }
-                Some((_, None)) => not_sent(format!("{} is not running any more.", self.server)),
-                None => not_sent(format!("{} has no tool {name:?}.", self.server)),
+            let (ended, network) = if let Some(tool) = own_name {
+                self.ask(tool, input, limit, stop).await
+            } else {
+                let why = format!("{} has no tool {name:?}.", self.server);
+                (Err(CallEnding::NotSent { why }), None)
+            };
+            let (ending, files) = match ended {
+                Ok(answer) => self.read(answer),
+                Err(ending) => (ending, Vec::new()),
             };
             ToolAnswer {
                 ending,
