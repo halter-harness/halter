@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 
 use crate::grant_use::GrantUse;
+use crate::network_use::NetworkUse;
 use crate::raw_text;
 
 /// The shortest value the mask replaces. A shorter one would match ordinary text.
@@ -245,6 +246,16 @@ impl Mask {
             .map(|(value, replacement)| (value.to_ascii_lowercase(), replacement.clone()))
             .collect();
         Mask::new(lowered).text(&host.to_ascii_lowercase())
+    }
+
+    /// `network` with every value replaced in the names of its hosts.
+    pub(crate) fn network(&self, network: &mut NetworkUse) {
+        for host in &mut network.reached {
+            *host = self.host(host);
+        }
+        for refused in &mut network.refused {
+            refused.host = self.host(&refused.host);
+        }
     }
 
     /// `text` with every value replaced, for a text that is whole.

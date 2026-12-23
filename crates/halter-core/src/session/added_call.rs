@@ -6,8 +6,8 @@ use tokio::sync::oneshot;
 
 use super::{Before, Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
 use crate::added_tool::{
-    AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP, ToolAnswer,
-    listed_names,
+    ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES,
+    REFUSED_NOT_SET_UP, ToolAnswer, listed_names,
 };
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
@@ -47,6 +47,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             after_sha256: None,
             workspace_before: before,
             server: tool.server.clone(),
+            cannot_write_workspace: !tool.writes_workspace,
         })
         .await?;
         let seq = self.last_seq();
@@ -166,6 +167,12 @@ fn ended_as(ending: CallEnding, asked_to_stop: bool) -> (ToolStatus, String) {
                 ToolStatus::Failed
             } else {
                 ToolStatus::Completed
+            };
+            // A provider may refuse a request that holds a failed result with no text.
+            let text = if text.trim().is_empty() {
+                ANSWERED_WITH_NO_TEXT.to_owned()
+            } else {
+                text
             };
             (status, text)
         }

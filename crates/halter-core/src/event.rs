@@ -236,6 +236,11 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "CalledServer")]
         server: Option<CalledServer>,
+        /// Whether the tool has no way to change the workspace, so the call has no snapshots and
+        /// a rewind has nothing of it to take back.
+        // Left out of the line when false, so a command or an edit writes the line as before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cannot_write_workspace: bool,
     },
     /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
     ToolCallFinished {

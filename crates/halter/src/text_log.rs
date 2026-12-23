@@ -148,7 +148,7 @@ fn tool_call(name: &str, input: &Value) -> String {
     match (name, input["command"].as_str(), input["path"].as_str()) {
         ("shell", Some(command), _) => format!("$ {}\n", shown(command)),
         ("edit", _, Some(path)) => format!("edit {}\n", shown(path)),
-        _ => format!("{name} {input}\n"),
+        _ => format!("{} {}\n", shown(name), shown(&input.to_string())),
     }
 }
 
@@ -582,6 +582,15 @@ mod tests {
         assert_eq!(
             model_call_failed(5, &failure, None),
             "model call failed on attempt 5: overloaded; giving up\n"
+        );
+    }
+
+    #[test]
+    fn a_call_to_an_added_tool_cannot_write_controls_to_the_terminal() {
+        let input = serde_json::json!({"query": "413\u{9b}2J"});
+        assert_eq!(
+            tool_call("web_search", &input),
+            "web_search {\"query\":\"413\\u{9b}2J\"}\n"
         );
     }
 

@@ -828,6 +828,7 @@ mod tests {
                 after_sha256: None,
                 workspace_before: None,
                 server: None,
+                cannot_write_workspace: false,
             },
             Entry::UserMessage {
                 prompt: 1,

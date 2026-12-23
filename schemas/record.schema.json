@@ -503,6 +503,10 @@
           "description": "The id of the tool call in the reply.",
           "type": "string"
         },
+        "cannot_write_workspace": {
+          "description": "Whether the tool has no way to change the workspace, so the call has no snapshots and\na rewind has nothing of it to take back.",
+          "type": "boolean"
+        },
         "input": {
           "description": "The tool's input."
         },

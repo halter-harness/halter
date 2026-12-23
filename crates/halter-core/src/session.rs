@@ -511,6 +511,12 @@ fn create<C: Clock, M>(
     let prices = setup.profile.price_usd_per_million_tokens;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
     let hidden_env = hidden_keys(&setup.profile, review.as_ref());
+    let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
+    let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
+    let facts = PromptFacts {
+        has_added_tools: !added_tools.is_empty(),
+        ..sandbox_facts.unwrap_or_default()
+    };
     let mut manifest = Manifest::new(
         setup.session_id.clone(),
         setup.halter,
@@ -518,10 +524,7 @@ fn create<C: Clock, M>(
         setup.limits,
         workspace_text,
         setup.sandbox,
-        &setup
-            .os_sandbox
-            .as_ref()
-            .map_or_else(PromptFacts::default, SessionSandbox::prompt_facts),
+        &facts,
     )?;
     manifest.mode = mode;
     manifest.project_instructions = project_instructions::read(&workspace);
@@ -550,7 +553,6 @@ fn create<C: Clock, M>(
         .as_ref()
         .map(|review| review.reviewer.described(&manifest.profile.model.id));
     manifest.boundary = Some(boundary);
-    let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
     manifest
         .tools
         .extend(added_tools.iter().map(|tool| tool.spec.clone()));
@@ -3279,6 +3281,7 @@ fn started(
         after_sha256,
         workspace_before,
         server: None,
+        cannot_write_workspace: false,
     }
 }
 

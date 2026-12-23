@@ -14,11 +14,12 @@ live check measured.
 
 ## 2026-12-23, calls to tools beyond the shell and the edit tool, system prompt version 1
 
-Six lines are new, for tools the user adds. A session without one never sends them. A cleared
-answer names the file it was saved in, because making the call again could repeat what it did. A
-call that was sent and got no answer, or was cut off when Halter stopped, says that it may have been
-carried out. Two refusals cover a tool that needs a yes and one that is no longer set up. The other
-texts are unchanged.
+Eight texts are new, for tools the user adds. A session without one never sends them. The system
+prompt gains a paragraph, since its base text says there are two tools. A cleared answer names the
+file it was saved in, because making the call again could repeat what it did. A call that was sent
+and got no answer, or was cut off when Halter stopped, says that it may have been carried out. An
+answer with no text says so, since a provider can refuse an empty failed result. Two refusals cover
+a tool that needs a yes and one that is no longer set up. The other texts are unchanged.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -65,6 +66,8 @@ texts are unchanged.
 | Refusal of a tool that is no longer set up | 151 | not measured yet | 4386642907c17a283c734dc5e0d1910735cc83f64706fa7f46508bd341276f13 |
 | Line for a call that got no answer | 101 | not measured yet | fb7009a1fdb64b8c8d815b3d5569ebd0a5392a460f006d457b449c988c58ce29 |
 | Line for a call cut off by a stop | 35 | not measured yet | a6651bd762a3d6f9af7e1e122537bc6b16a0850a190c4808b1cab0677eac5303 |
+| Line for an answer with no text | 31 | not measured yet | 0fb1404edf89f6f87fc19e2de1064a0647a9a5962f0de1dc004c075298c920b7 |
+| Paragraph about added tools | 103 | not measured yet | 16671a1bb82071e2c742006d1fb8445ad71e02a42391eb8a2f77c19009f3f77c |
 
 ## 2026-12-22, what the model is told after a rewind, system prompt version 1
 

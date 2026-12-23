@@ -476,6 +476,8 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
     assert_eq!(names, ["shell", "edit", ISSUE]);
     assert_eq!(manifest.extensions, Some(extensions));
     assert_eq!(model.requests()[0].tools, manifest.tools);
+    let more = "The user added more tools to this session.";
+    assert!(manifest.prompt.text.contains(more));
     assert_eq!(
         runner.calls(),
         [(
@@ -498,6 +500,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
             after_sha256: None,
             workspace_before: None,
             server: tool.server,
+            cannot_write_workspace: true,
         }
     );
     let file = format!("outputs/{}.txt", lines[at].seq);
@@ -577,8 +580,12 @@ async fn how_a_call_ended_gives_its_status() {
             why: "github did not start.".to_owned(),
         }),
         no_answer(),
+        answer(CallEnding::Answered {
+            text: "\n".to_owned(),
+            is_error: true,
+        }),
     ]);
-    let calls = vec![issue("call_1"), issue("call_2"), issue("call_3")];
+    let calls = ["call_1", "call_2", "call_3", "call_4"].map(issue).into();
 
     let (lines, model) = run(scratch.setup(vec![issue_tool(&runner)]), vec![calls]).await;
 
@@ -590,6 +597,10 @@ async fn how_a_call_ended_gives_its_status() {
             (
                 ToolStatus::Unknown,
                 format!("github closed its output before it answered. {MAY_HAVE_BEEN_DONE}")
+            ),
+            (
+                ToolStatus::Failed,
+                "The tool answered with no text.".to_owned()
             ),
         ]
     );
@@ -739,6 +750,17 @@ async fn only_a_tool_that_can_write_gets_a_snapshot_before_and_after() {
             _ => None,
         })
         .collect();
+    let cannot_write: Vec<bool> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::ToolCallStarted {
+                cannot_write_workspace,
+                ..
+            } => Some(*cannot_write_workspace),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cannot_write, [true, false]);
     // The session's own first snapshot is number 1.
     assert_eq!(
         snapshots,

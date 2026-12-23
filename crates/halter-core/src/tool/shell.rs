@@ -331,12 +331,7 @@ impl Shell {
             return None;
         }
         // A command can put a granted value in a host name.
-        for host in &mut seen.reached {
-            *host = self.mask.host(host);
-        }
-        for refused in &mut seen.refused {
-            refused.host = self.mask.host(&refused.host);
-        }
+        self.mask.network(&mut seen);
         Some(seen)
     }
 

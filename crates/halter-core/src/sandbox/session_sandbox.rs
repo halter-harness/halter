@@ -237,11 +237,13 @@ impl SessionSandbox {
         &self.grants
     }
 
-    /// What the session's prompt says about the grants and the workspace.
+    /// What the session's prompt says about the grants and the workspace, with no word on added
+    /// tools, which the sandbox does not know of.
     pub(crate) fn prompt_facts(&self) -> PromptFacts {
         PromptFacts {
             granted: self.grants.names(),
             workspace_access: self.rules.workspace_access,
+            has_added_tools: false,
         }
     }
 

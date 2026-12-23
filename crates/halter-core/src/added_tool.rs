@@ -22,6 +22,9 @@ pub(crate) const REFUSED_NOT_SET_UP: &str = "Halter refused this call: this tool
     the session started and is not set up now. Nothing was done. Go on without it, or say what \
     you need.";
 
+/// The result of a call whose tool answered with nothing to read.
+pub(crate) const ANSWERED_WITH_NO_TEXT: &str = "The tool answered with no text.";
+
 /// The end of the result of a call that was sent and got no answer.
 pub(crate) const MAY_HAVE_BEEN_DONE: &str = "The call was sent, so what it asks for may have been \
     done. Check before you make the same call again.";
