@@ -13,7 +13,8 @@ mod web_search;
 
 use std::time::Duration;
 
-use halter_mcp::{Answer, AnswerPart, CallEnd, Client, Fault, Opening, ServerError, ServerTool};
+use halter_core::pins::Opening;
+use halter_mcp::{Answer, AnswerPart, CallEnd, Client, Fault, ServerError, ServerTool};
 use serde_json::{Map, Value, json};
 use server::{Seen, Speaks, discovered, start};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};

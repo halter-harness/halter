@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use halter_core::added_tool::{CallEnding, RunTool};
 use halter_core::clock::ManualClock;
-use halter_core::pins::PinnedTool;
-use halter_mcp::{CallEnd, Client, Fault, HostedServer, Opening, ServerError, ServerLife};
+use halter_core::pins::{Opening, PinnedTool};
+use halter_mcp::{CallEnd, Client, Fault, HostedServer, ServerError, ServerLife};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use halter_core::pins::PinnedTool;
+use halter_core::pins::{Opening, PinnedTool};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ClientCapabilities, ClientConfig, ClientRequest,
     DiscoverRequest, DiscoverRequestParams, Implementation, PingRequest, ProtocolVersion, Tool,
@@ -27,16 +27,6 @@ use crate::watched::Watched;
 /// The most pages read of one list of tools. Real servers send one or two, and a list without an
 /// end would fill Halter's memory.
 const PAGE_LIMIT: usize = 16;
-
-/// How a server's connection is opened, which depends on the version of the protocol it speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Opening {
-    /// The server is asked what it speaks, and every later request stands alone. New in the
-    /// version of July 2026.
-    Discover,
-    /// The two sides agree on a version first. Every version before July 2026.
-    Initialize,
-}
 
 /// A tool as a server describes it. Every word of it is the server's.
 #[derive(Debug, Clone, PartialEq)]

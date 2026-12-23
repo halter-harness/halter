@@ -500,7 +500,7 @@ mod tests {
             approved_at: now,
             pin: read.pin(),
         };
-        pins.servers.insert("github".to_owned(), other);
+        pins.hooks.insert("format".to_owned(), other);
         pins.write(&scratch.pins_file()).unwrap();
 
         let clock = ManualClock::new(now);
@@ -516,7 +516,7 @@ mod tests {
 
         assert_eq!(scratch.on(), Vec::<String>::new());
         let pins = Pins::read(&pins_file).unwrap();
-        assert_eq!(pins.servers.len(), 1);
+        assert_eq!(pins.hooks.len(), 1);
         let kept = &pins.skills[&found.skills[0].approval_name()];
         assert_eq!((kept.approved_at, &kept.pin), (now, &read.pin()));
     }

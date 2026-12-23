@@ -16,6 +16,7 @@ mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
 mod inherited_files;
+mod mcp_servers;
 mod meter;
 mod meter_line;
 mod model_catalog;
@@ -28,7 +29,6 @@ mod own_runtime;
 mod policy_file;
 mod price_list;
 mod private_process;
-#[cfg(target_os = "linux")]
 mod program_entry;
 mod project_notes;
 mod prompt_text;
@@ -44,6 +44,7 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
 mod signals;
@@ -53,8 +54,10 @@ mod skills_list;
 mod skills_review;
 mod skills_setup;
 mod snapshot_entry;
+mod start_warnings;
 mod text_log;
 mod ui;
+mod web_search_setup;
 mod when_asked_choice;
 
 use std::path::PathBuf;
@@ -203,9 +206,7 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
-    /// Run the program of a server inside a Linux sandbox. bubblewrap starts this; a person never
-    /// does.
-    #[cfg(target_os = "linux")]
+    /// Run the program of a server inside its sandbox. Halter starts this; a person never does.
     #[command(hide = true)]
     ProgramEntry(program_entry::ProgramEntryArgs),
     /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
@@ -469,7 +470,6 @@ fn main() -> ExitCode {
         return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
     }
     // This mode's standard error is the program's, read for why it ended.
-    #[cfg(target_os = "linux")]
     if let Some(Command::ProgramEntry(args)) = &cli.command {
         return program_entry::program_entry(args);
     }
@@ -523,7 +523,6 @@ fn main() -> ExitCode {
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())
             }
-            #[cfg(target_os = "linux")]
             Some(Command::ProgramEntry(_)) => {
                 Outcome::Bug("the program mode is handled before this".to_owned())
             }

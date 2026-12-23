@@ -37,6 +37,7 @@ mod http_delete;
 pub mod install_files;
 pub mod limits;
 mod loopback_target;
+mod mach_program;
 pub mod manifest;
 pub mod meter;
 pub mod model;

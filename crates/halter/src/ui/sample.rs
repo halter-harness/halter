@@ -169,6 +169,39 @@ pub(crate) fn command_started(seq: u64, at: &str, call_id: &str, command: &str) 
     )
 }
 
+/// A call to the tool `look` of the MCP server `tracker` starting.
+pub(crate) fn server_call_started(seq: u64, at: &str, call_id: &str, input: &Value) -> Event {
+    line(
+        seq,
+        at,
+        "tool_call_started",
+        json!({
+            "call_id": call_id,
+            "name": "tracker__look",
+            "input": input,
+            "before_sha256": null,
+            "after_sha256": null,
+            "server": {"name": "tracker", "tool": "look"}
+        }),
+    )
+}
+
+/// A search of the web starting.
+pub(crate) fn search_started(seq: u64, at: &str, call_id: &str, query: &str) -> Event {
+    line(
+        seq,
+        at,
+        "tool_call_started",
+        json!({
+            "call_id": call_id,
+            "name": "web_search",
+            "input": {"query": query},
+            "before_sha256": null,
+            "after_sha256": null
+        }),
+    )
+}
+
 /// An edit starting, with the file's hashes before and after it.
 pub(crate) fn edit_started(
     seq: u64,

@@ -3,37 +3,59 @@
 //! Its program is a shell script in the made-up home folder, which runs each line it reads.
 
 use std::ffi::OsString;
-use std::fs;
-use std::io::Read;
-use std::os::unix::fs::symlink;
+use std::fs::{self, Permissions};
+use std::io::{BufRead, Read};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use halter_core::extension_install::ExtensionInstall;
 use halter_core::policy::{LocalServer, Policy, PolicyRule, ServerWorkspace, SourcedRule};
 use halter_core::proxy::password::ProxyPassword;
-use halter_core::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::running_program::{
     END_TIME_LIMIT, ProgramPipes, ProgramSandbox, RunningProgram,
 };
-use halter_core::sandbox::session_sandbox::{
-    SandboxProgram, ServerProgram, ServerSandboxError, SessionSandbox,
-};
-use halter_core::sandbox::stand_in::StandInLock;
+use halter_core::sandbox::session_sandbox::{ServerProgram, ServerSandboxError, SessionSandbox};
 use halter_core::tool::shell::Shell;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
-use crate::host_question::program;
-use crate::linux_proxy::{SERVED, local_server};
-use crate::support::{
-    SECRET, Scratch, clock, environment, exit_code, run, within_3_seconds, write_program,
+#[cfg(target_os = "linux")]
+use halter_core::sandbox::{
+    bubblewrap::Bubblewrap, session_sandbox::SandboxProgram, stand_in::StandInLock,
 };
+
+use crate::host_question::program;
+use crate::local_server::{SERVED, local_server};
+use crate::support::{SECRET, Scratch, clock, exit_code, run, within_3_seconds, write_program};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// The program: it runs each line it reads, in one shell, and says when it is done with it.
 const OBEYS: &str = "#!/bin/bash\n\
     while IFS= read -r line; do eval \"$line\" 2>&1; echo \"$?\"; echo 'end of answer'; done\n";
+
+/// What a program says of a file that its sandbox does not show it.
+#[cfg(target_os = "linux")]
+const NOT_SEEN: &str = "No such file or directory";
+#[cfg(target_os = "macos")]
+const NOT_SEEN: &str = "Operation not permitted";
+
+/// What it says of a hidden file in a folder that it sees.
+#[cfg(target_os = "linux")]
+const HIDDEN: &str = "Permission denied";
+#[cfg(target_os = "macos")]
+const HIDDEN: &str = NOT_SEEN;
+
+/// What it says when it writes where it may not.
+#[cfg(target_os = "linux")]
+const NOT_WRITTEN: &str = "Read-only file system";
+#[cfg(target_os = "macos")]
+const NOT_WRITTEN: &str = NOT_SEEN;
 
 /// The made-up credential the server is given.
 const TOKEN_NAME: &str = "EXAMPLE_SERVER_TOKEN";
@@ -154,20 +176,41 @@ impl Place {
         server
     }
 
+    /// The session's shell for its commands.
+    #[cfg(target_os = "linux")]
+    fn shell(&self, rules: &FileRules) -> Shell {
+        let SandboxProgram::Bubblewrap { program, entry, .. } = program() else {
+            unreachable!("this is Linux");
+        };
+        let lock = StandInLock::new(&self.paths.halter_home, &self.paths.workspace);
+        let bubblewrap = Bubblewrap::new(program, entry, rules).sharing_the_workspace(lock);
+        Shell::in_bubblewrap(
+            bubblewrap,
+            crate::support::environment(),
+            self.scratch.outputs(),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn shell(&self, rules: &FileRules) -> Shell {
+        self.scratch.sandboxed_with(rules)
+    }
+
     /// Runs `command` as the session's own commands run.
     async fn command(&self, command: &str) -> String {
         let rules = FileRules::for_session(&self.paths, &PolicyPaths::default(), self.access)
             .expect("the scratch folders are in the right places");
-        let SandboxProgram::Bubblewrap { program, entry, .. } = program() else {
-            unreachable!("these tests run on Linux");
-        };
-        let lock = StandInLock::new(&self.paths.halter_home, &self.paths.workspace);
-        let bubblewrap = Bubblewrap::new(program, entry, &rules).sharing_the_workspace(lock);
-        let mut shell = Shell::in_bubblewrap(bubblewrap, environment(), self.scratch.outputs());
+        let mut shell = self.shell(&rules);
         let run = run(&mut shell, command).await;
         exit_code(&run);
         run.output
     }
+}
+
+/// A line of bash that starts `program` in a session of its own, where no signal to the server's
+/// process group reaches it.
+fn in_its_own_session(program: &str) -> String {
+    format!("perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' {program}")
 }
 
 /// A running server and its ends of the pipes.
@@ -257,28 +300,12 @@ async fn a_server_sees_its_own_install_and_nothing_else_of_the_home_folder_or_th
         let read = server
             .does(&format!("cat {}", shown(&place.path(unlisted))))
             .await;
-        assert!(
-            read.contains("No such file or directory"),
-            "{unlisted}: {read}"
-        );
-    }
-    let home = server
-        .does(&format!("ls -A {}", shown(&place.path("home"))))
-        .await;
-    // Its own temporary folder lies in Halter's home, which shows nothing else.
-    assert_eq!(home, ".halter\nserver\n0");
-    let top = server.does("ls -A /").await;
-    for folder in ["home", "root", "var", "opt", "srv", "mnt"] {
-        let holds_the_test = place.path("").starts_with(Path::new("/").join(folder));
-        assert!(
-            holds_the_test || !top.lines().any(|line| line == folder),
-            "{top}"
-        );
+        assert!(read.contains(NOT_SEEN), "{unlisted}: {read}");
     }
     let written = server
         .does(&format!("echo > {}", shown(&place.path("home/new"))))
         .await;
-    assert!(written.contains("Read-only file system"), "{written}");
+    assert!(written.contains(NOT_WRITTEN), "{written}");
     server.end().await;
 }
 
@@ -303,7 +330,7 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
     let mut server = place.start(&settings);
 
     let beside = server
-        .does("cat \"$(dirname \"$(realpath \"$0\")\")/../package.txt\"; readlink \"$0\"")
+        .does("cat \"$(dirname \"$(realpath \"$0\")\")/../package.txt\"; realpath \"$0\"")
         .await;
 
     let real = packages.join("serve");
@@ -322,9 +349,9 @@ async fn a_server_that_may_read_the_workspace_cannot_change_it() {
 
     assert_eq!(server.does("cat notes.txt").await, "the project's own\n0");
     let written = server.does("echo changed > notes.txt").await;
-    assert!(written.contains("Read-only file system"), "{written}");
+    assert!(written.contains(NOT_WRITTEN), "{written}");
     let hidden = server.does("cat .env").await;
-    assert!(hidden.contains("Permission denied"), "{hidden}");
+    assert!(hidden.contains(HIDDEN), "{hidden}");
     server.end().await;
 }
 
@@ -355,61 +382,6 @@ async fn a_server_that_may_write_the_workspace_cannot_write_what_runs_outside_th
     assert_eq!(notes, "changed\n");
     // The empty file that kept the folder from being made is gone with the server.
     assert!(!place.path("work/.halter").exists());
-}
-
-#[tokio::test]
-async fn a_hidden_file_saved_as_a_new_file_or_made_later_is_told_of() {
-    let mut place = Place::new();
-    fs::write(place.path("work/.env"), SECRET).unwrap();
-    let later = place.path("work/later.env");
-    place.policy.hidden = vec![place.path("work/.env"), later.clone()];
-    let mut settings = place.settings();
-    settings.workspace = ServerWorkspace::Read;
-    let sandbox = place.sandbox(&settings).unwrap();
-    let mut server = Server::start(&sandbox);
-    assert_eq!(server.does("true").await, "0");
-    assert_eq!(server.running.first_opened_path(), None);
-
-    // As many editors save.
-    fs::write(place.path("work/.env.new"), SECRET).unwrap();
-    fs::rename(place.path("work/.env.new"), place.path("work/.env")).unwrap();
-    assert_eq!(
-        server.running.first_opened_path(),
-        Some(place.path("work/.env").as_path())
-    );
-    server.end().await;
-
-    let mut server = Server::start(&sandbox);
-    server.go_to(&place.paths.workspace).await;
-    let hidden = server.does("cat .env").await;
-    assert!(hidden.contains("Permission denied"), "{hidden}");
-    assert_eq!(server.running.first_opened_path(), None);
-    fs::write(&later, SECRET).unwrap();
-    assert_eq!(server.running.first_opened_path(), Some(later.as_path()));
-    server.end().await;
-}
-
-#[tokio::test]
-async fn a_protected_file_that_the_user_replaced_is_told_of() {
-    let mut place = Place::new();
-    place.policy.rules = vec![SourcedRule {
-        rule: PolicyRule::Frozen("notes.txt".into()),
-        from: place.path("home/.halter/policy.toml"),
-    }];
-    let mut settings = place.settings();
-    settings.workspace = ServerWorkspace::Write;
-    let mut server = place.start_in_workspace(&settings).await;
-    let written = server.does("echo changed > notes.txt").await;
-    assert!(written.contains("Read-only file system"), "{written}");
-    assert_eq!(server.running.first_opened_path(), None);
-
-    fs::write(place.path("work/new"), "the user's\n").unwrap();
-    fs::rename(place.path("work/new"), place.path("work/notes.txt")).unwrap();
-    assert_eq!(
-        server.running.first_opened_path(),
-        Some(place.path("work/notes.txt").as_path())
-    );
-    server.end().await;
 }
 
 #[tokio::test]
@@ -457,36 +429,6 @@ async fn a_server_runs_nothing_that_a_command_left_in_the_workspace() {
 }
 
 #[tokio::test]
-async fn a_running_server_that_cannot_write_the_workspace_leaves_nothing_of_a_command_there() {
-    let place = Place::new();
-    let mut settings = place.settings();
-    settings.workspace = ServerWorkspace::Read;
-    let mut server = place.start_in_workspace(&settings).await;
-    assert_eq!(server.does("true").await, "0");
-    // The command keeps the folder from being made with an empty file, which goes with it.
-    let there = place.command("ls -A .halter").await;
-    assert!(there.contains("exit code 0"), "{there}");
-    assert!(!place.path("work/.halter").exists());
-    server.end().await;
-}
-
-#[tokio::test]
-async fn a_command_that_ends_opens_nothing_to_a_server_that_may_write_the_workspace() {
-    let place = Place::new();
-    let mut settings = place.settings();
-    settings.workspace = ServerWorkspace::Write;
-    let mut server = place.start_in_workspace(&settings).await;
-    assert_eq!(server.does("true").await, "0");
-    // Both keep the folder from being made with the same empty file.
-    place.command("true").await;
-    assert_eq!(server.running.first_opened_path(), None);
-    let made = server.does("rm -f .halter; mkdir .halter").await;
-    assert!(made.contains("File exists"), "{made}");
-    server.end().await;
-    assert!(!place.path("work/.halter").exists());
-}
-
-#[tokio::test]
 async fn a_read_only_session_lets_no_server_write_the_workspace() {
     let mut place = Place::new();
     place.access = WorkspaceAccess::ReadOnly;
@@ -494,8 +436,15 @@ async fn a_read_only_session_lets_no_server_write_the_workspace() {
     settings.workspace = ServerWorkspace::Write;
     let mut server = place.start_in_workspace(&settings).await;
     let written = server.does("echo changed > notes.txt").await;
-    assert!(written.contains("Read-only file system"), "{written}");
+    assert!(written.contains(NOT_WRITTEN), "{written}");
     server.end().await;
+}
+
+/// The port of the server's proxy, from the address of it that the server got.
+async fn proxy_port(server: &mut Server) -> String {
+    let answer = server.does("echo ${HTTP_PROXY##*:}").await;
+    let (port, _) = answer.split_once('\n').expect("the exit code comes last");
+    port.to_owned()
 }
 
 /// A line that asks for `url` as any program would, by the variables the server gets.
@@ -564,14 +513,14 @@ async fn a_host_the_policy_refuses_stays_refused_to_a_server_that_lists_it() {
 
 #[tokio::test]
 async fn a_server_with_no_hosts_has_no_way_out() {
+    let (listed, _listed) = local_server().await;
     let mut place = Place::new();
-    place.policy.allowed_hosts = vec!["example.com".to_owned()];
+    place.policy.allowed_hosts = vec![listed.to_string()];
     let mut server = place.start(&place.settings());
     let proxies = server.does("env | grep -i _proxy").await;
     assert_eq!(proxies, "1");
-    let line = format!("exec 3<>/dev/tcp/127.0.0.1/{BRIDGE_PORT}");
-    let connected = server.does(&format!("({line})")).await;
-    assert!(connected.contains("Connection refused"), "{connected}");
+    let direct = server.does(&fetch(&format!("http://{listed}/"))).await;
+    assert!(!direct.contains(SERVED), "{direct}");
     server.end().await;
 }
 
@@ -582,8 +531,9 @@ async fn the_servers_proxy_takes_no_request_without_its_password() {
     let mut settings = place.settings();
     settings.hosts = vec![listed.to_string()];
     let mut server = place.start(&settings);
+    let port = proxy_port(&mut server).await;
     let line = format!(
-        "curl -sS --noproxy '' --proxy http://127.0.0.1:{BRIDGE_PORT} -w '%{{http_code}}' \
+        "curl -sS --noproxy '' --proxy http://127.0.0.1:{port} -w '%{{http_code}}' \
          http://{listed}/"
     );
     let refused = server.does(&line).await;
@@ -607,18 +557,57 @@ async fn a_server_gets_its_own_credential_and_no_command_can_see_it_or_use_its_p
     );
     assert_eq!(server.does("env | grep OTHER_TOKEN").await, "1");
     let anywhere = place
-        .command("cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline | tr '\\0' '\\n'; env")
+        .command("cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline | tr '\\0' '\\n'; ps axeww; env")
         .await;
     assert!(!anywhere.contains(TOKEN), "{anywhere}");
     let folder = shown(&place.path("home/.halter/temp"));
     let beside = place.command(&format!("ls -A {folder}")).await;
     assert!(!beside.contains("mcp-example"), "{beside}");
+    let port = proxy_port(&mut server).await;
     let through = place
         .command(&format!(
-            "curl -sS --noproxy '' --proxy http://127.0.0.1:{BRIDGE_PORT} http://{listed}/"
+            "curl -sS --noproxy '' --proxy http://127.0.0.1:{port} http://{listed}/"
         ))
         .await;
     assert!(!through.contains(SERVED), "{through}");
+    server.end().await;
+}
+
+#[tokio::test]
+async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
+    let (listed, _listed) = local_server().await;
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    settings.hosts = vec![listed.to_string()];
+    let mut server = place.start(&settings);
+    let line = format!(
+        "echo ${TOKEN_NAME} $HTTP_PROXY; curl -sv http://{listed}/ 2>&1 | grep -i 'authorization: basic'"
+    );
+    let written = server.does(&line).await;
+    let password = "07".repeat(16);
+    let in_header = "aGFsdGVyOjA3";
+    for secret in [TOKEN, &password, in_header] {
+        assert!(written.contains(secret), "{written}");
+    }
+
+    let hidden = server.running.hide_secrets(written.as_bytes());
+    let hidden = String::from_utf8(hidden).unwrap();
+    for secret in [TOKEN, &password, in_header] {
+        assert!(!hidden.contains(secret), "{hidden}");
+    }
+    assert!(hidden.contains(&format!("[{TOKEN_NAME}]")), "{hidden}");
+    assert!(hidden.contains("[proxy password]"), "{hidden}");
+    let image = [b"\x89PNG\xff".as_slice(), TOKEN.as_bytes(), b"\xfe"].concat();
+    let expected = [b"\x89PNG\xff[".as_slice(), TOKEN_NAME.as_bytes(), b"]\xfe"].concat();
+    assert_eq!(server.running.hide_secrets(&image), expected);
+    server.running.take_network_use();
+    server
+        .does(&fetch(&format!("http://{TOKEN}.example/")))
+        .await;
+    let used = server.running.take_network_use();
+    let refused: Vec<_> = used.refused.iter().map(|refused| &refused.host).collect();
+    assert_eq!(refused, [&format!("[{TOKEN_NAME}].example")]);
     server.end().await;
 }
 
@@ -629,13 +618,10 @@ async fn a_credential_is_on_no_command_line_of_the_machine() {
     settings.credentials = vec![TOKEN_NAME.to_owned()];
     let mut server = place.start(&settings);
     assert_eq!(server.does("true").await, "0");
-    for process in fs::read_dir("/proc").unwrap() {
-        let Ok(line) = fs::read(process.unwrap().path().join("cmdline")) else {
-            continue;
-        };
-        let line = String::from_utf8_lossy(&line);
-        assert!(!line.contains(TOKEN), "{line}");
-    }
+    let listed = Command::new("ps").args(["axww", "-o", "args="]).output();
+    let listed = String::from_utf8_lossy(&listed.unwrap().stdout).into_owned();
+    assert!(listed.contains("program-entry"), "{listed}");
+    assert!(!listed.contains(TOKEN), "{listed}");
     server.end().await;
 }
 
@@ -653,7 +639,8 @@ async fn a_server_that_goes_on_after_its_input_closed_is_killed_with_all_it_star
     let place = Place::new();
     let mut server = place.start(&place.settings());
     // Both hold the output open, and neither ends with its parent.
-    let line = "trap '' TERM HUP; setsid sleep 60 & while :; do read -t 60 <> <(:); done";
+    let apart = in_its_own_session("sleep 60");
+    let line = format!("trap '' TERM HUP; {apart} & while :; do sleep 60; done");
     server
         .input
         .write_all(format!("echo ready; {line}\n").as_bytes())
@@ -699,6 +686,21 @@ async fn the_last_words_of_a_server_say_why_it_ended() {
 }
 
 #[tokio::test]
+async fn the_last_words_of_a_server_hold_no_part_of_its_credential() {
+    let place = Place::new();
+    let script = format!(
+        "#!/bin/bash\nfor i in {{1..600}}; do printf %s \"${TOKEN_NAME}\"; done >&2\nexit 3\n"
+    );
+    write_program(&place.path("home/server/serve"), &script);
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    let said = place.start(&settings).end().await;
+    // The start of what it wrote is dropped, in the middle of one of them.
+    assert!(!said.contains("token"), "{said}");
+    assert!(said.contains(&format!("[{TOKEN_NAME}]")), "{said}");
+}
+
+#[tokio::test]
 async fn a_program_that_cannot_start_says_so() {
     let place = Place::new();
     write_program(&place.path("home/server/serve"), "#!/no/such/shell\n");
@@ -715,69 +717,85 @@ async fn a_program_that_cannot_start_says_so() {
 async fn a_server_that_is_started_again_finds_nothing_of_the_first() {
     let place = Place::new();
     let sandbox = place.sandbox(&place.settings()).unwrap();
-    let mut first = Server::start(&sandbox);
-    assert_eq!(
-        first.does("echo left > /tmp/left; ls -A /tmp").await,
-        "left\n0"
-    );
-    // Dropped as when a session is stopped part way, so nothing tidies up.
-    drop(first);
-    let mut second = Server::start(&sandbox);
-    assert_eq!(second.does("ls -A \"$TMPDIR\"").await, "0");
-    // As Go leaves each folder it downloads, so nothing in it can be removed.
-    let left = "mkdir -p /tmp/a/b && echo left > /tmp/a/b/c && chmod 555 /tmp/a/b /tmp/a";
-    assert_eq!(second.does(left).await, "0");
-    drop(second);
-    let mut third = Server::start(&sandbox);
-    assert_eq!(third.does("ls -A \"$TMPDIR\"").await, "0");
-    assert_eq!(third.does(left).await, "0");
-    third.end().await;
-    assert!(!place.path("home/.halter/temp/s1.mcp-example").exists());
+    // What a Halter that was killed left there. Go leaves each folder it downloads so that nothing
+    // in it can be removed.
+    let temp = place.path("home/.halter/temp/s1.mcp-example");
+    fs::create_dir_all(temp.join("a/b")).unwrap();
+    fs::write(temp.join("a/b/left"), "").unwrap();
+    let closed = Permissions::from_mode(0o555);
+    fs::set_permissions(temp.join("a/b"), closed.clone()).unwrap();
+    fs::set_permissions(temp.join("a"), closed).unwrap();
+    let left = "cd $TMPDIR && mkdir -p a/b && echo left > a/b/c && chmod 555 a/b a";
+    for _ in 0..2 {
+        let mut server = Server::start(&sandbox);
+        assert_eq!(server.does("ls -A $TMPDIR").await, "0");
+        assert_eq!(server.does(left).await, "0");
+        server.end().await;
+        assert!(!temp.exists());
+    }
 }
 
-/// Names the folder of a test that plays a Halter with a running server, until it is killed.
+/// Set for a test that plays a Halter with a running server, until it is killed.
 const PLAYS_HALTER: &str = "HALTER_TEST_PLAYS_HALTER";
+
+/// What comes before the pipe's path in the output of that test.
+const PIPE_AT: &str = "the server holds ";
+
+/// Starts a server that holds a named pipe open, says where the pipe is, and waits.
+#[expect(
+    clippy::print_stdout,
+    reason = "the test that started this one reads it"
+)]
+async fn play_halter() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.workspace = ServerWorkspace::Write;
+    let made = Command::new("mkfifo").arg(place.path("work/held")).status();
+    assert!(made.is_ok_and(|status| status.success()));
+    println!("\n{PIPE_AT}{}", place.path("work/held").display());
+    let mut server = place.start_in_workspace(&settings).await;
+    // The first process of a session of its own holds the pipe as well as the server.
+    let apart = in_its_own_session("sleep 60");
+    let held = server
+        .does(&format!("exec 3> held; {apart} & echo ready >&3"))
+        .await;
+    assert_eq!(held, "0");
+    std::future::pending::<()>().await;
+}
 
 #[tokio::test]
 async fn a_server_is_gone_once_halter_is_killed() {
-    if let Some(pipe) = std::env::var_os(PLAYS_HALTER) {
-        let place = Place::new();
-        let mut settings = place.settings();
-        settings.workspace = ServerWorkspace::Write;
-        let held = place.path("work/held");
-        fs::hard_link(Path::new(&pipe), &held).unwrap();
-        let mut server = place.start(&settings);
-        server.go_to(&place.paths.workspace).await;
-        // The first process of a session of its own holds the pipe as well as the server.
-        server
-            .does("exec 3> held; setsid sleep 60 & echo ready >&3")
-            .await;
-        std::future::pending::<()>().await;
+    if std::env::var_os(PLAYS_HALTER).is_some() {
+        play_halter().await;
     }
-    let scratch = Scratch::new();
-    let pipe = scratch.path("outside/held");
-    let made = Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.unwrap().success());
     let test = "server::a_server_is_gone_once_halter_is_killed";
     let mut halter = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
-        .env(PLAYS_HALTER, &pipe)
-        .stdout(Stdio::null())
+        .env(PLAYS_HALTER, "yes")
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    let said = std::io::BufReader::new(halter.stdout.take().unwrap());
     let (ready, is_ready) = tokio::sync::oneshot::channel();
     let (gone, is_gone) = tokio::sync::oneshot::channel();
     // A thread of its own, since a test that failed would wait for one of the runtime's.
     std::thread::spawn(move || {
-        let mut held = fs::File::open(pipe).unwrap();
+        let pipe = said
+            .lines()
+            .find_map(|line| Some(line.unwrap().strip_prefix(PIPE_AT)?.to_owned()));
+        let pipe = PathBuf::from(pipe.expect("the other test says where the pipe is"));
+        let mut held = fs::File::open(&pipe).unwrap();
         let mut said = [0; 6];
         held.read_exact(&mut said).unwrap();
         ready.send(()).unwrap();
         held.read_to_end(&mut Vec::new()).unwrap();
-        gone.send(()).unwrap();
+        gone.send(pipe).unwrap();
     });
     within_3_seconds(is_ready).await.unwrap();
     halter.kill().unwrap();
     halter.wait().unwrap();
-    within_3_seconds(is_gone).await.unwrap();
+    let pipe = within_3_seconds(is_gone).await.unwrap();
+    // The one that was killed left its folder.
+    let scratch = pipe.ancestors().nth(2).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
 }

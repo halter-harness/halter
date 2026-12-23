@@ -13,6 +13,8 @@ mod checkpoints_on;
 mod crash;
 mod gate_verdicts;
 mod instructions;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mcp_servers;
 mod meter;
 mod model_server;
 mod notes;
@@ -25,4 +27,5 @@ mod sandbox;
 mod scratch;
 mod screen;
 mod skills;
+mod web_search;
 mod when_asked;

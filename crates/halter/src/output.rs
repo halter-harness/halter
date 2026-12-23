@@ -11,6 +11,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 use crate::meter_line::meter_line;
 use crate::text_log;
+use crate::web_search_setup::{WHAT_IS_SENT, is_first_web_call};
 
 /// How events are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -76,6 +77,11 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
             (OutputForm::Text, Event::Recorded(line)) => {
                 self.lines.push(line.clone());
                 let text = text_log::render(line).unwrap_or_default() + &self.meter_line(line);
+                let text = if is_first_web_call(&self.lines, line) {
+                    format!("{WHAT_IS_SENT}\n{text}")
+                } else {
+                    text
+                };
                 if text.is_empty() {
                     return Ok(());
                 }
@@ -117,4 +123,25 @@ fn json_line(line: &Line) -> io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec(line)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::sample::search_started;
+
+    #[tokio::test]
+    async fn the_plain_log_says_where_searches_go_the_first_time_only() {
+        let mut printer = Printer::new(OutputForm::Text, Vec::new(), Vec::new());
+        for seq in [3, 5] {
+            let event = search_started(seq, "00:01.000", "call-1", "rust release");
+            printer.print(&event).await.unwrap();
+        }
+
+        let search = "web_search {\"query\":\"rust release\"}\n";
+        assert_eq!(
+            String::from_utf8(printer.out).unwrap(),
+            format!("{WHAT_IS_SENT}\n{search}{search}")
+        );
+    }
 }

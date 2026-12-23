@@ -3,7 +3,7 @@
 
 use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, DirBuilder};
-use std::io::{self, PipeWriter};
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::DirBuilderExt;
@@ -21,12 +21,23 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
+use crate::grant::Mask;
+use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
+use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart};
+use crate::sandbox::closed_names::ClosedNames;
+use crate::sandbox::extension_files::{COMMAND_LINE_TOOLS, refuse_without_repository};
+use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::first_process::wait_until_gone;
+use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::shell::entry_process::EntryProcess;
 
-/// How long a program gets to end once its input has closed, before it is killed.
+/// Where `/usr/bin/git` and `/usr/bin/python3` of a Mac look for the real programs. The person can
+/// have chosen the ones in Xcode, which lies among the apps, where a program sees nothing.
+const DEVELOPER_DIR: &str = "DEVELOPER_DIR";
+
+/// How long a program gets to end once its input has closed, before it is made to.
 pub const END_TIME_LIMIT: Duration = Duration::from_secs(2);
 
 /// How long the error output is still read once the program has ended.
@@ -41,25 +52,46 @@ const MOST_LAST_WORDS: usize = 4 * 1024;
 /// It holds the values of the program's credentials, so it has no `Debug` output.
 #[derive(Clone)]
 pub struct ProgramSandbox {
-    pub(crate) bubblewrap: Bubblewrap,
+    pub(crate) launcher: ProgramLauncher,
     pub(crate) command: Vec<String>,
     pub(crate) environment: Vec<(OsString, OsString)>,
     /// The program's own folder for temporary files, which nothing else uses.
     pub(crate) temp: PathBuf,
     /// The program's own proxy. None when it may reach no host.
     pub(crate) proxy: Option<Arc<RunningProxy>>,
+    /// Hides the program's credentials and its proxy's password in what it writes.
+    pub(crate) mask: Mask,
 }
 
-/// A program that has started. Dropping it kills the program with everything it started.
+/// What holds the program.
+#[derive(Clone)]
+pub(crate) enum ProgramLauncher {
+    /// A bubblewrap sandbox, on Linux.
+    Bubblewrap(Bubblewrap),
+    /// A Seatbelt profile, on macOS, and the rules it was made from.
+    Seatbelt(Seatbelt, Box<FileRules>),
+}
+
+/// A program that has started. Dropping it kills the program with everything it started, on
+/// macOS a moment later.
 pub struct RunningProgram {
     process: EntryProcess,
+    /// None on macOS, where a sandbox leaves nothing on the disk and closes paths by their names.
+    bubblewrap: Option<StartedBubblewrap>,
+    /// What the profile closes on macOS, and nothing on Linux.
+    closed: ClosedNames,
+    temp: PathBuf,
+    last_words: LastWords,
+    mask: Mask,
+    /// Kept open for as long as the program runs.
+    proxy: Option<Arc<RunningProxy>>,
+}
+
+/// What a bubblewrap sandbox needs once its program has ended.
+struct StartedBubblewrap {
     /// Where bubblewrap names its first process inside.
     info: Receiver,
     start: BubblewrapStart,
-    temp: PathBuf,
-    last_words: LastWords,
-    /// Kept open for as long as the program runs.
-    _proxy: Option<Arc<RunningProxy>>,
 }
 
 /// The program's input and output. Closing the input asks it to end.
@@ -73,12 +105,16 @@ pub struct ProgramPipes {
 
 impl ProgramSandbox {
     /// Starts the program in a sandbox of its own, in an empty folder for its temporary files.
-    /// It may be started again once it has ended. Fails with the reason, and with nothing left
-    /// running, when the sandbox cannot be made. A program that cannot be started inside it ends
-    /// at once instead, and its last words say why.
+    /// It may be started again once [`RunningProgram::end`] has returned. Fails with the reason,
+    /// and with nothing left running, when the sandbox cannot be made. A program that cannot be
+    /// started inside it ends at once instead, and its last words say why.
     ///
     /// The program ends when Halter does, however that comes. On Linux it also ends with the
     /// thread that calls this, so call it from one that lasts as long as the session.
+    ///
+    /// On macOS a program can get away on purpose: it can start a process in a session of its own
+    /// and then kill the mode that would end it. A command in its sandbox can do so too. That
+    /// process keeps to the same sandbox, and its proxy is gone.
     ///
     /// # Errors
     ///
@@ -90,14 +126,15 @@ impl ProgramSandbox {
     pub fn start(&self) -> Result<(RunningProgram, ProgramPipes), String> {
         let cannot = |error: io::Error| format!("cannot start the sandbox: {error}");
         make_empty_folder(&self.temp).map_err(cannot)?;
-        let (info, info_writer) = io::pipe().map_err(cannot)?;
-        let info = Receiver::from_owned_fd(info.into()).map_err(cannot)?;
-        let start = self.bubblewrap.start_program(info_writer.as_raw_fd())?;
-        let mut process = match self.start_process(&start, info_writer) {
-            Ok(process) => process,
-            Err(problem) => {
-                start.restore_protected();
-                return Err(problem);
+        let (mut process, bubblewrap, closed) = match &self.launcher {
+            ProgramLauncher::Bubblewrap(bubblewrap) => {
+                let (process, started) = self.start_in_bubblewrap(bubblewrap)?;
+                (process, Some(started), ClosedNames::default())
+            }
+            ProgramLauncher::Seatbelt(seatbelt, rules) => {
+                // Taken before the start, so that a change in between shows as one.
+                let closed = ClosedNames::of(rules.hidden.iter().chain(&rules.protected));
+                (self.start_under_seatbelt(seatbelt, rules)?, None, closed)
             }
         };
         let child = &mut process.child;
@@ -107,57 +144,109 @@ impl ProgramSandbox {
             .expect("the program was started with all three on pipes");
         let running = RunningProgram {
             process,
-            info,
-            start,
+            bubblewrap,
+            closed,
             temp: self.temp.clone(),
-            last_words: LastWords::of(errors),
-            _proxy: self.proxy.clone(),
+            last_words: LastWords::of(errors, self.mask.fresh()),
+            mask: self.mask.fresh(),
+            proxy: self.proxy.clone(),
         };
         Ok((running, ProgramPipes { input, output }))
     }
 
-    /// Starts bubblewrap with `start`'s arguments, which name `info`. Halter's own copy of `info`
-    /// is closed when this returns, so its reader sees the end once bubblewrap has written.
-    fn start_process(
+    fn start_in_bubblewrap(
         &self,
-        start: &BubblewrapStart,
-        info: PipeWriter,
-    ) -> Result<EntryProcess, String> {
-        let passed: Vec<OwnedFd> = vec![info.into()];
-        let mut bubblewrap = Command::new(self.bubblewrap.program());
-        bubblewrap
+        bubblewrap: &Bubblewrap,
+    ) -> Result<(EntryProcess, StartedBubblewrap), String> {
+        let cannot = |error: io::Error| format!("cannot start the sandbox: {error}");
+        let (info, info_writer) = io::pipe().map_err(cannot)?;
+        let info = Receiver::from_owned_fd(info.into()).map_err(cannot)?;
+        let start = bubblewrap.start_program(info_writer.as_raw_fd())?;
+        // Halter's own copy is closed with the command, so the reader sees the end once
+        // bubblewrap has written.
+        let passed: Vec<OwnedFd> = vec![info_writer.into()];
+        let mut program = Command::new(bubblewrap.program());
+        program
             .args(start.arguments())
             .args(&self.command)
             .preserved_fds(passed);
-        EntryProcess::start_with(&mut bubblewrap, &self.environment)
+        match EntryProcess::start_with(&mut program, &self.environment) {
+            Ok(process) => Ok((process, StartedBubblewrap { info, start })),
+            Err(problem) => {
+                start.restore_protected();
+                Err(problem)
+            }
+        }
+    }
+
+    fn start_under_seatbelt(
+        &self,
+        seatbelt: &Seatbelt,
+        rules: &FileRules,
+    ) -> Result<EntryProcess, String> {
+        refuse_without_repository(rules).map_err(|error| error.to_string())?;
+        refuse_bare_repository(&rules.workspace)?;
+        let mut program = Command::new(SANDBOX_EXEC);
+        program
+            .args(seatbelt.program_arguments())
+            .args(&self.command)
+            // Python and others load code from the folder they start in.
+            .current_dir(&self.temp);
+        let mut environment = self.environment.clone();
+        environment.push((DEVELOPER_DIR.into(), COMMAND_LINE_TOOLS.into()));
+        let process = EntryProcess::start_with(&mut program, &environment)?;
+        Ok(process.ending_when_asked())
     }
 }
 
 impl RunningProgram {
     /// The first path hidden from the program, or closed to its writes, that may be open to it
-    /// now. A sandbox closes the file that is there when it starts, so a file that is put in its
-    /// place later is open, as when an editor saves one. A hidden path that is made later is open
-    /// too.
+    /// now. On Linux a sandbox closes the file that is there when it starts, so a file that is put
+    /// in its place later is open, as when an editor saves one. A hidden path that is made later
+    /// is open too. On macOS it closes the path itself, which this names once it leads somewhere
+    /// else, as when a folder above it was renamed.
     ///
     /// Call it once the program has answered, and before each use of it. End a program for which
     /// this names a path, and start it again: the new sandbox closes the path as it is now. The
     /// program could have read or written the path since it was replaced.
     pub fn first_opened_path(&self) -> Option<&Path> {
-        self.start.first_opened()
+        match &self.bubblewrap {
+            Some(bubblewrap) => bubblewrap.start.first_opened(),
+            None => self.closed.first_opened(),
+        }
     }
 
-    /// Ends the program and everything it started, and returns the last of what it wrote to its
-    /// error output, which may be empty. Drop its pipes first: a server ends when its input
-    /// closes, and one that has not within 2 seconds is killed.
+    /// The hosts the program reached through its proxy, and those it was refused, since the last
+    /// time this was asked. A secret of the program's in a name is hidden.
+    pub fn take_network_use(&self) -> NetworkUse {
+        let proxy = self.proxy.as_ref();
+        let mut used = proxy.map_or_else(NetworkUse::default, |proxy| proxy.take_network_use());
+        self.mask.network(&mut used);
+        used
+    }
+
+    /// `written`, which came from the program, with a name in place of each secret that Halter gave
+    /// it: its credentials and the password of its proxy.
+    pub fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
+        self.mask.whole(written)
+    }
+
+    /// Ends the program and everything it started, but for what `start` says of macOS, and returns
+    /// the last of what it wrote to its error output, which may be empty. Drop its pipes first: a
+    /// server ends when its input closes, and one that has not within 2 seconds is made to.
     ///
-    /// The returned text is the program's own. It may hold its credentials, and anything that
-    /// acts on a terminal.
+    /// The returned text is the program's own, with the names of its credentials in place of their
+    /// values. It may hold anything that acts on a terminal.
     pub async fn end(mut self, clock: &impl Clock) -> String {
         self.process.end_within(END_TIME_LIMIT, clock).await;
-        // A process that is still ending could write a file that is put back here.
-        wait_until_gone(&mut self.info, clock).await;
+        if let Some(bubblewrap) = &mut self.bubblewrap {
+            // A process that is still ending could write a file that is put back here.
+            wait_until_gone(&mut bubblewrap.info, clock).await;
+        }
         let last_words = self.last_words.end(clock).await;
-        self.start.restore_protected();
+        if let Some(bubblewrap) = self.bubblewrap {
+            bubblewrap.start.restore_protected();
+        }
         // One that cannot be removed is emptied before the next start.
         let _ = remove_folder(&self.temp);
         last_words
@@ -225,18 +314,16 @@ struct LastWords {
 }
 
 impl LastWords {
-    fn of(mut errors: ChildStderr) -> LastWords {
+    fn of(mut errors: ChildStderr, mut mask: Mask) -> LastWords {
         let kept = Arc::new(Mutex::new(Vec::new()));
         let keep = Arc::clone(&kept);
         let reading = tokio::spawn(async move {
             let mut part = [0_u8; 4096];
             // A failed read ends the output as its close does.
             while let Ok(read @ 1..) = errors.read(&mut part).await {
-                let mut kept = keep.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.extend_from_slice(&part[..read]);
-                let too_many = kept.len().saturating_sub(MOST_LAST_WORDS);
-                kept.drain(..too_many);
+                keep_end(&keep, &mask.push(&part[..read]));
             }
+            keep_end(&keep, &mask.end());
         });
         LastWords { kept, reading }
     }
@@ -251,6 +338,15 @@ impl LastWords {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         String::from_utf8_lossy(&kept).trim().to_owned()
     }
+}
+
+/// Adds `more` to what is kept, and drops the start of it past the limit. A credential is hidden
+/// by then, since one cut in two would no longer be found.
+fn keep_end(kept: &Mutex<Vec<u8>>, more: &[u8]) {
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.extend_from_slice(more);
+    let too_many = kept.len().saturating_sub(MOST_LAST_WORDS);
+    kept.drain(..too_many);
 }
 
 impl Drop for LastWords {

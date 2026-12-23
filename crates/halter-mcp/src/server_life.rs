@@ -13,12 +13,12 @@ use halter_core::added_tool::{
 };
 use halter_core::clock::Clock;
 use halter_core::network_use::NetworkUse;
-use halter_core::pins::{Changed, PinChange, PinnedPart, PinnedTool};
+use halter_core::pins::{Changed, Opening, PinChange, PinnedPart, PinnedTool};
 use halter_core::policy::offered_tool_name;
 use serde_json::Value;
 
 use crate::answer::{Answer, AnswerPart};
-use crate::client::{CallEnd, Client, Opening, ServerTool};
+use crate::client::{CallEnd, Client, ServerTool};
 use crate::fault::{Fault, ServerError};
 use crate::server_start::{NotStarted, ServerProgram, StartServer, StartedServer};
 
@@ -207,7 +207,12 @@ impl<C: Clock> ServerLife<C> {
                 cut = patience.run_out() => Err(cut),
             };
             let why = match sent {
-                Ok(CallEnd::Answered(answer)) => return Ok(answer),
+                Ok(CallEnd::Answered(answer)) => {
+                    return Ok(match &running.program {
+                        Some(program) => hide_secrets(program.as_ref(), answer),
+                        None => answer,
+                    });
+                }
                 // It is gone since the last call, or has forgotten it.
                 Ok(CallEnd::NeverSent(fault)) => {
                     let why = self.give_up(state, fault).await;
@@ -333,6 +338,13 @@ impl<C: Clock> ServerLife<C> {
                 program: Some(program),
             }),
             Err(problem) => {
+                // It can repeat what the server said.
+                let problem = match problem {
+                    NotReady::Failed(why) => {
+                        NotReady::Failed(without_secrets(program.as_ref(), &why))
+                    }
+                    NotReady::NotTried(_) | NotReady::Changed(_) => problem,
+                };
                 network.add(program.take_network_use());
                 let words = program.end().await;
                 Err(match problem {
@@ -472,6 +484,26 @@ impl<C: Clock> ServerLife<C> {
         let is_error = answer.is_error;
         (CallEnding::Answered { text, is_error }, files)
     }
+}
+
+/// `answer` from `program`, with the secrets that it was given hidden in its texts and files.
+fn hide_secrets(program: &dyn ServerProgram, answer: Answer) -> Answer {
+    let hide = |part| match part {
+        AnswerPart::Text(text) => AnswerPart::Text(without_secrets(program, &text)),
+        AnswerPart::Binary { mime_type, bytes } => AnswerPart::Binary {
+            mime_type: without_secrets(program, &mime_type),
+            bytes: program.hide_secrets(&bytes),
+        },
+    };
+    Answer {
+        parts: answer.parts.into_iter().map(hide).collect(),
+        ..answer
+    }
+}
+
+/// `text` from `program`, with the secrets that it was given hidden.
+fn without_secrets(program: &dyn ServerProgram, text: &str) -> String {
+    String::from_utf8_lossy(&program.hide_secrets(text.as_bytes())).into_owned()
 }
 
 /// Ends a server and returns its last words. The hosts it asked for go to `network`.

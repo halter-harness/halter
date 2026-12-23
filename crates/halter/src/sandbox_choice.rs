@@ -104,7 +104,9 @@ pub(crate) fn unapplied_settings_warnings(setting: SandboxSetting, policy: &Poli
         ));
     }
     // TODO: each name goes once sessions use its table.
-    let unused: Vec<_> = extension_tables(policy).collect();
+    let unused: Vec<_> = extension_tables(policy)
+        .filter(|table| !["mcp", "search"].contains(table))
+        .collect();
     if setting == SandboxSetting::Os && !unused.is_empty() {
         lines.push(format!(
             "this version of Halter reads the policy's {} and does not use them yet",

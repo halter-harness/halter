@@ -8,6 +8,7 @@ use agent_client_protocol::v1::schema::{
 };
 use halter_core::event::ToolStatus;
 use halter_core::tool::edit::EditInput;
+use halter_core::web_tools::WebTool;
 use serde_json::Value;
 
 /// The call `id` as the model asked for it, before anything runs. An edit shows the change it
@@ -34,6 +35,16 @@ pub(crate) fn asked(id: &str, name: &str, input: &Value, workspace: &Path) -> To
         return call(format!("Edit {}", edit.path), ToolKind::Edit)
             .content(vec![ToolCallContent::Diff(diff)])
             .locations(vec![ToolCallLocation::new(path)]);
+    }
+    if WebTool::named(name) == Some(WebTool::Search)
+        && let Some(query) = input["query"].as_str()
+    {
+        return call(format!("Search the web for {query}"), ToolKind::Search);
+    }
+    if WebTool::named(name) == Some(WebTool::Fetch)
+        && let Some(address) = input["address"].as_str()
+    {
+        return call(format!("Read {address}"), ToolKind::Fetch);
     }
     call(name.to_owned(), ToolKind::Other)
 }
@@ -129,11 +140,37 @@ mod tests {
     }
 
     #[test]
+    fn a_web_call_is_titled_with_what_it_looks_for() {
+        for (name, input, title, kind) in [
+            (
+                "web_search",
+                json!({"query": "rust release"}),
+                "Search the web for rust release",
+                "search",
+            ),
+            (
+                "web_fetch",
+                json!({"address": "https://docs.example/"}),
+                "Read https://docs.example/",
+                "fetch",
+            ),
+        ] {
+            let call = json_of!(asked("call_1", name, &input, Path::new("/work")));
+            assert_eq!(
+                (&call["title"], &call["kind"]),
+                (&json!(title), &json!(kind))
+            );
+        }
+    }
+
+    #[test]
     fn a_call_halter_can_not_read_is_titled_with_its_tool() {
         for (name, input) in [
             ("edit", json!({"path": 3})),
             ("shell", json!("x")),
-            ("web", json!({})),
+            ("web_search", json!({})),
+            ("web_fetch", json!({"address": 3})),
+            ("tracker__look", json!({})),
         ] {
             let call = json_of!(asked("call_1", name, &input, Path::new("/work")));
             assert_eq!(

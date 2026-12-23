@@ -18,6 +18,7 @@ crash-points = ["halter-core/crash-points"]
 clap.workspace = true
 halter-acp = { path = "../halter-acp" }
 halter-core = { path = "../halter-core" }
+halter-mcp = { path = "../halter-mcp" }
 halter-models = { path = "../halter-models" }
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 nix = { workspace = true, features = ["fs", "poll", "process", "resource", "signal", "term"] }
@@ -29,7 +30,7 @@ similar.workspace = true
 syntect.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "signal", "sync"] }
 toml.workspace = true
-uuid = { workspace = true, features = ["std", "v7"] }
+uuid = { workspace = true, features = ["std", "v4", "v7"] }
 
 # Only Linux needs this feature, to keep other processes out of Halter's own.
 [target.'cfg(target_os = "linux")'.dependencies]
