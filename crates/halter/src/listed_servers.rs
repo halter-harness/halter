@@ -38,10 +38,21 @@ pub(crate) struct ListedServer {
 /// Why a session can't use a server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServerProblem {
-    /// Whether a yes in a review would put it right.
-    pub(crate) needs_review: bool,
+    /// What it takes, and what it does to new sessions.
+    pub(crate) kind: ProblemKind,
     /// The reason, in words that follow a colon and end in a full stop.
     pub(crate) reason: String,
+}
+
+/// What a problem with a server means while the policy file has the server on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProblemKind {
+    /// New sessions go on without it until the user says yes to it in a review.
+    NeedsReview,
+    /// New sessions go on without it, and no review would put it right.
+    LeftOut,
+    /// No new session starts.
+    StopsSessions,
 }
 
 /// A tool of a server.
@@ -93,7 +104,7 @@ fn gone(name: &str) -> ListedServer {
         name: name.to_owned(),
         is_on: false,
         problem: Some(ServerProblem {
-            needs_review: false,
+            kind: ProblemKind::LeftOut,
             reason: format!("policy.toml has no [mcp.{name}] table any more."),
         }),
         tools: Vec::new(),
@@ -115,14 +126,15 @@ fn in_policy(policy: &Policy, pins: &Result<Pins, String>) -> Vec<ListedServer> 
                 Ok(pins) => listed(name, settings, is_on, pins.servers.get(name), policy),
                 Err(why) => ListedServer {
                     problem: Some(ServerProblem {
-                        needs_review: false,
+                        kind: ProblemKind::LeftOut,
                         reason: format!("{why}."),
                     }),
                     ..listed(name, settings, is_on, None, policy)
                 },
             };
+            // Without a sandbox no server is looked at, so none stops a session either.
             ListedServer {
-                problem: server.problem.or_else(|| outside(policy)),
+                problem: outside(policy).or(server.problem),
                 ..server
             }
         })
@@ -132,7 +144,7 @@ fn in_policy(policy: &Policy, pins: &Result<Pins, String>) -> Vec<ListedServer> 
 /// Why no new session uses a server, where the policy file has them run without a sandbox.
 fn outside(policy: &Policy) -> Option<ServerProblem> {
     (policy.sandbox == Some(SandboxSetting::Outside)).then(|| ServerProblem {
-        needs_review: false,
+        kind: ProblemKind::LeftOut,
         reason: NEW_SESSIONS_ARE_OUTSIDE.to_owned(),
     })
 }
@@ -141,7 +153,12 @@ fn outside(policy: &Policy) -> Option<ServerProblem> {
 /// already, where their tools would take too much of every request.
 pub(crate) fn past_a_limit(servers: &[ListedServer], server: &str) -> Option<String> {
     let used = |listed: &&ListedServer| {
-        listed.name == server || (listed.is_on && listed.problem.is_none())
+        let is_left_out = match listed.problem.as_ref().map(|problem| problem.kind) {
+            Some(ProblemKind::NeedsReview | ProblemKind::LeftOut) => true,
+            // Its tools count again once its credential is there.
+            Some(ProblemKind::StopsSessions) | None => false,
+        };
+        listed.name == server || (listed.is_on && !is_left_out)
     };
     let used = servers.iter().filter(used);
     let sizes = used.flat_map(|listed| {
@@ -174,13 +191,13 @@ fn listed(
     };
     let problem = if is_switched_off(settings) {
         Some(ServerProblem {
-            needs_review: false,
+            kind: ProblemKind::LeftOut,
             reason: "policy.toml switches off all its tools.".to_owned(),
         })
     } else {
         let why = can_be_used(settings, approved, policy).err();
         why.map(|why| ServerProblem {
-            needs_review: needs_review(&why),
+            kind: kind(&why),
             reason: reason(name, &why),
         })
     };
@@ -224,10 +241,13 @@ fn can_be_used(
     }
 }
 
-fn needs_review(why: &LeftOut) -> bool {
+fn kind(why: &LeftOut) -> ProblemKind {
     match why {
-        LeftOut::NotApproved | LeftOut::Changed(_) | LeftOut::NoToolApproved => true,
-        LeftOut::Address(_) | LeftOut::NoTools | LeftOut::Credential(_) => false,
+        LeftOut::NotApproved | LeftOut::Changed(_) | LeftOut::NoToolApproved => {
+            ProblemKind::NeedsReview
+        }
+        LeftOut::Address(_) | LeftOut::NoTools => ProblemKind::LeftOut,
+        LeftOut::Credential(_) => ProblemKind::StopsSessions,
     }
 }
 
@@ -239,9 +259,9 @@ mod tests {
     use crate::mcp_servers::tests::{approved, settings};
     use crate::mcp_servers::{MOST_BYTES, MOST_TOOL_BYTES};
 
-    fn reason_of(listed: &ListedServer) -> Option<(bool, &str)> {
+    fn reason_of(listed: &ListedServer) -> Option<(ProblemKind, &str)> {
         let problem = listed.problem.as_ref()?;
-        Some((problem.needs_review, problem.reason.as_str()))
+        Some((problem.kind, problem.reason.as_str()))
     }
 
     #[test]
@@ -304,7 +324,7 @@ mod tests {
         assert_eq!(listed[0].name, "tracker");
         assert!(!listed[0].is_on);
         let why = "policy.toml has no [mcp.tracker] table any more.";
-        assert_eq!(reason_of(&listed[0]), Some((false, why)));
+        assert_eq!(reason_of(&listed[0]), Some((ProblemKind::LeftOut, why)));
     }
 
     #[test]
@@ -316,30 +336,34 @@ mod tests {
             change(&mut changed);
             listed("tracker", &changed, true, Some(&yes), &Policy::default())
         };
-        for (listed, needs_review, words) in [
+        for (listed, kind, words) in [
             (
                 listed("tracker", &settings, true, None, &Policy::default()),
-                true,
+                ProblemKind::NeedsReview,
                 "have not approved",
             ),
             (
                 with(|settings| settings.tools = [("new_it".to_owned(), ToolWord::Ask)].into()),
-                true,
+                ProblemKind::NeedsReview,
                 "approved",
             ),
-            (with(|settings| settings.tools.clear()), false, "tools"),
+            (
+                with(|settings| settings.tools.clear()),
+                ProblemKind::LeftOut,
+                "tools",
+            ),
             (
                 with(|settings| {
                     for word in settings.tools.values_mut() {
                         *word = ToolWord::Off;
                     }
                 }),
-                false,
+                ProblemKind::LeftOut,
                 "policy.toml switches off all its tools.",
             ),
         ] {
-            let (review, reason) = reason_of(&listed).expect("it can't be used");
-            assert_eq!(review, needs_review, "{reason}");
+            let (found, reason) = reason_of(&listed).expect("it can't be used");
+            assert_eq!(found, kind, "{reason}");
             assert!(reason.contains(words), "{reason}");
             assert!(reason.ends_with('.'), "{reason}");
         }
@@ -362,21 +386,27 @@ mod tests {
             ..Policy::default()
         };
         let missing = "HALTER_TEST_NOT_SET";
+        let not_set = Some((ProblemKind::StopsSessions, "is not set"));
         for (settings, policy, problem) in [
             (hosted(None), Policy::default(), None),
-            (hosted(None), refusing, Some("refuses tracker.example.")),
-            (hosted(Some(missing)), Policy::default(), Some("is not set")),
+            (
+                hosted(None),
+                refusing,
+                Some((ProblemKind::LeftOut, "refuses tracker.example.")),
+            ),
+            (hosted(Some(missing)), Policy::default(), not_set),
             (
                 settings(ServerWorkspace::None, &[missing]),
                 Policy::default(),
-                Some("is not set"),
+                not_set,
             ),
         ] {
             let yes = approved(&settings);
             let listed = listed("tracker", &settings, true, Some(&yes), &policy);
             match (reason_of(&listed), problem) {
                 (None, None) => {}
-                (Some((false, reason)), Some(words)) => {
+                (Some((found, reason)), Some((kind, words))) => {
+                    assert_eq!(found, kind, "{reason}");
                     assert!(reason.contains(words), "{reason}");
                 }
                 (found, _) => panic!("{problem:?} was expected and {found:?} found"),
@@ -401,7 +431,7 @@ mod tests {
         for (sandbox, problem) in [
             (
                 Some(SandboxSetting::Outside),
-                Some((false, NEW_SESSIONS_ARE_OUTSIDE)),
+                Some((ProblemKind::LeftOut, NEW_SESSIONS_ARE_OUTSIDE)),
             ),
             (Some(SandboxSetting::Os), None),
             (None, None),
@@ -414,7 +444,7 @@ mod tests {
         let listed = in_policy(&policy, &Err("cannot read pins.toml".to_owned()));
         assert_eq!(
             reason_of(&listed[0]),
-            Some((false, "cannot read pins.toml."))
+            Some((ProblemKind::LeftOut, "cannot read pins.toml."))
         );
     }
 
@@ -462,13 +492,20 @@ mod tests {
             servers.push(taking("tracker", false, one));
             servers
         };
-        let problem = ServerProblem {
-            needs_review: true,
-            reason: String::new(),
+        let problem = |kind| {
+            let reason = String::new();
+            Some(ServerProblem { kind, reason })
         };
         let why = past_a_limit(&full(true, None), "tracker").expect("they do not fit");
         assert!(why.contains("tracker__read_it"), "{why}");
         assert_eq!(past_a_limit(&full(false, None), "tracker"), None);
-        assert_eq!(past_a_limit(&full(true, Some(problem)), "tracker"), None);
+        let waiting = full(true, problem(ProblemKind::NeedsReview));
+        assert_eq!(past_a_limit(&waiting, "tracker"), None);
+        assert_eq!(
+            past_a_limit(&full(true, problem(ProblemKind::LeftOut)), "tracker"),
+            None
+        );
+        let stopping = full(true, problem(ProblemKind::StopsSessions));
+        assert!(past_a_limit(&stopping, "tracker").is_some());
     }
 }

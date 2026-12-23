@@ -5,7 +5,7 @@ use halter_core::sandbox_setting::SandboxSetting;
 
 use super::tool_permission::tool_row;
 use super::{InForce, OnReturn, Row, Sheet, Table};
-use crate::listed_servers::{ListedServer, ServerProblem, past_a_limit};
+use crate::listed_servers::{ListedServer, ProblemKind, ServerProblem, past_a_limit};
 use crate::mcp_pages::tokens;
 
 /// The row that opens the list.
@@ -28,8 +28,8 @@ pub(super) fn settings_row(servers: &[ListedServer], in_force: &InForce) -> Row 
         (_, states) => states.join(", "),
     };
     let mut about = vec![
-        "Programs that give the model more tools, over the Model Context Protocol. Each runs in a \
-         sandbox of its own."
+        "Programs and services that give the model more tools, over the Model Context Protocol. A \
+         program runs in a sandbox of its own."
             .to_owned(),
     ];
     let then = if servers.is_empty() {
@@ -51,21 +51,26 @@ pub(super) fn settings_row(servers: &[ListedServer], in_force: &InForce) -> Row 
 
 /// The status of a server that is on in the policy file and can't be used, in a few words.
 fn broken(problem: &ServerProblem) -> &'static str {
-    if problem.needs_review {
-        "needs review"
-    } else {
-        "can't be used"
+    match problem.kind {
+        ProblemKind::NeedsReview => "needs review",
+        ProblemKind::LeftOut => "can't be used",
+        ProblemKind::StopsSessions => "stops new sessions",
     }
 }
 
 /// Whether the server is on in the open session, and in new ones where that differs.
 fn status(server: &ListedServer, in_force: &InForce) -> &'static str {
-    match (in_force.uses(&server.name), server.is_on, &server.problem) {
+    let problem = server.problem.as_ref().map(|problem| problem.kind);
+    match (in_force.uses(&server.name), server.is_on, problem) {
         (true, true, None) => "On",
-        (true, true, Some(_)) => "On. New sessions can't use it.",
+        (true, true, Some(ProblemKind::NeedsReview | ProblemKind::LeftOut)) => {
+            "On. New sessions can't use it."
+        }
+        (true, true, Some(ProblemKind::StopsSessions)) => "On here. Stops new sessions.",
         (true, false, _) => "On. Off in new sessions.",
-        (false, true, Some(problem)) if problem.needs_review => "Needs review",
-        (false, true, Some(_)) => "Can't be used",
+        (false, true, Some(ProblemKind::NeedsReview)) => "Needs review",
+        (false, true, Some(ProblemKind::LeftOut)) => "Can't be used",
+        (false, true, Some(ProblemKind::StopsSessions)) => "Stops new sessions",
         (false, true, None) => "Off here. On in new sessions.",
         (false, false, _) => "Off",
     }
@@ -76,7 +81,9 @@ pub(super) fn servers_table(servers: &[ListedServer], in_force: &InForce) -> Tab
     let row = |server: &ListedServer| {
         let sizes = server.offered().map(|(_, definition)| definition.bytes);
         let definitions = match (sizes.sum::<usize>(), &server.problem) {
-            (0, Some(problem)) if problem.needs_review => "Not reviewed yet".to_owned(),
+            (0, Some(problem)) if problem.kind == ProblemKind::NeedsReview => {
+                "Not reviewed yet".to_owned()
+            }
             (bytes, _) => format!("{} tokens", tokens(bytes)),
         };
         Row {
@@ -98,8 +105,10 @@ pub(super) fn servers_table(servers: &[ListedServer], in_force: &InForce) -> Tab
 /// Why new sessions can't use the server, or what it can reach where they can.
 fn standing(server: &ListedServer, in_force: &InForce) -> String {
     let name = &server.name;
-    if let Some(ServerProblem { reason, .. }) = &server.problem {
-        return if in_force.uses(name) {
+    if let Some(ServerProblem { kind, reason }) = &server.problem {
+        return if *kind == ProblemKind::StopsSessions && server.is_on {
+            format!("No new session starts in this project while {name} is on: {reason}")
+        } else if in_force.uses(name) {
             format!("New sessions can't use {name}: {reason}")
         } else {
             format!("{name} can't be used: {reason}")
@@ -308,7 +317,7 @@ pub(crate) mod tests {
     pub(crate) fn unreviewed(name: &str, is_on: bool) -> ListedServer {
         ListedServer {
             problem: Some(ServerProblem {
-                needs_review: true,
+                kind: ProblemKind::NeedsReview,
                 reason: "you have not approved it.".to_owned(),
             }),
             tools: Vec::new(),
@@ -320,7 +329,18 @@ pub(crate) mod tests {
     fn unusable(name: &str, is_on: bool) -> ListedServer {
         ListedServer {
             problem: Some(ServerProblem {
-                needs_review: false,
+                kind: ProblemKind::LeftOut,
+                reason: "policy.toml lists none of its tools.".to_owned(),
+            }),
+            ..server(name, is_on)
+        }
+    }
+
+    /// The server without its credential, which no new session starts without.
+    fn stopping(name: &str, is_on: bool) -> ListedServer {
+        ListedServer {
+            problem: Some(ServerProblem {
+                kind: ProblemKind::StopsSessions,
                 reason: "EXAMPLE_TRACKER_TOKEN is not set or empty.".to_owned(),
             }),
             ..server(name, is_on)
@@ -396,6 +416,9 @@ pub(crate) mod tests {
             (server("wiki", true), "Off here. On in new sessions."),
             (unreviewed("wiki", true), "Needs review"),
             (unusable("wiki", true), "Can't be used"),
+            (stopping("wiki", true), "Stops new sessions"),
+            (stopping("github", true), "On here. Stops new sessions."),
+            (stopping("wiki", false), "Off"),
             (unreviewed("wiki", false), "Off"),
         ] {
             assert_eq!(status(&server, &here()), words, "{server:?}");
@@ -434,6 +457,23 @@ pub(crate) mod tests {
         assert_eq!(asked, Asked::SwitchServer("github".to_owned(), false));
         let asked = press(&mut on(unreviewed("docs", true), here()), RETURN);
         assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
+    }
+
+    #[test]
+    fn a_server_without_its_credential_says_that_no_new_session_starts() {
+        let not_set = "EXAMPLE_TRACKER_TOKEN is not set or empty.";
+        for name in ["wiki", "github"] {
+            assert_eq!(
+                standing(&stopping(name, true), &here()),
+                format!("No new session starts in this project while {name} is on: {not_set}")
+            );
+        }
+        assert_eq!(
+            standing(&stopping("wiki", false), &here()),
+            format!("wiki can't be used: {not_set}")
+        );
+        let row = settings_row(&[stopping("wiki", true)], &here());
+        assert_eq!(row.value, "wiki stops new sessions");
     }
 
     #[test]

@@ -455,6 +455,9 @@ def test_the_stop_command_cancels_a_running_halter(
     local_paths["INSTRUCTION"].write_text("wait\n")
     ready = tmp_path / "ready"
     os.mkfifo(ready)
+    # Halter can be ready before the shell has written its process id. On a pipe the stop command
+    # waits for it.
+    os.mkfifo(local_paths["PID_FILE"])
     running = subprocess.Popen(
         ["sh", "-c", make_agent(setup_files).command()],
         stdout=subprocess.PIPE,
