@@ -68,9 +68,9 @@ Damaged means that a change of the user was lost, or that a path ended as neithe
 ## What each one did
 
 - Claude Code put back the two changes of its editing tool and nothing that a command did, as the plan expected. It printed one line that names no file, so nothing it left is named. It lost no edit of the user.
-- OpenCode put back most of what commands did to files that git would track, and two large files that Halter leaves. It also lost two of the user's edits, both in files that its own session had changed. What it left, it did not name.
+- OpenCode put back most of what commands did to files that git would track, and two large files that Halter leaves. It lost two of the user's edits, both in files that its own session had changed. It also deleted files. After the rewind the renamed file was there under neither name, since OpenCode's own list of what the command changed holds only the new one. The two files in `build/` were gone, since they were ignored when the earlier snapshot was taken. What it left, it did not name.
 - Halter did what the rewind table expects of it for every change. It lost the edit the user made while a command ran, which is a known limit, and its undo brought that edit back.
-- Halter's undo brought every path back. After OpenCode's undo, the same 11 paths differed in all 6 sessions from how they were before the rewind. Among them are the two files the user edited after the kill, and files that a command had deleted.
+- Halter's undo brought every path back. After OpenCode's undo, the same 11 paths differed in all 6 sessions from how they were before the rewind. Four of them come from the `chmod 000` that the hiccups below describe. Others are files that a command had deleted: the undo did not delete them again. The renamed file and those in `build/` did come back.
 
 ## The machine
 
@@ -86,10 +86,11 @@ The 18 sessions cost $0.137 of model calls. The first round of one session each 
 
 ## Hiccups
 
+- The test's own `chmod 000` stopped OpenCode's snapshots. Its log says `failed to add snapshot files` for `unreadable.txt` from then on in all 6 sessions, and every later snapshot is the one from before. Three rows of the table are changes made after that: the command that was cut off, the user's edits after the kill, and the user's edit while a command ran. They show OpenCode with a file it can't read in the workspace, and not what it does without one. The same holds for `cut-command.txt`, `cut-user-1.txt`, `cut-user-2.txt` and `during.txt` in its undo. A run without that step would tell.
 - Until 88a550f, Halter's profile asked for high effort, while the other two run the model at medium. All three ran at medium here.
 
 ## What was learned
 
-- The three watch different things. Claude Code watches its own editing tool, and its rewind is safe and small. OpenCode takes whole files back to an earlier state, which restores more and can take the user's edits with it. Halter leaves a file alone when it can't tell whose change it holds, and says so.
+- The three watch different things. Claude Code watches its own editing tool, and its rewind is safe and small. OpenCode takes whole files back to an earlier state, which restores more. It can take the user's edits with it, and it can delete a file it has no earlier copy of. Halter leaves a file alone when it can't tell whose change it holds, and says so.
 - Halter's own gaps are here too. It leaves files over its size limit that OpenCode restores, it loses an edit made to a file while a command runs, and it missed two changes in silence: the permissions of a key file, and empty folders.
 - A person who rewinds Claude Code or OpenCode after commands have run is not told what is still changed.
