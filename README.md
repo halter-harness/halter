@@ -106,7 +106,7 @@ Before line 0 of the record is written, Halter checks the sandbox by running com
 
 When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. Your `refuse` and `ask` rules still apply, since the gate reads every command in both settings. A rule matches only words Halter can read before the command runs: in the `outside` setting a command whose words are built at run time stops for a decision, and with `--when-asked refuse` or `allow` it runs. Nothing outside keeps a command from editing your policy file either. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
 
-Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `os` setting commands can't see that folder, so the agent can't loosen its own rules. The file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it. An example:
+Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `os` setting commands can't see that folder, so the agent can't loosen its own rules:
 
 ```toml
 when_asked = "ask"                    # who answers a command the gate stops: ask, wait, refuse or review
@@ -138,6 +138,8 @@ max_file_mb = 10                      # leave out larger files
 ignored_files = true                  # keep small files that git ignores, such as .env
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
+
+The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 
 Checkpoints are kept in a folder per project under `$HALTER_HOME/checkpoints`. A session drops the old ones of its own project only, so delete the folder of a project you no longer open, which starts with the project's name.
 

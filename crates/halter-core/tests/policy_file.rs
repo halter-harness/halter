@@ -143,6 +143,7 @@ fn the_readme_example_reads_and_its_project_table_applies_to_its_folder() {
             "staging.shop.example"
         ]
     );
+    assert_eq!(policy.public_hosts, ["api.shop.example"]);
     assert_eq!(policy.writable, [scratch.home().join(".cache/shop")]);
     assert!(policy.loopback);
     assert_eq!(policy.rules.len(), 3);
