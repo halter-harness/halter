@@ -650,8 +650,9 @@ fn checkpoint_settings(
 }
 
 /// Whether `profile` lies outside the workspace and each of `writable`, once links are followed
-/// as far as each path exists, and no link on the way to it lies in one. A profile path with `..` in it, or one that passes through a link
-/// that leads nowhere, is never taken, since where it ends cannot be known.
+/// as far as each path exists, and no link on the way to it lies in one. A profile path with `..`
+/// in it, or one that passes through a link that leads nowhere, is never taken, since where it
+/// ends cannot be known.
 fn outside_writable_folders(profile: &Path, workspace: &Path, writable: &[PathBuf]) -> bool {
     if profile
         .components()
