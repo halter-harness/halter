@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::extensions::{OfferedSkill, SkillPlace};
-use crate::notes::first_unseen;
 use crate::pinned_files::{FolderFile, PinError, pin_contents, read_folder};
 use crate::pins::Pin;
+use crate::unseen_characters::first_unseen;
 
 mod skill_folders;
 
@@ -35,7 +35,7 @@ pub const SKILLS_VARIABLE: &str = "HALTER_SKILLS";
 pub const SKILLS_FOLDER: &str = "skills";
 
 /// The file every skill has.
-const SKILL_FILE: &str = "SKILL.md";
+pub const SKILL_FILE: &str = "SKILL.md";
 
 /// The most characters a skill's name may have.
 const MOST_NAME_CHARACTERS: usize = 64;
@@ -61,6 +61,8 @@ pub struct Skill {
     pub name: String,
     /// What its author says it is for, on one line.
     pub description: String,
+    /// The whole text of its `SKILL.md`.
+    pub instructions: String,
     /// Which of the two places it is in.
     pub from: SkillPlace,
     /// The folder it was read from.
@@ -115,6 +117,9 @@ pub enum SkillError {
         u32::from(*.0)
     )]
     UnseenCharacter(char),
+    /// The session's copy of it holds something else than the session started with.
+    #[error("the session's copy of it is not what the session started with")]
+    NotAsOffered,
 }
 
 /// What Halter reads of the front part. Other fields, `allowed-tools` among them, are left alone.
@@ -141,11 +146,27 @@ impl Skill {
         }
         Ok(Skill {
             description: one_line(&description)?,
+            instructions: text.to_owned(),
             name,
             from: found.from,
             folder: found.folder.clone(),
             files,
         })
+    }
+
+    /// Reads the skill that a session was `offered` from the session's `copy` of its skills. Fails
+    /// as [`Skill::read`] does, and when the copy is not what the session was offered.
+    pub fn read_from_copy(offered: &OfferedSkill, copy: &Path) -> Result<Skill, SkillError> {
+        let skill = Skill::read(&FoundSkill {
+            name: offered.name.clone(),
+            folder: copy.join(&offered.name),
+            from: offered.from,
+        })?;
+        if skill.offered() == *offered {
+            Ok(skill)
+        } else {
+            Err(SkillError::NotAsOffered)
+        }
     }
 
     /// The first of its files that `is_hidden` says commands may not read. The copy would show it
@@ -245,21 +266,18 @@ fn list_line(name: &str, description: &str) -> String {
     format!("- {name}: {description} (${SKILLS_VARIABLE}/{name}/{SKILL_FILE})\n")
 }
 
-/// Takes from `skills`, which are in the order the model is told of them, those that have a place
-/// in the list. The rest are returned after them: from the first that would pass
-/// [`MOST_SKILLS_LISTED`] or [`MOST_SKILL_LIST_BYTES`] on.
-pub fn split_at_limit(mut skills: Vec<Skill>) -> (Vec<Skill>, Vec<Skill>) {
+/// How many of `skills`, which are in the order the model is told of them, have a place in the
+/// list: those before the first that would pass [`MOST_SKILLS_LISTED`] or
+/// [`MOST_SKILL_LIST_BYTES`].
+pub fn fitting_in_the_list<'a>(skills: impl Iterator<Item = &'a Skill>) -> usize {
     let mut bytes = 0;
-    let fitting = skills
-        .iter()
+    skills
         .take(MOST_SKILLS_LISTED)
         .take_while(|skill| {
             bytes += list_line(&skill.name, &skill.description).len();
             bytes <= MOST_SKILL_LIST_BYTES
         })
-        .count();
-    let past = skills.split_off(fitting);
-    (skills, past)
+        .count()
 }
 
 /// The list of skills the model gets before the first prompt, or none when there is none.

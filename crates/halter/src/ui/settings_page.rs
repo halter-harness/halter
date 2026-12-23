@@ -7,6 +7,7 @@ use std::path::Path;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
@@ -14,7 +15,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
-use crate::ui::gate_question::{SETTLE, settled, shown_in_order};
+use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
@@ -831,7 +832,7 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
 
 /// The choices that stand after a command such as `/theme`.
 fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
-    choices(&format!("{command} "))
+    choices(&format!("{command} "), &[])
         .into_iter()
         .filter_map(|choice| {
             let Then::Run(run) = choice.then else {
@@ -841,8 +842,8 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
                 || run == SlashCommand::View(look.view)
                 || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
-                name: capitalized(choice.label),
-                value: capitalized(choice.about),
+                name: capitalized(&choice.label),
+                value: capitalized(&choice.about),
                 about: if holds {
                     Vec::new()
                 } else {
@@ -897,7 +898,7 @@ impl BrokenFile {
         BrokenFile {
             is_own: error.path() == own,
             line: error.line(),
-            problem: shown_in_order(&problem),
+            problem: with_unseen_written_out(&problem),
             opens_at_line,
         }
     }
