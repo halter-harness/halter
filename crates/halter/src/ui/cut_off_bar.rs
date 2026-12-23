@@ -6,6 +6,7 @@ use jiff::Timestamp;
 
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{display_width, plain};
+use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::state::seconds_between;
 use crate::ui::step_lines::cut;
@@ -58,34 +59,57 @@ impl CutOffPrompt {
         settled(self.shown_at, SETTLE, now)
     }
 
-    /// The bar's two lines at `now`: what was cut off, cut to `width` columns, and the keys.
-    pub(crate) fn lines(&self, now: Timestamp, width: usize, keys: &KeyNames) -> [String; 2] {
+    /// What was cut off, when and during what, as a sentence at `now` cut to `width` columns.
+    pub(crate) fn said(&self, now: Timestamp, width: usize) -> String {
         let start = format!(
-            "prompt {} was cut off {}",
+            "Prompt {} was cut off {}",
             self.number,
             time_ago(self.last_line, now)
         );
-        // A long command is cut on its own, so how it stood still shows after it.
-        let with_command = |command: &str, stood: &str| {
-            let room = width.saturating_sub(display_width(&format!("{start} while `` {stood}")));
-            let command = cut(&one_line(command), room);
-            format!("{start} while `{command}` {stood}")
+        // A long command or path is cut on its own, so what stands after it still shows.
+        let around = |before: &str, name: &str, after: &str| {
+            let room = width.saturating_sub(display_width(&format!("{start}{before}{after}")));
+            let name = cut(&one_line(name), room);
+            format!("{start}{before}{name}{after}")
         };
         let said = match &self.doing {
-            None => start,
-            Some(Doing::ModelCall) => format!("{start} while it waited for the model"),
-            Some(Doing::Command(command)) => with_command(command, "was running"),
-            Some(Doing::Edit(path)) => format!("{start} while it was editing {}", one_line(path)),
-            Some(Doing::Question(command)) => with_command(command, "waited for your answer"),
+            None => format!("{start}."),
+            Some(Doing::ModelCall) => format!("{start}, while it waited for the model."),
+            Some(Doing::Command(command)) => around(", while `", command, "` was running."),
+            Some(Doing::Edit(path)) => around(", while it was editing ", path, "."),
+            Some(Doing::Question(command)) => {
+                around(", while `", command, "` waited for your answer.")
+            }
         };
-        let stop = if self.stop_armed {
-            "s again to stop it here"
-        } else {
-            "s stop it here"
-        };
+        cut(&said, width)
+    }
+
+    /// The keys that say what happens to the prompt.
+    pub(crate) fn keys(&self, names: &KeyNames) -> [KeyHint; 3] {
         [
-            cut(&said, width),
-            format!("{} carry on     {stop}     r rewind", keys.send),
+            KeyHint::new(names.send, "carry on from here"),
+            if self.stop_armed {
+                KeyHint::new("s", "again to end this prompt")
+            } else {
+                KeyHint::new("s", "end this prompt and keep its changes")
+            },
+            KeyHint::new("r", "rewind to an earlier prompt"),
+        ]
+    }
+
+    /// The same keys in fewer words, for a window that has one row for them.
+    pub(crate) fn short_keys(&self, names: &KeyNames) -> [KeyHint; 3] {
+        [
+            KeyHint::new(names.send, "carry on"),
+            KeyHint::new(
+                "s",
+                if self.stop_armed {
+                    "again to end it"
+                } else {
+                    "end it"
+                },
+            ),
+            KeyHint::new("r", "rewind"),
         ]
     }
 }
@@ -138,42 +162,41 @@ mod tests {
     fn the_bar_asks_for_the_stop_key_a_second_time() {
         let mut bar = cut_off(None);
         bar.stop_armed = true;
-        let [_, keys] = bar.lines(at("2026-12-22T14:14:00Z"), 60, &MAC);
-        assert_eq!(
-            keys,
-            "return carry on     s again to stop it here     r rewind"
-        );
+        let asks = |hint: &KeyHint| hint.key == "s" && hint.does.starts_with("again to end");
+        assert!(bar.keys(&MAC).iter().any(asks));
+        assert!(bar.short_keys(&MAC).iter().any(asks));
+
+        bar.stop_armed = false;
+        assert!(!bar.keys(&MAC).iter().any(asks));
+        assert!(!bar.short_keys(&MAC).iter().any(asks));
     }
 
     #[test]
     fn the_bar_says_which_prompt_was_cut_off_when_and_during_what() {
         let now = at("2026-12-22T14:14:30Z");
         for (doing, said) in [
-            (None, ""),
+            (None, "."),
             (
                 Some(Doing::Command("npm test".to_owned())),
-                " while `npm test` was running",
+                ", while `npm test` was running.",
             ),
             (
                 Some(Doing::Command("\ncd web\nnpm test\n".to_owned())),
-                " while `cd web …` was running",
+                ", while `cd web …` was running.",
             ),
             (
                 Some(Doing::Edit("src/a\u{1b}.py".to_owned())),
-                " while it was editing src/a\\u{1b}.py",
+                ", while it was editing src/a\\u{1b}.py.",
             ),
-            (Some(Doing::ModelCall), " while it waited for the model"),
+            (Some(Doing::ModelCall), ", while it waited for the model."),
             (
                 Some(Doing::Question("npm publish".to_owned())),
-                " while `npm publish` waited for your answer",
+                ", while `npm publish` waited for your answer.",
             ),
         ] {
             assert_eq!(
-                cut_off(doing).lines(now, 90, &MAC),
-                [
-                    format!("prompt 4 was cut off 12 minutes ago{said}"),
-                    "return carry on     s stop it here     r rewind".to_owned()
-                ]
+                cut_off(doing).said(now, 90),
+                format!("Prompt 4 was cut off 12 minutes ago{said}")
             );
         }
     }
@@ -183,11 +206,11 @@ mod tests {
         let now = at("2026-12-22T14:14:00Z");
         let long = || "x".repeat(200);
         for (doing, ending) in [
-            (Doing::Command(long()), "x…` was running"),
-            (Doing::Question(long()), "x…` waited for your answer"),
-            (Doing::Edit(long()), "x…"),
+            (Doing::Command(long()), "x…` was running."),
+            (Doing::Question(long()), "x…` waited for your answer."),
+            (Doing::Edit(long()), "x…."),
         ] {
-            let [said, _] = cut_off(Some(doing)).lines(now, 80, &MAC);
+            let said = cut_off(Some(doing)).said(now, 80);
             assert_eq!(said.chars().count(), 80, "{said}");
             assert!(said.ends_with(ending), "{said}");
         }

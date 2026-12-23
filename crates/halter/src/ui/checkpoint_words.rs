@@ -14,6 +14,10 @@ use crate::ui::item_lines::display_width;
 /// How many of the paths no snapshot covers /status names.
 const NAMED: usize = 20;
 
+/// How many of them the first screen names, and the columns their names can take there.
+const NAMED_AT_THE_START: usize = 3;
+const NAMES_WIDTH: usize = 60;
+
 /// What is known of the session's checkpoints.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Checkpoints<'a> {
@@ -27,28 +31,46 @@ pub(crate) struct Checkpoints<'a> {
 }
 
 impl Checkpoints<'_> {
-    /// The value and the note of the first screen's row. The note takes `room` columns at most,
-    /// except where it gives a reason, which can be longer.
-    pub(crate) fn row(self, room: usize) -> (String, String) {
+    /// Whether checkpoints are on, in a word or two, and what that means for the user, in full
+    /// sentences.
+    pub(crate) fn row(self) -> (&'static str, String) {
         if let Some(reason) = self.off {
-            return ("off".to_owned(), why_off(reason));
+            return ("Off", format!("{}, so {NO_FILES_BACK}", why_off(reason)));
         }
         if let Some(SnapshotProgress { stored, files }) = self.storing {
             return (
-                format!("{} of {}", grouped(stored as u64), grouped(files as u64)),
-                "files stored so far".to_owned(),
+                "Saving your files",
+                format!(
+                    "{} of {} are saved so far.",
+                    grouped(stored as u64),
+                    counted_files(files as u64)
+                ),
             );
         }
         match self.store {
-            Ok(None) => ("on".to_owned(), String::new()),
-            Err(failure @ CheckpointFailure::OverLimit { .. }) => {
-                ("off".to_owned(), shown(&failure.to_string()))
+            Ok(None) => ("On", WHAT_THEY_DO.to_owned()),
+            Err(failure) => {
+                let why = shown(&failure.to_string());
+                match failure {
+                    CheckpointFailure::OverLimit { .. } => (
+                        "Off",
+                        format!("Halter can't save your files, because {why}. {NO_FILES_BACK}"),
+                    ),
+                    CheckpointFailure::DiskFull
+                    | CheckpointFailure::LockBusy
+                    | CheckpointFailure::TimedOut
+                    | CheckpointFailure::Stopped
+                    | CheckpointFailure::GitFailed { .. } => (
+                        "Not working",
+                        format!(
+                            "Halter couldn't save your files, because {why}. It tries again \
+                             before the next command or edit. Until that works, /rewind can't \
+                             undo new changes."
+                        ),
+                    ),
+                }
             }
-            Err(failure) => ("not working".to_owned(), shown(&failure.to_string())),
-            Ok(Some(store)) => (
-                format!("on · {}", counted_files(store.files)),
-                left_out_in(store, room),
-            ),
+            Ok(Some(store)) => ("On", format!("{WHAT_THEY_DO}{}", left_out_words(store))),
         }
     }
 
@@ -56,18 +78,18 @@ impl Checkpoints<'_> {
     pub(crate) fn paragraphs(self, now: Timestamp) -> Vec<String> {
         let store = match (self.off, self.store) {
             (None, Ok(Some(store))) => store,
-            (None, Ok(None)) => return vec!["Checkpoints: on".to_owned()],
+            (None, Ok(None)) => return vec!["Checkpoints are on.".to_owned()],
             (Some(_), _) | (None, Err(_)) => {
-                let (value, why) = self.row(0);
-                return vec![format!("Checkpoints: {value}, {why}")];
+                let (value, why) = self.row();
+                return vec![format!("Checkpoints are {}. {why}", value.to_lowercase())];
             }
         };
         let oldest = store
             .oldest_second
             .and_then(|second| Timestamp::from_second(second).ok())
-            .map(|oldest| format!(" · oldest snapshot {}", time_ago(oldest, now)));
+            .map(|oldest| format!(" The oldest is from {}.", time_ago(oldest, now)));
         let mut told = vec![format!(
-            "Checkpoints: on · {} · {} for all sessions{}",
+            "Checkpoints are on and cover {}. All checkpoints of this project take {} on disk.{}",
             counted_files(store.files),
             size(store.bytes),
             oldest.unwrap_or_default()
@@ -79,23 +101,44 @@ impl Checkpoints<'_> {
                 0 => String::new(),
                 more => format!(" and {} more", grouped(more)),
             };
-            told.push(format!("Not covered: {}{more}", named.join(", ")));
+            told.push(format!("They don't cover {}{more}.", named.join(", ")));
         }
         told
     }
 }
 
+/// What checkpoints are for.
+const WHAT_THEY_DO: &str =
+    "Halter saves your files before each command and edit, so /rewind can undo it.";
+
+/// What follows from having none.
+const NO_FILES_BACK: &str = "/rewind can't restore files.";
+
+/// Why a session takes none, as the start of a sentence.
 fn why_off(reason: &CheckpointsOff) -> String {
     match reason {
-        CheckpointsOff::Flag => "by --no-checkpoints".to_owned(),
-        CheckpointsOff::Policy => "by your policy".to_owned(),
-        CheckpointsOff::GitMissing => "git is not installed".to_owned(),
-        CheckpointsOff::GitTooOld { found } => format!("git {} is too old", shown(found)),
-        CheckpointsOff::DeveloperToolsMissing => "no developer tools for git".to_owned(),
-        CheckpointsOff::HomeFolder => "this is your home folder".to_owned(),
-        CheckpointsOff::DiskRoot => "this is the root of a disk".to_owned(),
-        CheckpointsOff::StoreInWorkspace => "their store would be in here".to_owned(),
-        CheckpointsOff::StoreFailed { problem } => shown(problem),
+        CheckpointsOff::Flag => "You started Halter with --no-checkpoints".to_owned(),
+        CheckpointsOff::Policy => "Your policy file turns them off".to_owned(),
+        CheckpointsOff::GitMissing => "They need git, which is not installed".to_owned(),
+        CheckpointsOff::GitTooOld { found } => {
+            format!("They need a newer git than your version {}", shown(found))
+        }
+        CheckpointsOff::DeveloperToolsMissing => {
+            "They need git, which comes with Apple's developer tools, and those are not installed"
+                .to_owned()
+        }
+        CheckpointsOff::HomeFolder => {
+            "This is your home folder, where Halter takes none".to_owned()
+        }
+        CheckpointsOff::DiskRoot => {
+            "This is the root of a disk, where Halter takes none".to_owned()
+        }
+        CheckpointsOff::StoreInWorkspace => {
+            "Halter would have to keep them inside this folder".to_owned()
+        }
+        CheckpointsOff::StoreFailed { problem } => {
+            format!("Halter can't take any, because {}", shown(problem))
+        }
     }
 }
 
@@ -110,20 +153,27 @@ fn count_left_out(store: &StoreSummary) -> u64 {
     store.left_out.len() as u64 + store.unnamed
 }
 
-/// The paths `store` leaves out in `room` columns, or how many they are when that is too few.
-fn left_out_in(store: &StoreSummary, room: usize) -> String {
+/// A sentence on what `store` leaves out, with a space before it: the paths when they are few
+/// and short, or how many they are. Nothing when it leaves out nothing.
+fn left_out_words(store: &StoreSummary) -> String {
     let count = count_left_out(store);
-    if count == 0 {
-        return "every file covered".to_owned();
-    }
-    let names: Vec<String> = store.left_out.iter().take(NAMED).map(name).collect();
-    let note = format!("not covered: {}", names.join(", "));
-    if names.len() as u64 == count && display_width(&note) <= room {
-        return note;
-    }
-    match count {
-        1 => "1 path not covered · /status".to_owned(),
-        more => format!("{} paths not covered · /status", grouped(more)),
+    let names: Vec<String> = store
+        .left_out
+        .iter()
+        .take(NAMED_AT_THE_START)
+        .map(name)
+        .collect();
+    let names = (names.len() as u64 == count).then(|| names.join(", "));
+    match (count, names) {
+        (0, _) => String::new(),
+        (_, Some(names)) if display_width(&names) <= NAMES_WIDTH => {
+            format!(" It can't undo changes in {names}.")
+        }
+        (1, _) => " It can't undo changes in 1 path, which /status names.".to_owned(),
+        (more, _) => format!(
+            " It can't undo changes in {} paths, which /status lists.",
+            grouped(more)
+        ),
     }
 }
 
@@ -142,7 +192,7 @@ fn name(left_out: &LeftOut) -> String {
 }
 
 /// `bytes` in the largest unit it fills, with one digit after the point below ten of them.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")];
     UNITS.iter().find(|(unit, _)| bytes >= *unit).map_or_else(
         || format!("{bytes} bytes"),
@@ -184,9 +234,9 @@ mod tests {
         }
     }
 
-    fn row(store: Result<StoreSummary, CheckpointFailure>, room: usize) -> (String, String) {
+    fn row(store: Result<StoreSummary, CheckpointFailure>) -> (&'static str, String) {
         let store = &store.map(|store| Some(Box::new(store)));
-        Checkpoints { store, ..KNOWN }.row(room)
+        Checkpoints { store, ..KNOWN }.row()
     }
 
     fn paragraphs(store: Result<StoreSummary, CheckpointFailure>) -> Vec<String> {
@@ -195,8 +245,12 @@ mod tests {
     }
 
     #[test]
-    fn the_row_names_what_is_not_covered_only_when_all_of_it_fits() {
-        let note = |left_out, unnamed, room| row(Ok(store(left_out, unnamed)), room).1;
+    fn the_first_screen_names_what_is_not_covered_when_it_is_short() {
+        let undone = |left_out, unnamed| {
+            let (value, about) = row(Ok(store(left_out, unnamed)));
+            assert_eq!(value, "On");
+            about.strip_prefix(WHAT_THEY_DO).unwrap().to_owned()
+        };
         let two = || {
             vec![
                 left_out(
@@ -209,16 +263,36 @@ mod tests {
                 left_out("node_modules", LeftOutReason::IgnoredFolder),
             ]
         };
-        let named = "not covered: a.bin (48 MB), node_modules/";
+        let long = |length: usize| {
+            vec![left_out(
+                &"x".repeat(length),
+                LeftOutReason::NestedRepository,
+            )]
+        };
+        let four = |name| vec![left_out(name, LeftOutReason::Unreadable); 4];
 
-        assert_eq!(row(Ok(store(two(), 0)), 41).0, "on · 12,412 files");
-        assert_eq!(note(two(), 0, 41), named);
-        assert_eq!(note(two(), 0, 40), "2 paths not covered · /status");
-        assert_eq!(note(two(), 3, 90), "5 paths not covered · /status");
-        let one = vec![left_out("sub", LeftOutReason::NestedRepository)];
-        assert_eq!(note(one.clone(), 0, 17), "not covered: sub/");
-        assert_eq!(note(one, 0, 16), "1 path not covered · /status");
-        assert_eq!(note(Vec::new(), 0, 0), "every file covered");
+        assert_eq!(undone(Vec::new(), 0), "");
+        assert_eq!(
+            undone(two(), 0),
+            " It can't undo changes in a.bin (48 MB), node_modules/."
+        );
+        assert_eq!(
+            undone(two(), 1_003),
+            " It can't undo changes in 1,005 paths, which /status lists."
+        );
+        assert_eq!(
+            undone(four("a"), 0),
+            " It can't undo changes in 4 paths, which /status lists."
+        );
+        // The slash after a folder's name takes the last of the columns.
+        assert_eq!(
+            undone(long(59), 0),
+            format!(" It can't undo changes in {}/.", "x".repeat(59))
+        );
+        assert_eq!(
+            undone(long(60), 0),
+            " It can't undo changes in 1 path, which /status names."
+        );
     }
 
     #[test]
@@ -229,27 +303,23 @@ mod tests {
                 .map(|name| left_out(&name, LeftOutReason::Unreadable))
                 .collect::<Vec<_>>()
         };
+        let known = "Checkpoints are on and cover 12,412 files. All checkpoints of this \
+                     project take 84 MB on disk.";
 
         assert_eq!(
             paragraphs(Ok(store(Vec::new(), 0))),
-            [
-                "Checkpoints: on · 12,412 files · 84 MB for all sessions · oldest snapshot 3 \
-                 days ago"
-            ]
+            [format!("{known} The oldest is from 3 days ago.")]
         );
         let damaged = StoreSummary {
             oldest_second: None,
             ..store(Vec::new(), 0)
         };
-        assert_eq!(
-            paragraphs(Ok(damaged)),
-            ["Checkpoints: on · 12,412 files · 84 MB for all sessions"]
-        );
+        assert_eq!(paragraphs(Ok(damaged)), [known]);
         let twenty = &paragraphs(Ok(store(many(20), 0)))[1];
-        assert!(twenty.starts_with("Not covered: 00, 01, "), "{twenty}");
-        assert!(twenty.ends_with(", 18, 19"), "{twenty}");
+        assert!(twenty.starts_with("They don't cover 00, 01, "), "{twenty}");
+        assert!(twenty.ends_with(", 18, 19."), "{twenty}");
         let more = &paragraphs(Ok(store(many(22), 1_000)))[1];
-        assert!(more.ends_with(", 18, 19 and 1,002 more"), "{more}");
+        assert!(more.ends_with(", 18, 19 and 1,002 more."), "{more}");
     }
 
     #[test]
@@ -263,28 +333,32 @@ mod tests {
             store: &kept,
             ..KNOWN
         };
-        let why = "git 2.30.2 is too old";
-        assert_eq!(off.row(30), ("off".to_owned(), why.to_owned()));
-        assert_eq!(off.paragraphs(NOW), [format!("Checkpoints: off, {why}")]);
+        let why = "They need a newer git than your version 2.30.2, so /rewind can't restore files.";
+        assert_eq!(off.row(), ("Off", why.to_owned()));
+        assert_eq!(off.paragraphs(NOW), [format!("Checkpoints are off. {why}")]);
 
         let full = || Err(CheckpointFailure::DiskFull);
-        let told = ("not working".to_owned(), "the disk is full".to_owned());
-        assert_eq!(row(full(), 30), told);
+        let why = "Halter couldn't save your files, because the disk is full. It tries again \
+                   before the next command or edit. Until that works, /rewind can't undo new \
+                   changes.";
+        assert_eq!(row(full()), ("Not working", why.to_owned()));
         assert_eq!(
             paragraphs(full()),
-            ["Checkpoints: not working, the disk is full"]
+            [format!("Checkpoints are not working. {why}")]
         );
         let too_large = Err(CheckpointFailure::OverLimit {
             files: 400_000,
             bytes: 1,
         });
-        assert_eq!(row(too_large, 30).0, "off");
+        let why = "Halter can't save your files, because the project has 400000 files, which is \
+                   over the limit. /rewind can't restore files.";
+        assert_eq!(row(too_large), ("Off", why.to_owned()));
     }
 
     #[test]
     fn before_the_store_is_known_the_row_says_how_far_the_first_snapshot_is() {
-        assert_eq!(KNOWN.row(30), ("on".to_owned(), String::new()));
-        assert_eq!(KNOWN.paragraphs(NOW), ["Checkpoints: on"]);
+        assert_eq!(KNOWN.row(), ("On", WHAT_THEY_DO.to_owned()));
+        assert_eq!(KNOWN.paragraphs(NOW), ["Checkpoints are on."]);
         let storing = Checkpoints {
             storing: Some(SnapshotProgress {
                 stored: 5_000,
@@ -293,10 +367,10 @@ mod tests {
             ..KNOWN
         };
         assert_eq!(
-            storing.row(30),
+            storing.row(),
             (
-                "5,000 of 12,412".to_owned(),
-                "files stored so far".to_owned()
+                "Saving your files",
+                "5,000 of 12,412 files are saved so far.".to_owned()
             )
         );
     }

@@ -1,33 +1,33 @@
 
-   ◆ halter   ~/code/dates · main                                                  deepseek-flash
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-      Session 6b7c8d90 · 2 prompts · 2 turns
+      Session 6b7c8d90
 
-      turn     request   from cache     output        cost     context
+      2 prompts and 2 turns so far. A turn is one reply from the model with its tool calls.
 
-         1       3,120          96%         60     $0.0041          2%
-         2       3,220          96%         60     $0.0041          2%
+      Turn    Input tokens   Cache hits   Output tokens       Cost   Context
+      1               3.1K          96%              60    $0.0041        2%
+      2               3.2K          96%              60    $0.0041        2%
 
-       all       6,340                     120     $0.0082
-
-
-      ● The cache is warm. No call went cold in this session.
-
-      Checkpoints: on · 1,240 files · 7.0 MB for all sessions · oldest snapshot 2 days ago
-      Not covered: node_modules/
+      Total           6.3K                          120    $0.0082
 
 
-      The same table for any finished session:
+      ● The prompt cache is working, so repeated input tokens cost less.
+
+      Checkpoints are on and cover 1,240 files. All checkpoints of this project take 7.0 MB on
+      disk. The oldest is from 2 days ago.
+      They don't cover node_modules/.
+
+
+      To see this table again once the session is closed, run:
       halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90  ⧉
 
-      click ⧉ or ⌃Y to copy it
+      Click ⧉ or press ⌃Y to copy it.
 
 
 
-
-
-   esc closes                                           context ━━━━━━━━ 2%   cache 96%   $0.0082
+   esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0082
 --- fills
 
 

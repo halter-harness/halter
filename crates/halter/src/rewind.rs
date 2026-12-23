@@ -61,7 +61,7 @@ fn try_rewind(args: &RewindArgs) -> Result<Outcome, Outcome> {
         kind: kind(args),
         include_interrupted: args.what.include_interrupted,
     };
-    let title = format!("{} · {}\n", place_words(&place.place), kind_words(to.kind));
+    let title = format!("{}, {}\n", place_words(&place.place), kind_words(to.kind));
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
         warn_of_unhidden(manifest, &Grants::default());
     }
