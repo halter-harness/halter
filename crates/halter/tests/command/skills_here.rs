@@ -26,13 +26,17 @@ fn reads(id: &str) -> Reply {
 
 /// Opens the list of skills on the settings page, where the first one can be turned `on_or_off`.
 fn open_the_skills(halter: &mut OnTerminal, on_or_off: &str) {
+    open_the_skills_at(halter, &format!("turn pdf {on_or_off}"));
+}
+
+/// Opens the list of skills on the settings page, where return on the first one does `first`.
+fn open_the_skills_at(halter: &mut OnTerminal, first: &str) {
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
     halter.press("\u{1b}[B");
     halter.written.wait_for_a_row("open the skills");
     halter.press("\r");
-    let switch = format!("turn pdf {on_or_off}");
-    halter.written.wait_for_a_row(&switch);
+    halter.written.wait_for_a_row(first);
 }
 
 /// Goes back from the list to the session, sends `prompt` and waits for the end of the answer to
@@ -138,6 +142,124 @@ fn a_skill_turned_off_on_the_page_is_out_of_reach_until_it_is_on_again() {
     assert!(back.contains("Run scripts/fill.py twice."), "{back}");
     let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
     assert!(shown.contains("  | Run scripts/fill.py."), "{shown}");
+}
+
+/// Presses return on the skill `name`, reads on in the pager, and says yes to what it showed.
+/// What it does `meanwhile` comes while the pager is open.
+fn approve_on_the_page(
+    halter: &mut OnTerminal,
+    scratch: &Scratch,
+    name: &str,
+    meanwhile: impl FnOnce(),
+) {
+    halter.written.wait_for_a_row(&format!("review {name}"));
+    let before = halter.written.seen.len();
+    halter.press("\r");
+    halter.written.wait_for_after(PAGER_READY, before);
+    meanwhile();
+    halter.press("\r");
+    halter.written.wait_for_a_row(&format!("Approve {name}?"));
+    let approved = || fs::read(scratch.path().join("home/.halter/pins.json")).unwrap();
+    let before = approved();
+    // A yes counts only once the question has been in sight for a moment.
+    halter.press_until("y", || approved() != before);
+    halter
+        .written
+        .wait_for_a_row(&format!("{name} is approved."));
+}
+
+#[test]
+fn a_skill_that_is_approved_on_the_page_is_in_the_open_session_and_in_new_ones() {
+    let server = ModelServer::start(vec![reads("c1"), text("I can.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    put_pdf(&scratch, "home");
+    approve_all(&scratch);
+    let release = scratch.workspace().join(".agents/skills/release");
+    fs::create_dir_all(&release).unwrap();
+    let front = "---\nname: release\ndescription: Makes a release.\n---\n";
+    fs::write(release.join("SKILL.md"), format!("{front}Run tag.sh.\n")).unwrap();
+    fs::write(release.join("tag.sh"), "git tag v1\n").unwrap();
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Type what you want done");
+    open_the_skills(&mut halter, "off");
+    halter.press("\u{1b}[B");
+
+    approve_on_the_page(&mut halter, &scratch, "release", || ());
+    halter
+        .written
+        .wait_for_a_row("release is on in this session now");
+    send(&mut halter, &scratch, "/release now", 1);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
+    for wanted in ["Makes a release.", "  | Run tag.sh.", "  | git tag v1"] {
+        assert!(shown.contains(wanted), "{shown}");
+    }
+    let told = last_text(&server, 0);
+    assert!(told.contains("- release: Makes a release."), "{told}");
+    assert!(told.contains("Run tag.sh."), "{told}");
+    let read = last_result(&server, 1);
+    assert!(
+        read.contains("Run tag.sh.") && read.contains("Run scripts"),
+        "{read}"
+    );
+    let workspace = scratch.workspace();
+    let list = output(scratch.halter(&["skills", "--workspace", workspace.to_str().unwrap()]));
+    let listed = String::from_utf8(list.stdout).unwrap();
+    assert!(!listed.contains("Needs review"), "{listed}");
+}
+
+#[test]
+fn a_yes_covers_what_was_shown_and_not_what_was_written_meanwhile() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let folder = put_pdf(&scratch, "workspace");
+    approve_all(&scratch);
+    let mut halter = start_with_saving_pager(&scratch);
+    halter.written.wait_for("Type what you want done");
+    open_the_skills(&mut halter, "off");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("pdf is off in this session and");
+    fs::write(folder.join("scripts/fill.py"), "print('second')\n").unwrap();
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("open the skills");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    open_the_skills_at(&mut halter, "review pdf");
+
+    approve_on_the_page(&mut halter, &scratch, "pdf", || {
+        fs::write(folder.join("scripts/fill.py"), "print('third')\n").unwrap();
+    });
+    halter
+        .written
+        .wait_for_a_row("pdf stays off in this session");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("open the skills");
+    halter.press("\r");
+    approve_on_the_page(&mut halter, &scratch, "pdf", || ());
+    halter.written.wait_for_a_row("pdf is on in this session");
+    send(&mut halter, &scratch, "hello", 1);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(switches(&scratch.lines()), [false, true]);
+    let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
+    assert!(
+        shown.contains("What changed since you approved it"),
+        "{shown}"
+    );
+    assert!(shown.contains("print('third')"), "{shown}");
+    let Entry::SessionStarted(manifest) = &scratch.lines()[0].entry else {
+        panic!("line 0 is not the start");
+    };
+    let session = scratch.sessions().join(&manifest.session_id);
+    let copied = fs::read_to_string(session.join("skills/pdf/scripts/fill.py")).unwrap();
+    assert_eq!(copied, "print('third')\n");
 }
 
 #[test]

@@ -9,6 +9,7 @@ use super::servers::{here_and_in_new_sessions, on_or_off, saved_switch};
 use super::{InForce, OnReturn, Row, Sheet, Table};
 use crate::listed_skills::{ListedSkill, SkillProblem, is_the_same};
 use crate::skill_page::{in_one_row, place_words};
+use crate::skills_review::ReadSkill;
 use crate::ui::step_lines::cut;
 
 /// The most columns a skill's name takes.
@@ -78,7 +79,10 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
     let here = here(skill, in_force);
     let turns_on = !here && (!skill.is_on || in_force.may_get_skills);
     let is_held_off = turns_on && skill.is_off_above;
-    let then = if is_held_off || (!here && skill.problem.is_some()) {
+    let is_reviewed = turns_on && !is_held_off && needs_review(skill);
+    let then = if is_reviewed {
+        OnReturn::ReviewSkill(skill.found.clone())
+    } else if is_held_off || (!here && skill.problem.is_some()) {
         OnReturn::Nothing
     } else if skill.is_on == turns_on {
         OnReturn::SwitchSkill(skill.found.name.clone(), turns_on)
@@ -98,14 +102,18 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
              take it out of that table."
         ));
     }
-    if !matches!(then, OnReturn::Nothing) {
+    if !matches!(then, OnReturn::Nothing | OnReturn::ReviewSkill(_)) {
         about.push(effect(&name, turns_on, here, in_force));
     }
     Row {
         value: status(skill, here).to_owned(),
         more: vec![place_words(skill.found.from).to_owned()],
         about,
-        does: format!("turn {name} {}", on_or_off(turns_on)),
+        does: if is_reviewed {
+            format!("review {name}")
+        } else {
+            format!("turn {name} {}", on_or_off(turns_on))
+        },
         name,
         then,
         removes: None,
@@ -128,16 +136,20 @@ fn status(skill: &ListedSkill, here: bool) -> &'static str {
 
 /// Why new sessions can't use the skill, or why this one can't get it either.
 fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
-    let review = format!(
-        "To read and approve it, run `{}` in a terminal.",
-        review_command(&skill.found.name)
-    );
     Some(match skill.problem.as_ref()? {
-        SkillProblem::NotApproved => format!("You have not approved {name}. {review}"),
-        SkillProblem::Changed(change) => format!(
-            "{name} changed since you approved it: {}. {review}",
-            with_unseen_written_out(change)
+        SkillProblem::NotApproved => format!(
+            "You have not approved {name}, so no session uses it. A review shows you all of it \
+             first."
         ),
+        SkillProblem::Changed(change) => {
+            let change = with_unseen_written_out(change);
+            let then = if here {
+                "This session keeps the version you approved. Turn it off to review the new one."
+            } else {
+                "A review shows you all of it as it is now."
+            };
+            format!("{name} changed since you approved it: {change}. {then}")
+        }
         SkillProblem::CanNotBeUsed(why) => {
             let why = with_unseen_written_out(why);
             if here {
@@ -149,15 +161,26 @@ fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
     })
 }
 
-/// The command that shows the skill `name` for a review. A folder can have a name that a shell would
-/// take for more than one word, and the command without it shows each skill that waits.
-fn review_command(name: &str) -> String {
-    let is_plain = |character: char| character.is_ascii_alphanumeric() || character == '-';
-    if name.chars().all(is_plain) && !name.starts_with('-') {
-        format!("halter skills review {name}")
-    } else {
-        "halter skills review".to_owned()
-    }
+/// The title of the question whether the user approves the skill they were just shown.
+pub(super) fn approve_title(skill: &ReadSkill) -> String {
+    format!("Approve {}?", shown_name(&skill.found.name))
+}
+
+/// What a yes to it means.
+pub(super) const APPROVE_WORDS: &str = "The model will follow the text you were just shown, and \
+    it can run the skill's files as commands in Halter's sandbox. Approve it only if you trust \
+    all of it. Your yes covers these files as they were shown. When one of them changes, Halter \
+    asks you again.";
+
+/// What the page says once the user approved the skill `name` and it was turned on, which came to
+/// `then`.
+pub(crate) fn skill_approved(name: &str, then: &str) -> String {
+    format!("{} is approved. {then}", shown_name(name))
+}
+
+/// What the page says when the yes to the skill `name` could not be kept for the reason `why`.
+pub(crate) fn skill_not_approved(name: &str, why: &str) -> String {
+    format!("Your yes to {} was not kept: {why}.", shown_name(name))
 }
 
 /// What the switch does in the open session, which has the skill on `here` or not.
@@ -179,7 +202,7 @@ fn effect(name: &str, turns_on: bool, here: bool, in_force: &InForce) -> String 
 }
 
 /// Why a skill that is turned on now is there in new sessions only.
-fn new_sessions_only(in_force: &InForce) -> String {
+pub(crate) fn new_sessions_only(in_force: &InForce) -> String {
     match in_force.sandbox {
         SandboxSetting::Os => {
             "This session started without any skill you had approved, so it can't get one now. New \
@@ -237,6 +260,7 @@ pub(crate) mod tests {
     use std::path::Path;
 
     use halter_core::extensions::{OfferedSkill, SkillPlace};
+    use halter_core::pins::Pin;
     use halter_core::session_skills::SessionSkill;
     use halter_core::skills::FoundSkill;
     use ratatui::crossterm::event::KeyCode;
@@ -311,9 +335,10 @@ pub(crate) mod tests {
     enum Switched {
         InTheFile(bool),
         HereAlone(bool),
+        Reviewed,
         Nothing,
     }
-    use Switched::{HereAlone, InTheFile, Nothing};
+    use Switched::{HereAlone, InTheFile, Nothing, Reviewed};
 
     /// Checks the row of `skill` in this session, and what Return on it comes to.
     fn assert_row(
@@ -327,6 +352,7 @@ pub(crate) mod tests {
         let switched_now = match press(&mut page, RETURN) {
             Asked::Change(_, PolicyChange::Skill { on, .. }) => InTheFile(on),
             Asked::SwitchSkill(_, on) => HereAlone(on),
+            Asked::ReviewSkill(found) if found == pdf(true).found => Reviewed,
             Asked::Nothing => Nothing,
             other => panic!("{other:?}"),
         };
@@ -410,27 +436,46 @@ pub(crate) mod tests {
         let here = || session_with(&[&pdf(true)]);
         let changed = || SkillProblem::Changed("the file fill\u{202e}.py was added".to_owned());
         let gone = || SkillProblem::CanNotBeUsed("its folder is gone".to_owned());
-        let review = "To read and approve it, run `halter skills review pdf`";
+        let review = "You have not approved pdf, so no session uses it. A review shows you all of";
+        let off_above = |skill| ListedSkill {
+            is_off_above: true,
+            ..skill
+        };
         for row in [
             (
                 with(SkillProblem::NotApproved, true),
                 in_force(),
                 "Needs review",
                 review,
-                Nothing,
+                Reviewed,
             ),
             (
                 with(SkillProblem::NotApproved, false),
                 in_force(),
                 "Off",
                 review,
+                Reviewed,
+            ),
+            (
+                off_above(with(SkillProblem::NotApproved, false)),
+                in_force(),
+                "Off",
+                "has pdf off. To turn it on here, take it out of that table.",
                 Nothing,
+            ),
+            (
+                with(changed(), true),
+                in_force(),
+                "Needs review",
+                "was added. A review shows you all of it as it is now.",
+                Reviewed,
             ),
             (
                 with(changed(), true),
                 here(),
                 "On here. Needs review.",
-                "pdf changed since you approved it: the file fill\\u{202e}.py was added.",
+                "pdf changed since you approved it: the file fill\\u{202e}.py was added. This session \
+                 keeps the version you approved. Turn it off to review the new one.",
                 InTheFile(false),
             ),
             (
@@ -525,21 +570,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_command_for_a_review_names_a_skill_whole_or_not_at_all() {
-        let long = "convert-spreadsheets-to-quarterly-reports";
-        for (name, command) in [
-            (long, format!("review {long}`")),
-            ("$(reboot)", "review`".to_owned()),
-            ("--help", "review`".to_owned()),
-        ] {
-            let new = ListedSkill {
-                problem: Some(SkillProblem::NotApproved),
-                ..skill(name, SkillPlace::Workspace, true)
-            };
-            let shown = in_one_line(&text(&page(vec![new], in_force())));
-            let wanted = format!("`halter skills {command} in a terminal.");
-            assert!(shown.contains(&wanted), "{shown}");
-        }
+    fn only_a_yes_to_the_question_after_a_review_approves_what_was_shown() {
+        let new = with(SkillProblem::NotApproved, true);
+        let read = ReadSkill {
+            found: new.found.clone(),
+            pin: Pin::default(),
+        };
+        let mut page = page(vec![new], in_force());
+        page.ask_about(read.clone());
+        let shown = in_one_line(&text(&page));
+        assert!(
+            shown.starts_with("Approve pdf? The model will follow"),
+            "{shown}"
+        );
+        assert_eq!(page.escape(), "leave it out");
+
+        let mut left = page.clone();
+        assert_eq!(press(&mut left, RETURN), Asked::Nothing);
+        assert_eq!(press(&mut left, KeyCode::Esc), Asked::Nothing);
+        assert!(text(&left).contains("Needs review"));
+        let approved = press(&mut page, KeyCode::Char('y'));
+        assert_eq!(approved, Asked::ApproveSkill(Box::new(read)));
+        assert!(text(&page).contains("Needs review"));
     }
 
     #[test]

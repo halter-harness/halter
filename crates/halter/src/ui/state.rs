@@ -49,6 +49,7 @@ use crate::additions::Addition;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::skill_commands::SkillCommand;
+use crate::skills_review::ReadSkill;
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
@@ -329,6 +330,11 @@ pub(crate) enum SettingsAsk {
     SwitchSkill(String, bool),
     /// Show what this skill says to the model in the user's pager.
     ShowSkill(FoundSkill),
+    /// Show all of this skill in the pager, and then ask whether the user approves it, with
+    /// `ask_about_a_skill`.
+    ReviewSkill(FoundSkill),
+    /// Keep the user's yes to this skill and turn it on.
+    ApproveSkill(Box<ReadSkill>),
     /// Show the script of a hook with this command in the user's pager.
     ShowScript(Vec<String>),
     /// Give the tool that the model calls by this name another word in the open session, and leave
@@ -1541,6 +1547,8 @@ impl State {
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
             settings_page::Asked::SwitchSkill(name, on) => SettingsAsk::SwitchSkill(name, on),
             settings_page::Asked::ShowSkill(skill) => SettingsAsk::ShowSkill(skill),
+            settings_page::Asked::ReviewSkill(skill) => SettingsAsk::ReviewSkill(skill),
+            settings_page::Asked::ApproveSkill(skill) => SettingsAsk::ApproveSkill(skill),
             settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
             settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
@@ -1566,6 +1574,13 @@ impl State {
         } else {
             let page = SettingsPage::new(file, in_force);
             self.open_page(Page::Settings(Box::new(page)));
+        }
+    }
+
+    /// Asks on the settings page whether the user approves the skill they were just shown.
+    pub(crate) fn ask_about_a_skill(&mut self, skill: ReadSkill) {
+        if let Some(Page::Settings(page)) = &mut self.page {
+            page.ask_about(skill);
         }
     }
 

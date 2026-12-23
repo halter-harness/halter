@@ -3170,8 +3170,10 @@ mod tests {
     #[test]
     fn the_skills_are_listed_with_their_switch_and_where_each_is() {
         use halter_core::extensions::SkillPlace::{Home, Workspace};
+        use halter_core::pins::Pin;
 
         use crate::listed_skills::{ListedSkill, SkillProblem};
+        use crate::skills_review::ReadSkill;
         use crate::ui::settings_page::PolicyFile;
         use crate::ui::settings_page::skill_examples::{session_with, skill};
         use crate::ui::settings_page::tests::file;
@@ -3217,6 +3219,21 @@ mod tests {
             "settings-skill-to-review",
             &drawn(&mut state, 80, 24, "00:50.000"),
         );
+        press(&mut state, &[ENTER]);
+        let Some(ScreenAction::Settings(SettingsAsk::ReviewSkill(found))) =
+            state.screen_action.take()
+        else {
+            panic!("return asks for the review");
+        };
+        let pin = Pin::default();
+        state.ask_about_a_skill(ReadSkill { found, pin });
+        for (name, columns, rows) in [
+            ("settings-skill-question", 80, 24),
+            ("settings-skill-question-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        press(&mut state, &[KeyCode::Esc]);
         press(&mut state, &[DOWN, ENTER]);
         assert!(matches!(
             state.screen_action,
