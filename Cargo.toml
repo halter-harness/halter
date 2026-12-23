@@ -9,6 +9,7 @@ license = "Apache-2.0"
 repository = "https://github.com/halter-harness/halter"
 
 [workspace.dependencies]
+base64 = "0.23"
 brush-parser = "0.5"
 clap = { version = "4.6", features = ["derive", "string"] }
 # Passes the sandbox's status and stop pipes at fixed file numbers, which std cannot.
@@ -24,6 +25,8 @@ ratatui-textarea = { version = "0.9", default-features = false, features = ["cro
 reqwest = { version = "0.13", default-features = false }
 # Waits on a process Halter did not start, through a pidfd, which nix does not offer.
 rustix = { version = "1.1", default-features = false, features = ["std", "event", "process"] }
+# The protocol's own client. It changes often, so a new version is read before it is taken.
+rmcp = { version = "=3.16.0", default-features = false }
 rustls = { version = "0.23", default-features = false }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }

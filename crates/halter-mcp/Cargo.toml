@@ -1,0 +1,20 @@
+[package]
+name = "halter-mcp"
+description = "The MCP client of Halter, an open-source agent harness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
+
+[lints]
+workspace = true
