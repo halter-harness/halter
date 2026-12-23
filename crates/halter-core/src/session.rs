@@ -143,6 +143,9 @@ pub struct SessionSetup<C> {
     pub extensions: Option<Extensions>,
     /// The tools the model is offered after the shell and the edit tool.
     pub added_tools: Vec<AddedTool>,
+    /// Whether a person is asked, while a session that stays open runs, about a host the proxy
+    /// refused. Otherwise it stays refused with no question, as in a session of one prompt.
+    pub asks_about_hosts: bool,
 }
 
 /// What a session tells its client.
@@ -575,7 +578,7 @@ fn create<C: Clock, M>(
         model,
         review,
         finish_check,
-        asks_about_hosts: mode == Mode::Interactive,
+        asks_about_hosts: mode == Mode::Interactive && setup.asks_about_hosts,
         started: first_line.ts,
         checkpoints: setup.checkpoints,
         added_tools,
@@ -1417,7 +1420,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             })
             .await?;
             match self.call_with_retries(&request, turn).await? {
-                CallOutcome::Reply(reply) => break reply,
+                CallOutcome::Reply(reply) => break reply.in_name_order(),
                 CallOutcome::Ended(reason) => return Ok(Some(reason)),
                 // The next pass clears a batch and sends the shorter request.
                 CallOutcome::TooLong => {}
@@ -1438,7 +1441,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             usage: reply.usage,
             model: reply.model,
             backend: reply.backend,
-            provider_content: reply.provider_content,
+            provider_content: Box::new(reply.provider_content),
         })
         .await?;
         // A reply cut short is never sent back, so none of its calls run: an input cut off at
@@ -3276,7 +3279,7 @@ fn started(
     Entry::ToolCallStarted {
         call_id: call_id.to_owned(),
         name,
-        input,
+        input: Box::new(input),
         before_sha256,
         after_sha256,
         workspace_before,

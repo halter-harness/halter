@@ -3,6 +3,7 @@
 //! Each adapter converts its provider's reply into these types, so no provider's field names
 //! reach the record or the loop.
 
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use schemars::JsonSchema;
@@ -169,6 +170,47 @@ pub enum ModelFailure {
     },
 }
 
+/// Why the call failed, in words that go on after a colon.
+impl fmt::Display for ModelFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModelFailure::RateLimited { .. } => f.write_str("the provider is rate limiting"),
+            ModelFailure::Overloaded => f.write_str("the provider is overloaded"),
+            ModelFailure::ServerError => f.write_str("the provider had a server error"),
+            ModelFailure::ConnectionLost => f.write_str("the connection dropped"),
+            ModelFailure::Stalled => f.write_str("nothing arrived for too long"),
+            ModelFailure::QuotaExhausted => {
+                f.write_str("the account's credit or spending limit is used up")
+            }
+            ModelFailure::AuthFailed => f.write_str("the provider refused the API key"),
+            ModelFailure::ModelNotFound { message } => {
+                write!(
+                    f,
+                    "the server does not know the model or the path ({message})"
+                )
+            }
+            ModelFailure::ContextTooLong => {
+                f.write_str("the request is longer than the model's window")
+            }
+            ModelFailure::CertificateRejected { .. } => {
+                f.write_str("the server's certificate is not trusted")
+            }
+            ModelFailure::BadRequest { message } => {
+                write!(f, "the provider refused the request ({message})")
+            }
+            ModelFailure::UnexpectedStatus { status, message } => {
+                write!(
+                    f,
+                    "the server answered with HTTP status {status} ({message})"
+                )
+            }
+            ModelFailure::BadReply { message } => {
+                write!(f, "the reply could not be understood ({message})")
+            }
+        }
+    }
+}
+
 /// One call to a model: everything the adapter sends, apart from the model id and the endpoint,
 /// which the adapter was set up with.
 ///
@@ -284,6 +326,25 @@ pub struct ModelReply {
     pub provider_content: ProviderContent,
 }
 
+impl ModelReply {
+    /// The same reply with the fields of its tool inputs and of its stored message in the order
+    /// of their names.
+    ///
+    /// The hash of a request and the hash of a call a person is asked about then don't depend on
+    /// the order the model happened to write them in.
+    pub(crate) fn in_name_order(mut self) -> ModelReply {
+        for block in &mut self.blocks {
+            match block {
+                Block::ToolCall { input, .. } => input.sort_all_objects(),
+                // The arguments of a malformed call stay as the text the model wrote.
+                Block::Text { .. } | Block::MalformedToolCall { .. } => {}
+            }
+        }
+        self.provider_content.message.sort_all_objects();
+        self
+    }
+}
+
 /// A model that Halter can call.
 ///
 /// A caller can rely on this:
@@ -350,7 +411,61 @@ impl DeltaSink {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_failure_says_what_went_wrong_and_what_the_server_said() {
+        let refused = ModelFailure::BadRequest {
+            message: "no such tool".to_owned(),
+        };
+        let unexpected = ModelFailure::UnexpectedStatus {
+            status: 418,
+            message: "a teapot".to_owned(),
+        };
+        for (failure, words) in [
+            (ModelFailure::AuthFailed, "the provider refused the API key"),
+            (refused, "the provider refused the request (no such tool)"),
+            (
+                unexpected,
+                "the server answered with HTTP status 418 (a teapot)",
+            ),
+        ] {
+            assert_eq!(failure.to_string(), words);
+        }
+    }
+
+    #[test]
+    fn a_reply_has_its_inputs_and_its_stored_message_in_name_order() {
+        let input = json!({"timeout_seconds": 5, "command": "ls"});
+        let reply = ModelReply {
+            blocks: vec![Block::ToolCall {
+                id: "call_1".to_owned(),
+                name: "shell".to_owned(),
+                input: input.clone(),
+            }],
+            stop: StopReason::ToolUse,
+            usage: None,
+            model: "example-model-1".to_owned(),
+            backend: None,
+            provider_content: ProviderContent {
+                provider: Provider::Anthropic,
+                message: json!({"role": "assistant", "content": [{"input": input}]}),
+            },
+        }
+        .in_name_order();
+
+        let sorted = r#"{"command":"ls","timeout_seconds":5}"#;
+        let [Block::ToolCall { input, .. }] = reply.blocks.as_slice() else {
+            panic!("the call is gone: {:?}", reply.blocks);
+        };
+        assert_eq!(input.to_string(), sorted);
+        assert_eq!(
+            reply.provider_content.message.to_string(),
+            format!(r#"{{"content":[{{"input":{sorted}}}],"role":"assistant"}}"#)
+        );
+    }
 
     #[test]
     fn a_sink_keeps_the_latest_token_counts_reported() {

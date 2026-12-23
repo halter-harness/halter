@@ -92,7 +92,7 @@ mod tests {
         Entry::ToolCallStarted {
             call_id: call_id.to_owned(),
             name: name.to_owned(),
-            input,
+            input: Box::new(input),
             before_sha256: None,
             after_sha256: None,
             workspace_before: None,
