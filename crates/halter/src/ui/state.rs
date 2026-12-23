@@ -41,6 +41,7 @@ use ratatui::crossterm::event::{
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
+use crate::additions::Addition;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::skill_commands::SkillCommand;
@@ -175,6 +176,8 @@ enum ReplacedBy {
     NewSession,
     /// An earlier one of the project.
     EarlierSession,
+    /// This one, opened again with what the user turned on.
+    ThisOneWithMore,
 }
 
 impl ReplacedBy {
@@ -183,6 +186,7 @@ impl ReplacedBy {
         match self {
             ReplacedBy::NewSession => "Halter is starting a new session.",
             ReplacedBy::EarlierSession => "Halter is opening that session.",
+            ReplacedBy::ThisOneWithMore => "Halter is giving this session what you turned on.",
         }
     }
 }
@@ -247,6 +251,8 @@ pub(crate) enum Action {
     NewSession,
     /// Open the earlier session with this id, and close this one once that is open.
     OpenSession(String),
+    /// Close this session and open it again with these, which it runs without so far.
+    GiveMore(BTreeSet<Addition>),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -428,6 +434,8 @@ pub(crate) struct State {
     tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
     replaced_by: Option<ReplacedBy>,
+    // What the user turned on that the session gets once no page is open and nothing runs.
+    joining: BTreeSet<Addition>,
     /// The wait before the send key counts after a rewind.
     pub(crate) after_rewind: Option<AfterRewind>,
     /// Messages sent while Halter works that it has not read yet, oldest first.
@@ -601,6 +609,7 @@ impl State {
             hooks_switched: Vec::new(),
             tools_given: BTreeMap::new(),
             replaced_by: None,
+            joining: BTreeSet::new(),
             after_rewind: None,
             note: None,
             storing: None,
@@ -746,6 +755,15 @@ impl State {
         }
         self.lines = lines.to_vec();
         self.meter = meter_rows(&self.lines).pop();
+    }
+
+    /// Shows the session that this screen showed until now, opened again, from its whole record.
+    /// Up and Down go through the same texts as before.
+    pub(crate) fn show_again(&mut self, lines: &[Line]) {
+        let (sent, recall) = (std::mem::take(&mut self.sent), self.recall.take());
+        self.show_earlier(lines);
+        self.sent = sent;
+        self.recall = recall;
     }
 
     /// Shows the conversation that the session `lines` is on, in a state that shows none of it
@@ -2108,6 +2126,32 @@ impl State {
         Action::OpenSession(session_id)
     }
 
+    /// Takes in that the session is to get `addition` or no longer, and returns whether that is a
+    /// change.
+    pub(crate) fn join(&mut self, addition: Addition, on: bool) -> bool {
+        if on {
+            self.joining.insert(addition)
+        } else {
+            self.joining.remove(&addition)
+        }
+    }
+
+    /// What the user turned on that the session gets with its next prompt.
+    pub(crate) fn joining(&self) -> &BTreeSet<Addition> {
+        &self.joining
+    }
+
+    /// Asks for the session to be given what the user turned on, once they have left the page they
+    /// did it on and nothing runs or waits for an answer.
+    pub(crate) fn due(&mut self) -> Option<Action> {
+        let at_rest = self.page.is_none() && self.cut_off.is_none() && self.busy_with().is_none();
+        if self.joining.is_empty() || !at_rest {
+            return None;
+        }
+        self.wait_for(ReplacedBy::ThisOneWithMore);
+        Some(Action::GiveMore(self.joining.clone()))
+    }
+
     /// Holds back what would go to this session until `replaced_by` has taken its place.
     fn wait_for(&mut self, replaced_by: ReplacedBy) {
         self.replaced_by = Some(replaced_by);
@@ -2118,11 +2162,19 @@ impl State {
     /// goes on.
     pub(crate) fn not_replaced(&mut self, why: &str) {
         let failed = match self.replaced_by.take() {
-            Some(ReplacedBy::EarlierSession) => "That session could not be opened",
-            Some(ReplacedBy::NewSession) | None => "The new session could not start",
+            Some(ReplacedBy::EarlierSession) => {
+                "That session could not be opened, so you are still in this one"
+            }
+            Some(ReplacedBy::NewSession) | None => {
+                "The new session could not start, so you are still in this one"
+            }
+            Some(ReplacedBy::ThisOneWithMore) => {
+                self.joining.clear();
+                "This session goes on without what you turned on in /settings"
+            }
         };
         self.note = None;
-        let said = format!("{failed}, so you are still in this one: {why}");
+        let said = format!("{failed}: {why}");
         if self.has_conversation() {
             self.notice(said);
             self.follow_the_newest();
@@ -5774,6 +5826,74 @@ mod tests {
         typed(&mut state, "go on");
         let sent = Some(Action::Send("go on".to_owned()));
         assert_eq!(state.take_key(enter()), sent);
+    }
+
+    #[test]
+    fn what_was_turned_on_is_given_once_no_page_is_open_and_nothing_runs() {
+        let mut busy = working();
+        assert!(busy.join(Addition::WebSearch, true));
+        assert_eq!(busy.due(), None, "a prompt runs");
+
+        let mut state = State::new();
+        assert_eq!(state.due(), None, "there is nothing to give");
+        assert!(state.join(Addition::ProposedNotes, true));
+        assert!(!state.join(Addition::ProposedNotes, true));
+        assert!(state.join(Addition::WebSearch, true));
+        assert!(state.join(Addition::WebSearch, false));
+        typed(&mut state, "/help");
+        state.take_key(enter());
+        assert_eq!(state.due(), None, "a page is open");
+        state.take_key(press(KeyCode::Esc));
+
+        let more = BTreeSet::from([Addition::ProposedNotes]);
+        assert_eq!(state.due(), Some(Action::GiveMore(more)));
+        assert_eq!(state.due(), None, "it was asked for already");
+        let said = Some("Halter is giving this session what you turned on.".to_owned());
+        typed(&mut state, "go on");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.note, said);
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_given_more_says_why_and_does_not_try_again() {
+        let mut state = State::new();
+        state.join(Addition::WebSearch, true);
+        state.due().unwrap();
+
+        state.not_replaced("EXAMPLE_SEARCH_KEY is not set or empty");
+
+        assert_eq!(
+            state.start_says,
+            [
+                "This session goes on without what you turned on in /settings: \
+                 EXAMPLE_SEARCH_KEY is not set or empty"
+            ]
+        );
+        assert!(state.joining().is_empty());
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
+    fn a_prompt_that_was_cut_off_is_settled_before_the_session_is_given_more() {
+        let mut state = opened_again(vec![
+            session_started(),
+            prompt_started(1, "00:00.000", "go"),
+        ]);
+        assert_eq!(state.activity, Activity::CutOff);
+        state.join(Addition::WebSearch, true);
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
+    fn a_session_shown_again_keeps_each_text_sent_once_for_up_and_down() {
+        let mut state = opened_again(a_prompt_with_a_command());
+        state.sent.push("/status".to_owned());
+        let mut state = state.for_the_next_session();
+
+        state.show_again(&record(a_prompt_with_a_command()));
+
+        assert!(state.has_conversation());
+        assert_eq!(state.sent, ["fix the failing date test", "/status"]);
     }
 
     #[test]

@@ -4,9 +4,9 @@
       Turn the web search on?
 
       The model can then search the
-      web in new sessions. Searches
-      and page addresses go to
-      Parallel, which may keep them
+      web in this session and new
+      ones. Searches and page
+      addresses go to Parallel, which
       y turn it on
 
    esc keep it as it is  cost $0.0041

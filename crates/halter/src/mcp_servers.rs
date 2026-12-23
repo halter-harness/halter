@@ -122,7 +122,8 @@ pub(crate) fn servers_for_a_new_session(
         }
         servers.notices.push(left_out(server, why));
     }
-    check_sizes(&sizes(&servers.tools)).map_err(Outcome::CannotRun)?;
+    let specs = servers.tools.iter().map(|tool| &tool.spec);
+    check_sizes(&sizes(specs)).map_err(Outcome::CannotRun)?;
     servers.notices.extend(unmasked(policy, &servers.offered));
     Ok(servers)
 }
@@ -150,6 +151,62 @@ pub(crate) fn servers_for_a_resume(
         }
         Err(problem) => none_used(&problem),
     }
+}
+
+/// The server `name` with its tools, for a session that is as `manifest` says and gets `others`
+/// too. It is none when the session had a server of that name before.
+///
+/// Fails with the reason when the server can't be used, or when its tools with those that the
+/// session has would take too much of every request.
+pub(crate) fn servers_to_add(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    name: &str,
+    manifest: &Manifest,
+    others: &[AddedTool],
+) -> Result<Servers, String> {
+    let extensions = manifest.extensions.iter();
+    let mut had = extensions.flat_map(|extensions| &extensions.servers);
+    if had.any(|server| server.name == name) {
+        return Ok(Servers::default());
+    }
+    let sandbox = sandbox.ok_or("the session runs without Halter's sandbox")?;
+    let mut servers = only_server(name, servers(policy, sandbox)?)?;
+    let others = others.iter().filter(|tool| tool.server.is_some());
+    let more = others.chain(&servers.tools).map(|tool| &tool.spec);
+    check_sizes(&sizes(tools_of_servers(manifest).chain(more)))?;
+    servers.notices = unmasked(policy, &servers.offered);
+    Ok(servers)
+}
+
+/// The server `name` of those that were `found`, or why it can't be used.
+fn only_server(name: &str, found: Found) -> Result<Servers, String> {
+    let (mut servers, left_out) = found;
+    if let Some((_, why)) = left_out.iter().find(|(other, _)| other == name) {
+        return Err(reason(name, why));
+    }
+    servers.offered.retain(|server| server.name == name);
+    servers.tools.retain(|tool| {
+        let server = tool.server.as_ref();
+        server.is_some_and(|server| server.name == name)
+    });
+    if servers.offered.is_empty() {
+        return Err(format!("{name} is not on in this project"));
+    }
+    Ok(servers)
+}
+
+/// What the model is told of each tool of an MCP server in a session that is as `manifest` says.
+fn tools_of_servers(manifest: &Manifest) -> impl Iterator<Item = &ToolSpec> {
+    let of_servers: Vec<&str> = manifest
+        .extensions
+        .iter()
+        .flat_map(|extensions| &extensions.servers)
+        .flat_map(|server| &server.tools)
+        .map(|tool| tool.name.as_str())
+        .collect();
+    let specs = manifest.tools.iter();
+    specs.filter(move |spec| of_servers.contains(&spec.name.as_str()))
 }
 
 /// Of the servers and tools that can be used `now`, those the session has had `at_start`, with a
@@ -457,9 +514,9 @@ pub(crate) fn size(name: &str, description: &str, input_schema: &serde_json::Val
 }
 
 /// The size of each tool, with the name the model calls it by.
-fn sizes(tools: &[AddedTool]) -> Vec<(&str, usize)> {
+fn sizes<'a>(tools: impl IntoIterator<Item = &'a ToolSpec>) -> Vec<(&'a str, usize)> {
     let of = |spec: &ToolSpec| size(&spec.name, &spec.description, &spec.input_schema);
-    let tools = tools.iter().map(|tool| &tool.spec);
+    let tools = tools.into_iter();
     tools.map(|spec| (spec.name.as_str(), of(spec))).collect()
 }
 
@@ -490,7 +547,10 @@ pub(crate) fn check_sizes(sizes: &[(&str, usize)]) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ui::sample::session_started;
+    use halter_core::event::Entry;
     use halter_core::pins::{Opening, PinnedTool};
+    use halter_core::session::Event;
     use halter_mcp::StartingServer;
     use serde_json::json;
     use std::time::Duration;
@@ -755,16 +815,64 @@ pub(crate) mod tests {
         assert_eq!(servers.notices, [""; 0]);
     }
 
+    #[test]
+    fn a_server_is_added_with_its_own_tools_or_says_why_it_cannot_be() {
+        let settings = settings(ServerWorkspace::None, &[]);
+        let found = |left_out: Vec<(String, LeftOut)>| {
+            let mut servers = tracker(&settings);
+            servers.add(
+                "wiki",
+                &settings,
+                &approved(&settings),
+                Box::new(NeverStarted),
+            );
+            (servers, left_out)
+        };
+
+        let wiki = only_server("wiki", found(Vec::new())).unwrap();
+        assert_eq!(wiki.offered.len(), 1);
+        let tools: Vec<_> = wiki.tools.iter().map(|tool| &tool.spec.name).collect();
+        assert_eq!(tools, ["wiki__change_it", "wiki__read_it"]);
+        let why = only_server("docs", found(Vec::new())).unwrap_err();
+        assert_eq!(why, "docs is not on in this project");
+        let left_out = vec![("docs".to_owned(), LeftOut::NotApproved)];
+        let why = only_server("docs", found(left_out)).unwrap_err();
+        assert!(why.starts_with("you have not approved it."), "{why}");
+    }
+
+    #[test]
+    fn only_the_tools_of_servers_count_towards_what_servers_may_take() {
+        let Event::Recorded(line) = session_started() else {
+            panic!("it is a line of the record");
+        };
+        let Entry::SessionStarted(mut manifest) = line.entry else {
+            panic!("it is the first line");
+        };
+        let own = manifest.tools.len();
+        assert_eq!(tools_of_servers(&manifest).count(), 0);
+        let tracker = tracker(&settings(ServerWorkspace::None, &[]));
+        let specs = tracker.tools.iter().map(|tool| tool.spec.clone());
+        manifest.tools.extend(specs);
+        manifest.extensions = Some(Extensions {
+            servers: tracker.offered,
+            ..Extensions::default()
+        });
+
+        let counted: Vec<_> = tools_of_servers(&manifest).collect();
+
+        assert_eq!(counted, manifest.tools[own..].iter().collect::<Vec<_>>());
+    }
+
     /// Tools that take `sizes` bytes of each request.
-    fn tools_of(sizes: &[usize]) -> Vec<AddedTool> {
+    fn tools_of(sizes: &[usize]) -> Vec<ToolSpec> {
         let settings = settings(ServerWorkspace::None, &[]);
         let approved = approved(&settings);
         let mut servers = Servers::default();
         servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
         let tool = |size: &usize| {
-            let mut tool = servers.tools[0].clone();
-            let more = size - super::sizes(std::slice::from_ref(&tool))[0].1;
-            tool.spec.description.push_str(&"x".repeat(more));
+            let mut tool = servers.tools[0].spec.clone();
+            let more = size - super::sizes([&tool])[0].1;
+            tool.description.push_str(&"x".repeat(more));
             tool
         };
         sizes.iter().map(tool).collect()

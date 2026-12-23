@@ -66,7 +66,7 @@ const TABLE_RIGHT: usize = 78;
 const METER_CELLS: u8 = 8;
 
 /// What the screen says about the session before its first prompt, and in its header.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Facts {
     /// Halter's version.
     pub(crate) version: String,
@@ -88,6 +88,9 @@ pub(crate) struct Facts {
     pub(crate) window_known: bool,
     /// Whether the profile has prices, so the session's cost can be shown.
     pub(crate) prices_known: bool,
+    /// What a million tokens of the conversation cost more in US dollars when a call reads them
+    /// without the cache, or none without prices.
+    pub(crate) price_of_a_cache_miss: Option<f64>,
     /// The settings the session goes by, whatever the policy file says by now.
     pub(crate) in_force: InForce,
     /// The user's time zone.
@@ -1472,6 +1475,7 @@ mod tests {
             meter_command: "halter meter 0193f2a1-6c1e-7b3a-9d2f-4e5a6b7c8d90".to_owned(),
             window_known: true,
             prices_known: true,
+            price_of_a_cache_miss: Some(0.14),
             in_force: in_force(),
             time_zone: TimeZone::UTC,
         }

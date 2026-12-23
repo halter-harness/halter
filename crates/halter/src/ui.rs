@@ -63,7 +63,7 @@ use std::time::Duration;
 
 use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::event::Line;
+use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::hook::Hook;
@@ -75,7 +75,9 @@ use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_core::session::{Command, OpenSessionHandle, SessionError, open as open_session};
+use halter_core::session::{
+    Command, OpenSessionHandle, SessionError, open as open_session, switched_since_opened,
+};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, last_prompt, sessions_of};
 use halter_core::skills::SKILLS_FOLDER;
@@ -86,6 +88,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::OpenArgs;
+use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
@@ -143,7 +146,8 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         .build()
         .map_err(|error| Outcome::CannotRun(format!("cannot start the async runtime: {error}")))?;
     let resume = args.resume.take();
-    let again = |session_id: &str| ready_again(&args, session_id, &args.session.grant);
+    let again =
+        |session_id: &str| ready_again(&args, session_id, &args.session.grant, &BTreeSet::new());
     let (opening, taken) = match resume {
         None => (ready_new(&args, &args.workspace)?, None),
         Some(Some(session_id)) => (again(&session_id)?, None),
@@ -175,7 +179,7 @@ impl Opening {
     fn start(self) -> Result<Started, Outcome> {
         let Opening {
             start,
-            shown,
+            mut shown,
             mut begins,
             offered,
             granted,
@@ -189,6 +193,10 @@ impl Opening {
                 // The session's folder holds the copy of its skills once it has started.
                 let (skills, uncallable) = skill_commands(&offered, &skills_copy, &granted);
                 begins.start_notices.extend(uncallable);
+                begins
+                    .start_notices
+                    .retain(|warning| !shown.warned.contains(warning));
+                shown.warned.extend_from_slice(&begins.start_notices);
                 Ok(Started {
                     handle,
                     shown,
@@ -233,6 +241,10 @@ struct Shown {
     session_dir: Option<PathBuf>,
     /// Whether the session can only read the project.
     read_only: bool,
+    /// The warnings it was shown with, which are not given again when it is given more.
+    warned: Vec<String>,
+    /// The sandbox of its commands, when it has one, whose proxy runs for as long as this is here.
+    sandbox: Option<SessionSandbox>,
 }
 
 impl Shown {
@@ -267,14 +279,24 @@ impl Limits {
     }
 }
 
+/// What a session holds as the screen begins to show it.
+enum Before {
+    /// Nothing, since it is new.
+    Nothing,
+    /// The record so far of an earlier session.
+    Earlier(Vec<Line>),
+    /// The record so far of the session that the screen showed until now.
+    Same(Vec<Line>),
+}
+
 /// What the screen takes over as it begins to show a session.
 struct Begins {
     /// What to know about it beside the session it takes the place of, a sentence or two each.
     in_place_of: Vec<String>,
     /// Warnings found before the session started, which the screen shows first.
     start_notices: Vec<String>,
-    /// The record so far of a session opened again, and empty for a new one.
-    earlier: Vec<Line>,
+    /// What there is to show of it already.
+    before: Before,
     /// The user's notes about the project, or why there is nowhere to keep them.
     notes: Result<ProjectNotes, String>,
     /// Its public hosts, or none when it runs without Halter's sandbox.
@@ -439,7 +461,13 @@ fn take_the_screen(mouse: Mouse) -> Result<terminal::Screen, Outcome> {
 
 /// Gets the earlier session `session_id` ready to open again, with its record so far. Its
 /// commands may use the credentials named in `granted`, each of which it began with.
-fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<Opening, Outcome> {
+/// It is given `additions`, which it runs without so far.
+fn ready_again(
+    args: &OpenArgs,
+    session_id: &str,
+    granted: &[String],
+    additions: &BTreeSet<Addition>,
+) -> Result<Opening, Outcome> {
     let sessions_folder =
         sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
     let ready = get_ready(
@@ -447,6 +475,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         AskedOfAResume {
             session_id,
             granted,
+            additions,
             when_asked: args.when_asked,
             person: PersonAt::Terminal,
             decision: None,
@@ -477,6 +506,11 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     in_force.hooks = session_hooks(&setup.hooks);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
+    in_force.told_of = manifest
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),
@@ -488,6 +522,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
+    let sandbox = setup.os_sandbox.clone();
     let hooks = setup.hooks.clone();
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
@@ -497,11 +532,13 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
             facts,
             session_dir: args.session.session_dir.clone(),
             read_only,
+            warned: Vec::new(),
+            sandbox,
         },
         begins: Begins {
             in_place_of: Vec::new(),
             start_notices,
-            earlier,
+            before: Before::Earlier(earlier),
             notes,
             public_hosts,
             hooks,
@@ -533,6 +570,10 @@ fn facts(
         meter_command: meter_command(session_id, session_dir),
         window_known: profile.model.window_tokens.is_some(),
         prices_known: profile.price_usd_per_million_tokens.is_some(),
+        // A provider that has no price of its own for writing to the cache takes the input's.
+        price_of_a_cache_miss: profile
+            .price_usd_per_million_tokens
+            .map(|prices| prices.input.max(prices.cache_write) - prices.cache_read),
         in_force,
         time_zone: jiff::tz::TimeZone::system(),
     }
@@ -557,6 +598,9 @@ fn in_force(
         servers: servers_of(tools),
         first_servers: servers_of(tools),
         servers_off: BTreeSet::new(),
+        told_of: tools.iter().map(|tool| tool.spec.name.clone()).collect(),
+        joining: BTreeSet::new(),
+        uncached_once: None,
         hooks: Vec::new(),
         tools: words_on(tools),
         sandbox,
@@ -626,6 +670,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
     let offered = offered_skills(setup.extensions.as_ref());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
+    let sandbox = setup.os_sandbox.clone();
     let hooks = setup.hooks.clone();
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -633,13 +678,15 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             facts,
             session_dir,
             read_only: args.session.read_only,
+            warned: Vec::new(),
+            sandbox,
         },
         begins: Begins {
             in_place_of: Vec::new(),
             // Printed before the screen is taken over, they would be hidden at once, so the
             // session shows them as its first notices.
             start_notices: notices,
-            earlier: Vec::new(),
+            before: Before::Nothing,
             notes,
             public_hosts,
             hooks,
@@ -656,7 +703,7 @@ fn earlier_in_place_of(
     shown: &Shown,
     args: &Arc<OpenArgs>,
     session_id: String,
-) -> JoinHandle<Result<Opening, Outcome>> {
+) -> JoinHandle<Result<Ready, Outcome>> {
     let args = Arc::clone(args);
     let limits = shown.limits();
     tokio::task::spawn_blocking(move || {
@@ -671,13 +718,32 @@ fn earlier_in_place_of(
             )));
         }
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let mut opening = ready_again(&args, &session_id, &granted)?;
+        let mut opening = ready_again(&args, &session_id, &granted, &BTreeSet::new())?;
         let mut notices: Vec<_> = freer_than(limits, &opening.shown)
             .map(str::to_owned)
             .collect();
         notices.append(&mut opening.begins.start_notices);
         opening.begins.start_notices = notices;
-        Ok(opening)
+        Ok(Ready::Another(Box::new(opening)))
+    })
+}
+
+/// Checks that the session on the screen can be given `additions`, while it stays open. It runs off
+/// the async thread, since it can take seconds.
+fn more_for(
+    shown: &Shown,
+    args: &Arc<OpenArgs>,
+    additions: BTreeSet<Addition>,
+) -> JoinHandle<Result<Ready, Outcome>> {
+    let args = Arc::clone(args);
+    let session_id = shown.facts.session_id.clone();
+    let sandbox = shown.sandbox.clone();
+    tokio::task::spawn_blocking(move || {
+        let sessions_folder =
+            sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
+        let (sandbox, flag) = (sandbox.as_ref(), args.when_asked);
+        additions::check(&additions, &sessions_folder, &session_id, sandbox, flag)?;
+        Ok(Ready::Same(additions))
     })
 }
 
@@ -690,7 +756,7 @@ fn open_command(session_id: &str, session_dir: Option<&Path>) -> String {
 /// Gets a new session ready to take the place of the one the screen shows, in the same project
 /// and with the flags Halter was started with. The user's files are read again. It runs off the
 /// async thread, since it can take seconds.
-fn new_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Opening, Outcome>> {
+fn new_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, Outcome>> {
     let args = Arc::clone(args);
     let workspace = shown.facts.workspace.clone();
     let limits = shown.limits();
@@ -701,7 +767,7 @@ fn new_in_place_of(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ope
         let mut said = vec![new_session_after(&before, session_dir)];
         said.extend(freer_than(limits, &opening.shown).map(str::to_owned));
         opening.begins.in_place_of = said;
-        Ok(opening)
+        Ok(Ready::Another(Box::new(opening)))
     })
 }
 
@@ -767,9 +833,16 @@ fn show(
                 Ended::Left(outcome) => return Ok(outcome),
                 Ended::Replaced { next, left } => {
                     session = *next;
-                    drawn = Drawn {
-                        screen: left.screen,
-                        state: left.state.for_the_next_session(),
+                    drawn = left.for_the_next_session();
+                }
+                Ended::ToOpenAgain(closed) => {
+                    let opened = tokio::select! {
+                        opened = open_again(*closed, &args) => opened,
+                        _ = signals.next() => leave_with_nothing_open(),
+                    };
+                    (session, drawn) = match opened {
+                        Ok(opened) => opened,
+                        Err(outcome) => return Ok(outcome),
                     };
                 }
             }
@@ -779,6 +852,87 @@ fn show(
     let outcome = outcome?;
     leave_on_any_signal(&outcome);
     Ok(outcome)
+}
+
+/// A session that has closed to be given more, with the screen it was shown on.
+struct ToOpenAgain {
+    shown: Shown,
+    left: Drawn,
+    /// What it is to be given.
+    additions: BTreeSet<Addition>,
+}
+
+/// Opens the session that `closed` again, with what the user turned on in it. Where that fails the
+/// terminal is given back, with the conversation printed on it, and the session can be opened again
+/// from the shell.
+async fn open_again(
+    closed: ToOpenAgain,
+    args: &Arc<OpenArgs>,
+) -> Result<(Started, Drawn), Outcome> {
+    let ToOpenAgain {
+        shown,
+        left,
+        additions,
+    } = closed;
+    match started_again(&shown, args, additions).await {
+        Ok(started) => Ok((started, left.for_the_next_session())),
+        Err(outcome) => {
+            let printed = give_back_and_print(Ok(left.state), shown).await;
+            printed.map_err(|_| Outcome::Bug("the closing thread panicked".to_owned()))?;
+            Err(outcome)
+        }
+    }
+}
+
+/// Starts the session that was `shown` again with `additions`. What the user switched in it alone
+/// holds on.
+async fn started_again(
+    shown: &Shown,
+    args: &Arc<OpenArgs>,
+    additions: BTreeSet<Addition>,
+) -> Result<Started, Outcome> {
+    let args = Arc::clone(args);
+    let limits = shown.limits();
+    let session_id = shown.facts.session_id.clone();
+    let profile = shown.facts.profile.clone();
+    let ready = tokio::task::spawn_blocking(move || {
+        let sessions_folder =
+            sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
+        let manifest = first_line(&sessions_folder, &session_id)?;
+        let granted = granted_in_both(&args.session.grant, &manifest);
+        let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
+        let freer = limits.lifted_in(opening.shown.limits()).map(str::to_owned);
+        let given = now_here(&additions, &opening.shown.facts.in_force);
+        opening.begins.in_place_of = given.into_iter().chain(freer).collect();
+        opening.shown.facts.profile = profile;
+        Ok::<_, Outcome>(opening)
+    });
+    let panicked = |_| Outcome::Bug("opening the session again panicked".to_owned());
+    let mut opening = ready.await.map_err(panicked)??;
+    let lines = match opening.begins.before {
+        Before::Nothing => Vec::new(),
+        Before::Earlier(lines) | Before::Same(lines) => lines,
+    };
+    let switched = switched_since_opened(&lines);
+    opening.shown.warned.clone_from(&shown.warned);
+    opening.begins.before = Before::Same(lines);
+    let started = opening.start()?;
+    if switched != SessionChange::default() {
+        // The send fails only once the session has ended, and then its events close.
+        let _ = started
+            .handle
+            .commands
+            .send(Command::Change(switched))
+            .await;
+    }
+    Ok(started)
+}
+
+/// Ends Halter on a signal that comes while the session is closed to be opened again.
+fn leave_with_nothing_open() -> ! {
+    let (status, line) = Outcome::Shown("session closed".to_owned()).status_and_last_line();
+    terminal::give_back_at_once(&line);
+    std::process::exit(status.into());
 }
 
 /// Prints the conversation into the normal terminal, with the session's totals and the command
@@ -966,6 +1120,16 @@ struct Drawn {
     state: State,
 }
 
+impl Drawn {
+    /// The same screen, for the next session to be shown on.
+    fn for_the_next_session(self) -> Drawn {
+        Drawn {
+            screen: self.screen,
+            state: self.state.for_the_next_session(),
+        }
+    }
+}
+
 /// The state the first session begins with: the user's look, on this terminal.
 fn first_state(looks: Looks, mouse: Mouse) -> State {
     let (settings, problem) = match ui_settings_path() {
@@ -992,6 +1156,34 @@ enum Ended {
         /// The screen as the session before it left it.
         left: Box<Drawn>,
     },
+    /// The session is to be opened again with what the user turned on. The screen is still up.
+    ToOpenAgain(Box<ToOpenAgain>),
+}
+
+/// What is ready to take the place of the session on the screen.
+enum Ready {
+    /// Another session.
+    Another(Box<Opening>),
+    /// The same one with these, once it has closed.
+    Same(BTreeSet<Addition>),
+}
+
+/// What is shown once the session on the screen has closed.
+enum Next {
+    /// Another session, which has started.
+    Another(Box<Started>),
+    /// The same one, given these.
+    Same(BTreeSet<Addition>),
+}
+
+impl Ready {
+    /// Starts the session where it is another one. The same one can't start before it has closed.
+    fn start(self) -> Result<Next, Outcome> {
+        match self {
+            Ready::Another(opening) => Ok(Next::Another(Box::new(opening.start()?))),
+            Ready::Same(additions) => Ok(Next::Same(additions)),
+        }
+    }
 }
 
 /// The screen's thread, with what the session's side uses to talk to it.
@@ -1042,8 +1234,17 @@ fn show_session(
         stop_picking: Arc::clone(&stop_picking),
     };
     drawn.state.skills = skills;
-    drawn.state.start_says = begins.in_place_of;
-    drawn.state.show_earlier(&begins.earlier);
+    match &begins.before {
+        Before::Nothing => {}
+        Before::Earlier(lines) => drawn.state.show_earlier(lines),
+        Before::Same(lines) => drawn.state.show_again(lines),
+    }
+    if drawn.state.has_conversation() {
+        drawn.state.add_notices(begins.in_place_of);
+    } else {
+        // The start screen shows no notices.
+        drawn.state.start_says = begins.in_place_of;
+    }
     drawn.state.add_notices(begins.start_notices);
     let thread = thread::spawn(move || {
         driver::run_screen(
@@ -1087,7 +1288,7 @@ async fn run_both(
 ) -> Ended {
     let Started {
         mut handle,
-        shown,
+        mut shown,
         begins,
         skills,
     } = session;
@@ -1120,18 +1321,13 @@ async fn run_both(
                 // The send fails only once the session has ended, and then its events close.
                 let _ = handle.commands.send(session_command(action)).await;
             }
-            ready = got_ready(&mut getting_ready), if !leaving => {
-                match ready.and_then(Opening::start) {
-                    Ok(started) => {
-                        next = Some(started);
-                        let _ = handle.commands.send(Command::Close).await;
-                    }
-                    Err(outcome) => {
-                        let (_, why) = outcome.status_and_last_line();
-                        let _ = news.send(News::NotReplaced(why));
-                    }
+            ready = got_ready(&mut getting_ready), if !leaving => match ready.and_then(Ready::start) {
+                Ok(started) => {
+                    next = Some(started);
+                    let _ = handle.commands.send(Command::Close).await;
                 }
-            }
+                Err(outcome) => tell_not_replaced(&news, &outcome),
+            },
             request = signals.next() => match request {
                 Request::Cancel => {
                     leaving = true;
@@ -1147,6 +1343,8 @@ async fn run_both(
     }
     drop(news);
     let finished = handle.finish().await.map_err(Outcome::from);
+    // The session can't be opened again while its proxy runs.
+    shown.sandbox = None;
     // Until the screen's thread has ended, the session's outcome is all that is known.
     let session_outcome = match &finished {
         Ok(()) => Outcome::Shown("session closed".to_owned()),
@@ -1164,17 +1362,21 @@ async fn run_both(
     let closed = screen
         .map_err(|_| Outcome::Bug("the closing thread panicked".to_owned()))
         .and_then(|screen| closed_with(finished, screen));
-    // A quit pressed as the session closed is still in the channel.
-    while let Ok(action) = actions.try_recv() {
-        leaving |= leaves(Some(&action));
-    }
+    leaving |= quits_still(&mut actions);
     let closed = match (closed, next) {
-        (Ok(left), Some(next)) if !leaving => {
+        (Ok(left), Some(Next::Another(next))) if !leaving => {
             shown.tidy();
             return Ended::Replaced {
-                next: Box::new(next),
+                next,
                 left: Box::new(left),
             };
+        }
+        (Ok(left), Some(Next::Same(additions))) if !leaving => {
+            return Ended::ToOpenAgain(Box::new(ToOpenAgain {
+                shown,
+                left,
+                additions,
+            }));
         }
         (closed, next) => {
             close_unseen(next).await;
@@ -1191,16 +1393,17 @@ async fn run_both(
     }
 }
 
-/// Starts to get the session ready that `action` asks for in place of the one `shown`, when it
-/// asks for one.
+/// Starts to get ready what `action` asks for in place of the session `shown`, when it asks for
+/// that.
 fn in_place_of(
     shown: &Shown,
     args: &Arc<OpenArgs>,
     action: Option<&Action>,
-) -> Option<JoinHandle<Result<Opening, Outcome>>> {
+) -> Option<JoinHandle<Result<Ready, Outcome>>> {
     match action {
         Some(Action::NewSession) => Some(new_in_place_of(shown, args)),
         Some(Action::OpenSession(id)) => Some(earlier_in_place_of(shown, args, id.clone())),
+        Some(Action::GiveMore(additions)) => Some(more_for(shown, args, additions.clone())),
         Some(
             Action::Send(_)
             | Action::CarryOn
@@ -1218,8 +1421,8 @@ fn in_place_of(
 }
 
 /// Closes the session that was to be shown `next`, when there is one.
-async fn close_unseen(next: Option<Started>) {
-    if let Some(next) = next {
+async fn close_unseen(next: Option<Next>) {
+    if let Some(Next::Another(next)) = next {
         next.close().await;
     }
 }
@@ -1237,10 +1440,25 @@ fn give_back_and_print(closed: Result<State, Outcome>, shown: Shown) -> JoinHand
     })
 }
 
+/// Whether a quit pressed as the session closed is still in the channel.
+fn quits_still(actions: &mut mpsc::Receiver<Action>) -> bool {
+    let mut quits = false;
+    while let Ok(action) = actions.try_recv() {
+        quits |= leaves(Some(&action));
+    }
+    quits
+}
+
+/// Tells the screen why nothing takes the session's place. A screen that has failed tells nobody.
+fn tell_not_replaced(news: &std_mpsc::Sender<News>, outcome: &Outcome) {
+    let (_, why) = outcome.status_and_last_line();
+    let _ = news.send(News::NotReplaced(why));
+}
+
 /// Waits for the session that is being got ready, or for ever when none is.
 async fn got_ready(
-    getting_ready: &mut Option<JoinHandle<Result<Opening, Outcome>>>,
-) -> Result<Opening, Outcome> {
+    getting_ready: &mut Option<JoinHandle<Result<Ready, Outcome>>>,
+) -> Result<Ready, Outcome> {
     let Some(task) = getting_ready else {
         return std::future::pending().await;
     };
@@ -1298,7 +1516,8 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::Change(change)) => Command::Change(change),
         Some(Action::Rewind(to)) => Command::Rewind(to),
         // A session that takes this one's place closes it.
-        Some(Action::NewSession | Action::OpenSession(_) | Action::Quit) | None => Command::Close,
+        Some(Action::NewSession | Action::OpenSession(_) | Action::GiveMore(_) | Action::Quit)
+        | None => Command::Close,
     }
 }
 

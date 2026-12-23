@@ -112,7 +112,7 @@ impl Written {
 
     /// Reads until halter has written `wanted` or `done` holds. Fails after 3 seconds with no
     /// output instead of hanging.
-    fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
+    pub(crate) fn wait_until(&mut self, wanted: &str, done: impl Fn() -> bool) {
         self.wait_for_seen(wanted, |seen| {
             String::from_utf8_lossy(seen).contains(wanted) || done()
         });
@@ -127,7 +127,7 @@ impl Written {
 
     /// Waits until some row of the screen shows `wanted`, for a text whose row depends on how
     /// what is above it wraps.
-    fn wait_for_a_row(&mut self, wanted: &str) {
+    pub(crate) fn wait_for_a_row(&mut self, wanted: &str) {
         self.wait_for_seen(wanted, |seen| {
             (1..=STATUS_ROW).any(|row| shown_row(seen, row).contains(wanted))
         });
@@ -270,7 +270,11 @@ impl OnTerminal {
 
     /// Starts halter with `flags`, this folder's sessions folder and the environment variables
     /// in `env` added.
-    fn start_with_env(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+    pub(crate) fn start_with_env(
+        scratch: &Scratch,
+        flags: &[&str],
+        env: &[(&str, &str)],
+    ) -> OnTerminal {
         let sessions = scratch.sessions();
         let mut args = vec!["--session-dir", sessions.to_str().unwrap()];
         args.extend_from_slice(flags);
@@ -323,7 +327,7 @@ impl OnTerminal {
 
     /// Presses `keys` until `done` holds, since the bar about a cut-off prompt drops the keys
     /// pressed in its first moment. Fails after 3 seconds.
-    fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
+    pub(crate) fn press_until(&mut self, keys: &str, done: impl Fn() -> bool) {
         self.press_every(50, keys, done);
     }
 
@@ -638,7 +642,7 @@ const PROMPT_END_MARK: &str = "╰─";
 /// the record is what says the prompt has ended. But the record says so before the screen has
 /// heard of it, and a key that acts on the conversation, such as the pager's or the copy key,
 /// acts on what the screen has heard.
-fn wait_for_the_prompts_end(halter: &mut OnTerminal, scratch: &Scratch) {
+pub(crate) fn wait_for_the_prompts_end(halter: &mut OnTerminal, scratch: &Scratch) {
     halter.written.wait_until("the prompt's end", || {
         scratch.record().contains("prompt_ended")
     });
@@ -2498,7 +2502,7 @@ fn a_server_or_a_tool_is_off_in_the_open_session_though_the_policy_file_can_not_
 }
 
 #[test]
-fn a_server_switched_on_after_a_resume_without_it_answers_once_the_session_is_opened_again() {
+fn a_server_that_was_off_at_a_resume_answers_from_the_prompt_after_it_is_switched_on() {
     let server = ModelServer::start(vec![
         text("Hello."),
         tool_call("c1", "tracker__look", &json!({})),
@@ -2521,12 +2525,11 @@ fn a_server_switched_on_after_a_resume_without_it_answers_once_the_session_is_op
     let resumed = ["--resume", id.as_str()];
     let mut halter = OnTerminal::start_with_env(&scratch, &resumed, &token);
     halter.written.wait_for("Type what you want done");
-    let on = "Saved to policy.toml. tracker was off when";
+    let on = "Saved to policy.toml. tracker is on in new sessions";
     switch_the_tracker(&mut halter, "turn tracker on", on);
-    halter.end_with(Last::Keys("\u{4}"));
-
-    let mut halter = OnTerminal::start_with_env(&scratch, &resumed, &token);
-    halter.written.wait_for("Type what you want done");
+    halter
+        .written
+        .wait_for_a_row("On in this session now: tracker.");
     halter.press("look\r");
     halter.written.wait_until("the answer in the record", || {
         scratch.record().matches("prompt_ended").count() == 2
@@ -2648,7 +2651,7 @@ fn a_session_opened_again_still_proposes_notes() {
 }
 
 #[test]
-fn a_session_that_began_without_proposed_notes_stays_without_them_when_it_is_opened_again() {
+fn a_session_that_began_without_proposed_notes_stays_without_them_until_it_is_given_them() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::on_disk(&server.base_url);
     set_policy(&scratch, "[notes]\npropose = false");
@@ -2667,7 +2670,7 @@ fn a_session_that_began_without_proposed_notes_stays_without_them_when_it_is_ope
     halter.press(&"\u{1b}[B".repeat(4));
     halter
         .written
-        .wait_for_a_row("This session goes on without it.");
+        .wait_for_a_row("This session gets it from the next prompt on");
     halter.press("\u{1b}");
     halter.written.wait_for_a_row("Type what you want done");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));

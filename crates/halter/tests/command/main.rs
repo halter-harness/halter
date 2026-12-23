@@ -17,6 +17,8 @@ mod crash;
 mod dialog;
 mod gate_verdicts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod given_more;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hooks;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

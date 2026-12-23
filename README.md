@@ -104,7 +104,7 @@ A note is one line about a project, such as "Tests need `docker compose up db` f
 
 In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` shows them all. A note that Halter did not get from you waits there for your answer, and no session is sent it before you say yes. `y` keeps the note you are on, `n` discards it, `e` opens it in your editor and keeps what you write, and `x` deletes a kept one. A note that names a file which no longer exists is left out, and the page says so.
 
-The model can propose a note in the terminal UI, at most three in a session and each about at most three files. A line tells you when it did, and you find the note under `/notes`. Once a session has used web search or an MCP server, its model can propose no more, so that text from there can't plant a note. A page that a command downloads doesn't count, so read a note before you keep it. `propose = false` under `[notes]` in `~/.halter/policy.toml` switches the proposals off, and so does `/settings`, in the open session at once.
+The model can propose a note in the terminal UI, at most three in a session and each about at most three files. A line tells you when it did, and you find the note under `/notes`. Once a session has used web search or an MCP server, its model can propose no more, so that text from there can't plant a note. A page that a command downloads doesn't count, so read a note before you keep it. `propose = false` under `[notes]` in `~/.halter/policy.toml` switches the proposals off, and so does `/settings`, in the open session too.
 
 `halter notes` prints the same list for the current folder, or for the one `--workspace` names.
 
@@ -132,7 +132,7 @@ Then `halter mcp review github` shows you the server before anything of it is us
 
 A yes covers the exact files, settings and tools you were shown. Halter checks them each time it starts the server, so after an update the server is off until you have run the review again, which shows what changed. The words on the tools and `timeout_s` need no new yes, unless you switch on a tool that was `off`, which the review didn't show. `halter mcp` lists your servers and says why one is off.
 
-In the terminal UI, `/settings` lists them too, with what each tool adds to every request. Return on a server's status switches it off or on for the project, under `mcp_off` in the policy file, and in the open session at once where that started with it. Off costs nothing: Halter ends the server's program once a call that is already running is done, and refuses every later call to its tools, which stay in the prompt so the cache still hits. A resumed session remembers what you switched.
+In the terminal UI, `/settings` lists them too, with what each tool adds to every request. Return on a server's status switches it off or on for the project, under `mcp_off` in the policy file, and in the open session too. Off counts at once and costs nothing: Halter ends the server's program once a call that is already running is done, and refuses every later call to its tools, which stay in the prompt so the cache still hits. A resumed session remembers what you switched.
 
 Return on one of its tools sets the word on it, which the page calls its permission: Ask is `ask`, Auto is `free`, Always allow is `read` and Off is `off`. It counts from the next call in the open session, and in new sessions of every project that uses the server. The page asks first when a tool could then run without a question.
 
@@ -221,7 +221,7 @@ A session works from a copy made when it starts, so a change to a skill never re
 
 With the search on, the model gets two tools: `web_search` returns up to ten pages with their addresses and a short extract of each, and `web_fetch` returns one page as text.
 
-The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. `/settings` turns it on or off at any time, in the open session at once. To choose for a headless run, or to use your own key, write it in the file yourself:
+The first time a search would help, the terminal UI asks whether to turn it on. `y` turns it on for this session and new ones, and `n` keeps it off. Halter saves your answer in `~/.halter/policy.toml` and doesn't ask again. `/settings` turns it on or off at any time, in the open session too. To choose for a headless run, or to use your own key, write it in the file yourself:
 
 ```toml
 [search]
@@ -284,7 +284,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a hook, the web search or the proposed notes counts at once too. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, hooks and allowed hosts, the web search, the notes the model proposes, who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a hook, the web search or the proposed notes counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

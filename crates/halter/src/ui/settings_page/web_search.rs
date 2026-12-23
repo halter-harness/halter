@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 
 use halter_core::policy::{Policy, PolicyChange};
-use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
 use halter_core::when_asked::WhenAsked;
 
+use super::joining::{ON_FROM_THE_NEXT_PROMPT, from_the_next_prompt, switched_at_the_next_prompt};
 use super::servers::{here_and_in_new_sessions, on_or_off};
 use super::{InForce, OnReturn, Question, Row, Sheet, new_sessions_ask};
+use crate::additions::Addition;
 use crate::web_search_setup::SearchProblem;
 
 /// The words that turn both web tools of an open session on or off, by the names of the tools.
@@ -67,8 +68,8 @@ fn status(here: Search, new: Search, is_usable: bool) -> &'static str {
     }
 }
 
-/// The switch. Return turns the search off where the open session has it on, or where new ones
-/// alone do and this one never can, and on everywhere else. `problem` is what keeps new sessions
+/// The switch. Return turns the search off where the open session has it on or is getting it, or
+/// where new ones alone do and this one never can, and on everywhere else. `problem` is what keeps new sessions
 /// from it, so with one it is turned on in this session alone.
 pub(super) fn settings_row(
     policy: &Policy,
@@ -77,7 +78,13 @@ pub(super) fn settings_row(
 ) -> Row {
     let (here, new) = (here(in_force), in_new_sessions(policy, problem));
     let has_it = in_force.has_the_search();
-    let turns_on = if has_it { here } else { new } != Search::On;
+    let is_getting_it = in_force.is_getting(&Addition::WebSearch);
+    let can_get_it = in_force.can_be_given_tools() && problem.is_none();
+    let turns_on = match (has_it, can_get_it) {
+        (true, _) => here != Search::On,
+        (false, true) => !is_getting_it,
+        (false, false) => new != Search::On,
+    };
     let not_for_new_ones = problem.filter(|_| turns_on && new != Search::On);
     let blocked = not_for_new_ones.filter(|_| !has_it);
     let settings = policy.extensions.search.as_ref();
@@ -107,7 +114,12 @@ pub(super) fn settings_row(
     }
     Row {
         name: "Web search".to_owned(),
-        value: status(here, new, problem.is_none()).to_owned(),
+        value: if is_getting_it {
+            ON_FROM_THE_NEXT_PROMPT
+        } else {
+            status(here, new, problem.is_none())
+        }
+        .to_owned(),
         more: Vec::new(),
         about,
         does: format!("turn the web search {}", on_or_off(turns_on)),
@@ -126,21 +138,23 @@ fn effect(turns_on: bool, here: Search, in_force: &InForce) -> String {
         (true, true) => {
             "Turning it on takes effect now and costs nothing. Both tools are still in the prompt."
         }
-        (true, false) => return new_sessions_only(in_force),
+        (true, false) if in_force.can_be_given_tools() => {
+            let is_in_the_prompt = in_force.told_of.contains(WebTool::Search.name());
+            return from_the_next_prompt(is_in_the_prompt, in_force);
+        }
+        (true, false) => WITHOUT_THE_SANDBOX,
         (false, true) => {
             "Turning it off takes effect now and costs nothing. Halter refuses every call to both \
              tools. They stay in the prompt so the cache still hits."
         }
-        (false, false) => {
-            "This session goes on without it. Turning it off keeps it out of new sessions too."
-        }
+        (false, false) => "This session goes on without it, and new sessions start without it.",
     };
     effect.to_owned()
 }
 
 /// What a yes to turning the search on makes possible.
 pub(super) fn what_turning_it_on_means(in_force: &InForce) -> String {
-    let where_it_counts = if in_force.has_the_search() {
+    let where_it_counts = if in_force.has_the_search() || in_force.can_be_given_tools() {
         "in this session and new ones"
     } else {
         "in new sessions"
@@ -167,24 +181,19 @@ fn left_out_of_new_sessions(problem: &SearchProblem) -> String {
     }
 }
 
-/// Why a search that is turned on now works in new sessions only.
-fn new_sessions_only(in_force: &InForce) -> String {
-    match in_force.sandbox {
-        SandboxSetting::Os => "This session goes on without it. New sessions get it, such as the \
-             one /new starts."
-            .to_owned(),
-        SandboxSetting::Outside => "This session runs without Halter's sandbox, so it has no web \
-             search. Sessions with the sandbox get it."
-            .to_owned(),
-    }
-}
+/// Why a session without Halter's sandbox has no search.
+const WITHOUT_THE_SANDBOX: &str = "This session runs without Halter's sandbox, so it has no web \
+    search. Sessions with the sandbox get it.";
 
 /// What the page says once the policy file has the search on or off, and the open session goes by
 /// `in_force`.
 pub(super) fn saved_search(on: bool, in_force: &InForce) -> String {
     let now = match (on, in_force.has_the_search()) {
         (true, true) => "The web search is on in this session and in new ones.".to_owned(),
-        (true, false) => format!("The web search is on. {}", new_sessions_only(in_force)),
+        (true, false) if in_force.can_be_given_tools() => "The web search is on in new sessions, \
+             and in this one from the next prompt on."
+            .to_owned(),
+        (true, false) => format!("The web search is on. {WITHOUT_THE_SANDBOX}"),
         (false, true) => "The web search is off in this session and in new ones. Other sessions \
              that are open keep it."
             .to_owned(),
@@ -195,13 +204,18 @@ pub(super) fn saved_search(on: bool, in_force: &InForce) -> String {
 
 /// What the page says once the search is switched in the open session alone, since the policy file
 /// has it that way already.
-pub(crate) fn search_switched_here(on: bool) -> String {
-    format!("The web search is {} in this session now.", on_or_off(on))
+pub(crate) fn search_switched_here(on: bool, in_force: &InForce) -> String {
+    if in_force.has_the_search() {
+        format!("The web search is {} in this session now.", on_or_off(on))
+    } else {
+        switched_at_the_next_prompt("The web search", on)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use halter_core::approval::Decision;
+    use halter_core::sandbox_setting::SandboxSetting;
     use ratatui::crossterm::event::KeyCode;
 
     use super::super::tests::{file, in_force, press, press_all, text};
@@ -215,6 +229,14 @@ mod tests {
     fn started_with_it(on: bool) -> InForce {
         InForce {
             tools: words_for_the_search(on),
+            ..in_force()
+        }
+    }
+
+    /// A session that gets it with its next prompt.
+    fn about_to() -> InForce {
+        InForce {
+            joining: [Addition::WebSearch].into(),
             ..in_force()
         }
     }
@@ -296,13 +318,26 @@ mod tests {
     }
 
     #[test]
-    fn return_switches_the_search_where_it_is_not_that_way_yet() {
-        use Switched::{HereAlone, InTheFile};
-
+    fn a_session_without_the_sandbox_is_not_given_the_search() {
         let outside = InForce {
             sandbox: SandboxSetting::Outside,
             ..in_force()
         };
+        let mut page = page(OFF, None, outside);
+
+        let shown = text(&page);
+        assert_eq!(now(&shown), "Off");
+        assert!(
+            in_one_row(&shown).contains("without Halter's sandbox"),
+            "{shown}"
+        );
+        assert_eq!(press_return(&mut page), Switched::InTheFile(true));
+    }
+
+    #[test]
+    fn return_switches_the_search_where_it_is_not_that_way_yet() {
+        use Switched::{HereAlone, InTheFile};
+
         let (on, off) = (|| started_with_it(true), || started_with_it(false));
         for (written, session, value, says, switched) in [
             (ON, on(), "On", "refuses every call", InTheFile(false)),
@@ -324,8 +359,22 @@ mod tests {
                 ON,
                 in_force(),
                 "Off here. On in new sessions.",
-                "keeps it out",
+                "gets it from the next prompt on",
+                HereAlone(true),
+            ),
+            (
+                ON,
+                about_to(),
+                "On from the next prompt",
+                "new sessions start without it",
                 InTheFile(false),
+            ),
+            (
+                OFF,
+                about_to(),
+                "On from the next prompt",
+                "This session goes on without it",
+                HereAlone(false),
             ),
             (
                 OFF,
@@ -340,13 +389,6 @@ mod tests {
                 asks(),
                 "Asks first here. Off in new sessions.",
                 "before the first",
-                InTheFile(true),
-            ),
-            (
-                OFF,
-                outside,
-                "Off",
-                "without Halter's sandbox",
                 InTheFile(true),
             ),
             (
@@ -374,7 +416,7 @@ mod tests {
                 "",
                 in_force(),
                 "Off here. New sessions ask first.",
-                "New sessions get it",
+                "gets it from the next prompt on",
                 InTheFile(true),
             ),
         ] {
@@ -487,6 +529,30 @@ mod tests {
     }
 
     #[test]
+    fn what_the_model_was_told_of_before_costs_nothing_to_turn_on_again() {
+        let costly = InForce {
+            uncached_once: Some("50K tokens".to_owned()),
+            ..in_force()
+        };
+        let told_of = InForce {
+            told_of: [WebTool::Search.name().to_owned()].into(),
+            ..costly.clone()
+        };
+        for (session, costs, says) in [
+            (costly, true, "without the cache: 50K tokens."),
+            (
+                told_of,
+                false,
+                "It costs nothing, since its tools are still",
+            ),
+        ] {
+            let shown = in_one_row(&text(&page(OFF, None, session)));
+            assert!(shown.contains(says), "{shown}");
+            assert_eq!(shown.contains("50K tokens"), costs, "{shown}");
+        }
+    }
+
+    #[test]
     fn what_the_switch_came_to_is_said_for_this_session_and_new_ones() {
         for (on, session, said) in [
             (
@@ -494,7 +560,7 @@ mod tests {
                 started_with_it(true),
                 "is on in this session and in new ones.",
             ),
-            (true, in_force(), "is on. This session goes on without it."),
+            (true, in_force(), "and in this one from the next prompt on."),
             (
                 false,
                 started_with_it(false),
@@ -510,9 +576,24 @@ mod tests {
             assert!(saved.starts_with("Saved to policy.toml. "), "{saved}");
             assert!(saved.contains(said), "{saved}");
         }
-        assert_eq!(
-            search_switched_here(false),
-            "The web search is off in this session now."
-        );
+        for (session, on, said) in [
+            (
+                started_with_it(true),
+                false,
+                "The web search is off in this session now.",
+            ),
+            (
+                in_force(),
+                true,
+                "The web search is on in this session from the next prompt on.",
+            ),
+            (
+                in_force(),
+                false,
+                "The web search stays off in this session.",
+            ),
+        ] {
+            assert_eq!(search_switched_here(on, &session), said);
+        }
     }
 }

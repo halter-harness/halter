@@ -23,7 +23,7 @@ use crate::hook::Hook;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
-use crate::more_tools::{MoreTools, added, system_prompt_now};
+use crate::more_tools::{MoreTools, manifest_now, system_prompt_now};
 use crate::person_at::PersonAt;
 use crate::policy::Policy;
 use crate::prompt::ADDED_TOOLS_TEXT;
@@ -113,14 +113,7 @@ impl StoppedSession {
     /// damaged or in another format.
     pub fn open(sessions_dir: &Path, session_id: &str) -> Result<StoppedSession, SessionError> {
         let reopened = Record::open(sessions_dir, session_id)?;
-        let Some(Entry::SessionStarted(manifest)) = reopened.lines.first().map(|line| &line.entry)
-        else {
-            return Err(no_manifest());
-        };
-        let mut manifest = (**manifest).clone();
-        for more in added(&reopened.lines) {
-            manifest.add(more);
-        }
+        let manifest = manifest_now(&reopened.lines).ok_or_else(no_manifest)?;
         Ok(StoppedSession { reopened, manifest })
     }
 

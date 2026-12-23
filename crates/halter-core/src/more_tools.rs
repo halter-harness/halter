@@ -55,6 +55,19 @@ pub(crate) fn system_prompt_now(manifest: &Manifest, lines: &[Line]) -> String {
         .collect()
 }
 
+/// The run manifest of the session of `lines`, with what the session was given since its start, or
+/// none when the first line holds none.
+pub fn manifest_now(lines: &[Line]) -> Option<Manifest> {
+    let Entry::SessionStarted(manifest) = &lines.first()?.entry else {
+        return None;
+    };
+    let mut manifest = (**manifest).clone();
+    for more in added(lines) {
+        manifest.add(more);
+    }
+    Some(manifest)
+}
+
 impl Manifest {
     /// Takes in what the session was given after its start.
     pub(crate) fn add(&mut self, more: &MoreTools) {

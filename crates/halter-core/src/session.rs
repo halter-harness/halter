@@ -38,7 +38,7 @@ use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
-use crate::event::{EndReason, Entry, Guard, Line, SessionChange, ToolStatus};
+use crate::event::{EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus};
 use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
@@ -933,6 +933,24 @@ pub fn recorded_tool_words(lines: &[Line]) -> BTreeMap<String, ToolWord> {
         }
     }
     words
+}
+
+/// What the person switched in the session of `lines` since it was last opened, of all that a
+/// resume goes by the policy file for again.
+pub fn switched_since_opened(lines: &[Line]) -> SessionChange {
+    let mut hooks: Vec<SwitchedHook> = Vec::new();
+    for line in lines {
+        match &line.entry {
+            Entry::SessionResumed { .. } => hooks.clear(),
+            Entry::SessionChanged(change) => hooks.extend_from_slice(&change.hooks),
+            _ => {}
+        }
+    }
+    SessionChange {
+        tools: recorded_tool_words(lines),
+        hooks,
+        ..SessionChange::default()
+    }
 }
 
 /// Whether the person switched `hook` on or off in the session of `lines` since it was last

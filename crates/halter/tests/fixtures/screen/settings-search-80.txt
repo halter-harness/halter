@@ -14,8 +14,8 @@
       Gives the model web_search and web_fetch. Searches and page addresses
       go to Parallel, which may keep them and train models on them.
 
-      This session goes on without it. New sessions get it, such as the one
-      /new starts.
+      This session gets it from the next prompt on, with the rest of
+      policy.toml as it is now.
 
       ↑ ↓      choose a row
       return   turn the web search on

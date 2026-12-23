@@ -1,10 +1,11 @@
 //! The settings page's list of MCP servers, and the sheet of each one with its switch and tools.
 
 use halter_core::policy::PolicyChange;
-use halter_core::sandbox_setting::SandboxSetting;
 
+use super::joining::{ON_FROM_THE_NEXT_PROMPT, from_the_next_prompt, switched_at_the_next_prompt};
 use super::tool_permission::tool_row;
 use super::{InForce, OnReturn, Row, Sheet, Table};
+use crate::additions::Addition;
 use crate::listed_servers::{ListedServer, ProblemKind, ServerProblem, past_a_limit};
 use crate::mcp_pages::tokens;
 
@@ -13,6 +14,8 @@ pub(super) fn settings_row(servers: &[ListedServer], in_force: &InForce) -> Row 
     let states = servers.iter().filter_map(|server| {
         let state = if in_force.uses(&server.name) {
             "on"
+        } else if in_force.is_getting(&Addition::Server(server.name.clone())) {
+            "on from the next prompt"
         } else {
             match &server.problem {
                 Some(problem) if server.is_on => broken(problem),
@@ -62,6 +65,9 @@ fn broken(problem: &ServerProblem) -> &'static str {
 fn status(server: &ListedServer, in_force: &InForce) -> &'static str {
     let here = in_force.uses(&server.name);
     let problem = server.problem.as_ref().map(|problem| problem.kind);
+    if in_force.is_getting(&Addition::Server(server.name.clone())) {
+        return ON_FROM_THE_NEXT_PROMPT;
+    }
     match (here, server.is_on, problem) {
         (true, true, Some(ProblemKind::StopsSessions)) => "On here. Stops new sessions.",
         (false, true, Some(ProblemKind::StopsSessions)) => "Stops new sessions",
@@ -163,7 +169,7 @@ pub(super) fn server_tables(
 
 /// The switch of a server. Return turns it off where the open session or new ones have it, and on
 /// where neither does. One that only new sessions have is turned on here first, where this session
-/// started with its tools. One that new sessions could not use is turned on here alone.
+/// can use it. One that new sessions could not use is turned on here alone.
 fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForce) -> Row {
     let name = &server.name;
     let here = in_force.uses(name);
@@ -174,9 +180,18 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
             on,
         })
     };
-    let turns_on = if has_it { !here } else { !server.is_on };
+    let is_getting_it = in_force.is_getting(&Addition::Server(name.clone()));
+    let past_a_limit = past_a_limit(servers, name);
+    let can_get_it =
+        in_force.can_be_given_tools() && server.problem.is_none() && past_a_limit.is_none();
+    let turns_on = if has_it {
+        !here
+    } else if can_get_it {
+        !is_getting_it
+    } else {
+        !server.is_on
+    };
     let blocked = if turns_on && !server.is_on {
-        let past_a_limit = past_a_limit(servers, name);
         let past_a_limit = past_a_limit.map(|why| format!("{name} can't be turned on: {why}."));
         server
             .problem
@@ -199,7 +214,14 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
                 in_file(true)
             },
         ),
-        (None, true, false) => (new_sessions_only(name, in_force), in_file(true)),
+        (None, true, false) => (
+            not_here_yet(name, in_force),
+            if server.is_on {
+                OnReturn::SwitchServer(name.clone(), true)
+            } else {
+                in_file(true)
+            },
+        ),
         (None, false, true) => (
             format!(
                 "Turning {name} off takes effect now and costs nothing. Halter refuses every \
@@ -213,11 +235,12 @@ fn switch_row(server: &ListedServer, servers: &[ListedServer], in_force: &InForc
             },
         ),
         (None, false, false) => (
-            format!(
-                "This session goes on without {name}. Turning it off keeps it out of new sessions \
-                 too."
-            ),
-            in_file(false),
+            format!("This session goes on without {name}, and new sessions start without it."),
+            if server.is_on {
+                in_file(false)
+            } else {
+                OnReturn::SwitchServer(name.clone(), false)
+            },
         ),
     };
     let mut about = vec![about];
@@ -241,31 +264,29 @@ pub(super) fn on_or_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
-/// Why a server that is turned on now works in new sessions only.
-fn new_sessions_only(name: &str, in_force: &InForce) -> String {
-    if in_force.first_servers.iter().any(|server| server == name) {
-        return format!(
-            "{name} was off when this session was opened again, so it works here once you leave \
-             and open the session once more. New sessions get its tools too."
-        );
+/// What turning on a server does that the open session runs without.
+fn not_here_yet(name: &str, in_force: &InForce) -> String {
+    if in_force.can_be_given_tools() {
+        let is_in_the_prompt = in_force.first_servers.iter().any(|server| server == name);
+        return from_the_next_prompt(is_in_the_prompt, in_force);
     }
-    match in_force.sandbox {
-        SandboxSetting::Os => format!(
-            "This session started without {name}, so it keeps going without it. New sessions get \
-             its tools, such as the one /new starts."
-        ),
-        SandboxSetting::Outside => format!(
-            "This session runs without Halter's sandbox, so it uses no MCP server. Sessions with \
-             the sandbox get the tools of {name}."
-        ),
-    }
+    format!(
+        "This session runs without Halter's sandbox, so it uses no MCP server. Sessions with the \
+         sandbox get the tools of {name}."
+    )
 }
 
 /// What the page says once the policy file has the server `name` on or off, and the open session
 /// goes by `in_force`.
 pub(super) fn saved_server(name: &str, on: bool, in_force: &InForce) -> String {
     let has_it = in_force.servers.iter().any(|server| server == name);
-    saved_switch(name, on, has_it, || new_sessions_only(name, in_force))
+    saved_switch(name, on, has_it, || {
+        if in_force.can_be_given_tools() {
+            format!("{name} is on in new sessions, and in this one from the next prompt on.")
+        } else {
+            not_here_yet(name, in_force)
+        }
+    })
 }
 
 /// What the page says once the policy file has the thing called `name` on or off. The open session
@@ -287,14 +308,25 @@ pub(super) fn saved_switch(
     format!("Saved to policy.toml. {now}")
 }
 
+/// What the page says once the server `name` is switched in the open session alone, since the policy
+/// file has it that way already.
+pub(crate) fn server_switched_here(name: &str, on: bool, in_force: &InForce) -> String {
+    if in_force.servers.iter().any(|server| server == name) {
+        switched_here(name, on)
+    } else {
+        switched_at_the_next_prompt(name, on)
+    }
+}
+
 /// What the page says once the server or the hook `name` is switched in the open session alone, since the
 /// policy file has it that way already.
-pub(crate) fn switched_here(name: &str, on: bool) -> String {
+pub(super) fn switched_here(name: &str, on: bool) -> String {
     format!("{name} is {} in this session now.", on_or_off(on))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use halter_core::sandbox_setting::SandboxSetting;
     use halter_core::tool_word::ToolWord;
     use ratatui::crossterm::event::KeyCode;
 
@@ -392,6 +424,11 @@ pub(crate) mod tests {
         page
     }
 
+    /// The page's words, wherever its rows break.
+    fn in_one_row(shown: &str) -> String {
+        shown.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     fn switches(asked: &Asked, name: &str, to: bool) -> bool {
         matches!(
             asked,
@@ -456,19 +493,6 @@ pub(crate) mod tests {
         assert_eq!(asked, Asked::SwitchServer("github".to_owned(), false));
         let asked = press(&mut on(server("docs", true), here()), RETURN);
         assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
-        // The session started without it, so only the file changes.
-        let asked = press(&mut on(server("wiki", true), here()), RETURN);
-        assert!(switches(&asked, "wiki", false), "{asked:?}");
-        let mut page = on(server("wiki", false), here());
-        assert!(text(&page).contains("such as the one /new starts"));
-        let asked = press(&mut page, RETURN);
-        assert!(switches(&asked, "wiki", true), "{asked:?}");
-        // The session had it before it was opened again.
-        let shown = text(&on(server("crm", false), here()));
-        assert!(
-            shown.contains("crm was off when this session was opened"),
-            "{shown}"
-        );
         // One that can't be used can still be taken off the project.
         let asked = press(&mut on(unreviewed("wiki", true), here()), RETURN);
         assert!(switches(&asked, "wiki", false), "{asked:?}");
@@ -483,6 +507,63 @@ pub(crate) mod tests {
         assert!(shown.contains("in this session alone"), "{shown}");
         let asked = press(&mut page, RETURN);
         assert_eq!(asked, Asked::SwitchServer("docs".to_owned(), true));
+    }
+
+    #[test]
+    fn a_server_that_the_session_lacks_is_turned_on_from_its_next_prompt() {
+        let costly = InForce {
+            uncached_once: Some("50K tokens, about $0.0070 more".to_owned()),
+            ..here()
+        };
+        let mut page = on(server("wiki", false), costly.clone());
+        let shown = in_one_row(&text(&page));
+        assert!(shown.contains("from the next prompt on"), "{shown}");
+        assert!(shown.contains("50K tokens, about $0.0070 more."), "{shown}");
+        let asked = press(&mut page, RETURN);
+        assert!(switches(&asked, "wiki", true), "{asked:?}");
+        // The file has it on already.
+        let asked = press(&mut on(server("wiki", true), here()), RETURN);
+        assert_eq!(asked, Asked::SwitchServer("wiki".to_owned(), true));
+        // The model was told of it before the session was opened again.
+        let shown = in_one_row(&text(&on(server("crm", false), costly)));
+        assert!(shown.contains("It costs nothing"), "{shown}");
+        assert!(!shown.contains("50K tokens"), "{shown}");
+    }
+
+    #[test]
+    fn a_server_that_the_session_is_about_to_get_says_so_and_is_turned_off_again() {
+        let about_to = InForce {
+            joining: [Addition::Server("wiki".to_owned())].into(),
+            ..here()
+        };
+        let row = settings_row(&[server("wiki", true)], &about_to);
+        assert_eq!(row.value, "wiki on from the next prompt");
+        for (server, is_in_the_file) in
+            [(server("wiki", true), true), (server("wiki", false), false)]
+        {
+            assert_eq!(status(&server, &about_to), "On from the next prompt");
+            let asked = press(&mut on(server, about_to.clone()), RETURN);
+            if is_in_the_file {
+                assert!(switches(&asked, "wiki", false), "{asked:?}");
+            } else {
+                assert_eq!(asked, Asked::SwitchServer("wiki".to_owned(), false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_without_the_sandbox_only_has_a_server_switched_for_new_ones() {
+        let outside = InForce {
+            sandbox: SandboxSetting::Outside,
+            ..in_force()
+        };
+        for is_on in [true, false] {
+            let mut page = on(server("wiki", is_on), outside.clone());
+            let shown = text(&page);
+            assert!(!shown.contains("next prompt"), "{shown}");
+            let asked = press(&mut page, RETURN);
+            assert!(switches(&asked, "wiki", !is_on), "{asked:?}");
+        }
     }
 
     #[test]
@@ -654,7 +735,7 @@ pub(crate) mod tests {
                 here(),
                 "github is off in this session and in new ones.",
             ),
-            ("wiki", true, here(), "New sessions get its tools"),
+            ("wiki", true, here(), "in this one from the next prompt on."),
             ("wiki", false, here(), "New sessions start without wiki."),
             ("wiki", true, outside, "it uses no MCP server"),
         ] {
@@ -662,9 +743,16 @@ pub(crate) mod tests {
             assert!(said.starts_with("Saved to policy.toml. "), "{said}");
             assert!(said.contains(words), "{said}");
         }
-        assert_eq!(
-            switched_here("docs", true),
-            "docs is on in this session now."
-        );
+        for (name, on, words) in [
+            ("docs", true, "docs is on in this session now."),
+            (
+                "wiki",
+                true,
+                "wiki is on in this session from the next prompt on.",
+            ),
+            ("wiki", false, "wiki stays off in this session."),
+        ] {
+            assert_eq!(server_switched_here(name, on, &here()), words);
+        }
     }
 }
