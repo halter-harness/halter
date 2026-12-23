@@ -7466,6 +7466,7 @@ mod tests {
             assert_eq!(state.take_key(press(KeyCode::Esc)), None);
             assert_eq!(state.take_key(control('c')), None);
             assert_eq!(state.take_key(control('c')), Some(Action::Quit));
+        assert!(!note.contains("keeps its model"), "{note}");
         }
     }
 
