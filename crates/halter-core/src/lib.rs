@@ -83,6 +83,7 @@ mod tool_call;
 pub mod tool_word;
 pub mod totals;
 mod unknown_key;
+pub mod unseen_characters;
 pub mod when_asked;
 mod workspace_loss;
 pub mod workspace_path;

@@ -1309,7 +1309,12 @@ impl State {
                 self.clear_writing();
                 None
             }
-            KeyCode::Enter if typed_command && !new_line => self.run_typed(&text, &choices),
+            KeyCode::Enter if typed_command && !new_line => {
+                if self.line_goes_on() {
+                    return None;
+                }
+                self.run_typed(&text, &choices)
+            }
             KeyCode::Tab if typed_command => self.complete(&text, &choices),
             KeyCode::Up if !choices.is_empty() => {
                 self.chosen = self.chosen(&choices).saturating_sub(1);
@@ -1954,16 +1959,25 @@ impl State {
             self.writing.insert_newline();
             return None;
         }
+        if self.line_goes_on() {
+            return None;
+        }
+        self.send()
+    }
+
+    /// Starts a new line when a backslash stands before the cursor, which it takes away, and says
+    /// whether it did.
+    fn line_goes_on(&mut self) -> bool {
         let DataCursor(row, column) = self.writing.cursor();
         let before_cursor = column
             .checked_sub(1)
             .and_then(|before| self.writing.lines()[row].chars().nth(before));
-        if before_cursor == Some('\\') {
+        let goes_on = before_cursor == Some('\\');
+        if goes_on {
             self.writing.delete_char();
             self.writing.insert_newline();
-            return None;
         }
-        self.send()
+        goes_on
     }
 
     /// The text being written, its lines joined.
@@ -2699,9 +2713,12 @@ mod tests {
         state.take_event(line(1, "00:00.000", "prompt_started", prompt));
         state.take_event(turn_started(2, "00:00.000"));
 
-        typed(&mut state, "/pdf b.pdf");
-        assert_eq!(state.take_key(press(KeyCode::Enter)), sent("/pdf b.pdf"));
-        let second = serde_json::json!({"prompt": 1, "text": message("/pdf b.pdf")});
+        typed(&mut state, "/pdf b.pdf\\");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        typed(&mut state, "and c.pdf");
+        let words = "/pdf b.pdf\nand c.pdf";
+        assert_eq!(state.take_key(press(KeyCode::Enter)), sent(words));
+        let second = serde_json::json!({"prompt": 1, "text": message(words)});
         state.take_event(line(3, "00:01.000", "user_message", second));
         state.take_event(turn_started(4, "00:03.000"));
 
@@ -2713,12 +2730,12 @@ mod tests {
                     text: "/pdf a.pdf".to_owned()
                 },
                 Item::Message {
-                    text: "/pdf b.pdf".to_owned()
+                    text: words.to_owned()
                 }
             ]
         );
         state.take_key(press(KeyCode::Up));
-        assert_eq!(state.text(), "/pdf b.pdf", "sent again, it calls the skill");
+        assert_eq!(state.text(), words, "sent again, they call the skill");
     }
 
     #[test]

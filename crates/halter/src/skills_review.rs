@@ -4,7 +4,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::pins::{ApprovedPin, Pins, PinsError};
+use halter_core::pins::{ApprovedPin, Pin, Pins, PinsError};
 use halter_core::skills::{FoundSkill, Skill};
 use nix::sys::termios::{FlushArg, tcflush};
 use ratatui::crossterm::terminal;
@@ -87,26 +87,33 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
         }
         let (mut approved, mut left) = (0, 0);
         for (skill, standing) in &to_review {
-            let read = match Skill::read(skill) {
-                Ok(read) => read,
+            let yes = skills.pins.skills.get(&skill.approval_name());
+            let read = Skill::read(skill);
+            let answer = match &read {
+                Ok(read) => self.ask(read, standing, yes)?,
                 Err(error) => {
                     let name = name_among(skill, &skills.found);
-                    writeln!(self.output, "\n{}", left_out(&[name], &error.to_string()))?;
-                    left += 1;
-                    continue;
+                    let sentence = left_out(&[name], &error.to_string());
+                    writeln!(self.output, "\n{sentence}")?;
+                    if yes.is_none() {
+                        left += 1;
+                        continue;
+                    }
+                    self.ask_of_an_old_yes()?
                 }
             };
-            let Some(answer) = self.ask(&read, standing)? else {
+            let Some(answer) = answer else {
                 break;
             };
             match answer {
                 Answer::Yes => approved += 1,
                 Answer::No => left += 1,
             }
-            if let Err(error) = keep(answer, skill, &read, pins_file, clock) {
+            let pin = read.ok().map(|read| read.pin());
+            if let Err(error) = keep(answer, skill, pin, pins_file, clock) {
                 return Ok(Outcome::CannotRun(shown(&format!(
                     "your answer about {} was not kept: {error}",
-                    read.name
+                    skill.name
                 ))));
             }
         }
@@ -115,22 +122,48 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
         )))
     }
 
-    /// Shows the skill and asks for the answer. None when the input ended before there was one.
-    fn ask(&mut self, skill: &Skill, standing: &Standing) -> io::Result<Option<Answer>> {
+    /// Shows the skill, which the user may have said `yes` to before, and asks for the answer.
+    /// None when the input ended before there was one.
+    fn ask(
+        &mut self,
+        skill: &Skill,
+        standing: &Standing,
+        yes: Option<&ApprovedPin>,
+    ) -> io::Result<Option<Answer>> {
         write!(self.output, "{}", skill_page(skill, self.width))?;
         self.say_what_changed(standing)?;
+        let is_approved = yes.is_some_and(|yes| yes.pin == skill.pin());
+        let choices = if is_approved { KEEP_OR_NOT } else { YES_OR_NO };
+        self.answer(&question(skill, choices), Some(skill))
+    }
+
+    /// Asks whether the yes to a skill that can't be read now stays.
+    fn ask_of_an_old_yes(&mut self) -> io::Result<Option<Answer>> {
+        let (yes, no) = KEEP_OR_NOT;
+        let question = format!(
+            "\nYou approved it before. If the files you approved come back, it is on again.\n\n  \
+             y   {yes}\n  n   {no}\n\n{ANSWER_HERE}"
+        );
+        self.answer(&question, None)
+    }
+
+    /// Asks the `question` until it has an answer, and shows the other files of `skill` when
+    /// asked to.
+    fn answer(&mut self, question: &str, skill: Option<&Skill>) -> io::Result<Option<Answer>> {
         (self.forget_typed)();
         loop {
-            write!(self.output, "{}", question(skill, standing))?;
+            write!(self.output, "{question}")?;
             self.output.flush()?;
             let mut line = String::new();
             if self.input.read_line(&mut line)? == 0 {
                 return Ok(None);
             }
-            match line.trim() {
-                "y" => return Ok(Some(Answer::Yes)),
-                "n" => return Ok(Some(Answer::No)),
-                "d" => write!(self.output, "{}", other_files(skill, self.width))?,
+            match (line.trim(), skill) {
+                ("y", _) => return Ok(Some(Answer::Yes)),
+                ("n", _) => return Ok(Some(Answer::No)),
+                ("d", Some(skill)) => {
+                    write!(self.output, "{}", other_files(skill, self.width))?;
+                }
                 _ => {}
             }
         }
@@ -148,17 +181,16 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
     }
 }
 
-/// The question under a skill, with a row for each key.
-fn question(skill: &Skill, standing: &Standing) -> String {
-    let (yes, no) = match standing {
-        Standing::On(_) | Standing::PastTheLimit => {
-            ("keep your approval", "take back your approval")
-        }
-        Standing::NotApproved
-        | Standing::Changed(_)
-        | Standing::Unusable(_)
-        | Standing::BehindTheProjects => ("approve this skill as shown", "leave it out"),
-    };
+/// What `y` and `n` do for a skill that is not approved as it is now.
+const YES_OR_NO: (&str, &str) = ("approve this skill as shown", "leave it out");
+
+/// What they do for one that is.
+const KEEP_OR_NOT: (&str, &str) = ("keep your approval", "take back your approval");
+
+const ANSWER_HERE: &str = "Type a letter and press return: ";
+
+/// The question under a skill, with a row for each key. `y` and `n` do what `choices` say.
+fn question(skill: &Skill, (yes, no): (&str, &str)) -> String {
     let others = match skill.files.len() - 1 {
         0 => String::new(),
         1 => "  d   show its other file\n".to_owned(),
@@ -167,34 +199,36 @@ fn question(skill: &Skill, standing: &Standing) -> String {
     format!(
         "\nThe model will follow this text and can run the skill's files as commands in Halter's \
          sandbox.\nApprove it only if you trust all of it.\n\n  y   {yes}\n{others}  n   {no}\n\n\
-         Type a letter and press return: "
+         {ANSWER_HERE}"
     )
 }
 
-/// Keeps the `answer` about the skill that was `found` and `read`. The approvals are read again
-/// first, since another Halter may have changed them while the user was reading.
+/// Keeps the `answer` about the skill that was `found`, whose files had this `pin` when they were
+/// shown, or none when they could not be read. The approvals are read again first, since another
+/// Halter may have changed them while the user was reading.
 fn keep(
     answer: Answer,
     found: &FoundSkill,
-    read: &Skill,
+    pin: Option<Pin>,
     pins_file: &Path,
     clock: &impl Clock,
 ) -> Result<(), PinsError> {
     let mut pins = Pins::read(pins_file)?;
     let name = found.approval_name();
-    match answer {
-        Answer::Yes => {
+    let changed = match (answer, pin) {
+        (Answer::Yes, Some(pin)) => {
             let approved_at = clock.now();
-            let pin = read.pin();
             pins.skills.insert(name, ApprovedPin { approved_at, pin });
+            true
         }
-        Answer::No => {
-            if pins.skills.remove(&name).is_none() {
-                return Ok(());
-            }
-        }
+        (Answer::Yes, None) => false,
+        (Answer::No, _) => pins.skills.remove(&name).is_some(),
+    };
+    if changed {
+        pins.write(pins_file)
+    } else {
+        Ok(())
     }
-    pins.write(pins_file)
 }
 
 /// What is said when there is no skill to ask about.
@@ -386,6 +420,67 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_a_skill_that_cannot_be_read_any_more_can_be_taken_back() {
+        let scratch = Scratch::new("broken");
+        let file = scratch.skill("pdf", "Run fill.py.");
+        scratch.review(None, "y\n");
+        let approved = fs::read(&file).unwrap();
+        fs::write(&file, "No front part.").unwrap();
+
+        let (_, printed) = scratch.review(Some("pdf"), "d\ny\n");
+        assert!(
+            printed.ends_with(
+                "\nYou approved it before. If the files you approved come back, it is on again.\n\n  \
+                 y   keep your approval\n  n   take back your approval\n\n\
+                 Type a letter and press return: "
+            ),
+            "{printed}"
+        );
+        fs::write(&file, &approved).unwrap();
+        assert_eq!(scratch.on(), ["pdf"]);
+
+        fs::write(&file, "No front part.").unwrap();
+        scratch.review(Some("pdf"), "n\n");
+        fs::write(&file, &approved).unwrap();
+        assert_eq!(scratch.on(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_approved_skill_behind_the_projects_is_said_to_be_approved() {
+        let scratch = Scratch::new("behind");
+        scratch.skill("pdf", "The project's.");
+        let own = scratch.0.join("home/.agents/skills/pdf");
+        fs::create_dir_all(&own).unwrap();
+        fs::copy(
+            scratch.0.join("project/.agents/skills/pdf/SKILL.md"),
+            own.join("SKILL.md"),
+        )
+        .unwrap();
+        let review = |typed: &str| {
+            let skills = Skills {
+                found: find_skills(&scratch.0.join("project"), Some(&scratch.0.join("home"))),
+                pins: Pins::read(&scratch.pins_file()).unwrap(),
+            };
+            let mut asked = Asked {
+                input: typed.as_bytes(),
+                output: Vec::new(),
+                width: 80,
+                forget_typed: || {},
+            };
+            let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+            asked
+                .review(&skills, Some("pdf"), &scratch.pins_file(), &clock)
+                .unwrap();
+            String::from_utf8(asked.output).unwrap()
+        };
+        review("y\ny\n");
+
+        let printed = review("y\n");
+
+        assert_eq!(printed.matches("n   take back your approval").count(), 2);
+    }
+
+    #[test]
     fn a_yes_covers_what_was_shown_and_other_approvals_stay() {
         let scratch = Scratch::new("shown");
         let file = scratch.skill("pdf", "Run fill.py.");
@@ -403,7 +498,14 @@ mod tests {
 
         let clock = ManualClock::new(now);
         let pins_file = scratch.pins_file();
-        keep(Answer::Yes, &found.skills[0], &read, &pins_file, &clock).unwrap();
+        keep(
+            Answer::Yes,
+            &found.skills[0],
+            Some(read.pin()),
+            &pins_file,
+            &clock,
+        )
+        .unwrap();
 
         assert_eq!(scratch.on(), Vec::<String>::new());
         let pins = Pins::read(&pins_file).unwrap();

@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::extensions::{OfferedSkill, SkillPlace};
-use crate::notes::first_unseen;
 use crate::pinned_files::{FolderFile, PinError, pin_contents, read_folder};
 use crate::pins::Pin;
+use crate::unseen_characters::first_unseen;
 
 mod skill_folders;
 

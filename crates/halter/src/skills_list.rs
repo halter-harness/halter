@@ -9,13 +9,12 @@ use halter_core::skills::{FoundSkills, Skill, find_skills};
 
 use crate::exit::Outcome;
 use crate::halter_home::{home_folder, pins_path};
-use crate::skill_page::place_words;
+use crate::skill_page::{in_one_row, place_words};
 use crate::skills_setup::{
     Standing, behind_the_projects, changed, left_out, name_among, past_the_limit, standings,
     unreadable_places,
 };
 use crate::text_log::shown;
-use crate::ui::gate_question::shown_in_order;
 
 /// The skills of a project and of the user, with what the user approved.
 pub(crate) struct Skills {
@@ -75,7 +74,7 @@ fn table(found: &FoundSkills, standings: &[Standing]) -> String {
     let name_columns = found
         .skills
         .iter()
-        .map(|skill| shown_in_order(&skill.name).chars().count());
+        .map(|skill| in_one_row(&skill.name).chars().count());
     let name_columns = name_columns.max().unwrap_or_default().max("Skill".len());
     let mut row = |name: &str, status: &str, source: &str| {
         // Writing to a String cannot fail.
@@ -91,11 +90,7 @@ fn table(found: &FoundSkills, standings: &[Standing]) -> String {
             Standing::Unusable(_) => "Can't be used",
             Standing::BehindTheProjects | Standing::PastTheLimit => "Left out",
         };
-        row(
-            &shown_in_order(&skill.name).replace('\n', " "),
-            status,
-            place_words(skill.from),
-        );
+        row(&in_one_row(&skill.name), status, place_words(skill.from));
         let name = [name_among(skill, found)];
         match standing {
             Standing::On(_) | Standing::NotApproved => {}

@@ -13,7 +13,7 @@ use halter_core::skills::{
 };
 
 use crate::halter_home::{home_folder, pins_path};
-use crate::ui::gate_question::shown_in_order;
+use halter_core::unseen_characters::with_unseen_written_out;
 
 /// The most names one sentence lists.
 const MOST_NAMES_SAID: usize = 5;
@@ -221,7 +221,7 @@ fn choose(
 /// A sentence for each place whose skills could not be looked for.
 pub(crate) fn unreadable_places(found: &FoundSkills) -> Vec<String> {
     let sentence = |(folder, error): &(PathBuf, io::Error)| {
-        let folder = shown_in_order(&folder.to_string_lossy());
+        let folder = with_unseen_written_out(&folder.to_string_lossy());
         format!("Halter leaves out the skills in {folder}, because {error}.")
     };
     found.unreadable.iter().map(sentence).collect()
@@ -231,7 +231,7 @@ pub(crate) fn unreadable_places(found: &FoundSkills) -> Vec<String> {
 pub(crate) fn behind_the_projects(name: &str) -> String {
     format!(
         "Halter leaves out your own skill {0}, because this project has one named {0}.",
-        shown_in_order(name)
+        with_unseen_written_out(name)
     )
 }
 
@@ -283,7 +283,7 @@ pub(crate) fn left_out(names: &[String], why: &str) -> String {
         names_in_words(names)
     );
     // The names, the paths in a skill and what its front part says are the author's own.
-    shown_in_order(&sentence.replace('\n', " "))
+    with_unseen_written_out(&sentence.replace('\n', " "))
 }
 
 /// The names as a sentence has them, such as `a, b and c`, and past a few how many more.
