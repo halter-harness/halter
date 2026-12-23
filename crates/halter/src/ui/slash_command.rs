@@ -194,6 +194,14 @@ pub(crate) fn is_built_in(label: &str) -> bool {
     built_in(label).is_some()
 }
 
+/// Whether `text` calls one of `skills`, so what follows the name is a message.
+pub(crate) fn calls_a_skill(text: &str, skills: &[SkillCommand]) -> bool {
+    let name = text.split_whitespace().next();
+    skills
+        .iter()
+        .any(|skill| Some(skill.label.as_str()) == name)
+}
+
 /// Halter's own command that `label` names, by its name here or by the one other agents have.
 fn built_in(label: &str) -> Option<&'static Choice> {
     let known_as = OTHER_NAMES
@@ -218,6 +226,9 @@ pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     // No label holds a space or a line break, so text with more of them than this matches
     // nothing.
     match text.split_once(' ') {
+        // The name another agent has for a command has no row of its own, and return must not
+        // take that of a skill whose name only starts with it.
+        None if OTHER_NAMES.iter().any(|(other, _)| *other == text) => Vec::new(),
         None => {
             let called = skills.iter().filter(|skill| skill.label.starts_with(text));
             let (named, others): (Vec<_>, Vec<_>) = called.partition(|skill| skill.label == text);
@@ -484,6 +495,20 @@ mod tests {
             .map(|c| c.label)
             .collect();
         assert_eq!(labels, ["/q", "/quit", "/qr"]);
+    }
+
+    #[test]
+    fn a_habit_from_another_agent_is_not_taken_for_a_skill_that_starts_with_it() {
+        let skills = ["exit-interview", "undo-migration"];
+        let skills = skills.map(|name| SkillCommand::new(name, "Any.", "Any."));
+        for (typed, runs) in [
+            ("/exit", SlashCommand::Quit),
+            ("/undo", SlashCommand::Rewind),
+        ] {
+            assert_eq!(choices(typed, &skills), []);
+            assert_eq!(parse(typed, &skills), Ok(runs));
+            assert_eq!(choices(&format!("{typed}-"), &skills).len(), 1);
+        }
     }
 
     #[test]

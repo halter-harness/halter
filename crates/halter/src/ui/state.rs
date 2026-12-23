@@ -1444,7 +1444,8 @@ impl State {
                 None
             }
             KeyCode::Enter if typed_command && !new_line => {
-                if self.line_goes_on() {
+                // Only a skill takes more than one line.
+                if slash_command::calls_a_skill(&text, &self.skills) && self.line_goes_on() {
                     return None;
                 }
                 self.run_typed(&text, &choices)
@@ -3077,6 +3078,19 @@ mod tests {
 
         assert_eq!(action, None);
         assert_eq!(written(&state), "one\ntwo");
+    }
+
+    #[test]
+    fn a_backslash_at_the_end_of_halters_own_command_stays() {
+        let mut state = State::new();
+        typed(&mut state, "/remember Build output goes to C:\\out\\");
+
+        let action = state.take_key(press(KeyCode::Enter));
+
+        let note = NoteText::new("Build output goes to C:\\out\\").unwrap();
+        assert_eq!(action, None);
+        let asked = ScreenAction::Notes(NotesAsk::Remember(note));
+        assert_eq!(state.screen_action, Some(asked));
     }
 
     #[test]
