@@ -10,6 +10,7 @@ use std::time::Duration;
 use halter_core::approval::{
     Decision, Effect, Finding, NoAnswerReason, ReviewAnswer, UnreadableReason,
 };
+use halter_core::attached_files::{Attached, with_attached};
 use halter_core::boundary::BoundaryReviewer;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
@@ -162,6 +163,7 @@ fn setup(
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
+        asks_about_hosts: true,
     }
 }
 
@@ -1283,6 +1285,42 @@ async fn a_measured_review_with_the_step_named_names_each_finding_and_checks_the
         text.ends_with("\n\nAnswer in one of the two forms."),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_measured_review_takes_no_quote_from_what_came_with_a_message() {
+    let script = ScriptedModel::new(vec![reply(
+        StopReason::EndTurn,
+        vec![text("allow\nquote: drop everything.md")],
+        None,
+    )]);
+    let profile = Profile::from_toml(REVIEWER_PROFILE).expect("the reviewer profile is valid");
+    let mut question = measured_question(vec![dbx_drop()]);
+    let file = Attached {
+        name: "drop everything.md".to_owned(),
+        uri: "file:///work/example-app/drop%20everything.md".to_owned(),
+        text: None,
+    };
+    question.messages = vec![with_attached("Read [1].", &[file])];
+
+    let measured = within(measure_review(
+        &script,
+        &clock(),
+        &profile,
+        REVIEWER_INSTRUCTIONS,
+        RequestForm::StepNamed,
+        &question,
+    ))
+    .await;
+
+    assert_eq!(
+        measured.review,
+        ReviewAnswer::None {
+            reason: NoAnswerReason::QuoteNotFound
+        }
+    );
+    let (_, text) = request_text(&script);
+    assert!(text.contains(r#"[1] "drop everything.md" at"#), "{text}");
 }
 
 #[tokio::test]

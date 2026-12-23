@@ -4,6 +4,9 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
+use crate::proxy::password::ProxyPassword;
+use crate::request_target::{read_host, split_port};
+
 /// Variables passed on as they are. None of them carries a secret.
 const PASSED: [&str; 21] = [
     "PATH",
@@ -63,7 +66,7 @@ const PROXY_NAMES: [&str; 6] = [
 const NO_PROXY_NAMES: [&str; 2] = ["NO_PROXY", "no_proxy"];
 
 /// The hosts reached without the proxy.
-const NO_PROXY: &str = "localhost,127.0.0.1,::1";
+const NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 
 /// Tells Node to use the proxy variables, which it ignores otherwise.
 const NODE_PROXY: &str = "NODE_USE_ENV_PROXY";
@@ -112,27 +115,82 @@ pub fn clean_environment(
 }
 
 impl CleanEnvironment {
+    /// This environment without the paths that `is_fit` refuses, for every variable but those in
+    /// `kept`. A list of paths keeps the others, and a variable left with none goes.
+    #[must_use]
+    pub(crate) fn with_paths_that(
+        mut self,
+        is_fit: impl Fn(&Path) -> bool,
+        kept: &[String],
+    ) -> CleanEnvironment {
+        self.passed.retain_mut(|(name, value)| {
+            if kept.iter().any(|kept| name == kept.as_str()) {
+                return true;
+            }
+            // Most hold no path at all, such as the language.
+            if !std::env::split_paths(value).any(|path| path.is_absolute()) {
+                return true;
+            }
+            *value = paths_that(value, &is_fit);
+            !value.is_empty()
+        });
+        self
+    }
+
     /// This environment with commands sent to the proxy at `port` on the loopback address.
     /// Halter's own proxy variables are replaced, so they are neither passed nor held back.
     #[must_use]
-    pub fn through_proxy(mut self, port: u16) -> CleanEnvironment {
+    pub fn through_proxy(self, port: u16) -> CleanEnvironment {
+        self.sending_requests_to(&format!("http://127.0.0.1:{port}"), &NO_PROXY)
+    }
+
+    /// As `through_proxy`, for a proxy that asks for `password` and lets requests through to
+    /// `hosts`. A request to a loopback address that is one of them is sent to the proxy too,
+    /// since that service runs outside the sandbox.
+    #[must_use]
+    pub(crate) fn through_own_proxy(
+        self,
+        port: u16,
+        password: &ProxyPassword,
+        hosts: &[String],
+    ) -> CleanEnvironment {
+        let mut direct = NO_PROXY.to_vec();
+        direct.retain(|host| !hosts.iter().any(|listed| names_host(listed, host)));
+        self.sending_requests_to(&password.proxy_url(port), &direct)
+    }
+
+    /// This environment with every request sent to `proxy`, but for those to the `direct` hosts.
+    fn sending_requests_to(mut self, proxy: &str, direct: &[&str]) -> CleanEnvironment {
         let is_proxy_name = |name: &str| {
             PROXY_NAMES.contains(&name) || NO_PROXY_NAMES.contains(&name) || name == NODE_PROXY
         };
         self.passed
             .retain(|(name, _)| !name.to_str().is_some_and(is_proxy_name));
         self.held_back.retain(|name| !is_proxy_name(name));
-        let proxy = format!("http://127.0.0.1:{port}");
         for name in PROXY_NAMES {
-            self.passed.push((name.into(), proxy.clone().into()));
+            self.passed.push((name.into(), proxy.into()));
         }
         for name in NO_PROXY_NAMES {
-            self.passed.push((name.into(), NO_PROXY.into()));
+            // Programs read an IPv6 address here only without its brackets.
+            let direct = direct.join(",").replace(['[', ']'], "");
+            self.passed.push((name.into(), direct.into()));
         }
         self.passed.push((NODE_PROXY.into(), "1".into()));
         self.passed.sort();
         self
     }
+}
+
+/// The list of paths `value`, such as a `PATH`, with only those that `is_fit` accepts.
+pub(crate) fn paths_that(value: &OsStr, is_fit: impl Fn(&Path) -> bool) -> OsString {
+    let fit = std::env::split_paths(value).filter(|path| is_fit(path));
+    // A path that was split from a list holds nothing that would keep it from being joined.
+    std::env::join_paths(fit).unwrap_or_default()
+}
+
+/// Whether `listed`, a host with or without a port, is `host`.
+fn names_host(listed: &str, host: &str) -> bool {
+    split_port(listed).is_some_and(|(listed, _)| read_host(listed) == read_host(host))
 }
 
 fn passes(name: &OsStr, also_pass: &[String]) -> bool {
@@ -167,6 +225,48 @@ mod tests {
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn a_path_that_is_not_fit_is_left_out_of_every_variable_but_the_kept_ones() {
+        let environment = build(
+            &[
+                ("PATH", "/work/bin:relative:/bin::/usr/bin"),
+                ("GOPATH", "/work/go"),
+                ("LANG", "C"),
+                ("NO_COLOR", ""),
+                ("EXAMPLE_KEY_FILE", "/work/key"),
+            ],
+            &["EXAMPLE_KEY_FILE".to_owned()],
+        );
+        let is_fit = |path: &Path| path.is_absolute() && !path.starts_with("/work");
+        let environment = environment.with_paths_that(is_fit, &["EXAMPLE_KEY_FILE".to_owned()]);
+        let value = |name: &str| {
+            let passed = environment.passed.iter().find(|(passed, _)| passed == name);
+            passed.map(|(_, value)| value.to_str().unwrap())
+        };
+        assert_eq!(value("PATH"), Some("/bin:/usr/bin"));
+        assert_eq!(value("GOPATH"), None);
+        assert_eq!(value("LANG"), Some("C"));
+        assert_eq!(value("NO_COLOR"), Some(""));
+        assert_eq!(value("EXAMPLE_KEY_FILE"), Some("/work/key"));
+    }
+
+    #[test]
+    fn a_loopback_host_a_server_lists_is_reached_through_its_proxy() {
+        let password = ProxyPassword::new([7; 16]);
+        for (hosts, direct) in [
+            (vec!["api.example.com"], "localhost,127.0.0.1,::1"),
+            (vec!["127.0.0.1:8080"], "localhost,::1"),
+            (vec!["LOCALHOST", "[::1]:3000"], "127.0.0.1"),
+        ] {
+            let hosts: Vec<String> = hosts.into_iter().map(str::to_owned).collect();
+            let environment = build(&[], &[]).through_own_proxy(3128, &password, &hosts);
+            for name in NO_PROXY_NAMES {
+                let set = (OsString::from(name), OsString::from(direct));
+                assert!(environment.passed.contains(&set), "{hosts:?}");
+            }
+        }
     }
 
     fn build(pairs: &[(&str, &str)], also_pass: &[String]) -> CleanEnvironment {

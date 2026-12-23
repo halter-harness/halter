@@ -17,5 +17,7 @@ mod macos;
 mod restore;
 mod rewind_plan;
 mod scripts;
+#[cfg(target_os = "linux")]
+mod server;
 mod store;
 mod support;

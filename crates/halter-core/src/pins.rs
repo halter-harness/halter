@@ -230,8 +230,10 @@ impl Pin {
     ///
     /// Never: only a map with keys that are not strings fails to convert, and a pin has none.
     pub fn sha256(&self) -> String {
-        let json = serde_json::to_vec(self).expect("every map in a pin has text keys");
-        sha256_hex(&json)
+        let mut pin = serde_json::to_value(self).expect("every map in a pin has text keys");
+        // A server may write a tool's fields in another order each time it starts.
+        pin.sort_all_objects();
+        sha256_hex(pin.to_string().as_bytes())
     }
 
     /// Every difference between what the user `approved` and this pin, taken now: settings

@@ -6,6 +6,7 @@
 pub mod active_path;
 pub mod added_tool;
 pub mod approval;
+pub mod attached_files;
 pub mod boundary;
 pub mod call_gate;
 pub mod checkpoint_store;
@@ -22,6 +23,7 @@ mod cut_off_text;
 mod database_wipe;
 mod destructive_list;
 pub mod event;
+pub mod extension_install;
 pub mod extensions;
 mod finish_check;
 pub mod gate;

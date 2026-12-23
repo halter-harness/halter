@@ -40,10 +40,10 @@ fn reply(stop: StopReason, blocks: Vec<Block>) -> Entry {
     Entry::AssistantMessage {
         turn: 1,
         stop,
-        provider_content: ProviderContent {
+        provider_content: Box::new(ProviderContent {
             provider: Provider::OpenaiCompatible,
             message: json!({"role": "assistant", "blocks": blocks.len()}),
-        },
+        }),
         blocks,
         usage: Some(Usage::default()),
         cost_usd: None,
@@ -111,7 +111,7 @@ fn assistant_of(entry: &Entry) -> Message {
     };
     Message::Assistant {
         blocks: blocks.clone(),
-        provider_content: provider_content.clone(),
+        provider_content: provider_content.as_ref().clone(),
     }
 }
 
@@ -458,7 +458,7 @@ fn started(call_id: &str) -> Entry {
     Entry::ToolCallStarted {
         call_id: call_id.to_owned(),
         name: "shell".to_owned(),
-        input: json!({"command": "ls"}),
+        input: Box::new(json!({"command": "ls"})),
         before_sha256: None,
         after_sha256: None,
         workspace_before: None,

@@ -2520,7 +2520,7 @@
           "const": "headless"
         },
         {
-          "description": "A person is at the terminal: the session stays open and takes prompts one after another.",
+          "description": "The session stays open and takes prompts one after another, from the terminal or an editor.",
           "type": "string",
           "const": "interactive"
         }

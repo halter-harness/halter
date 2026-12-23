@@ -60,6 +60,24 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s` twice. The model, the sandbox and the workspace stay the session's own.
 
+## In an editor
+
+`halter acp` lets an editor run Halter, over the [Agent Client Protocol](https://agentclientprotocol.com). In Zed it is one entry in `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Halter": { "type": "custom", "command": "halter", "args": ["acp"] }
+  }
+}
+```
+
+It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter` for the profile, the model, the sandbox and the caps. The variable that holds the model's key has to be in the environment the editor starts Halter with. Each conversation in the editor is a session of its own, with a record like any other: `halter --resume` opens it in the terminal, and `halter rewind` takes it back.
+
+The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. MCP servers the editor offers are named and not used, since you have not approved them.
+
+Nothing is asked in the editor yet. A host your policy does not allow is refused. So is a command that would stop for a decision, unless `when_asked` in your policy says `review`, or `--when-asked` says `review` or `allow`. The model is told, and goes on without it. With `--sandbox outside`, a conversation starts only when the policy says `review` or `refuse`, or the flag says `review`, `refuse` or `allow`: `refuse` and `allow` run a command Halter can't read before it runs, so that has to be your choice.
+
 ## Checkpoints
 
 Halter keeps a snapshot of the workspace before and after every command and edit, so the record says exactly which files each step changed. The snapshots live in a git store of Halter's own, one per project, under `~/.halter/checkpoints`. Your repository and its index are never touched, and a folder that is no git repository gets checkpoints too. Any git from 2.39.1 will do. An unchanged workspace of 15,000 files adds under a quarter of a second to a call. The first snapshot of a project stores every file. It runs in the background while the model starts to work, and the first command or edit waits for it.
@@ -69,6 +87,16 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 `halter rewind <session id>` takes a session back to just before one of its prompts. `--list` prints the lines it can go back to, and `--to <line>` goes there, with the files and the conversation. `--conversation` or `--files` takes back one of the two, and `--preview` only says what would happen. A file goes back only when Halter alone changed it since, so your own edits stay, and the receipt names every file that was left alone. A rewind can be undone: `--list` has the line each one began from. The session has to be stopped.
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
+
+## Notes
+
+A note is one line about a project, such as "Tests need `docker compose up db` first, or they hang." Each new session in that project's folder gets your kept notes with its first message, after its `AGENTS.md`: the newest first, at most 40 of them and 8 KiB. A session that is already open, or that you resume, keeps the notes it began with.
+
+In the terminal UI, `/remember` and a line of text keeps a note, and `/notes` shows them all. A note that Halter did not get from you waits there for your answer, and no session is sent it before you say yes. `y` keeps the note you are on, `n` discards it, `e` opens it in your editor and keeps what you write, and `x` deletes a kept one. A note that names a file which no longer exists is left out, and the page says so.
+
+`halter notes` prints the same list for the current folder, or for the one `--workspace` names.
+
+A note can have 300 characters. One with a character that would not show on your screen is refused, and so is one that holds a credential the session was granted. Notes live in `~/.halter/notes`, which commands in Halter's sandbox can't see. A session with `--sandbox outside` is sent none.
 
 ## The boundary
 

@@ -1,8 +1,10 @@
 //! The `halter` command: reads the command line, runs the command and turns its outcome into an
 //! exit status.
 
+mod acp;
 mod adapter;
 mod checkpoint_setup;
+mod closed_session;
 mod credential_warning;
 mod drive;
 mod edit_entry;
@@ -16,6 +18,8 @@ mod inherited_files;
 mod meter;
 mod meter_line;
 mod model_catalog;
+mod new_session;
+mod notes;
 mod notes_setup;
 mod os_sandbox;
 mod output;
@@ -23,6 +27,9 @@ mod own_runtime;
 mod policy_file;
 mod price_list;
 mod private_process;
+#[cfg(target_os = "linux")]
+mod program_entry;
+mod project_notes;
 mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
@@ -90,6 +97,24 @@ struct OpenArgs {
         reason = "clap tells a missing flag, a bare flag and a flag with a value apart this way"
     )]
     resume: Option<Option<String>>,
+    /// Where the tools work. With `--resume`, whose sessions are listed
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    workspace: PathBuf,
+    #[command(flatten)]
+    session: NewSessionArgs,
+    /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse
+    /// [default: the policy file's `when_asked`, or ask]
+    #[arg(long, value_enum, value_name = "WHO")]
+    when_asked: Option<WhenAskedChoice>,
+    /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
+    /// scrolls the conversation.
+    #[arg(long)]
+    no_mouse: bool,
+}
+
+/// The flags for a new session that stays open.
+#[derive(Args)]
+struct NewSessionArgs {
     /// The profile to use [default: `$HALTER_HOME/profile.toml`, or `~/.halter/profile.toml`]
     #[arg(long, value_name = "FILE")]
     profile: Option<PathBuf>,
@@ -99,19 +124,12 @@ struct OpenArgs {
     /// Replace the profile's endpoint.
     #[arg(long, value_name = "URL")]
     base_url: Option<String>,
-    /// Where the tools work. With `--resume`, whose sessions are listed
-    #[arg(long, value_name = "DIR", default_value = ".")]
-    workspace: PathBuf,
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
     session_dir: Option<PathBuf>,
     /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `os`]
     #[arg(long, value_enum, value_name = "SANDBOX")]
     sandbox: Option<SandboxChoice>,
-    /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse
-    /// [default: the policy file's `when_asked`, or ask]
-    #[arg(long, value_enum, value_name = "WHO")]
-    when_asked: Option<WhenAskedChoice>,
     /// Pass the credential in the variable NAME to the commands whose call lists it, in the
     /// `os` setting. Give it once per credential
     #[arg(long = "grant", value_name = "NAME")]
@@ -123,12 +141,19 @@ struct OpenArgs {
     /// Take no checkpoints of the workspace, so no change in it can be undone afterwards
     #[arg(long)]
     no_checkpoints: bool,
-    /// Leave the mouse to the terminal, so dragging selects text; the wheel then no longer
-    /// scrolls the conversation.
-    #[arg(long)]
-    no_mouse: bool,
     #[command(flatten)]
     caps: CapArgs,
+}
+
+/// What `halter acp` takes: the flags for each session the editor opens.
+#[derive(Args)]
+struct AcpArgs {
+    #[command(flatten)]
+    session: NewSessionArgs,
+    /// Who answers when the gate stops a command: refuse, allow, review or review,refuse
+    /// [default: the policy file's `when_asked`, where ask and wait mean refuse]
+    #[arg(long, value_enum, value_name = "WHO")]
+    when_asked: Option<WhenAskedChoice>,
 }
 
 #[derive(Subcommand)]
@@ -139,8 +164,14 @@ enum Command {
     Resume(ResumeArgs),
     /// Take a session back to an earlier point, with the files its commands and edits changed.
     Rewind(RewindArgs),
+    /// Let an editor run Halter, over the Agent Client Protocol. The editor starts this and
+    /// talks to it on standard input and output.
+    Acp(AcpArgs),
     /// Show what each model call of a session used and cost, and whether the cache held.
     Meter(MeterArgs),
+    /// List your notes about a project: the ones that wait for your yes and the kept ones, which
+    /// new sessions in it are sent.
+    Notes(NotesArgs),
     /// Print the gate's verdict on each command read from standard input, one JSON string per
     /// line. For measuring the gate.
     #[command(hide = true)]
@@ -164,6 +195,11 @@ enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     SandboxEntry(SandboxEntryArgs),
+    /// Run the program of a server inside a Linux sandbox. bubblewrap starts this; a person never
+    /// does.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    ProgramEntry(program_entry::ProgramEntryArgs),
     /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
     /// never does.
     #[cfg(target_os = "macos")]
@@ -234,6 +270,14 @@ struct MeterArgs {
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
     session_dir: Option<PathBuf>,
+}
+
+/// What `halter notes` takes.
+#[derive(Args)]
+struct NotesArgs {
+    /// The project's folder.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    workspace: PathBuf,
 }
 
 /// What `halter rewind` takes.
@@ -395,6 +439,11 @@ fn main() -> ExitCode {
         };
         return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
     }
+    // This mode's standard error is the program's, read for why it ended.
+    #[cfg(target_os = "linux")]
+    if let Some(Command::ProgramEntry(args)) = &cli.command {
+        return program_entry::program_entry(args);
+    }
     // The edit mode's output is its reply, read by Halter, so it skips that last line too.
     if let Some(Command::EditEntry) = &cli.command {
         return edit_entry::edit_entry();
@@ -421,7 +470,9 @@ fn main() -> ExitCode {
             Some(Command::Run(args)) => run::run(args),
             Some(Command::Resume(args)) => resume::resume(args),
             Some(Command::Rewind(args)) => rewind::rewind(&args),
+            Some(Command::Acp(args)) => acp::acp(args),
             Some(Command::Meter(args)) => meter::meter(args),
+            Some(Command::Notes(args)) => notes::notes(&args.workspace),
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
             Some(Command::ReviewVerdicts(args)) => review_verdicts::review_verdicts(
                 &args.profile,
@@ -436,6 +487,10 @@ fn main() -> ExitCode {
             }
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())
+            }
+            #[cfg(target_os = "linux")]
+            Some(Command::ProgramEntry(_)) => {
+                Outcome::Bug("the program mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {
