@@ -277,6 +277,11 @@ pub(crate) const CLEARED_NOT_SAVED_LINE: &str = "[Old tool output cleared to sav
 pub(crate) const MISSING_PICTURE_LINE: &str = "[The saved copy of this picture is gone or was \
     changed, so it can't be shown. Open the file again if you need it.]";
 
+/// The line before the pictures of a call that go in a user message, where a host takes none in a
+/// tool result. `{call_id}` stands for the call's id.
+pub const PICTURES_OF_CALL_LINE: &str = "[From Halter, not typed by the user. From here to the \
+    next text is what tool call {call_id} shows.]";
+
 /// What one tool call gave back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolResult {
