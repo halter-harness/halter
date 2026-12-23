@@ -307,6 +307,7 @@ mod tests {
         let clock = clock();
         let first_wait = clock.advance_through_sleep(LIMIT);
         soon(async { tokio::join!(mode.end_within(LIMIT, &clock), first_wait) }).await;
+        assert_eq!(mode.child.id(), None, "it still runs");
         fs::remove_file(&asked).is_ok()
     }
 
