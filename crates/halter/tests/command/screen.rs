@@ -1349,6 +1349,7 @@ fn a_quit_while_a_new_session_is_got_ready_leaves_halter() {
     assert_terminal_given_back(&written);
     let printed = printed_after_the_screen(&written);
     assert!(printed.contains("The dates are fixed."), "{printed:?}");
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
 }
 
 #[test]

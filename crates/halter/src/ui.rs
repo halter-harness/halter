@@ -86,7 +86,7 @@ use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 
 use crate::OpenArgs;
 use crate::additions::{self, Addition, now_here};
@@ -211,6 +211,13 @@ impl Opening {
                 Err(error.into())
             }
         }
+    }
+
+    /// Leaves the session unstarted, with nothing of it behind.
+    fn give_up(self) {
+        // This holds what the session runs in, and its lock.
+        drop(self.start);
+        self.shown.tidy();
     }
 }
 
@@ -1418,7 +1425,7 @@ async fn run_both(
     };
     let outcome = outcome_of(&closed);
     tokio::select! {
-        printed = give_back_and_print(closed, shown) => Ended::Left(printed.map_or_else(
+        printed = leave(closed, shown, getting_ready) => Ended::Left(printed.map_or_else(
             |_| Outcome::Bug("the closing thread panicked".to_owned()),
             |()| outcome,
         )),
@@ -1458,6 +1465,22 @@ async fn close_unseen(next: Option<Next>) {
     if let Some(Next::Another(next)) = next {
         next.close().await;
     }
+}
+
+/// Gives the terminal back and prints the conversation, and then waits for what was still being got
+/// ready, so that no folder of it stays behind.
+async fn leave(
+    closed: Result<State, Outcome>,
+    shown: Shown,
+    getting_ready: Option<JoinHandle<Result<Ready, Outcome>>>,
+) -> Result<(), JoinError> {
+    let printed = give_back_and_print(closed, shown).await;
+    if let Some(task) = getting_ready
+        && let Ok(Ok(Ready::Another(opening))) = task.await
+    {
+        opening.give_up();
+    }
+    printed
 }
 
 /// Gives the terminal back off the async thread and prints the conversation the screen `closed`
