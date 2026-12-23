@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use halter_core::file_reader::request::{
-    FileKind, PictureFormat, PixelSize, ReaderReply, ReaderRequest, UnreadFormat, Unreadable,
-    WrittenPicture,
+    FileKind, PdfText, PictureFormat, PixelSize, ReaderReply, ReaderRequest, UnreadFormat,
+    Unreadable, UnseenWords, WrittenPicture,
 };
 use halter_core::file_reader::{Answer, FileReader, READER_MODE, ReadFailure, ReaderCheckError};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
@@ -392,4 +392,83 @@ async fn what_a_broken_reader_calls_a_picture_is_not_taken_for_one() {
     let reader = scripted(&scratch, &format!("echo '{ANSWER}'; echo more"));
     let read = identify(&reader, b"").await;
     assert!(matches!(read, Err(ReadFailure::NoAnswer(_))), "{read:?}");
+}
+
+/// A PDF with a page that says "Total due" and, where nobody sees it, "secret".
+const PDF: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources
+<< /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj
+4 0 obj << /Length 74 >>
+stream
+BT /F 12 Tf 10 70 Td (Total due) Tj 3 Tr 0 -20 Td (secret) Tj ET
+endstream
+endobj
+trailer << /Root 1 0 R >>
+%%EOF
+";
+
+#[tokio::test]
+async fn a_pdf_comes_back_as_text_with_its_hidden_words_marked_or_as_a_picture() {
+    let text = PdfText {
+        pages: 1,
+        cut_at_page: None,
+        pages_to_open: Vec::new(),
+        unseen: vec![UnseenWords { page: 1, words: 1 }],
+        no_shape: Vec::new(),
+        unchecked_from: None,
+    };
+    for reader in [sandboxed(), FileReader::outside(halter())] {
+        let answer = within_3_seconds(reader.read_pdf_text(PDF, &clock())).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.reply, ReaderReply::PdfText { text: text.clone() });
+        assert_eq!(
+            String::from_utf8(answer.contents).unwrap(),
+            "=== page 1 ===\nTotal due\n[not visible: secret]\n"
+        );
+
+        let request = ReaderRequest::PdfPage {
+            page: 1,
+            region: None,
+        };
+        let answer = within_3_seconds(reader.read(&request, PDF, &clock())).await;
+        let answer = answer.unwrap();
+        assert!(
+            matches!(answer.reply, ReaderReply::Picture { .. }),
+            "{answer:?}"
+        );
+        assert!(PictureFormat::Png.starts(&answer.contents));
+    }
+}
+
+#[tokio::test]
+async fn text_that_cannot_be_checked_is_read_without_the_check() {
+    let scratch = Scratch::new();
+    let text = r#"{"pages":1,"cut_at_page":null,"pages_to_open":[],"unseen":[],"no_shape":[],"unchecked_from":1}"#;
+    let reply = format!(r#"{{"reply":"pdf_text","text":{text}}}"#);
+    // The first line that a reader gets is the request.
+    let reader = |ending: &str| {
+        let script = format!(
+            "read -r request; case \"$request\" in *unchecked*) echo '{reply}'; printf words;; \
+             *) {ending};; esac"
+        );
+        scripted(&scratch, &script)
+    };
+    for ending in [
+        "exit 1",
+        "kill -9 $$",
+        "echo memory allocation of >&2; exit 1",
+    ] {
+        let answer = within_3_seconds(reader(ending).read_pdf_text(PDF, &clock())).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.contents, b"words", "{ending}");
+        let ReaderReply::PdfText { text } = answer.reply else {
+            panic!("{:?}", answer.reply);
+        };
+        assert_eq!(text.unchecked_from, Some(1), "{ending}");
+    }
+    let too_long = reader("printf '%17000000s' ''");
+    let answer = within_3_seconds(too_long.read_pdf_text(PDF, &clock())).await;
+    assert_eq!(answer, Err(ReadFailure::TooLong));
 }

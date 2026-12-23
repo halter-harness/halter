@@ -10,9 +10,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
+use halter_core::clock::SystemClock;
 use halter_core::file_reader::OUT_OF_MEMORY_STATUS;
-use halter_core::file_reader::request::{Attempts, ReaderReply, ReaderRequest, WayOut};
-use halter_reader::{PictureError, file_kind, read_picture};
+use halter_core::file_reader::request::{
+    Attempts, PdfText, ReaderReply, ReaderRequest, Unreadable, WayOut, WrittenPicture,
+};
+use halter_reader::{
+    PictureError, file_kind, read_pdf_page, read_pdf_text, read_pdf_text_unchecked, read_picture,
+};
 #[cfg(target_os = "linux")]
 use nix::sys::resource::getrlimit;
 use nix::sys::resource::{Resource, setrlimit};
@@ -67,13 +72,12 @@ fn answer() -> io::Result<()> {
             let kind = file_kind(&file);
             (ReaderReply::Identified { kind }, Vec::new())
         }
-        ReaderRequest::Picture { region } => match read_picture(&file, *region) {
-            Ok((picture, bytes)) => (ReaderReply::Picture { picture }, bytes),
-            Err(PictureError::Unreadable(reason)) => {
-                (ReaderReply::Unreadable { reason }, Vec::new())
-            }
-            Err(PictureError::OutOfMemory) => return Err(io::ErrorKind::OutOfMemory.into()),
-        },
+        ReaderRequest::Picture { region } => picture_reply(read_picture(&file, *region))?,
+        ReaderRequest::PdfPage { page, region } => {
+            picture_reply(read_pdf_page(&file, *page, *region))?
+        }
+        ReaderRequest::PdfText => text_reply(read_pdf_text(&file, &SystemClock)),
+        ReaderRequest::PdfTextUnchecked => text_reply(read_pdf_text_unchecked(&file, &SystemClock)),
         ReaderRequest::TryToGetOut(attempts) => {
             let ways = ways_out(attempts);
             (ReaderReply::GotOut { ways }, Vec::new())
@@ -84,6 +88,27 @@ fn answer() -> io::Result<()> {
     output.write_all(b"\n")?;
     output.write_all(&contents)?;
     output.flush()
+}
+
+/// The reply for a picture that was read or drawn, and the bytes that follow it.
+fn picture_reply(
+    read: Result<(WrittenPicture, Vec<u8>), PictureError>,
+) -> io::Result<(ReaderReply, Vec<u8>)> {
+    match read {
+        Ok((picture, bytes)) => Ok((ReaderReply::Picture { picture }, bytes)),
+        Err(PictureError::Unreadable(reason)) => {
+            Ok((ReaderReply::Unreadable { reason }, Vec::new()))
+        }
+        Err(PictureError::OutOfMemory) => Err(io::ErrorKind::OutOfMemory.into()),
+    }
+}
+
+/// The reply for the text of a PDF, and the text itself.
+fn text_reply(read: Result<(PdfText, String), Unreadable>) -> (ReaderReply, Vec<u8>) {
+    match read {
+        Ok((text, words)) => (ReaderReply::PdfText { text }, words.into_bytes()),
+        Err(reason) => (ReaderReply::Unreadable { reason }, Vec::new()),
+    }
 }
 
 /// What of `attempts` works in this process, with starting this binary again.

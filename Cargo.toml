@@ -18,6 +18,9 @@ clap = { version = "4.6", features = ["derive", "string"] }
 command-fds = { version = "0.3.4", features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false }
 http = "1.4"
+# Reads the text of a PDF and draws its pages, in Rust alone. It brings the usual Latin fonts and the
+# tables of Asian letters that a file may leave out, and no Asian font.
+hayro = "0.10"
 # Reads the first lines of the requests the proxy answers.
 httparse = "1.10"
 # Decodes and writes pictures, with only the formats Halter reads.

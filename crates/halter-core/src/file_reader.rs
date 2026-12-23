@@ -66,7 +66,7 @@ enum Launcher {
 pub struct Answer {
     /// What it found.
     pub reply: ReaderReply,
-    /// The bytes of the picture it wrote, and nothing for any other reply.
+    /// The bytes of the picture it wrote or the text of the PDF, and nothing for any other reply.
     pub contents: Vec<u8>,
 }
 
@@ -182,6 +182,30 @@ impl FileReader {
         }
     }
 
+    /// Reads the text of the PDF `file`, with its unseen words marked.
+    ///
+    /// When that fails, as on a page that is too much to draw, a second reader gets the text with
+    /// no word marked, and the reply says that no page was checked. Each of the two has the limits of
+    /// `read`.
+    pub async fn read_pdf_text(
+        &self,
+        file: &[u8],
+        clock: &impl Clock,
+    ) -> Result<Answer, ReadFailure> {
+        match self.read(&ReaderRequest::PdfText, file, clock).await {
+            Err(
+                ReadFailure::TimedOut
+                | ReadFailure::OutOfMemory
+                | ReadFailure::MemoryNotSeen
+                | ReadFailure::NoAnswer(_),
+            ) => {
+                self.read(&ReaderRequest::PdfTextUnchecked, file, clock)
+                    .await
+            }
+            read @ (Ok(_) | Err(ReadFailure::TooLong | ReadFailure::NotStarted(_))) => read,
+        }
+    }
+
     /// Lets a reader try to look into `folder`, make a file there, connect to a port and start a
     /// process. Fails when any of that works, and no file may be read then.
     ///
@@ -204,6 +228,7 @@ impl FileReader {
             }
             ReaderReply::Identified { .. }
             | ReaderReply::Picture { .. }
+            | ReaderReply::PdfText { .. }
             | ReaderReply::Unreadable { .. } => {
                 let problem = "it answered another question".to_owned();
                 Err(ReadFailure::NoAnswer(problem).into())
@@ -279,6 +304,7 @@ fn split_answer(written: &[u8]) -> Option<Answer> {
             matches!(picture.format, PictureFormat::Png | PictureFormat::Jpeg)
                 && picture.format.starts(contents)
         }
+        ReaderReply::PdfText { .. } => str::from_utf8(contents).is_ok(),
         ReaderReply::Identified { .. }
         | ReaderReply::Unreadable { .. }
         | ReaderReply::GotOut { .. } => contents.is_empty(),

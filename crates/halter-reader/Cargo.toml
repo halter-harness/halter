@@ -8,7 +8,9 @@ repository.workspace = true
 
 [dependencies]
 halter-core = { path = "../halter-core" }
+hayro.workspace = true
 image.workspace = true
+jiff.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true
 
