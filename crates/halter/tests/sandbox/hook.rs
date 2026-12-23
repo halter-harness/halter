@@ -28,13 +28,12 @@ fn hook(place: &Place, when: HookTime, script: &str) -> ProgramSandbox {
         time_limit: LIMIT,
         enabled: true,
     };
-    let session = place.session();
-    let current = place.environment();
-    let search_path = session.hook_search_path(&current[0].1, &place.policy);
+    let session = place.session(&place.search_path());
+    let search_path = session.hook_search_path(&place.search_path(), &place.policy);
     let install = ExtensionInstall::read(&settings.command, &settings.read, &search_path)
         .expect("the install can be read");
     session
-        .for_hook(&settings, &install, &place.policy, current)
+        .for_hook(&settings, &install, &place.policy, place.environment())
         .expect("the sandbox can be made")
 }
 

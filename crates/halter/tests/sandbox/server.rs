@@ -2,7 +2,7 @@
 //!
 //! Its program is a shell script in the made-up home folder, which runs each line it reads.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Permissions};
 use std::io::{BufRead, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -126,28 +126,31 @@ impl Place {
         }
     }
 
-    /// The session's own sandbox.
-    pub(crate) fn session(&self) -> SessionSandbox {
+    /// The sandbox of a session that finds its programs by `search_path`.
+    pub(crate) fn session(&self, search_path: &OsStr) -> SessionSandbox {
         SessionSandbox::new(
             program(),
             &self.paths,
             &self.policy,
             &[],
-            std::env::vars_os(),
+            [("PATH".into(), search_path.to_owned())],
             self.access,
         )
         .expect("the session's sandbox can be made")
     }
 
-    /// Halter's own environment.
-    pub(crate) fn environment(&self) -> Vec<(OsString, OsString)> {
+    /// The `PATH` of these tests with a project's environment switched on.
+    pub(crate) fn search_path(&self) -> OsString {
         let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
-        // As with a project's environment switched on.
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
-        let search_path = std::env::join_paths(folders).expect("no folder has a colon");
+        std::env::join_paths(folders).expect("no folder has a colon")
+    }
+
+    /// Halter's own environment.
+    pub(crate) fn environment(&self) -> Vec<(OsString, OsString)> {
         vec![
-            ("PATH".into(), search_path),
+            ("PATH".into(), self.search_path()),
             ("HOME".into(), self.paths.home.clone().into()),
             ("GOPATH".into(), self.path("work/go").into()),
             (TOKEN_NAME.into(), TOKEN.into()),
@@ -156,10 +159,9 @@ impl Place {
     }
 
     fn sandbox(&self, settings: &LocalServer) -> Result<ProgramSandbox, ServerSandboxError> {
-        let session = self.session();
-        let current = self.environment();
-        let search_path = &current[0].1;
-        let install_path = session.server_search_path(search_path, &self.policy, &self.name);
+        let search_path = self.search_path();
+        let session = self.session(&search_path);
+        let install_path = session.server_search_path(&search_path, &self.policy, &self.name);
         let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
             .expect("the install can be read");
         session.for_server(
@@ -170,7 +172,7 @@ impl Place {
                 password: ProxyPassword::new([7; 16]),
             },
             &self.policy,
-            current,
+            self.environment(),
         )
     }
 
@@ -277,6 +279,15 @@ impl Server {
 
 fn shown(path: &Path) -> String {
     format!("'{}'", path.display())
+}
+
+#[tokio::test]
+async fn a_program_in_the_workspace_does_not_answer_the_start_up_check() {
+    let place = Place::new();
+    fs::create_dir_all(place.path("work/bin")).unwrap();
+    write_program(&place.path("work/bin/bash"), "#!/bin/sh\nexit 7\n");
+    let session = place.session(&place.search_path());
+    within_3_seconds(session.check(&clock())).await.unwrap();
 }
 
 #[tokio::test]

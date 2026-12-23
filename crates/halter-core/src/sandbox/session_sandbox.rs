@@ -297,11 +297,19 @@ impl SessionSandbox {
     /// A session must not start when this fails.
     ///
     /// The checks run as one command in a fresh shell, each in a subshell of its own, and
-    /// nothing they start outlives that command.
+    /// nothing they start outlives that command. Its programs are not taken from a folder that
+    /// commands may write, where one could answer for a sandbox that stops nothing.
     pub async fn check(&self, clock: &impl Clock) -> Result<(), StartupCheckError> {
         // The checks print a line at most, so the outputs folder is never made.
         let outputs = OutputFolder::new(&self.rules.temp, OutputLimits::DEFAULT);
-        let mut shell = self.shell(self.rules.workspace.clone(), outputs);
+        let mut environment = self.environment.passed.clone();
+        for (name, value) in &mut environment {
+            if name == "PATH" {
+                *value = paths_that(value, |path| self.is_out_of_reach(path, &[]));
+            }
+        }
+        let workspace = self.rules.workspace.clone();
+        let mut shell = self.shell_with(environment, workspace, outputs);
         check_sandbox(
             &mut shell,
             &self.rules,
@@ -316,7 +324,15 @@ impl SessionSandbox {
     /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
     /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
-        let environment = self.environment.passed.clone();
+        self.shell_with(self.environment.passed.clone(), workspace, outputs)
+    }
+
+    fn shell_with(
+        &self,
+        environment: Vec<(OsString, OsString)>,
+        workspace: PathBuf,
+        outputs: OutputFolder,
+    ) -> Shell {
         let shell = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
                 Shell::in_bubblewrap(bubblewrap.clone(), environment, outputs)
