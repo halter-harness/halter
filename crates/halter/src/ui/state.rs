@@ -11,7 +11,9 @@ use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, ToolStatus, Totals};
+use halter_core::event::{
+    CalledServer, EndReason, Entry, Guard, Line, SessionChange, ToolStatus, Totals,
+};
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
@@ -232,6 +234,8 @@ pub(crate) enum Action {
     ReadDifferences(RewindTo),
     /// Say what the session has changed in the project.
     ReadChanges,
+    /// Write to the record what the user changed.
+    Change(SessionChange),
     /// Do this rewind.
     Rewind(RewindTo),
     /// Start a new session, and close this one once that has started.
@@ -299,6 +303,8 @@ pub(crate) enum SettingsAsk {
     Show,
     /// Change this setting, which the page showed as this policy has it.
     Change(Box<Policy>, PolicyChange),
+    /// Take back this host, which the user allowed for the session.
+    TakeBack(String),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -493,8 +499,6 @@ pub(crate) struct State {
     first_boundary: Option<Boundary>,
     // The boundary the session runs under now, which says what a stopped command could reach.
     boundary: Option<Boundary>,
-    // The hosts the user has allowed, which commands can reach along with the boundary's.
-    hosts_allowed: Vec<String>,
     // Every prompt and message sent from this screen, oldest first, for Up and Down.
     sent: Vec<String>,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
@@ -559,7 +563,6 @@ impl State {
             session_id: String::new(),
             first_boundary: None,
             boundary: None,
-            hosts_allowed: Vec::new(),
             sent: Vec::new(),
             recall: None,
             waiting: Vec::new(),
@@ -751,11 +754,15 @@ impl State {
             Entry::PromptStarted { prompt, .. } => Some(prompt),
             _ => None,
         })?;
-        // A process that opened the session and left the prompt as it was adds only its own line.
+        // A process that opened the session and left the prompt as it was adds only its own line,
+        // and one for each setting that the user changed meanwhile.
         let last_line = path.iter().rfind(|line| {
             !matches!(
                 line.entry,
-                Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+                Entry::SessionResumed { .. }
+                    | Entry::SessionChanged(_)
+                    | Entry::RewindStarted { .. }
+                    | Entry::Rewound { .. }
             )
         })?;
         // Only the prompt's own last line is missing after a call that is not tried again.
@@ -882,7 +889,6 @@ impl State {
         self.cut_off = None;
         self.prompt_started = None;
         self.notes_proposed = 0;
-        self.hosts_allowed.clear();
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
         // Other text is about to stand where the user selected some.
@@ -990,14 +996,10 @@ impl State {
             Entry::GuardMessage { guard, .. } => self.notice(guard_words(*guard)),
             Entry::ApprovalRequested {
                 call_id, question, ..
-            } => self.ask(call_id, question),
+            } => self.ask(record, call_id, question),
             // However the question was answered, it is no longer open. The call's result line
             // shows how it ended.
-            Entry::ApprovalDecided { decision, .. } => {
-                if let Some(question) = self.question.take() {
-                    self.answered(&question, *decision);
-                }
-            }
+            Entry::ApprovalDecided { .. } => self.question = None,
             Entry::SessionResumed { boundary, .. } => self.taken_over(boundary.as_deref()),
             Entry::Rewound {
                 target,
@@ -1010,7 +1012,10 @@ impl State {
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
             Entry::HookFinished { .. } => self.hook_ended(&line.entry),
-            Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
+            // The page the change was made on says what it did.
+            Entry::SessionChanged(_)
+            | Entry::ApprovalReviewed { .. }
+            | Entry::RewindStarted { .. } => {}
         }
     }
 
@@ -1044,15 +1049,6 @@ impl State {
     /// when it differs from line 0's.
     fn taken_over(&mut self, boundary: Option<&Boundary>) {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
-    }
-
-    /// Keeps the hosts that the answer to `question` allowed, since later questions say what a
-    /// command can reach.
-    fn answered(&mut self, question: &GateQuestion, decision: Decision) {
-        if question.asking == Asking::Hosts && decision == Decision::Allowed {
-            let hosts = question.command.split('\n').map(str::to_owned);
-            self.hosts_allowed.extend(hosts);
-        }
     }
 
     /// Shows what a rewind to `place` did, and warns when it changed files and there is no
@@ -1479,6 +1475,7 @@ impl State {
                 return None;
             }
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
+            settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -1508,11 +1505,6 @@ impl State {
         if let Some(boundary) = &mut self.boundary {
             boundary.allowed_hosts = hosts;
         }
-    }
-
-    /// The hosts that the user has allowed for the session.
-    pub(crate) fn session_hosts(&self) -> Vec<String> {
-        recorded_allowed_hosts(&self.lines)
     }
 
     /// Gives the text of a note that could not be kept to the writing area, where the user can
@@ -1665,9 +1657,9 @@ impl State {
     }
 
     /// Shows the `question` about a call of the latest reply, from the gate or about hosts the
-    /// proxy refused. An open page closes, since it would hide the question that now takes the
-    /// keys.
-    fn ask(&mut self, call_id: &str, question: &Question) {
+    /// proxy refused, in the session `record`. An open page closes, since it would hide the
+    /// question that now takes the keys.
+    fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
         let command = self
             .calls
             .iter()
@@ -1682,7 +1674,7 @@ impl State {
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
                 .allowed_hosts
-                .extend_from_slice(&self.hosts_allowed);
+                .extend(recorded_allowed_hosts(record));
             boundary
         });
         self.question = Some(GateQuestion::new(
@@ -1799,7 +1791,9 @@ impl State {
         if action == Action::CarryOn
             && let Some((call_id, question)) = cut_off.question
         {
-            self.ask(&call_id, &question);
+            let lines = std::mem::take(&mut self.lines);
+            self.ask(&lines, &call_id, &question);
+            self.lines = lines;
         }
         Some(action)
     }
@@ -1844,7 +1838,6 @@ impl State {
             _ => return None,
         };
         let question = self.question.take()?;
-        self.answered(&question, decision);
         // Only a key pressed under the question's own words speaks for new sessions. Stopping the
         // prompt refuses the call too, and says nothing about the search.
         if question.asking == Asking::Search {
@@ -4693,8 +4686,9 @@ mod tests {
 
     /// Takes in a reply with a shell call and the gate's question about it.
     fn stop_a_command(state: &mut State) {
+        let next = state.lines.len() as u64;
         state.take_event(crate::ui::sample::reply_with_calls(
-            3,
+            next,
             "00:01.000",
             "",
             &[(
@@ -4704,7 +4698,7 @@ mod tests {
             )],
         ));
         state.take_event(line(
-            4,
+            next + 1,
             "00:02.000",
             "approval_requested",
             serde_json::json!({
@@ -5103,7 +5097,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hosts_question_takes_the_keys_and_yes_widens_what_later_questions_name() {
+    fn y_allows_the_hosts_a_question_names() {
         let mut state = working();
         state.boundary = Some(os_boundary());
 
@@ -5129,11 +5123,10 @@ mod tests {
                 decision: Decision::Allowed,
             })
         );
-        assert_eq!(state.hosts_allowed, ["metrics.example.org"]);
     }
 
     #[test]
-    fn no_to_a_hosts_question_leaves_what_later_questions_name() {
+    fn n_keeps_the_hosts_a_question_names_refused() {
         let mut state = working();
         state.boundary = Some(os_boundary());
         state.take_event(line(
@@ -5155,7 +5148,6 @@ mod tests {
                 decision: Decision::Refused,
             })
         );
-        assert_eq!(state.hosts_allowed, Vec::<String>::new());
     }
     /// The recorded lines of a session, from the events that carry them.
     fn record(events: Vec<Event>) -> Vec<Line> {
@@ -6254,15 +6246,13 @@ mod tests {
     }
 
     #[test]
-    fn a_rewind_keeps_the_boundary_and_forgets_the_hosts_allowed_since() {
+    fn a_rewind_keeps_the_boundary() {
         let mut state = before_the_rewind(&[]);
         state.boundary = Some(os_boundary());
-        state.hosts_allowed = vec!["pypi.org".to_owned()];
 
         state.take_event(Event::Recorded(rewound_line()));
 
         assert_eq!(state.boundary, Some(os_boundary()));
-        assert_eq!(state.hosts_allowed, [] as [String; 0]);
     }
 
     #[test]
@@ -6805,11 +6795,21 @@ mod tests {
         assert!(reach.contains("api.example"), "{reach}");
         assert!(!reach.contains("pypi.org"), "{reach}");
 
+        let mut taken_back = opened_again(events.clone());
+        taken_back.take_event(line(
+            7,
+            "10:00.500",
+            "session_changed",
+            serde_json::json!({"hosts_taken_back": ["metrics.example.org"]}),
+        ));
+        taken_back.take_event(prompt_started(8, "10:01.000", "again"));
+        stop_a_command(&mut taken_back);
+        let reach = taken_back.question.expect("the gate asks").reach;
+        assert!(!reach.contains("metrics.example.org"), "{reach}");
+
         // A later process under line 0's own boundary names none in its line.
         events.push(session_resumed(7, "20:00.000", &serde_json::json!({})));
         let state = opened_again(events);
         assert_eq!(state.boundary, state.first_boundary);
-        assert_eq!(state.hosts_allowed, ["metrics.example.org"]);
-        assert_eq!(state.session_hosts(), ["metrics.example.org"]);
     }
 }

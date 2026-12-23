@@ -295,14 +295,15 @@ impl EventUpdates {
                 .map(Told::Notice)
                 .into_iter()
                 .collect(),
-            // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
-            // the user stopped with their prompt.
+            // The rest is what the editor sent, what shows in a call's own result, what only the
+            // terminal's settings change, or a checkpoint the user stopped with their prompt.
             Entry::CheckpointFailed {
                 failure: CheckpointFailure::Stopped,
                 ..
             }
             | Entry::GuardMessage { .. }
             | Entry::ApprovalReviewed { .. }
+            | Entry::SessionChanged(_)
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }

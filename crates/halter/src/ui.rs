@@ -1165,6 +1165,7 @@ fn in_place_of(
             | Action::PreviewRewind(_)
             | Action::ReadDifferences(_)
             | Action::ReadChanges
+            | Action::Change(_)
             | Action::Rewind(_)
             | Action::Quit,
         )
@@ -1250,6 +1251,7 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
         Some(Action::ReadDifferences(to)) => Command::ReadDifferences(to),
         Some(Action::ReadChanges) => Command::ReadChanges,
+        Some(Action::Change(change)) => Command::Change(change),
         Some(Action::Rewind(to)) => Command::Rewind(to),
         // A session that takes this one's place closes it.
         Some(Action::NewSession | Action::OpenSession(_) | Action::Quit) | None => Command::Close,
@@ -1263,6 +1265,7 @@ mod tests {
     #[test]
     fn each_screen_action_asks_the_session_for_its_own_command() {
         use halter_core::approval::Decision;
+        use halter_core::event::SessionChange;
         use halter_core::receipt::RewindKind;
         use halter_core::rewind::RewindTo;
 
@@ -1287,11 +1290,16 @@ mod tests {
             kind: RewindKind::Files,
             include_interrupted: true,
         };
+        let change = SessionChange {
+            hosts_taken_back: vec!["files.example".to_owned()],
+            ..SessionChange::default()
+        };
         for (action, command) in [
             (Action::PreviewRewind(to), Command::PreviewRewind(to)),
             (Action::ReadDifferences(to), Command::ReadDifferences(to)),
             (Action::ReadChanges, Command::ReadChanges),
             (Action::Rewind(to), Command::Rewind(to)),
+            (Action::Change(change.clone()), Command::Change(change)),
         ] {
             assert_eq!(session_command(Some(action)), command);
         }

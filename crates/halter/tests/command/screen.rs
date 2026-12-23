@@ -18,7 +18,7 @@ use crate::skills::{LIST, PDF, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::event::{EndReason, Entry};
+use halter_core::event::{EndReason, Entry, SessionChange};
 use halter_core::notes::{Note, Writer};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -1907,12 +1907,66 @@ fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed()
     halter.press("\u{1b}[Ax");
     halter.written.wait_for_a_row("Removed from policy.toml.");
     assert!(text().ends_with("\npublic_hosts = []\n"));
+    halter.written.wait_until("both changes in the record", || {
+        scratch.record().matches("session_changed").count() == 2
+    });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert!(
         !written.contains("can still"),
         "the session still reached it"
+    );
+    let lists: Vec<_> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => change.public_hosts,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists, [vec!["api.example".to_owned()], Vec::new()]);
+}
+
+#[test]
+fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
+    // The proxy refuses the host before anything leaves this machine.
+    let command = json!({"command": "curl -sS http://files.example/"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &command),
+        text("The page is closed to me."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fetch the page\r");
+    halter.written.wait_for_a_row("files.example");
+    // A yes counts only once the question has been in sight for a moment.
+    halter.press_until("y", || scratch.record().contains("approval_decided"));
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    // A `y` pressed after the one that counted went to the writing area.
+    let erased = "\u{7f}".repeat(60);
+    halter.press(&format!("{erased}/settings\r"));
+    halter.written.wait_for_a_row("Allowed hosts");
+    halter.press("\r");
+    halter.written.wait_for_a_row("You allowed files.example");
+    halter.press("x");
+    halter.written.wait_for_a_row("without asking any more.");
+    halter.written.wait_until("the change in the record", || {
+        scratch.record().contains("session_changed")
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let lines = scratch.lines();
+    let last = lines.last().expect("the record has lines");
+    assert_eq!(
+        last.entry,
+        Entry::SessionChanged(SessionChange {
+            hosts_taken_back: vec!["files.example".to_owned()],
+            ..SessionChange::default()
+        })
     );
 }
 
