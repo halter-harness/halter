@@ -2,8 +2,9 @@
 //! approved.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use halter_core::event::{Entry, ToolStatus};
 use halter_core::extensions::HookEnding;
@@ -251,4 +252,80 @@ fn without_a_hook_there_is_nothing_to_list() {
     let (listed, last) = list(&scratch);
     assert_eq!(listed, "");
     assert!(last.starts_with("halter: no hook is set up in /"), "{last}");
+}
+
+/// `text` without spaces and line breaks, since a page breaks a long path anywhere.
+fn unspaced(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// `command` with `folders` before the others in its `PATH`.
+fn with_path(mut command: Command, folders: &[&Path]) -> Command {
+    let path = std::env::var_os("PATH").unwrap();
+    let folders = folders.iter().map(|folder| folder.to_path_buf());
+    let path = std::env::join_paths(folders.chain(std::env::split_paths(&path)));
+    command.env("PATH", path.unwrap());
+    command
+}
+
+#[test]
+fn a_hook_runs_with_the_same_interpreter_whichever_environment_is_active() {
+    let server = ModelServer::start(vec![calls_shell("call_1", "echo tested"), text("Done.")]);
+    let scratch = with_guard(&server.base_url);
+    let guard = GUARD.replace("#!/bin/bash", "#!/usr/bin/env snake");
+    write_script(&script(&scratch), &guard);
+    let environment = scratch.workspace().join(".venv");
+    let tools = scratch.workspace().join("tools");
+    let programs = scratch.path().join("home/programs");
+    for folder in [&environment.join("bin"), &tools, &programs] {
+        fs::create_dir_all(folder).unwrap();
+        let snake = "#!/bin/bash\nexec /bin/bash \"$@\"\n";
+        write_script(&folder.join("snake"), snake);
+    }
+    fs::write(environment.join("pyvenv.cfg"), "").unwrap();
+    let active = environment.join("bin");
+    let session = |folders: &[&Path]| {
+        let command = scratch.run("Deploy it.", &["--sandbox", "os"]);
+        output(with_path(command, folders))
+    };
+
+    let review = with_path(scratch.halter(&["hooks"]), &[&active, &programs]);
+    let mut dialog = Dialog::start(review);
+    let page = dialog.page();
+    assert!(unspaced(&page).contains("home/programs/snake"), "{page}");
+    dialog.end_with("y");
+    assert_eq!(session(&[&active, &programs]).status.code(), Some(0));
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+
+    // A review can't know that the commands of this session write there.
+    let mut dialog = Dialog::start(with_path(scratch.halter(&["hooks"]), &[&tools, &programs]));
+    dialog.page();
+    dialog.end_with("y");
+    let ended = session(&[&tools, &programs]);
+    assert_eq!(ended.status.code(), Some(2), "{ended:?}");
+    let why = last_error_line(&ended);
+    for wanted in [
+        "Hooks here don't use /",
+        "/tools, which is in your PATH",
+        "by its whole path",
+    ] {
+        assert!(why.contains(wanted), "{why}");
+    }
+}
+
+#[test]
+fn a_script_that_may_not_be_started_is_told_of_with_the_cure() {
+    let scratch = with_guard("http://127.0.0.1:9");
+    let program = script(&scratch);
+    let forbid = || fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
+    let cure = format!("may not be started. Run `chmod +x {}`", program.display());
+    forbid();
+    let (listed, _) = list(&scratch);
+    assert!(unspaced(&listed).contains(&unspaced(&cure)), "{listed}");
+
+    write_script(&program, GUARD);
+    approve(&scratch);
+    forbid();
+    let why = why_no_session_starts(&scratch);
+    assert!(why.contains(&cure), "{why}");
 }

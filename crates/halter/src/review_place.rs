@@ -19,6 +19,7 @@ use crate::os_sandbox::{
 };
 use crate::own_runtime::aside;
 use crate::policy_file::check_policy;
+use crate::sandboxed_hook::can_be_started;
 
 /// A place outside any project to look at the servers and hooks of the user's policy file from. Dropping it
 /// removes its folders.
@@ -99,6 +100,7 @@ impl ReviewPlace {
         sandbox: &SessionSandbox,
         hook: &HookSettings,
     ) -> Result<ExtensionInstall, String> {
+        can_be_started(hook)?;
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let search_path = sandbox.hook_search_path(&search_path, &self.policy);
         let written = sandbox.written_beside_hooks(&self.policy);

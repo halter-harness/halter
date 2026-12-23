@@ -35,7 +35,7 @@ pub(crate) enum ScriptText {
     Whole(String),
     /// Nothing, since it has this many bytes.
     TooLong(u64),
-    /// Nothing, since it is a compiled program.
+    /// Nothing, since it is no text. Most such files are compiled programs.
     NotText,
 }
 
@@ -126,7 +126,8 @@ fn add_script(page: &mut Lines, script: &Script) {
             grouped(*bytes)
         )),
         ScriptText::NotText => page.paragraph(&format!(
-            "{path} is a compiled program, so its text can't be shown."
+            "{path} is a compiled program or not UTF-8 text, so it can't be shown. Look at it or \
+             its source before you approve it."
         )),
     }
 }
@@ -201,7 +202,7 @@ mod tests {
         );
         let compiled = page(ScriptText::NotText).text(100);
         assert!(
-            compiled.contains("guard is a compiled program"),
+            compiled.contains("guard is a compiled program or not UTF-8 text"),
             "{compiled}"
         );
     }

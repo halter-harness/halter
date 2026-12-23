@@ -25,7 +25,7 @@ const BROKEN: &str = "Halter refused this call: the user's hook {hook} has to le
 pub struct Hook {
     /// What the record says of it.
     pub set: SetHook,
-    /// How long one run may take. The prompt's time can cut it shorter.
+    /// How long the script may take. The end of the prompt's time stops it earlier.
     pub limit: Duration,
     /// What runs it.
     pub runner: Arc<dyn RunHook>,
@@ -37,8 +37,9 @@ pub type RunningHook<'a> = Pin<Box<dyn Future<Output = HookRun> + Send + 'a>>;
 /// Runs one hook, as often as the session has a call for it.
 ///
 /// The session relies on this:
-/// - It gets an ending for every run, soon after `limit` has passed or `stop` has resolved, and
-///   nothing of the hook runs any more then.
+/// - It gets an ending for every run, soon after `stop` has resolved or the script has run for
+///   `limit`, and nothing of the hook runs any more then. What Halter does before the script
+///   starts has a limit of its own.
 /// - An ending other than `Exited` or `Signalled` never stands for a hook that ended by itself.
 /// - Dropping the future ends the hook.
 pub trait RunHook: Debug + Send + Sync {

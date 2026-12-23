@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 use super::{Session, SessionError, Watched, finished, millis, only_when_sent, until_done};
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
-use crate::extensions::HookTime;
+use crate::extensions::{HookEnding, HookTime};
 use crate::hook::{Hook, HookRun, why_refused};
 use crate::model::ModelClient;
 use crate::tool_call::{Call, Checked};
@@ -92,13 +92,18 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         call_id: &str,
         line: &str,
     ) -> Result<(HookRun, bool), SessionError> {
-        let limit = hook.limit.min(self.limits.time_left(self.prompt_time()));
+        let time_left = self.limits.time_left(self.prompt_time());
         let (stop, stopped) = oneshot::channel::<()>();
         let began = self.clock.now();
-        let running = hook
-            .runner
-            .run(line, limit, Box::pin(only_when_sent(stopped)));
-        let (run, asked_to_stop) = until_done(
+        let time_is_up = self.clock.sleep(time_left);
+        let stops = async move {
+            tokio::select! {
+                () = only_when_sent(stopped) => {}
+                () = time_is_up => {}
+            }
+        };
+        let running = hook.runner.run(line, hook.limit, Box::pin(stops));
+        let (mut run, asked_to_stop) = until_done(
             running,
             stop,
             Watched::nothing(),
@@ -108,6 +113,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             self.prompt,
         )
         .await?;
+        if run.ending == HookEnding::Cancelled && !asked_to_stop {
+            // The end of the prompt's time stopped it, and nobody did.
+            run.ending = HookEnding::TimedOut;
+        }
         let entry = Entry::HookFinished {
             call_id: call_id.to_owned(),
             when: hook.set.when,

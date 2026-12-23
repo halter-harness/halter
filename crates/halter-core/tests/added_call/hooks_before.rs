@@ -67,11 +67,11 @@ impl RunHook for StandInHook {
         Box::pin(async move {
             self.runs.lock().unwrap().push((input.to_owned(), limit));
             self.begun.notify_one();
-            if self.waits_for_the_stop {
-                stop.await;
-            }
             if let Some((clock, takes)) = &self.takes {
                 clock.advance(*takes);
+            }
+            if self.waits_for_the_stop {
+                stop.await;
             }
             let mut endings = self.endings.lock().unwrap();
             let (ending, errors) = if endings.len() == 1 {
@@ -210,7 +210,6 @@ async fn a_hook_that_ends_in_any_way_but_well_refuses_the_call() {
             (HookEnding::TimedOut, ""),
             broken("took longer than its 10 s"),
         ),
-        ((HookEnding::Cancelled, ""), broken("was stopped")),
         (
             (not_started, ""),
             broken("could not run: the file /opt/guard.sh changed"),
@@ -336,13 +335,14 @@ async fn a_cancel_stops_the_hook_and_no_call_runs() {
 }
 
 #[tokio::test]
-async fn a_hook_gets_no_more_time_than_the_prompt_has_left() {
+async fn the_end_of_the_prompts_time_stops_a_hook() {
     let scratch = Scratch::new();
     let issues = StandIn::answering([]);
     let clock = crate::clock();
     let guard = Arc::new(StandInHook {
         takes: Some((clock.clone(), Duration::from_secs(4))),
-        ..StandInHook::new([(HookEnding::TimedOut, "")])
+        waits_for_the_stop: true,
+        ..StandInHook::new([(HookEnding::Cancelled, "")])
     });
     let setup = SessionSetup {
         hooks: vec![hook("/opt/guard.sh", &[ISSUE], &guard)],
@@ -358,14 +358,18 @@ async fn a_hook_gets_no_more_time_than_the_prompt_has_left() {
 
     let (ended, lines) = end(handle).await;
 
-    assert_eq!(guard.runs()[0].1, Duration::from_secs(4));
+    assert_eq!(guard.runs()[0].1, Duration::from_secs(10));
     assert_eq!(ended, EndReason::TimeCap);
     assert_eq!(steps(&lines), ["hook /opt/guard.sh", "NotRun"]);
-    let took = lines.iter().find_map(|line| match line.entry {
-        Entry::HookFinished { duration_ms, .. } => Some(duration_ms),
+    let finished = lines.iter().find_map(|line| match &line.entry {
+        Entry::HookFinished {
+            ending,
+            duration_ms,
+            ..
+        } => Some((ending.clone(), *duration_ms)),
         _ => None,
     });
-    assert_eq!(took, Some(4000));
+    assert_eq!(finished, Some((HookEnding::TimedOut, 4000)));
 }
 
 /// A policy that asks about each `npm publish`.

@@ -19,6 +19,7 @@ use crate::extensions::HookTime;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
+use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::PromptFacts;
 use crate::policy::{HookSettings, LocalServer, Policy, PolicyRule, ServerWorkspace};
 use crate::proxy::password::ProxyPassword;
@@ -399,9 +400,24 @@ impl SessionSandbox {
 
     /// The `PATH` that every hook gets when Halter's own is `search_path`, made as
     /// `server_search_path` makes a server's. Read the hook's install with this one.
+    ///
+    /// The programs of one project's packages are left out too. A hook is approved once for all
+    /// its projects, and an environment that is active in one terminal is not in the next.
     pub fn hook_search_path(&self, search_path: &OsStr, policy: &Policy) -> OsString {
         let written = self.written_beside_hooks(policy);
-        paths_that(search_path, |path| self.is_out_of_reach(path, &written))
+        paths_that(search_path, |path| self.is_for_hooks(path, &written))
+    }
+
+    /// The first folder of `search_path` that the hooks of this session alone don't get, since its
+    /// commands can write there. A review can't know of it, so a hook that needs a program from
+    /// there is another one here than the one that was approved.
+    pub fn hidden_from_hooks_here(&self, search_path: &OsStr, policy: &Policy) -> Option<PathBuf> {
+        let written = self.written_beside_hooks(policy);
+        std::env::split_paths(search_path).find(|path| {
+            !self.rules.is_out_of_commands_reach(path)
+                && !is_written(path, &written)
+                && !is_of_one_project(path)
+        })
     }
 
     /// The real paths of the folders that commands may write in some session that has the server
@@ -428,10 +444,11 @@ impl SessionSandbox {
 
     /// Whether `path` lies outside what this session's commands may write and outside `written`.
     fn is_out_of_reach(&self, path: &Path, written: &[PathBuf]) -> bool {
-        let real = fs::canonicalize(path);
-        let real = real.as_deref().unwrap_or(path);
-        self.rules.is_out_of_commands_reach(path)
-            && !written.iter().any(|folder| real.starts_with(folder))
+        self.rules.is_out_of_commands_reach(path) && !is_written(path, written)
+    }
+
+    fn is_for_hooks(&self, path: &Path, written: &[PathBuf]) -> bool {
+        self.is_out_of_reach(path, written) && !is_of_one_project(path)
     }
 
     /// A sandbox for the program of `server`, which stays up for many calls. The program sees the
@@ -525,7 +542,7 @@ impl SessionSandbox {
         let files = extension_files(&self.rules, install, workspace, &temp)?;
         let written = self.written_beside_hooks(policy);
         let environment = clean_environment(current, &[], &temp.join("cache"), &temp)
-            .with_paths_that(|path| self.is_out_of_reach(path, &written), &[]);
+            .with_paths_that(|path| self.is_for_hooks(path, &written), &[]);
         Ok(ProgramSandbox {
             launcher: self.offline_launcher(&files, install.certificate_check()),
             command: hook.command.clone(),
@@ -679,6 +696,22 @@ fn beside(folder: &Path, ending: &str) -> PathBuf {
 
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Whether `path` leads into one of the folders `written` by commands.
+fn is_written(path: &Path, written: &[PathBuf]) -> bool {
+    let real = fs::canonicalize(path);
+    let real = real.as_deref().unwrap_or(path);
+    written.iter().any(|folder| real.starts_with(folder))
+}
+
+/// Whether the folder `path` holds the programs of a Python virtual environment or of Node
+/// packages.
+fn is_of_one_project(path: &Path) -> bool {
+    let is_environment = path
+        .parent()
+        .is_some_and(|folder| folder.join(PYTHON_ENVIRONMENT).is_file());
+    is_environment || path.iter().any(|step| step == NODE_PACKAGES)
 }
 
 #[cfg(test)]
