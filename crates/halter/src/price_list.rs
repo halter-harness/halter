@@ -74,6 +74,24 @@ pub(crate) fn newest(
     }
 }
 
+/// The newest of `provider`'s lists that is on this machine: the one kept in `folder`, or the
+/// built-in one when that is newer or none was kept. Nothing is downloaded.
+fn at_hand(provider: &str, folder: &Path) -> ProviderList {
+    let built_in = built_in(provider);
+    match read_kept(&folder.join(format!("{provider}.json"))) {
+        Some((list, _)) if list.date >= built_in.date => list,
+        _ => built_in,
+    }
+}
+
+/// `provider`'s newest list on this machine, for a screen that is not to wait on the network.
+pub(crate) fn at_hand_in_home(provider: &str) -> ProviderList {
+    match prices_dir() {
+        Ok(folder) => at_hand(provider, &folder),
+        Err(_) => built_in(provider),
+    }
+}
+
 /// The list kept at `path`, with the time it was written, when there is one that reads.
 fn read_kept(path: &Path) -> Option<(ProviderList, Timestamp)> {
     let modified = Timestamp::try_from(fs::metadata(path).ok()?.modified().ok()?).ok()?;
@@ -299,5 +317,24 @@ mod tests {
         assert!(list.models.get("claude-made-up").is_some());
         assert_eq!(list.download_failed, None);
         fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn the_newest_list_at_hand_is_taken_without_a_download() {
+        let folder = folder("at-hand");
+        let built_in = built_in("anthropic");
+        assert_eq!(at_hand("anthropic", &folder).catalog, built_in.catalog);
+        let day = &built_in.date;
+        for (written, is_kept) in [
+            ("2020-01-01T00:00:00Z".to_owned(), false),
+            (format!("{day}T12:00:00Z"), true),
+            ("2090-01-01T00:00:00Z".to_owned(), true),
+        ] {
+            kept(&folder, LIST, &written);
+            let list = at_hand("anthropic", &folder);
+            assert_eq!(list.catalog == KEPT_NAME, is_kept, "{written}");
+            assert_eq!(list.download_failed, None);
+        }
+        let _ = fs::remove_dir_all(folder);
     }
 }

@@ -28,6 +28,8 @@ mod mcp_review;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_servers;
 mod meter;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod model_change;
 mod model_server;
 mod notes;
 mod resume;

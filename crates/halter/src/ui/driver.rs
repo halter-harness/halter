@@ -44,6 +44,7 @@ use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
+use crate::models_here::models_here;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -94,6 +95,8 @@ pub(crate) struct Handover {
     pub(crate) clipboard: Clipboard,
     /// The user's notes about the project, or why there is nowhere to keep them.
     pub(crate) notes: Result<ProjectNotes, String>,
+    /// Where a new session has its profile from, when Halter has a home folder.
+    pub(crate) profile_file: Option<PathBuf>,
     /// The user's policy file, or none when Halter has no home folder.
     pub(crate) policy: Option<PolicySettings>,
     /// The open session's public hosts, or none when it runs without Halter's sandbox.
@@ -286,6 +289,9 @@ fn do_screen_action(
                 }
             },
         },
+        ScreenAction::Models(name) => {
+            find_models(state, facts, handover, clock.now(), name.as_deref());
+        }
         ScreenAction::KeepAnswer(choice) => {
             state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
         }
@@ -317,6 +323,24 @@ fn do_screen_action(
         }
     }
     Ok(())
+}
+
+/// Finds the models that the session can change to, and shows them or takes the one that `name`
+/// stands for.
+fn find_models(
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    now: Timestamp,
+    name: Option<&str>,
+) {
+    let setting = facts.in_force.sandbox;
+    let file = handover.profile_file.as_deref();
+    let (choices, problem) = models_here(state.lines(), setting, file, now);
+    state.show_models(choices, name);
+    if problem.is_some() {
+        state.note = problem;
+    }
 }
 
 /// Shows the project's earlier sessions over the open one until the user picks one or goes back,

@@ -177,6 +177,15 @@ impl KeyStore {
         Ok(names.map(|(name, key)| (name, StoredKey(key))).collect())
     }
 
+    /// Those of `owners` that have a key, from one look at the store.
+    pub fn with_a_key(&self, owners: Vec<KeyOwner>) -> Result<Vec<KeyOwner>, KeyStoreError> {
+        let keys = self.read()?;
+        Ok(owners
+            .into_iter()
+            .filter(|owner| keys.of(owner).is_some())
+            .collect())
+    }
+
     /// Stores `key` for `owner`, which must have no other key yet. One that is the same is fine.
     ///
     /// A kill part way or a full disk leaves the store as it was.

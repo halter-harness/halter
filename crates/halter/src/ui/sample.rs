@@ -1,6 +1,7 @@
 //! Made-up record lines and events for the UI's tests.
 
 use halter_core::event::Line;
+use halter_core::profile::Profile;
 use halter_core::session::Event;
 use serde_json::{Value, json};
 
@@ -28,6 +29,11 @@ pub(crate) fn line(seq: u64, at: &str, kind: &str, mut fields: Value) -> Event {
 fn recorded(value: Value) -> Event {
     let line: Line = serde_json::from_value(value).expect("the made-up line is a valid line");
     Event::Recorded(line)
+}
+
+pub(crate) fn changed_to(seq: u64, at: &str, settings: &Profile) -> Event {
+    let change = json!({"sha256": settings.sha256(), "settings": settings});
+    line(seq, at, "session_changed", json!({"profile": change}))
 }
 
 pub(crate) fn prompt_started(seq: u64, at: &str, text: &str) -> Event {

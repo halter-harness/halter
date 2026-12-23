@@ -73,8 +73,8 @@ pub(crate) struct Facts {
     pub(crate) version: String,
     /// The model the session was opened with. `State::model` has the one it goes by.
     pub(crate) model: ModelFacts,
-    /// Where the profile came from, such as `~/.halter/profile.toml`.
-    pub(crate) profile: String,
+    /// Where the choice of the model came from, such as `Set in ~/.halter/profile.toml.`
+    pub(crate) model_from: String,
     /// The workspace, with the home folder written as `~`.
     pub(crate) folder: String,
     /// The workspace, where the path of a script file the gate's question names starts.
@@ -342,6 +342,16 @@ fn place_of_page(area: Rect, keys: usize) -> Rect {
     Rect::new(0, HEADER_ROWS + gap, area.width, height)
 }
 
+/// Notes that the page is drawn at `now`, and whether the `whole` chosen part of it is in sight.
+fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
+    match &mut state.page {
+        Some(Page::Notes(page)) => page.drawn_at(now, whole),
+        Some(Page::Settings(page)) => page.drawn_at(now, whole),
+        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Models(_) | Page::Changes(_))
+        | None => {}
+    }
+}
+
 /// A page in place of the conversation and the writing area, scrolled where it is too long
 /// for the window. The rewind and notes pages have the keys they take at their foot.
 fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp, look: &Look) {
@@ -373,6 +383,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
             in_sight = Some((chosen, heading));
             (lines.into(), notes_keys(page, area, &look.theme))
+        }
+        Some(Page::Models(page)) => {
+            let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
+            in_sight = Some((chosen, heading));
+            let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
+            (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Settings(page)) => {
             let keys = page.keys(&look.keys, look_now);
@@ -415,11 +431,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             .max(chosen.end.saturating_sub(rows))
             .min(first);
         let whole = state.page_top <= chosen.start && chosen.end <= state.page_top + rows;
-        match &mut state.page {
-            Some(Page::Notes(page)) => page.drawn_at(now, whole),
-            Some(Page::Settings(page)) => page.drawn_at(now, whole && fits),
-            Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_)) | None => {}
-        }
+        note_page_drawn(state, now, whole && fits);
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
@@ -654,7 +666,7 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     lines.extend(table.row(
         "Model",
         &shown(&state.model(&facts.model).id),
-        &format!("Set in {}.", shown(&facts.profile)),
+        &shown(&facts.model_from),
         theme,
     ));
     lines.push(table.rule('┼', theme));
@@ -1185,6 +1197,7 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     let (escape, scrolls) = match page {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
         Page::Rewind(_) | Page::Notes(_) => ("close", false),
+        Page::Models(page) => (page.escape(), false),
         Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
@@ -1441,14 +1454,15 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::model_choices::tests::made_up_choices;
     use crate::skill_commands::SkillCommand;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        call_finished, command_started, delta, edit_started, line, own_call_started, prompt_ended,
-        prompt_started, reply, reply_with_calls, search_started, session_started,
+        call_finished, changed_to, command_started, delta, edit_started, line, own_call_started,
+        prompt_ended, prompt_started, reply, reply_with_calls, search_started, session_started,
         session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
@@ -1478,7 +1492,7 @@ mod tests {
                 prices_known: true,
                 price_of_a_cache_miss: Some(0.14),
             },
-            profile: "~/.halter/profile.toml".to_owned(),
+            model_from: "Set in ~/.halter/profile.toml.".to_owned(),
             folder: "~/code/dates".to_owned(),
             workspace: PathBuf::from("/home/dev/code/dates"),
             branch: Some("main".to_owned()),
@@ -3608,6 +3622,59 @@ mod tests {
             !closed.contains("   y"),
             "the paste went to the writing area:\n{closed}"
         );
+    }
+
+    /// The page of the made-up models, opened with `command`.
+    fn on_the_model_page(command: &str) -> State {
+        let mut state = finished();
+        let mut settings = made_up_choices().used[0].profile.clone();
+        settings.model.window_tokens = Some(1_000_000);
+        state.take_event(changed_to(6, "00:51.000", &settings));
+        typed(&mut state, command);
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        let Some(ScreenAction::Models(name)) = state.screen_action.take() else {
+            panic!("{command} asks for the models");
+        };
+        state.show_models(made_up_choices(), name.as_deref());
+        state
+    }
+
+    #[test]
+    fn the_model_page_shows_the_used_models_and_the_providers() {
+        let mut state = on_the_model_page("/model");
+        for (name, columns, rows) in [
+            ("model", 100, 30),
+            ("model-80", 80, 24),
+            ("model-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        for _ in 0..4 {
+            state.take_key(KeyEvent::from(KeyCode::Down));
+        }
+        assert_fixture("model-provider-40", &drawn(&mut state, 40, 12, "00:55.000"));
+        for _ in 0..4 {
+            state.take_key(KeyEvent::from(KeyCode::Up));
+        }
+        let back = text(&drawn(&mut state, 80, 24, "00:55.000"));
+        assert!(back.contains("Choose a model"), "{back}");
+        for (columns, whole) in [(76, true), (75, false)] {
+            let page = text(&drawn(&mut state, columns, 24, "00:55.000"));
+            let says_all = page.contains("use this model in this session");
+            assert_eq!(says_all, whole, "{columns}: {page}");
+        }
+    }
+
+    #[test]
+    fn a_search_for_a_model_shows_what_matches() {
+        let mut state = on_the_model_page("/model deep");
+        for (name, columns, rows) in [
+            ("model-search", 100, 30),
+            ("model-search-80", 80, 24),
+            ("model-search-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
     }
 
     /// The notes page of the made-up notes, opened with /notes.

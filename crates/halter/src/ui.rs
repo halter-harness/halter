@@ -7,6 +7,7 @@ mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
 mod code_colours;
+mod columns;
 mod cut_off_bar;
 mod driver;
 mod edit_diff;
@@ -23,6 +24,7 @@ mod key_list;
 mod key_names;
 mod layout;
 mod model_facts;
+mod model_page;
 pub(crate) mod note_words;
 mod notes_page;
 mod outline_lines;
@@ -64,14 +66,16 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::added_tool::AddedTool;
+use halter_core::changed_profile::ChangedProfile;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::hook::Hook;
+use halter_core::model_list::{ModelList, UsedModel};
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
-use halter_core::profile::Profile;
+use halter_core::profile::{ModelSettings, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
@@ -86,6 +90,7 @@ use halter_core::session_skills::SessionSkill;
 use halter_core::skills::SKILLS_FOLDER;
 use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
+use jiff::Timestamp;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
@@ -96,8 +101,9 @@ use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
-use crate::halter_home::{sessions_dir, ui_settings_path};
+use crate::halter_home::{halter_home, profile_path, sessions_dir, ui_settings_path};
 use crate::listed_hooks::session_hooks;
+use crate::model_change::{OpensWith, check_change, effort_words, make_change};
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::policy_settings::PolicySettings;
@@ -267,9 +273,24 @@ struct Shown {
     read_only: bool,
     /// The warnings it was shown with, which are not given again when it is given more.
     warned: Vec<String>,
+    /// The model it goes by.
+    model: ModelSettings,
 }
 
 impl Shown {
+    /// The session's model as used at `now`.
+    fn used_model(&self, now: Timestamp) -> UsedModel {
+        let model = self.model.clone();
+        UsedModel {
+            id: model.id,
+            provider: model.provider,
+            base_url: model.base_url,
+            api_key_env: model.api_key_env,
+            effort: model.effort,
+            last_used: now,
+        }
+    }
+
     fn limits(&self) -> Limits {
         Limits {
             read_only: self.read_only,
@@ -547,7 +568,7 @@ fn ready_again(
         .collect();
     let facts = facts(
         &manifest.profile,
-        "the session's own".to_owned(),
+        "The session's own.".to_owned(),
         Path::new(&manifest.workspace),
         session_id,
         args.session.session_dir.as_deref(),
@@ -563,6 +584,7 @@ fn ready_again(
         &sessions_folder.join(session_id),
     );
     let earlier = stopped.lines().to_vec();
+    let settings = manifest.profile.model.clone();
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -571,6 +593,7 @@ fn ready_again(
             session_dir: args.session.session_dir.clone(),
             read_only,
             warned: Vec::new(),
+            model: settings,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -587,11 +610,11 @@ fn ready_again(
     })
 }
 
-/// What the screen says about a session of `profile`, which came from the file `profile_from`,
-/// in `workspace`.
+/// What the screen says about a session of `profile` in `workspace`. `model_from` says where the
+/// choice of the model came from.
 fn facts(
     profile: &Profile,
-    profile_from: String,
+    model_from: String,
     workspace: &Path,
     session_id: &str,
     session_dir: Option<&Path>,
@@ -601,7 +624,7 @@ fn facts(
     Facts {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         model: ModelFacts::of(profile),
-        profile: profile_from,
+        model_from,
         folder: with_home_as_tilde(workspace, home.as_deref()),
         workspace: workspace.to_path_buf(),
         branch: git_branch::branch(workspace),
@@ -688,7 +711,10 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let offered = offered_skills(setup.extensions.as_ref());
     let facts = facts(
         &setup.profile,
-        with_home_as_tilde(&profile_file, home.as_deref()),
+        format!(
+            "Set in {}.",
+            with_home_as_tilde(&profile_file, home.as_deref())
+        ),
         &setup.workspace,
         &setup.session_id,
         session_dir.as_deref(),
@@ -719,6 +745,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     );
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
+    let settings = setup.profile.model.clone();
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -726,6 +753,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             session_dir,
             read_only: args.session.read_only,
             warned: Vec::new(),
+            model: settings,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -792,7 +820,30 @@ fn more_for(
         let granted = granted_in_both(&args.session.grant, &manifest);
         let flag = args.when_asked;
         additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
-        Ok(Ready::Same(additions))
+        Ok(Ready::Same(Anew::WithMore(additions)))
+    })
+}
+
+/// Checks that the session on the screen can change to the model of `to`, while it stays open. It
+/// runs off the async thread, since it can take seconds.
+fn another_model_for(
+    shown: &Shown,
+    args: &Arc<OpenArgs>,
+    to: Profile,
+) -> JoinHandle<Result<Ready, Outcome>> {
+    let args = Arc::clone(args);
+    let session_id = shown.facts.session_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let sessions_folder =
+            sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
+        let manifest = first_line(&sessions_folder, &session_id)?;
+        let opens_with = OpensWith {
+            granted: &granted_in_both(&args.session.grant, &manifest),
+            when_asked: args.when_asked,
+            has_cost_cap: args.session.caps.max_cost_usd.is_some(),
+        };
+        let change = check_change(&to, &sessions_folder, &session_id, &opens_with)?;
+        Ok(Ready::Same(Anew::OnAnotherModel(Box::new(change))))
     })
 }
 
@@ -903,27 +954,30 @@ fn show(
     Ok(outcome)
 }
 
-/// A session that has closed to be given more, with the screen it was shown on.
+/// What changes in a session that is closed and opened again.
+enum Anew {
+    /// It is given these.
+    WithMore(BTreeSet<Addition>),
+    /// It goes on with another model, or with its own at another effort.
+    OnAnotherModel(Box<ChangedProfile>),
+}
+
+/// A session that has closed to be opened again, with the screen it was shown on.
 struct ToOpenAgain {
     shown: Shown,
     left: Drawn,
-    /// What it is to be given.
-    additions: BTreeSet<Addition>,
+    anew: Anew,
 }
 
-/// Opens the session that `closed` again, with what the user turned on in it. Where that fails the
+/// Opens the session that `closed` again, with what the user changed in it. Where that fails the
 /// terminal is given back, with the conversation printed on it, and the session can be opened again
 /// from the shell.
 async fn open_again(
     closed: ToOpenAgain,
     args: &Arc<OpenArgs>,
 ) -> Result<(Started, Drawn), Outcome> {
-    let ToOpenAgain {
-        shown,
-        left,
-        additions,
-    } = closed;
-    match started_again(&shown, args, additions).await {
+    let ToOpenAgain { shown, left, anew } = closed;
+    match started_again(&shown, args, anew).await {
         Ok(started) => Ok((started, left.for_the_next_session())),
         Err(outcome) => {
             let printed = give_back_and_print(Ok(left.state), shown).await;
@@ -933,27 +987,36 @@ async fn open_again(
     }
 }
 
-/// Starts the session that was `shown` again with `additions`. What the user switched in it alone
+/// Starts the session that was `shown` again, `anew`. What the user switched in it alone
 /// holds on.
 async fn started_again(
     shown: &Shown,
     args: &Arc<OpenArgs>,
-    additions: BTreeSet<Addition>,
+    anew: Anew,
 ) -> Result<Started, Outcome> {
     let args = Arc::clone(args);
     let limits = shown.limits();
     let session_id = shown.facts.session_id.clone();
-    let profile = shown.facts.profile.clone();
+    let model_from = shown.facts.model_from.clone();
+    let before = shown.model.clone();
     let ready = tokio::task::spawn_blocking(move || {
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
+        let (additions, model_from, effort) = match &anew {
+            Anew::WithMore(additions) => (additions.clone(), model_from, None),
+            Anew::OnAnotherModel(change) => {
+                make_change(change, &sessions_folder, &session_id)?;
+                let effort = effort_words(change, &before);
+                (BTreeSet::new(), "Chosen with /model.".to_owned(), effort)
+            }
+        };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
         let freer = limits.lifted_in(opening.shown.limits()).map(str::to_owned);
         let given = now_here(&additions, &opening.shown.facts.in_force);
-        opening.begins.in_place_of = given.into_iter().chain(freer).collect();
-        opening.shown.facts.profile = profile;
+        opening.begins.in_place_of = given.into_iter().chain(effort).chain(freer).collect();
+        opening.shown.facts.model_from = model_from;
         Ok::<_, Outcome>(opening)
     });
     let panicked = |_| Outcome::Bug("opening the session again panicked".to_owned());
@@ -1208,7 +1271,7 @@ enum Ended {
         /// The screen as the session before it left it.
         left: Box<Drawn>,
     },
-    /// The session is to be opened again with what the user turned on. The screen is still up.
+    /// The session is to be opened again with what the user changed. The screen is still up.
     ToOpenAgain(Box<ToOpenAgain>),
 }
 
@@ -1216,16 +1279,16 @@ enum Ended {
 enum Ready {
     /// Another session.
     Another(Box<Opening>),
-    /// The same one with these, once it has closed.
-    Same(BTreeSet<Addition>),
+    /// The same one with this change, once it has closed.
+    Same(Anew),
 }
 
 /// What is shown once the session on the screen has closed.
 enum Next {
     /// Another session, which has started.
     Another(Box<Started>),
-    /// The same one, given these.
-    Same(BTreeSet<Addition>),
+    /// The same one with this change.
+    Same(Anew),
 }
 
 impl Ready {
@@ -1233,7 +1296,7 @@ impl Ready {
     fn start(self) -> Result<Next, Outcome> {
         match self {
             Ready::Another(opening) => Ok(Next::Another(Box::new(opening.start()?))),
-            Ready::Same(additions) => Ok(Next::Same(additions)),
+            Ready::Same(anew) => Ok(Next::Same(anew)),
         }
     }
 }
@@ -1259,6 +1322,7 @@ fn show_session(
     begins: Begins,
     skills: Vec<SkillCommand>,
     mut drawn: Drawn,
+    args: &OpenArgs,
     mouse: Mouse,
 ) -> OnScreen {
     let facts = shown.facts.clone();
@@ -1279,6 +1343,7 @@ fn show_session(
             std::env::var(name).ok()
         }),
         notes: begins.notes,
+        profile_file: profile_path(args.session.profile.clone()).ok(),
         policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
         public_hosts: begins.public_hosts,
         skills: begins.skills,
@@ -1353,10 +1418,11 @@ async fn run_both(
         open_program,
         stop_picking,
         editor_file,
-    } = show_session(&shown, begins, skills, drawn, mouse);
+    } = show_session(&shown, begins, skills, drawn, args, mouse);
     let mut getting_ready = None;
     let mut next = None;
     let mut leaving = false;
+    let mut used = false;
     loop {
         tokio::select! {
             event = handle.events.recv() => match event {
@@ -1372,8 +1438,13 @@ async fn run_both(
                     continue;
                 }
                 leaving |= leaves(action.as_ref());
+                let first_use = !used && matches!(action, Some(Action::Send(_)));
                 // The send fails only once the session has ended, and then its events close.
                 let _ = handle.commands.send(session_command(action)).await;
+                if first_use {
+                    used = true;
+                    note_use(&shown).await;
+                }
             }
             ready = got_ready(&mut getting_ready), if !leaving => match ready.and_then(Ready::start) {
                 Ok(started) => {
@@ -1423,12 +1494,8 @@ async fn run_both(
                 left: Box::new(left),
             };
         }
-        (Ok(left), Some(Next::Same(additions))) if !leaving => {
-            return Ended::ToOpenAgain(Box::new(ToOpenAgain {
-                shown,
-                left,
-                additions,
-            }));
+        (Ok(left), Some(Next::Same(anew))) if !leaving => {
+            return Ended::ToOpenAgain(Box::new(ToOpenAgain { shown, left, anew }));
         }
         (closed, next) => {
             close_unseen(next).await;
@@ -1445,6 +1512,15 @@ async fn run_both(
     }
 }
 
+/// Keeps the model of the session `shown` as the last one used, for the list of `/model`.
+async fn note_use(shown: &Shown) {
+    if let Ok(home) = halter_home() {
+        let model = shown.used_model(SystemClock.now());
+        // Only the order of the list depends on it, and the page says when the file is damaged.
+        let _ = ModelList::note_use(&home, model, &SystemClock).await;
+    }
+}
+
 /// Starts to get ready what `action` asks for in place of the session `shown`, when it asks for
 /// that.
 fn in_place_of(
@@ -1456,6 +1532,7 @@ fn in_place_of(
         Some(Action::NewSession) => Some(new_in_place_of(shown, args)),
         Some(Action::OpenSession(id)) => Some(earlier_in_place_of(shown, args, id.clone())),
         Some(Action::GiveMore(additions)) => Some(more_for(shown, args, additions.clone())),
+        Some(Action::ChangeModel(to)) => Some(another_model_for(shown, args, (**to).clone())),
         Some(
             Action::Send(_)
             | Action::CarryOn
@@ -1584,7 +1661,13 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::Change(change)) => Command::Change(change),
         Some(Action::Rewind(to)) => Command::Rewind(to),
         // A session that takes this one's place closes it.
-        Some(Action::NewSession | Action::OpenSession(_) | Action::GiveMore(_) | Action::Quit)
+        Some(
+            Action::NewSession
+            | Action::OpenSession(_)
+            | Action::GiveMore(_)
+            | Action::ChangeModel(_)
+            | Action::Quit,
+        )
         | None => Command::Close,
     }
 }

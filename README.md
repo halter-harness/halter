@@ -65,6 +65,14 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `/diff` in the terminal UI shows every file that Halter changed since the session began, first as a list and then line by line. It compares the checkpoint from before the first change with your files as they are now, so it also shows what a command changed and what you have committed since. It needs no git repository. A file that you changed too is only named, and so is one that changed while a command was cut off. A change of permissions alone is not shown.
 
+## Changing the model
+
+In the terminal UI, `/model` lists the models you used before and every provider you have a key for, with prices per 1M tokens and the context window. Return goes on with the one you are on, in this session. The left and right arrows change its reasoning effort, and `/` searches all models. `/model opus` skips the page when only one model matches. A prompt that is running ends on the model it has.
+
+Halter closes the session and opens it again with the new model, under the same id. The new model reads the whole conversation, which none of its prompt cache holds yet, so the first call costs more. Reasoning that belongs to the old model is left out. Each call is priced with the model that made it, and a rewind keeps the new model. When the model can't be used, for example because its key is missing or the session has a cost cap and the model has no known price, Halter says why and the session stays as it was.
+
+The page shows only models with tool calling, since Halter needs it. It looks at your environment variables, the keys Halter stored and the price lists it kept. It sends nothing. `~/.halter/models.toml` holds which models you used last, and never a key.
+
 ## In an editor
 
 `halter acp` lets an editor run Halter, over the [Agent Client Protocol](https://agentclientprotocol.com). In Zed it is one entry in `settings.json`:

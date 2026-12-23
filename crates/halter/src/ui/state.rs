@@ -24,6 +24,7 @@ use halter_core::meter::{MeterRow, meter_now, meter_rows};
 use halter_core::model::{Block, ModelFailure};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::policy::{Policy, PolicyChange};
+use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
@@ -48,6 +49,7 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::additions::Addition;
+use crate::model_choices::{ModelChoices, is_one_model};
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::server_config::ServerConfig;
@@ -61,8 +63,10 @@ use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
+use crate::ui::item_lines::plain;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_page::{self, ModelPage, Named};
 use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
@@ -190,6 +194,8 @@ enum ReplacedBy {
     EarlierSession,
     /// This one, opened again with what the user turned on.
     ThisOneWithMore,
+    /// This one, opened again with the model the user picked.
+    ThisOneWithAnotherModel,
 }
 
 impl ReplacedBy {
@@ -199,6 +205,7 @@ impl ReplacedBy {
             ReplacedBy::NewSession => "Halter is starting a new session.",
             ReplacedBy::EarlierSession => "Halter is opening that session.",
             ReplacedBy::ThisOneWithMore => "Halter is giving this session what you turned on.",
+            ReplacedBy::ThisOneWithAnotherModel => "Halter is changing the model.",
         }
     }
 }
@@ -265,6 +272,8 @@ pub(crate) enum Action {
     OpenSession(String),
     /// Close this session and open it again with these, which it runs without so far.
     GiveMore(BTreeSet<Addition>),
+    /// Close this session and open it again with the model of this profile.
+    ChangeModel(Box<Profile>),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -294,6 +303,9 @@ pub(crate) enum ScreenAction {
     Remember(Setting),
     /// Read or change the user's notes about the project.
     Notes(NotesAsk),
+    /// Find the models that the session can change to, and give them to `show_models` with this,
+    /// what the user typed of a name.
+    Models(Option<String>),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
     /// Keep this answer to a question in the user's policy file. It holds in the open session
@@ -403,6 +415,8 @@ pub(crate) enum Page {
     Rewind(RewindPage),
     /// The user's notes about the project.
     Notes(NotesPage),
+    /// The models the session can change to.
+    Models(Box<ModelPage>),
     /// Halter's settings.
     Settings(Box<SettingsPage>),
     /// What Halter changed in the session.
@@ -475,6 +489,8 @@ pub(crate) struct State {
     replaced_by: Option<ReplacedBy>,
     // What the user turned on that the session gets once no page is open and nothing runs.
     joining: BTreeSet<Addition>,
+    // The model that the user picked, which the session gets under the same conditions.
+    picked: Option<Box<Profile>>,
     // Whether the user has asked to leave, while the session still closes.
     leaving: bool,
     /// The wait before the send key counts after a rewind.
@@ -656,6 +672,7 @@ impl State {
             tools_given: BTreeMap::new(),
             replaced_by: None,
             joining: BTreeSet::new(),
+            picked: None,
             leaving: false,
             after_rewind: None,
             note: None,
@@ -764,6 +781,7 @@ impl State {
                         Page::Keys
                         | Page::Status
                         | Page::Notes(_)
+                        | Page::Models(_)
                         | Page::Settings(_)
                         | Page::Changes(_),
                     )
@@ -777,6 +795,7 @@ impl State {
                         Page::Keys
                         | Page::Status
                         | Page::Notes(_)
+                        | Page::Models(_)
                         | Page::Settings(_)
                         | Page::Changes(_),
                     )
@@ -1443,7 +1462,8 @@ impl State {
             return self.key_in_question(key);
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(Page::Rewind(_) | Page::Notes(_) | Page::Settings(_)) = &self.page
+        if let Some(Page::Rewind(_) | Page::Notes(_) | Page::Models(_) | Page::Settings(_)) =
+            &self.page
             && !control
         {
             // Some terminals send Option and an arrow as Alt and a letter.
@@ -1526,6 +1546,10 @@ impl State {
                 self.key_in_notes(code);
                 None
             }
+            Some(Page::Models(_)) => {
+                self.key_in_models(code);
+                None
+            }
             Some(Page::Settings(_)) => self.key_in_settings(code),
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
         }
@@ -1560,12 +1584,74 @@ impl State {
         match &mut self.page {
             Some(Page::Notes(page)) => page.changed(notes),
             Some(
-                Page::Keys | Page::Status | Page::Rewind(_) | Page::Settings(_) | Page::Changes(_),
+                Page::Keys
+                | Page::Status
+                | Page::Rewind(_)
+                | Page::Models(_)
+                | Page::Settings(_)
+                | Page::Changes(_),
             )
             | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
             }
         }
+    }
+
+    /// Takes a key while the page of models is shown.
+    fn key_in_models(&mut self, code: KeyCode) {
+        let Some(Page::Models(page)) = &mut self.page else {
+            return;
+        };
+        self.note = None;
+        match page.take_key(code) {
+            model_page::Asked::Nothing => {}
+            model_page::Asked::Close => self.page = None,
+            model_page::Asked::Use(profile) => {
+                self.page = None;
+                self.pick(profile);
+            }
+        }
+    }
+
+    /// Shows what the session can change to, or takes the one model that `name` stands for.
+    pub(crate) fn show_models(&mut self, choices: ModelChoices, name: Option<&str>) {
+        let Some(now) = profile_now(&self.lines) else {
+            // Asked again once the session's first line is here, moments after the screen is up.
+            let name = name.map(str::to_owned);
+            self.screen_action = Some(ScreenAction::Models(name));
+            return;
+        };
+        let page = ModelPage::new(now.clone(), choices);
+        match name.map(|name| page.clone().named(name)) {
+            None => self.open_page(Page::Models(Box::new(page))),
+            Some(Named::Page(page)) => self.open_page(Page::Models(page)),
+            Some(Named::One(profile)) => self.pick(profile),
+        }
+    }
+
+    /// Takes in the model that the session is to go on with. A prompt that runs ends on the one it
+    /// has.
+    fn pick(&mut self, profile: Box<Profile>) {
+        let id = plain(&profile.model.id);
+        let is_same = |now: &Profile| {
+            is_one_model(&now.model, &profile.model) && now.model.effort == profile.model.effort
+        };
+        if profile_now(&self.lines).is_some_and(is_same) {
+            self.picked = None;
+            self.note = Some(format!("This session uses {id} already."));
+            return;
+        }
+        self.picked = Some(profile);
+        if self.busy_with().is_some() {
+            self.note = Some(format!(
+                "{id} takes over when Halter is done with this prompt."
+            ));
+        }
+    }
+
+    /// The record of the session so far.
+    pub(crate) fn lines(&self) -> &[Line] {
+        &self.lines
     }
 
     /// How the screen looks now.
@@ -2218,8 +2304,12 @@ impl State {
         };
         // Called now, a skill would go to the session that is about to close, and a switch on the
         // settings page would be lost with it.
+        if let (SlashCommand::Skill { .. }, Some(replaced_by)) = (&command, self.gives_way_to()) {
+            self.note = Some(replaced_by.under_way().to_owned());
+            return None;
+        }
         let held = self.replaced_by.is_some()
-            && matches!(command, SlashCommand::Skill { .. } | SlashCommand::Settings);
+            && matches!(command, SlashCommand::Settings | SlashCommand::Model(_));
         let waits = matches!(
             command,
             SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind | SlashCommand::Diff
@@ -2267,6 +2357,7 @@ impl State {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
+            SlashCommand::Model(name) => self.screen_action = Some(ScreenAction::Models(name)),
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
@@ -2315,15 +2406,32 @@ impl State {
         &self.joining
     }
 
-    /// Asks for the session to be given what the user turned on, once they have left the page they
-    /// did it on and nothing runs or waits for an answer. A session that is being left gets nothing.
+    /// Asks for the session to be given what the user turned on, or else to go on with the model
+    /// they picked, once it is at rest. A session that is being left gets nothing.
     pub(crate) fn due(&mut self) -> Option<Action> {
-        let at_rest = self.page.is_none() && self.cut_off.is_none() && self.busy_with().is_none();
-        if self.joining.is_empty() || !at_rest || self.leaving {
+        if !self.is_at_rest() || self.leaving {
             return None;
         }
-        self.wait_for(ReplacedBy::ThisOneWithMore);
-        Some(Action::GiveMore(self.joining.clone()))
+        if !self.joining.is_empty() {
+            self.wait_for(ReplacedBy::ThisOneWithMore);
+            return Some(Action::GiveMore(self.joining.clone()));
+        }
+        let profile = self.picked.take()?;
+        self.wait_for(ReplacedBy::ThisOneWithAnotherModel);
+        Some(Action::ChangeModel(profile))
+    }
+
+    /// Whether the user is on the conversation and nothing runs or waits for an answer.
+    fn is_at_rest(&self) -> bool {
+        self.page.is_none() && self.cut_off.is_none() && self.busy_with().is_none()
+    }
+
+    /// What is about to take this session's place, also when it was picked a moment ago and not
+    /// asked for yet.
+    fn gives_way_to(&self) -> Option<ReplacedBy> {
+        let picked = self.picked.is_some() && self.is_at_rest();
+        self.replaced_by
+            .or(picked.then_some(ReplacedBy::ThisOneWithAnotherModel))
     }
 
     /// Leaves Halter.
@@ -2352,6 +2460,7 @@ impl State {
                 self.joining.clear();
                 "This session goes on without what you turned on in /settings"
             }
+            Some(ReplacedBy::ThisOneWithAnotherModel) => "This session keeps its model",
         };
         self.note = None;
         let said = format!("{failed}: {why}");
@@ -2367,6 +2476,8 @@ impl State {
     /// The state for the session that takes this one's place: the look of the screen, the text
     /// being written and the texts sent before stay, and the conversation begins empty.
     pub(crate) fn for_the_next_session(self) -> State {
+        // The model is for this session alone, which stays when it is only given more.
+        let same_session = self.replaced_by == Some(ReplacedBy::ThisOneWithMore);
         State {
             writing: self.writing,
             sent: self.sent,
@@ -2380,6 +2491,7 @@ impl State {
             glyphs: self.glyphs,
             focus: self.focus,
             clicks: self.clicks,
+            picked: self.picked.filter(|_| same_session),
             ..State::new()
         }
     }
@@ -2598,6 +2710,10 @@ impl State {
             page.take_paste(text);
             return;
         }
+        if let Some(Page::Models(page)) = &mut self.page {
+            page.take_paste(text);
+            return;
+        }
         self.command_held = false;
         self.recall = None;
         self.chosen = 0;
@@ -2753,7 +2869,7 @@ impl State {
         if text.trim().is_empty() {
             return None;
         }
-        if let Some(replaced_by) = self.replaced_by {
+        if let Some(replaced_by) = self.gives_way_to() {
             // Sent now, it would go to the session that is about to close.
             self.note = Some(replaced_by.under_way().to_owned());
             return None;
@@ -3053,10 +3169,12 @@ mod tests {
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
+    use crate::model_choices::tests::made_up_choices;
     use crate::ui::sample::{
-        delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
+        changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
     use crate::ui::theme::DARK;
+    use halter_core::model::Effort;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -4611,10 +4729,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 10);
+        assert_eq!(choices.len(), 11);
         assert_eq!(chosen, 0);
 
-        for _ in 0..8 {
+        for _ in 0..9 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -4880,10 +4998,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..10 {
+        for _ in 0..11 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 9);
+        assert_eq!(state.command_list().1, 10);
 
         typed(&mut state, "v");
 
@@ -6166,6 +6284,164 @@ mod tests {
         typed(&mut state, "go on");
         assert_eq!(state.take_key(enter()), None);
         assert_eq!(state.note, said);
+    }
+
+    /// A state with the models of `made_up_choices`, on the first of them, after `events`.
+    fn on_a_made_up_model(events: Vec<Event>) -> State {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(changed_to(
+            1,
+            "00:00.000",
+            &made_up_choices().used[0].profile,
+        ));
+        for event in events {
+            state.take_event(event);
+        }
+        state
+    }
+
+    #[test]
+    fn a_model_picked_on_the_page_is_asked_for_once_the_prompt_has_ended() {
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        typed(&mut state, "/model");
+        assert_eq!(state.take_key(enter()), None);
+        let asked = state.screen_action.take();
+        assert_eq!(asked, Some(ScreenAction::Models(None)));
+        state.show_models(made_up_choices(), None);
+        state.take_key(press(KeyCode::Down));
+        state.take_key(press(KeyCode::Down));
+
+        assert_eq!(state.take_key(enter()), None);
+
+        assert_eq!(state.page, None);
+        let note = "claude-example-5 takes over when Halter is done with this prompt.";
+        assert_eq!(state.note.as_deref(), Some(note));
+        assert_eq!(state.due(), None);
+        state.take_event(prompt_ended(3, "00:01.000"));
+        let claude = made_up_choices().used[2].profile.clone();
+        assert_eq!(state.due(), Some(Action::ChangeModel(Box::new(claude))));
+        assert_eq!(state.due(), None, "it was asked for already");
+        assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
+
+        // Nothing goes to the session that is about to close.
+        for held in ["go on", "/model"] {
+            state.set_text(held);
+            assert_eq!(state.take_key(enter()), None);
+            assert_eq!(state.screen_action, None);
+            assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
+        }
+    }
+
+    #[test]
+    fn a_name_after_the_command_picks_the_one_model_that_has_it() {
+        let mut state = on_a_made_up_model(Vec::new());
+        typed(&mut state, "/model claude 5");
+        state.take_key(enter());
+        let asked = state.screen_action.take();
+        assert_eq!(
+            asked,
+            Some(ScreenAction::Models(Some("claude 5".to_owned())))
+        );
+        state.show_models(made_up_choices(), Some("claude 5"));
+        assert_eq!(state.page, None);
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+    }
+
+    #[test]
+    fn a_model_asked_for_before_the_first_line_is_here_is_asked_for_again() {
+        let mut state = State::new();
+        state.show_models(ModelChoices::default(), Some("claude"));
+        assert_eq!(state.page, None);
+        let again = Some(ScreenAction::Models(Some("claude".to_owned())));
+        assert_eq!(state.screen_action, again);
+    }
+
+    #[test]
+    fn the_model_in_use_is_changed_only_for_another_effort() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices(), None);
+        state.take_key(enter());
+        let note = "This session uses deepseek-flash already.";
+        assert_eq!(state.note.as_deref(), Some(note));
+        assert_eq!(state.due(), None);
+
+        state.show_models(made_up_choices(), None);
+        state.take_key(press(KeyCode::Right));
+        state.take_key(enter());
+        let Some(Action::ChangeModel(profile)) = state.due() else {
+            panic!("another effort is a change");
+        };
+        assert_eq!(profile.model.effort, Some(Effort::Max));
+    }
+
+    #[test]
+    fn going_back_to_the_model_in_use_takes_an_earlier_pick_back() {
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        state.show_models(made_up_choices(), Some("claude"));
+        state.show_models(made_up_choices(), None);
+        state.take_key(enter());
+        state.take_event(prompt_ended(3, "00:01.000"));
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
+    fn a_model_picked_with_something_turned_on_waits_for_that() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices(), Some("claude"));
+        state.join(Addition::WebSearch, true);
+        assert!(matches!(state.due(), Some(Action::GiveMore(_))));
+
+        let mut state = state.for_the_next_session();
+
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+        assert_eq!(state.for_the_next_session().due(), None);
+    }
+
+    #[test]
+    fn a_prompt_typed_right_after_the_pick_waits_for_the_new_model() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices(), Some("claude"));
+        state.set_text("go on");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.text(), "go on");
+        assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+    }
+
+    #[test]
+    fn a_picked_model_does_not_follow_into_another_session() {
+        let mut state = on_a_made_up_model(vec![
+            prompt_started(2, "00:00.000", "go"),
+            prompt_ended(3, "00:01.000"),
+        ]);
+        state.show_models(made_up_choices(), Some("claude"));
+        state.set_text("/new");
+        assert_eq!(state.take_key(enter()), Some(Action::NewSession));
+        assert_eq!(state.for_the_next_session().picked, None);
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_used_leaves_the_session_on_its_own() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices(), Some("claude"));
+        state.due().unwrap();
+
+        state.not_replaced("no key");
+
+        assert_eq!(state.start_says, ["This session keeps its model: no key"]);
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
+    fn text_pasted_on_the_model_page_goes_to_its_search() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices(), None);
+        state.take_key(press(KeyCode::Char('/')));
+        state.take_paste("claude");
+        state.take_key(enter());
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+        assert_eq!(state.text(), "");
     }
 
     #[test]
