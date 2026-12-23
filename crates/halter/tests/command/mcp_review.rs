@@ -17,7 +17,7 @@ use nix::pty::{OpenptyResult, Winsize, openpty};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
-use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, run, set_up, write_program};
+use crate::mcp_servers::{TOKEN, TOKEN_NAME, offered, run, set_up, write_program, write_script};
 use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish, last_error_line, output};
 
@@ -502,7 +502,9 @@ fn a_program_that_a_project_puts_in_the_search_path_is_not_taken_for_the_servers
     write_program(&scratch, &script);
     let bin = scratch.workspace().join("bin");
     fs::create_dir(&bin).unwrap();
-    fs::copy("/bin/bash", bin.join("bash")).unwrap();
+    // Not a copy of bash itself, since a Mac kills a copy of one of its own programs.
+    let script = "#!/bin/bash\nexec /bin/bash \"$@\"\n";
+    write_script(&bin.join("bash"), script);
     let usual = std::env::var("PATH").unwrap();
     let path = format!("{}:{usual}", bin.display());
 
