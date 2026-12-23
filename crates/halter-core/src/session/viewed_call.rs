@@ -3,6 +3,7 @@
 use super::Session;
 use super::added_call::SavedAnswer;
 use crate::active_path::active_path;
+use crate::changed_profile::profile_now;
 use crate::clock::Clock;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::file_reader::request::{PictureFormat, WrittenPicture};
@@ -131,12 +132,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Whether the session's model reads pictures, or none when nobody said.
+    /// Whether the model in force reads pictures, or none when nobody said.
     fn reads_pictures(&self) -> Option<bool> {
-        match self.log.lines.first().map(|line| &line.entry) {
-            Some(Entry::SessionStarted(manifest)) => manifest.profile.model.reads_pictures,
-            Some(_) | None => None,
-        }
+        profile_now(&self.log.lines)?.model.reads_pictures
     }
 
     /// Saves the text `words` when it is too long to be shown. Says where the model finds it, with

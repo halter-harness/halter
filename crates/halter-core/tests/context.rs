@@ -8,6 +8,7 @@ use halter_core::model::{
     Block, CLEARED_LINE, Effort, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
 };
 use halter_core::more_tools::manifest_now;
+use halter_core::profile::ModelSettings;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::RewindKind;
 use serde_json::json;
@@ -123,7 +124,7 @@ fn assistant_of(entry: &Entry) -> Message {
     };
     Message::Assistant {
         blocks: blocks.clone(),
-        provider_content: provider_content.as_ref().clone(),
+        provider_content: Some(provider_content.as_ref().clone()),
         earlier_changed: false,
     }
 }
@@ -1334,4 +1335,219 @@ fn a_cleared_result_shows_no_picture() {
     assert_eq!(result.shown_pictures(), result.pictures);
     result.cleared = true;
     assert_eq!(result.shown_pictures(), []);
+}
+
+/// Adds the change to a model with `id` that reads pictures or not.
+fn change_model(lines: &mut Vec<Line>, id: &str, reads_pictures: Option<bool>) {
+    let mut settings = profile_now(lines).expect("line 0 is the manifest").clone();
+    id.clone_into(&mut settings.model.id);
+    settings.model.reads_pictures = reads_pictures;
+    let change = SessionChange {
+        profile: Some(Box::new(ChangedProfile::new(settings, None))),
+        ..SessionChange::default()
+    };
+    push(lines, Entry::SessionChanged(Box::new(change)));
+}
+
+/// Whether each reply of the request goes with the model's own copy, and the ids of all calls and
+/// of all results, in order.
+fn copies_and_ids(lines: &[Line]) -> (Vec<bool>, Vec<String>, Vec<String>) {
+    let (mut copies, mut calls, mut answers) = (Vec::new(), Vec::new(), Vec::new());
+    for message in build_request(lines)
+        .expect("the lines make a request")
+        .messages
+    {
+        match message {
+            Message::Assistant {
+                blocks,
+                provider_content,
+                ..
+            } => {
+                copies.push(provider_content.is_some());
+                calls.extend(blocks.into_iter().filter_map(|block| match block {
+                    Block::ToolCall { id, .. } | Block::MalformedToolCall { id, .. } => Some(id),
+                    Block::Text { .. } => None,
+                }));
+            }
+            Message::ToolResults { results } => {
+                answers.extend(results.into_iter().map(|result| result.call_id));
+            }
+            Message::User { .. } => {}
+        }
+    }
+    (copies, calls, answers)
+}
+
+#[test]
+fn another_models_replies_lose_its_own_copy_and_get_call_ids_from_their_place() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    let own = copies_and_ids(&lines);
+    assert_eq!(own.0, [true, true, true]);
+    assert_eq!(own.1, ["call_1", "call_2"]);
+
+    change_model(&mut lines, "example-model-2", Some(true));
+    let (copies, calls, answers) = copies_and_ids(&lines);
+    assert_eq!(copies, [false, false, false]);
+    assert_eq!(calls, ["h00000001", "h00000002"]);
+    assert_eq!(answers, calls);
+
+    // The first model gets its own replies back whole.
+    change_model(&mut lines, "example-model-1", Some(true));
+    assert_eq!(copies_and_ids(&lines), own);
+}
+
+#[test]
+fn a_reply_that_the_new_model_gave_goes_back_to_it_whole() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    change_model(&mut lines, "example-model-2", Some(true));
+    marks_after_one_more_reply(&mut lines);
+    assert_eq!(copies_and_ids(&lines).0, [false, false, false, true]);
+}
+
+#[test]
+fn an_id_that_another_model_used_twice_becomes_two() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    for line in &mut lines {
+        match &mut line.entry {
+            Entry::AssistantMessage { blocks, .. } => {
+                let twin = blocks.first().cloned();
+                for block in blocks.iter_mut() {
+                    if let Block::ToolCall { id, .. } = block {
+                        "functions.view:0".clone_into(id);
+                    }
+                }
+                // Two calls in one reply, of which the second has an id of its own.
+                if line.seq == 3
+                    && let Some(Block::ToolCall { name, input, .. }) = twin
+                {
+                    let id = "functions.view:1".to_owned();
+                    blocks.push(Block::ToolCall { id, name, input });
+                }
+            }
+            Entry::ToolCallStarted { call_id, .. } | Entry::ToolCallFinished { call_id, .. } => {
+                "functions.view:0".clone_into(call_id);
+            }
+            _ => {}
+        }
+    }
+    let mut second = lines[5].clone();
+    if let Entry::ToolCallFinished { call_id, .. } = &mut second.entry {
+        "functions.view:1".clone_into(call_id);
+    }
+    // The record keeps its chain: the second result goes right after the first.
+    second.parent = Some(5);
+    lines.insert(6, second);
+    for (place, line) in lines.iter_mut().enumerate().skip(6) {
+        line.seq = place as u64;
+        line.parent = Some(place as u64 - 1);
+    }
+    change_model(&mut lines, "example-model-2", Some(true));
+
+    let (_, calls, answers) = copies_and_ids(&lines);
+
+    assert_eq!(calls, ["h00000001", "h00000002", "h00000003"]);
+    assert_eq!(answers, calls);
+}
+
+#[test]
+fn a_reply_counts_as_another_models_by_id_address_and_format() {
+    let changes: [fn(&mut ModelSettings); 4] = [
+        |model| "example-model-2".clone_into(&mut model.id),
+        |model| model.base_url = Some("http://localhost:9090/v1".to_owned()),
+        |model| model.provider = Provider::OpenaiResponses,
+        |model| model.effort = None,
+    ];
+    let own = changes.map(|change| {
+        let mut lines = lines_of(PICTURE_RECORD);
+        let mut settings = profile_now(&lines).unwrap().clone();
+        change(&mut settings.model);
+        let change = SessionChange {
+            profile: Some(Box::new(ChangedProfile::new(settings, None))),
+            ..SessionChange::default()
+        };
+        push(&mut lines, Entry::SessionChanged(Box::new(change)));
+        copies_and_ids(&lines).0[0]
+    });
+    assert_eq!(own, [false, false, false, true]);
+}
+
+#[test]
+fn a_model_that_reads_no_pictures_gets_a_line_for_each_and_one_that_does_gets_them_back() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    let shown = |lines: &[Line]| -> Vec<ToolResult> {
+        let messages = build_request(lines).unwrap().messages.into_iter();
+        messages
+            .filter_map(|message| match message {
+                Message::ToolResults { results } => Some(results),
+                Message::User { .. } | Message::Assistant { .. } => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let before = shown(&lines);
+    assert_eq!(files_of(&before[1]), ["outputs/8-1.png"]);
+
+    for unread in [Some(false), None] {
+        change_model(&mut lines, "example-model-2", unread);
+        let results = shown(&lines);
+        assert_eq!(files_of(&results[1]), Vec::<&str>::new());
+        assert_eq!(
+            results[1].output,
+            format!(
+                "{}\n[You can't read pictures, so this one is left out. Its copy is in \
+                 $HALTER_OUTPUTS/8-1.png]",
+                before[1].output
+            )
+        );
+        // The copy that is gone keeps the line that says so.
+        assert_eq!(results[0].output, before[0].output);
+    }
+
+    change_model(&mut lines, "example-model-3", Some(true));
+    assert_eq!(files_of(&shown(&lines)[1]), ["outputs/8-1.png"]);
+}
+
+/// Adds one more prompt with its answer, and returns whether each reply of the next request is
+/// marked as given before something changed.
+fn marks_after_one_more_reply(lines: &mut Vec<Line>) -> Vec<bool> {
+    let reply = lines
+        .iter()
+        .rfind(|line| matches!(line.entry, Entry::AssistantMessage { .. }))
+        .expect("the record has a reply")
+        .entry
+        .clone();
+    push(lines, prompt(2, "go on"));
+    push(lines, reply);
+    marks(lines)
+}
+
+fn marks(lines: &[Line]) -> Vec<bool> {
+    let request = build_request(lines).expect("the lines make a request");
+    let messages = request.messages.into_iter();
+    messages
+        .filter_map(|message| match message {
+            Message::Assistant {
+                earlier_changed, ..
+            } => Some(earlier_changed),
+            Message::User { .. } | Message::ToolResults { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_reply_is_marked_when_its_model_saw_the_pictures_otherwise_than_now() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    change_model(&mut lines, "example-model-1", Some(false));
+    // The first reply came before any picture, and the last one saw what is sent now.
+    let left_out = [false, true, true, false];
+    assert_eq!(marks_after_one_more_reply(&mut lines), left_out);
+
+    // Another change that leaves the pictures as they are marks nothing more.
+    change_model(&mut lines, "example-model-1", None);
+    assert_eq!(marks(&lines), left_out);
+
+    // The pictures are back, so it is the last reply that saw something else. The second is still
+    // marked for the picture that went missing after it.
+    change_model(&mut lines, "example-model-1", Some(true));
+    assert_eq!(marks(&lines), [false, true, false, true]);
 }

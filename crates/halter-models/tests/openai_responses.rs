@@ -330,7 +330,7 @@ async fn the_reply_goes_back_as_its_own_items_with_the_tool_results_after() {
         ask("Run the tests."),
         Message::Assistant {
             blocks: first.blocks,
-            provider_content: first.provider_content,
+            provider_content: Some(first.provider_content),
             earlier_changed: false,
         },
         Message::ToolResults {

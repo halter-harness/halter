@@ -163,7 +163,7 @@ async fn the_reply_goes_back_unchanged_with_the_tool_results() {
         ask("Run the tests."),
         Message::Assistant {
             blocks: first.blocks,
-            provider_content: first.provider_content,
+            provider_content: Some(first.provider_content),
             earlier_changed: false,
         },
         Message::ToolResults {
@@ -391,12 +391,12 @@ fn after_one_clear() -> ModelRequest {
     };
     let reply = |id: &str| Message::Assistant {
         blocks: vec![call(id)],
-        provider_content: halter_core::model::ProviderContent {
+        provider_content: Some(halter_core::model::ProviderContent {
             provider: Provider::Anthropic,
             message: json!({"role": "assistant", "content": [
                 {"type": "tool_use", "id": id, "name": "shell", "input": {"command": "make test"}},
             ]}),
-        },
+        }),
         earlier_changed: false,
     };
     request(vec![
