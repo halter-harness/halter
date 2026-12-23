@@ -193,12 +193,12 @@ const HOSTS_IN_THE_POLICY: &str = "To allow them in every session of this projec
 /// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
 /// also gives the lines that allow them in every session, since the answer covers only this one.
 fn hosts_question(call_id: &str, hosts: &[String], project: &Path) -> GateQuestion {
-    // As TOML writes it, so a quote in the folder's name does no harm.
+    // The library quotes each value, so a quote in a name can't end it.
     let folder = toml::Value::from(shown_in_order(&project.to_string_lossy()));
     let shown_hosts: Vec<String> = hosts.iter().map(|host| shown_in_order(host)).collect();
     let listed: Vec<String> = shown_hosts
         .iter()
-        .map(|host| format!("\"{host}\""))
+        .map(|host| toml::Value::from(host.as_str()).to_string())
         .collect();
     GateQuestion {
         call_id: call_id.to_owned(),
@@ -440,6 +440,14 @@ mod tests {
             ]
         );
         assert_eq!(question.allow_key(), KeyHint::new("y", ALLOW_THEM));
+
+        let odd = Question::Hosts {
+            hosts: vec!["pypi.org\",\"*.com".to_owned()],
+        };
+        let odd = GateQuestion::new("call_1", &odd, "curl", Path::new("/a\"b\nc"), None);
+        let policy: toml::Table = odd.script_files.join("\n").parse().unwrap();
+        let project = &policy["project"][0];
+        assert_eq!(project["public_hosts"].as_array().unwrap().len(), 1);
         assert_eq!(
             question.other_keys(),
             [KeyHint::new("n", KEEP_REFUSING_THEM)]

@@ -14,7 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
-use crate::ui::gate_question::{SETTLE, settled};
+use crate::ui::gate_question::{SETTLE, settled, shown_in_order};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
@@ -211,10 +211,16 @@ impl Question {
                     .as_ref()
                     .map(|review| review.profile.display());
                 let model = profile.map_or_else(String::new, |path| format!(" in {path}"));
+                let sent = match &policy.review {
+                    Some(review) if review.send_files => {
+                        " Its provider is sent the script files that such a call runs."
+                    }
+                    _ => "",
+                };
                 format!(
                     "In new sessions, the model{model} approves or refuses calls in your place. \
                      It can approve a command that you would refuse. You answer only when it \
-                     can't decide."
+                     can't decide.{sent}"
                 )
             }
             Question::UnreadableRuns => "Your sandbox setting is outside, so Halter stops a \
@@ -869,13 +875,13 @@ impl BrokenFile {
             PolicyError::Unreadable { error, .. } => error.to_string(),
             PolicyError::BadValue { key, problem, .. } => format!("{key}: {problem}"),
             PolicyError::ProjectFileAllows { key, .. } => {
-                format!("It may hold only the [rules] table, and it holds {key}.")
+                format!("It may hold only the [rules] table, and it holds {key:?}.")
             }
         };
         BrokenFile {
             is_own: error.path() == own,
             line: error.line(),
-            problem,
+            problem: shown_in_order(&problem),
             opens_at_line,
         }
     }
@@ -1104,10 +1110,16 @@ pub(crate) mod tests {
         let mut page = SettingsPage::new(named, in_force());
         press_all(&mut page, &[DOWN, RETURN, DOWN, DOWN, DOWN, RETURN]);
         assert!(text(&page).contains("the model in /home/dev/reviewer.toml approves or refuses"));
+        assert!(text(&page).contains("is sent the script files"));
         assert!(matches!(
             press(&mut page, Y),
             Asked::Change(_, PolicyChange::WhenAsked(WhenAsked::Review))
         ));
+
+        let named = file("[review]\nprofile = \"/home/dev/reviewer.toml\"\nsend_files = false\n");
+        let mut page = SettingsPage::new(named, in_force());
+        press_all(&mut page, &[DOWN, RETURN, DOWN, DOWN, RETURN]);
+        assert!(!text(&page).contains("is sent the script files"));
     }
 
     #[test]
@@ -1194,6 +1206,14 @@ pub(crate) mod tests {
         let why = "Your editor could not start.";
         page.file_is(page.file.clone(), Some(why.to_owned()), LOOK);
         assert!(text(&page).contains(why));
+    }
+
+    #[test]
+    fn an_error_shows_the_characters_that_would_turn_its_text_around() {
+        let page = SettingsPage::new(file("\"a\u{202e}b\" = 1\n"), in_force());
+        let shown = text(&page);
+        assert!(shown.contains("unknown field"), "{shown}");
+        assert!(!shown.contains('\u{202e}'), "{shown}");
     }
 
     #[test]
