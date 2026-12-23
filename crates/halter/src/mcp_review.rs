@@ -172,9 +172,11 @@ impl Reviewed {
         let Some(approved) = &self.approved else {
             return Standing::New;
         };
+        let install = self.install.clone();
+        let install = install.with_approved_caches(&approved.pin.files);
         let now = Pin {
             settings: self.settings.pinned(),
-            files: self.install.pinned().clone(),
+            files: install.pinned().clone(),
             tools: approved.pin.tools.clone(),
         };
         let changes = now.changes_since(&approved.pin);

@@ -14,6 +14,9 @@ use crate::sha256::{sha256_hex, sha256_hex_read};
 /// The most files, links and folders an install may hold.
 const MOST_INSTALL_ENTRIES: usize = 50_000;
 
+/// The folder beside a Python module that holds it compiled.
+const PYTHON_CACHE: &str = "__pycache__";
+
 /// The most bytes the files of an install may hold.
 const MOST_INSTALL_BYTES: u64 = 1024 * 1024 * 1024;
 
@@ -85,6 +88,35 @@ impl PinnedFiles {
         &self.0
     }
 
+    /// Replaces what lies in each `__pycache__` folder that is not as `approved` has it with what
+    /// was approved there, and returns those folders.
+    pub(crate) fn keep_approved_caches(&mut self, approved: &PinnedFiles) -> BTreeSet<PathBuf> {
+        let caches = |pin: &PinnedFiles| {
+            let mut caches: BTreeMap<PathBuf, BTreeMap<String, PinnedEntry>> = BTreeMap::new();
+            for (path, entry) in &pin.0 {
+                if let Some(folder) = cache_folder(path) {
+                    let cache = caches.entry(folder).or_default();
+                    cache.insert(path.clone(), entry.clone());
+                }
+            }
+            caches
+        };
+        let (now, approved) = (caches(self), caches(approved));
+        let folders = now.keys().chain(approved.keys());
+        let changed: BTreeSet<PathBuf> = folders
+            .filter(|folder| now.get(*folder) != approved.get(*folder))
+            .cloned()
+            .collect();
+        for folder in &changed {
+            for path in now.get(folder).into_iter().flat_map(BTreeMap::keys) {
+                self.0.remove(path);
+            }
+            self.0
+                .extend(approved.get(folder).cloned().unwrap_or_default());
+        }
+        changed
+    }
+
     /// The path of every file and link that this pin covers, and where each link leads. A folder
     /// is not among them, though a new file in one changes the pin too.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
@@ -96,6 +128,16 @@ impl PinnedFiles {
             std::iter::once(Path::new(path)).chain(target)
         })
     }
+}
+
+/// The folder that `path` lies in with modules that Python compiled, if it does.
+fn cache_folder(path: &str) -> Option<PathBuf> {
+    let folders = Path::new(path).ancestors().skip(1);
+    // The topmost one holds the others.
+    folders
+        .filter(|folder| folder.ends_with(PYTHON_CACHE))
+        .last()
+        .map(Path::to_owned)
 }
 
 /// Pins `roots`, each an absolute path to a file or a folder with all it holds but the paths in

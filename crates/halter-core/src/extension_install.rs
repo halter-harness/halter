@@ -30,8 +30,8 @@ pub enum CertificateCheck {
 pub struct ExtensionInstall {
     /// The files and folders the pin starts from, as the policy file and the program name them.
     pub(crate) roots: Vec<PathBuf>,
-    /// Folders in the install that its Python passes over. They are neither pinned nor shown, so
-    /// what the user installs there for other programs changes nothing here.
+    /// Folders in the install that its Python does without. They are not shown, so whatever the
+    /// user's other programs put there changes nothing here.
     pub(crate) left_out: Vec<PathBuf>,
     /// The roots that are libraries, by the paths they are loaded from, with their settings.
     pub(crate) libraries: Vec<PathBuf>,
@@ -77,6 +77,20 @@ impl ExtensionInstall {
             pinned,
             certificate_check,
         })
+    }
+
+    /// This install without the folders of compiled modules, called `__pycache__`, that are not as
+    /// `approved` has them. In their place its pin has what was approved, and the program is not
+    /// shown them.
+    ///
+    /// Python writes such a folder beside a module when any program first uses it, so with the
+    /// library of a shared Python they change all the time. A program that can't see one compiles
+    /// the module itself, from the source that is pinned.
+    #[must_use]
+    pub fn with_approved_caches(mut self, approved: &PinnedFiles) -> ExtensionInstall {
+        self.left_out
+            .extend(self.pinned.keep_approved_caches(approved));
+        self
     }
 
     /// What checks the certificates of the hosts the program connects to. The sandbox on macOS
@@ -442,6 +456,52 @@ mod tests {
             assert!(scratch.pins(&install, shared), "{read:?}");
             assert_eq!(install.left_out, [] as [PathBuf; 0]);
         }
+    }
+
+    #[test]
+    fn modules_that_python_compiled_since_the_yes_are_set_aside() {
+        let scratch = Scratch::new("caches");
+        let python = scratch.python("python");
+        let library = "python/lib/python3.13";
+        let write = |cache: &str, text: &str| {
+            scratch.program(&format!("{library}/{cache}"), text);
+        };
+        write("json/__pycache__/decoder.pyc", "decoder");
+        write("__pycache__/os.pyc", "os");
+        write("test/__pycache__/deeper/__pycache__/old.pyc", "old");
+        let approved = scratch.install(&python, &[]);
+        let since = || {
+            let install = scratch.install(&python, &[]);
+            install.with_approved_caches(approved.pinned())
+        };
+        assert_eq!(since(), approved);
+
+        // One folder is new, one has a new file, one has a changed one and one is gone.
+        write("email/__pycache__/parser.pyc", "parser");
+        write("__pycache__/re.pyc", "re");
+        write("json/__pycache__/decoder.pyc", "another");
+        fs::remove_dir_all(scratch.path(&format!("{library}/test"))).unwrap();
+        let install = since();
+        assert_eq!(install.pinned(), approved.pinned());
+        let set_aside = [
+            "__pycache__",
+            "email/__pycache__",
+            "json/__pycache__",
+            "test/__pycache__",
+        ];
+        let set_aside = set_aside.map(|cache| scratch.path(library).join(cache));
+        assert_eq!(install.left_out, set_aside);
+
+        // A module itself is what the user approved, wherever it lies.
+        write("json/__pycache__.py", "a module");
+        write("os.py", "changed");
+        let changed = since();
+        assert!(scratch.pins(&changed, &format!("{library}/json/__pycache__.py")));
+        let os = scratch.path(library).join("os.py").display().to_string();
+        assert_ne!(
+            changed.pinned().entries()[&os],
+            approved.pinned().entries()[&os]
+        );
     }
 
     #[test]
