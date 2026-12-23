@@ -61,7 +61,7 @@ timeout_s = 3600
 [[project]]
 path = "~/code/shop"
 mcp = ["issue-tracker_2", "github"]
-hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"], enabled = false }]
+hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.sh"], read = ["/opt/formatter"], enabled = false }]
 "#,
     );
     let home = |path: &str| scratch.home().join(path).to_str().unwrap().to_owned();
@@ -118,6 +118,7 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
                 when: HookTime::BeforeCall,
                 tools: words(&["shell", "github__create_issue"]),
                 command: vec![home("hooks/no-publish.sh"), "--strict".to_owned()],
+                read: Vec::new(),
                 time_limit: Duration::from_secs(3600),
                 enabled: true,
             },
@@ -125,6 +126,7 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
                 when: HookTime::AfterCall,
                 tools: words(&["edit"]),
                 command: words(&["/opt/hooks/format.sh"]),
+                read: vec![PathBuf::from("/opt/formatter")],
                 time_limit: Duration::from_secs(10),
                 enabled: false,
             },
