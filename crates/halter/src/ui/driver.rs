@@ -1116,7 +1116,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.approved_anew.clone_from(state.servers_approved());
     in_force.has_outside_text = state.has_outside_text();
     in_force.joining.clone_from(state.joining());
-    in_force.uncached_once = uncached_once(state, facts.price_of_a_cache_miss);
+    in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
         hook.is_on = state.hook_switched(&hook.set).unwrap_or(hook.is_on);
     }

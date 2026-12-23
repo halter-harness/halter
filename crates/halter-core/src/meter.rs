@@ -8,9 +8,12 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
+use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line};
 use crate::model::Usage;
+use crate::profile::Profile;
 use crate::receipt::RewindKind;
+use crate::totals::RunningCost;
 
 /// The smallest previous request the cache check looks at. Below this a provider may not cache
 /// at all, so a small cache read says nothing.
@@ -36,10 +39,11 @@ pub struct MeterRow {
     pub cache_read_share: Option<f64>,
     /// What the call cost in US dollars, as the record stored it.
     pub cost_usd: Option<f64>,
-    /// What the session has cost up to and including this call, or none without prices or once a
-    /// reply's tokens went unreported.
+    /// What the session has cost up to and including this call, or none once it had a call to a
+    /// model without prices or a reply whose tokens went unreported.
     pub session_cost_usd: Option<f64>,
-    /// Request tokens over the profile's `window_tokens`, or none when either is missing.
+    /// Request tokens over the `window_tokens` of the profile the call was made with, or none when
+    /// either is missing.
     pub window_share: Option<f64>,
     /// Set when the cache read far less than the call before it, which a healthy cache never
     /// does.
@@ -81,20 +85,18 @@ struct Previous {
 /// Works out one row for each model call in `lines`, in record order.
 ///
 /// `lines` are the whole record, since a call on a branch that a rewind left was paid for too.
-/// The first call after a rewind of the conversation gets no cache check.
+/// The first call after a rewind of the conversation, or to a model the session changed to, gets no
+/// cache check.
 ///
-/// They start with line 0, which holds the profile's prices and window. Every reply, failed
+/// They start with line 0, which holds the first profile's prices and window. Every reply, failed
 /// call and stopped call gets a row, with or without token counts, and so does each review, on a
 /// row of its own. A review is left out of the cache check and has no window share, since the
 /// reviewer's request is not the session's.
 pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
-    let (has_prices, window_tokens) = match lines.first().map(|line| &line.entry) {
-        Some(Entry::SessionStarted(manifest)) => (
-            manifest.profile.price_usd_per_million_tokens.is_some(),
-            manifest.profile.model.window_tokens,
-        ),
-        _ => (false, None),
-    };
+    let mut profile = lines.first().and_then(|line| match &line.entry {
+        Entry::SessionStarted(manifest) => Some(&manifest.profile),
+        _ => None,
+    });
     let mut rows = Vec::new();
     let mut prompt = 0;
     let mut latest_turn = 0;
@@ -102,7 +104,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     let mut previous: Option<Previous> = None;
     let mut cache_seen = false;
     let mut cleared_since_previous = false;
-    let mut session_cost_usd = has_prices.then_some(0.0);
+    let mut session_cost = RunningCost::default();
     for line in lines {
         if let Entry::PromptStarted { prompt: number, .. } = &line.entry {
             prompt = *number;
@@ -123,21 +125,27 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         {
             previous = None;
         }
+        if let Some(changed) = changed_to(&line.entry) {
+            // Another model has a cache of its own, which holds nothing of this session yet.
+            if !profile.is_some_and(|before| is_same_model(before, changed)) {
+                previous = None;
+                cache_seen = false;
+            }
+            profile = Some(changed);
+        }
+        session_cost.take_in(&line.entry);
+        let session_cost_usd = session_cost
+            .usd(profile.is_some_and(|profile| profile.price_usd_per_million_tokens.is_some()));
         if let Entry::ApprovalReviewed {
             usage, cost_usd, ..
         } = &line.entry
         {
-            // A review with no cost makes the session's cost unknown, as in its totals.
-            session_cost_usd = session_cost_usd
-                .zip(*cost_usd)
-                .map(|(total, cost)| total + cost);
             let at = (prompt, latest_turn);
             rows.push(review_row(line.seq, at, usage, *cost_usd, session_cost_usd));
         }
         let Some((turn, outcome, usage, cost_usd)) = call_ended(&line.entry) else {
             continue;
         };
-        session_cost_usd = add_cost(session_cost_usd, outcome, usage.as_ref(), cost_usd);
         let request_tokens = usage.as_ref().map(tokens_in_request);
         let cold = usage
             .as_ref()
@@ -155,7 +163,7 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
             cache_read_share: usage.as_ref().and_then(cache_read_share),
             cost_usd,
             session_cost_usd,
-            window_share: request_tokens.zip(window_tokens).map(|(n, w)| share(n, w)),
+            window_share: window_share(request_tokens, profile),
             cold,
         });
         if let Some(usage) = usage {
@@ -181,6 +189,45 @@ pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
         }
     }
     rows
+}
+
+/// The latest call in `lines`, with its window share worked out for the model the session goes by
+/// now, or none before the first call.
+///
+/// After a change of model it says nothing of the cache, which was the other model's.
+pub fn meter_now(lines: &[Line]) -> Option<MeterRow> {
+    let mut row = meter_rows(lines).pop()?;
+    let now = profile_now(lines)?;
+    let called = profile_now(&lines[..lines.partition_point(|line| line.seq < row.seq)])?;
+    if !is_same_model(called, now) {
+        row.cache_read_share = None;
+        row.cold = None;
+    }
+    if row.outcome != CallOutcome::Review {
+        row.window_share = window_share(row.request_tokens, Some(now));
+    }
+    Some(row)
+}
+
+/// Whether two profiles name the same model at the same address, so one cache serves both.
+fn is_same_model(one: &Profile, other: &Profile) -> bool {
+    let place = |profile: &Profile| {
+        let model = &profile.model;
+        (model.provider, model.id.clone(), model.base_url.clone())
+    };
+    place(one) == place(other)
+}
+
+/// The profile that `entry` changes the session to, if it does.
+fn changed_to(entry: &Entry) -> Option<&Profile> {
+    match entry {
+        Entry::SessionChanged(change) => change.profile.as_deref().map(|change| &change.settings),
+        _ => None,
+    }
+}
+
+fn window_share(request_tokens: Option<u64>, profile: Option<&Profile>) -> Option<f64> {
+    Some(share(request_tokens?, profile?.model.window_tokens?))
 }
 
 /// The turn, outcome, tokens and cost of a session model call that `entry` ends, or none for
@@ -248,22 +295,6 @@ fn review_row(
         session_cost_usd,
         window_share: None,
         cold: None,
-    }
-}
-
-/// Adds one call to the session's cost, the same way the prompt's totals count it: a reply with
-/// no token counts makes the cost unknown from then on, and a failed or stopped call with none
-/// adds nothing, since it may have cost nothing.
-fn add_cost(
-    total: Option<f64>,
-    outcome: CallOutcome,
-    usage: Option<&Usage>,
-    cost_usd: Option<f64>,
-) -> Option<f64> {
-    match (outcome, usage) {
-        (CallOutcome::Reply, None) => None,
-        (CallOutcome::Failed | CallOutcome::Stopped | CallOutcome::Review, None) => total,
-        (_, Some(_)) => total.map(|total| total + cost_usd.unwrap_or_default()),
     }
 }
 

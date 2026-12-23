@@ -57,7 +57,7 @@ use crate::model::{
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
 use crate::policy::Policy;
-use crate::profile::{ContextSettings, Prices, Profile};
+use crate::profile::{ContextSettings, Profile};
 use crate::project_instructions;
 use crate::proxy::public_hosts::PublicHosts;
 use crate::receipt::{FilesUntouched, Receipt};
@@ -544,7 +544,6 @@ fn create<C: Clock, M>(
         });
     };
     let workspace_text = workspace_text.to_owned();
-    let prices = setup.profile.price_usd_per_million_tokens;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
     let hidden_env = hidden_keys(
         setup.profile.model.api_key_env.iter().cloned().collect(),
@@ -609,7 +608,6 @@ fn create<C: Clock, M>(
         sandbox,
         gate,
         limits: setup.limits,
-        prices,
         clock: setup.clock,
         model,
         review,
@@ -737,7 +735,6 @@ pub(crate) struct Parts<C, M> {
     /// What a shell call meets before it runs.
     pub(crate) gate: CallGate,
     pub(crate) limits: Limits,
-    pub(crate) prices: Option<Prices>,
     pub(crate) clock: C,
     pub(crate) model: M,
     /// The reviewer that answers under `review`, and what it is told a command can reach.
@@ -888,7 +885,6 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         workspace: parts.workspace,
         gate: parts.gate,
         limits: parts.limits,
-        prices: parts.prices,
         model: parts.model,
         review: parts.review,
         finish_check: parts.finish_check,
@@ -1052,7 +1048,6 @@ pub(crate) struct Session<C, M> {
     workspace: PathBuf,
     gate: CallGate,
     limits: Limits,
-    prices: Option<Prices>,
     clock: C,
     model: M,
     review: Option<Review<M>>,
@@ -2931,9 +2926,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         self.limits.reached(&used)
     }
 
-    /// What tokens cost, or none without prices or without the tokens.
+    /// What tokens cost with the model in force, or none without prices or without the tokens.
     fn cost_of(&self, usage: Option<&Usage>) -> Option<f64> {
-        cost_usd(usage?, self.prices.as_ref())
+        let profile = profile_now(&self.log.lines)?;
+        cost_usd(usage?, profile.price_usd_per_million_tokens.as_ref())
     }
 
     /// Makes one model call, passing its text on as it arrives, unless the prompt is cancelled
@@ -2992,8 +2988,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
 
     /// Writes the prompt's last line, with what it and the session have used.
     async fn write_prompt_ended(&mut self, end: EndReason) -> Result<EndReason, SessionError> {
-        let (prompt_totals, session_totals) =
-            prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
+        let (prompt_totals, session_totals) = prompt_and_session_totals(&self.log.lines);
         self.write(Entry::PromptEnded {
             prompt: self.prompt,
             end: end.clone(),
@@ -3007,7 +3002,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// What the prompt and the session have used, counted from the record, so a resumed prompt
     /// keeps the turns it used before.
     fn used(&self) -> Used {
-        let (prompt, session) = prompt_and_session_totals(&self.log.lines, self.prices.as_ref());
+        let (prompt, session) = prompt_and_session_totals(&self.log.lines);
         Used {
             prompt_turns: prompt.turns,
             prompt_time: self.prompt_time(),
