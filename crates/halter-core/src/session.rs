@@ -2117,7 +2117,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: run.bytes_left_out,
             output: run.output,
             output_file: run.output_file,
-            network: run.network,
+            network: run.network.map(Box::new),
             workspace_after: after.snapshot,
             closed_late: false,
             outside_text: false,

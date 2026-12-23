@@ -266,7 +266,8 @@ pub enum Entry {
         // bytes as before the field existed, and the schema has no null for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "NetworkUse")]
-        network: Option<NetworkUse>,
+        // Boxed because few calls have one, and it would make every line larger.
+        network: Option<Box<NetworkUse>>,
         /// The snapshot of the workspace taken just after the call, or none when there is none.
         // Left out of the line when absent, so a call without one writes the line as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
