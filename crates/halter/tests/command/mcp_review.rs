@@ -16,13 +16,13 @@ use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, finish, last_error_line, output};
 
 /// The first lines of every test server.
-const START: &str = r#"#!/bin/bash
+pub(crate) const START: &str = r#"#!/bin/bash
 answer() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$1"; }
 has=${EXAMPLE_TRACKER_TOKEN:+key} proxy=${HTTP_PROXY:+proxy}
 "#;
 
 /// The rest of one whose tool `look` says what the server was given.
-const SERVE: &str = r#"
+pub(crate) const SERVE: &str = r#"
 while IFS= read -r line; do
   [[ $line =~ \"id\":([0-9]+) ]] || continue
   id=${BASH_REMATCH[1]}
@@ -39,7 +39,7 @@ done
 
 /// A folder whose policy has the server and a project that uses it. Its tool `end` is in the
 /// policy and not in the server.
-fn with_server(script: &str) -> Scratch {
+pub(crate) fn with_server(script: &str) -> Scratch {
     let scratch = Scratch::on_disk("http://127.0.0.1:9");
     set_up(&scratch, "");
     write_program(&scratch, script);
@@ -57,7 +57,7 @@ pub(crate) fn flat(text: &str) -> String {
 }
 
 /// The pins file as text, or nothing when there is none.
-fn pins(scratch: &Scratch) -> String {
+pub(crate) fn pins(scratch: &Scratch) -> String {
     fs::read_to_string(scratch.path().join("home/.halter/pins.json")).unwrap_or_default()
 }
 
@@ -191,25 +191,34 @@ fn nothing_left(scratch: &Scratch) {
     }
 }
 
+/// A server that goes on when its input closes, and says where a test sees it that it runs.
+pub(crate) const NEVER_ANSWERS: &str =
+    "#!/bin/bash\ntouch \"$TMPDIR/runs\"\nwhile :; do sleep 1; done\n";
+
+/// Whether such a server has started.
+pub(crate) fn says_it_runs(scratch: &Scratch) -> bool {
+    let folders = fs::read_dir(scratch.path().join("home/.halter/temp"));
+    let mut folders = folders.into_iter().flatten().flatten();
+    folders.any(|folder| folder.path().join("runs").exists())
+}
+
 #[test]
 fn a_stop_ends_the_server_that_runs_for_the_review() {
-    // It goes on when its input closes, and says where the test sees it that it runs.
-    let scratch = with_server("#!/bin/bash\ntouch \"$TMPDIR/runs\"\nwhile :; do sleep 1; done\n");
+    let scratch = with_server(NEVER_ANSWERS);
     let temp = scratch.path().join("tmp");
     fs::create_dir_all(&temp).unwrap();
     let mut dialog = review_with(&scratch, &[("TMPDIR", temp.to_str().unwrap())]);
     dialog.page();
     dialog.send("y");
-    let servers = scratch.path().join("home/.halter/temp");
-    wait_until("the server runs", || {
-        let folders = fs::read_dir(&servers).into_iter().flatten().flatten();
-        folders
-            .map(|folder| folder.path().join("runs"))
-            .any(|runs| runs.exists())
-    });
+    wait_until("the server runs", || says_it_runs(&scratch));
     stop(dialog);
     nothing_left(&scratch);
     assert_eq!(fs::read_dir(&temp).unwrap().count(), 0);
+    server_is_gone(&scratch);
+}
+
+/// Waits until no program of the server runs.
+pub(crate) fn server_is_gone(scratch: &Scratch) {
     let program = scratch.path().join("home/tracker/serve");
     wait_until("the server is gone", || {
         let found = Command::new("pgrep").arg("-f").arg(&program).output();

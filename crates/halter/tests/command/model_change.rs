@@ -33,6 +33,19 @@ fn own_profile(scratch: &Scratch) -> PathBuf {
     scratch.path().join("home/.halter/profile.toml")
 }
 
+/// Keeps a new price list with `claude-opus-5-5` in Halter's home folder, so picking that model
+/// downloads none.
+fn keep_a_price_list(scratch: &Scratch) {
+    let folder = scratch.path().join("home/.halter/prices");
+    fs::create_dir_all(&folder).unwrap();
+    let list = json!({"id": "anthropic", "models": {"claude-opus-5-5": {
+        "capabilities": {"tools": {"supported": true}, "reasoning": {"effort": ["high", "max"]}},
+        "limit": {"context": 200_000, "output": 32_000},
+        "cost": {"text": {"input": {"price": 3.0}, "output": {"price": 6.0}}},
+    }}});
+    fs::write(folder.join("anthropic.json"), list.to_string()).unwrap();
+}
+
 /// Keeps the conversation when the page asks, and waits for the change from one model to another.
 fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
     halter.written.wait_for_a_row("Keep the conversation");
@@ -274,6 +287,7 @@ fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() 
 fn a_session_started_with_a_profile_flag_saves_no_model() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::on_disk(&server.base_url);
+    keep_a_price_list(&scratch);
     let profile = scratch.path().join("profile.toml");
     let before = fs::read_to_string(&profile).unwrap();
     let flags = ["--profile", profile.to_str().unwrap()];
@@ -358,6 +372,7 @@ fn a_new_session_that_changes_its_model_at_once_still_says_that_it_is_new() {
 fn a_session_started_with_a_model_flag_keeps_the_profile_file_as_it_is() {
     let server = ModelServer::start(Vec::new());
     let scratch = Scratch::on_disk(&server.base_url);
+    keep_a_price_list(&scratch);
     let keys = [("ANTHROPIC_API_KEY", "made-up")];
     let mut halter = start(&scratch, &["--model", "example-model-3"], &keys);
     let before = fs::read_to_string(own_profile(&scratch)).unwrap();

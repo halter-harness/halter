@@ -26,8 +26,9 @@ use crate::additions::Addition;
 use crate::listed_hooks::{ListedHook, SessionHook};
 use crate::listed_servers::ListedServer;
 use crate::listed_skills::ListedSkill;
+use crate::server_review::{OfferingServer, ReadServer, Started};
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
-use crate::ui::gate_question::{SETTLE, settled};
+use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
@@ -43,6 +44,7 @@ mod hooks;
 mod joining;
 mod note_proposals;
 mod reviewed;
+mod server_steps;
 mod servers;
 mod skills;
 mod tool_permission;
@@ -55,6 +57,9 @@ pub(crate) use hooks::tests as hook_examples;
 pub(crate) use hooks::{NEW_ONES_RUN_IT, hook_stays_off, hook_switched_here};
 pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
 pub(crate) use reviewed::{Reviewed, ToReview};
+pub(crate) use server_steps::ApprovedServer;
+#[cfg(test)]
+pub(crate) use server_steps::tests as review_examples;
 pub(crate) use servers::server_switched_here;
 use servers::switched_here;
 #[cfg(test)]
@@ -71,8 +76,17 @@ pub(crate) use web_search::{search_switched_here, words_for_the_search};
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
 
+/// The fewest columns in which the last cell of a table's rows says what it has to.
+const LEAST_OF_THE_LAST_COLUMN: usize = 20;
+
 /// The days of checkpoints the page offers to keep.
 const DAYS_OFFERED: [u32; 5] = [7, 14, 30, 90, 365];
+
+/// What Esc does to a server that is being reviewed.
+const LEAVE_IT_OFF: &str = "leave it off";
+
+/// What `e` does.
+const OPEN_THE_FILE: &str = "open policy.toml in your editor";
 
 /// What a broken file means for sessions.
 const STOPS_NEW_SESSIONS: &str = "This session keeps the settings it started with. New sessions \
@@ -164,6 +178,8 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
+    /// The MCP servers that the user approved in it.
+    pub(crate) approved_anew: BTreeSet<String>,
     /// Whether it has read text from a website or an MCP server, after which its model can propose
     /// no notes.
     pub(crate) has_outside_text: bool,
@@ -265,6 +281,14 @@ pub(crate) enum Asked {
     Review(ToReview),
     /// To keep the user's yes to what they were shown and turn it on.
     Approve(Reviewed),
+    /// To read the MCP server of this name for a review.
+    ReadServer(String),
+    /// To start a server for the second step of its review, with its credentials or without.
+    StartServer(Box<ReadServer>, bool),
+    /// To keep the user's yes to a server and turn it on.
+    ApproveServer(Box<ApprovedServer>),
+    /// To show all of what the sheet in sight is about.
+    ShowInFull(String),
     /// To switch the hook with settings of this SHA-256 on or off in the open session alone, since
     /// the policy file has it that way already or no longer has it.
     SwitchHook(String, bool),
@@ -282,6 +306,8 @@ pub(crate) enum Asked {
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
+    /// A yes to a review that the window has no room to show whole.
+    NotRead,
     /// A yes to a question that the window has no room to show whole.
     NotInSight,
 }
@@ -306,6 +332,8 @@ struct OpenSheet {
     shown_at: Option<Timestamp>,
     /// Whether the last draw had room for all of it.
     whole_in_sight: bool,
+    /// Whether the user has had all that there is to it in their pager.
+    was_read: bool,
 }
 
 impl OpenSheet {
@@ -315,6 +343,7 @@ impl OpenSheet {
             chosen,
             shown_at: None,
             whole_in_sight: false,
+            was_read: false,
         }
     }
 }
@@ -328,6 +357,12 @@ enum Sheet {
     Servers,
     /// One of them.
     Server(String),
+    /// What a server is, before it is started for a review.
+    ReadServer(Box<ReadServer>),
+    /// The server of this name while it starts for its review.
+    StartingServer(String),
+    /// The tools that it has, once it was started.
+    OfferingServer(Box<OfferingServer>),
     /// The permission of a server's tool, by the names of both.
     Tool(String, String),
     /// The skills of the project, of the user and of the open session.
@@ -365,6 +400,9 @@ enum Question {
     SearchOnHere,
     /// Whether the user approves what they were just shown.
     Approve(Reviewed),
+    /// Whether a server may be started with its credentials, which did not list its tools without
+    /// them for this reason.
+    WithCredentials(Box<ReadServer>, String),
     /// Whether a hook that can block calls may be turned off.
     HookOff(HookOff),
     /// Whether checkpoints may be turned off.
@@ -412,8 +450,9 @@ enum Removal {
     ProjectHost(String),
     /// A host that the user allowed for the session.
     SessionHost(String),
-    /// A hook that is on and waits for a review, from what runs. This turns it off.
-    Hook(Box<OnReturn>),
+    /// Something that is on and waits for a review, from what the policy file has on. This turns it
+    /// off.
+    Unreviewed(Box<OnReturn>),
 }
 
 /// What Return on a row does.
@@ -429,6 +468,10 @@ enum OnReturn {
     Review(ToReview),
     /// To keep the user's yes to what they were shown and turn it on.
     Approve(Reviewed),
+    /// To read the MCP server of this name for a review.
+    ReadServer(String),
+    /// To start a server for a review, with its credentials or without.
+    StartServer(Box<ReadServer>, bool),
     /// To switch a hook on or off in the open session alone, by the SHA-256 of its settings.
     SwitchHook(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
@@ -450,6 +493,9 @@ impl Question {
             Question::Unasked(set) => return set.title(),
             Question::HookOff(hook) => return hook.title(),
             Question::Approve(reviewed) => return reviewed.title(),
+            Question::WithCredentials(server, _) => {
+                return format!("Start {} with its credentials?", server.name);
+            }
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
             Question::CheckpointsOff => "Turn checkpoints off?",
@@ -468,6 +514,9 @@ impl Question {
             Question::Unasked(set) => set.words(policy, in_force),
             Question::HookOff(hook) => hook.words(),
             Question::Approve(reviewed) => reviewed.words(),
+            Question::WithCredentials(server, why) => {
+                server_steps::what_credentials_mean(server, why)
+            }
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
@@ -508,6 +557,10 @@ impl Question {
                 let words = reviewed.yes().to_owned();
                 return (words, OnReturn::Approve(reviewed.clone()));
             }
+            Question::WithCredentials(server, _) => {
+                let words = "start it with its credentials".to_owned();
+                return (words, OnReturn::StartServer(server.clone(), true));
+            }
             Question::AllowHost(host) => (
                 "allow it for this project",
                 PolicyChange::Host {
@@ -536,6 +589,7 @@ impl Question {
             Question::AllowHost(_) => "go back",
             Question::HookOff(_) => "keep it on",
             Question::Approve(reviewed) => reviewed.no(),
+            Question::WithCredentials(..) => LEAVE_IT_OFF,
             Question::CheckpointsOff => "keep them on",
             Question::Unasked(_)
             | Question::SearchOn
@@ -581,6 +635,12 @@ impl SettingsPage {
         let servers = &self.file.servers;
         let is_gone = |open: &OpenSheet| match &open.sheet {
             Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
+            Sheet::ReadServer(read) => servers.iter().all(|server| server.name != read.name),
+            // It is over once the page takes in the file again.
+            Sheet::StartingServer(_) => true,
+            Sheet::OfferingServer(server) => {
+                servers.iter().all(|other| other.name != server.read.name)
+            }
             Sheet::Skills => self.file.skills.is_empty(),
             Sheet::Hooks => self.file.hooks.is_empty(),
             Sheet::Tool(name, tool) => {
@@ -642,13 +702,29 @@ impl SettingsPage {
         sheet.whole_in_sight = whole_in_sight;
     }
 
-    /// Whether the page takes a key pressed at `now`: the yes to a question waits until the
-    /// question has been in sight a moment.
-    pub(crate) fn takes_key_at(&self, code: KeyCode, now: Timestamp) -> bool {
-        let sheet = self.sheet();
-        !matches!(sheet.sheet, Sheet::Question(_))
-            || code == KeyCode::Esc
-            || settled(sheet.shown_at, SETTLE, now)
+    /// Whether the page takes a key pressed at `now`: the yes to a question or to a step of a
+    /// review waits until that has been in sight a moment.
+    pub(crate) fn takes_key_at(&mut self, code: KeyCode, now: Timestamp) -> bool {
+        let sheet = self.sheet_mut();
+        let is_yes = matches!(code, KeyCode::Char('y' | 'Y' | 'c' | 'C'));
+        let follows_a_yes = matches!(
+            sheet.sheet,
+            Sheet::OfferingServer(_) | Sheet::Question(Question::WithCredentials(..))
+        );
+        if is_yes && follows_a_yes {
+            let counts = settled(sheet.shown_at, SETTLE_AFTER_THE_SAME_KEY, now);
+            if !counts {
+                // A key that is held down never settles.
+                sheet.shown_at = None;
+            }
+            return counts;
+        }
+        let waits = match sheet.sheet {
+            Sheet::Question(_) => code != KeyCode::Esc,
+            Sheet::ReadServer(_) => is_yes,
+            _ => false,
+        };
+        !waits || settled(sheet.shown_at, SETTLE, now)
     }
 
     /// Takes a key.
@@ -678,7 +754,13 @@ impl SettingsPage {
                 self.key_in_text_field(typed, code, &policy);
                 return Asked::Nothing;
             }
+            Sheet::ReadServer(_) => return self.key_in_a_review(code),
+            Sheet::StartingServer(_) => return Asked::Nothing,
+            Sheet::OfferingServer(_) if matches!(code, KeyCode::Char(_)) => {
+                return self.key_in_a_review(code);
+            }
             Sheet::Settings
+            | Sheet::OfferingServer(_)
             | Sheet::Servers
             | Sheet::Server(_)
             | Sheet::Tool(..)
@@ -706,7 +788,7 @@ impl SettingsPage {
                         Asked::Change(Box::new(policy), PolicyChange::Host { host, allowed })
                     }
                     Some(Removal::SessionHost(host)) => Asked::TakeBack(host),
-                    Some(Removal::Hook(off)) => self.enter(Some(*off), policy, look),
+                    Some(Removal::Unreviewed(off)) => self.enter(Some(*off), policy, look),
                     None => Asked::Nothing,
                 };
             }
@@ -717,6 +799,77 @@ impl SettingsPage {
             _ => {}
         }
         Asked::Nothing
+    }
+
+    /// Takes a letter on a step of a server's review. A yes counts once the user could see all
+    /// there is.
+    fn key_in_a_review(&mut self, code: KeyCode) -> Asked {
+        let KeyCode::Char(letter) = code else {
+            return Asked::Nothing;
+        };
+        let (in_full, yes, again) = match &self.sheet().sheet {
+            Sheet::ReadServer(server) => {
+                let starts = Asked::StartServer(server.clone(), false);
+                (&server.in_full, Some(starts), None)
+            }
+            Sheet::OfferingServer(server) => {
+                let approved = server_steps::approved(server, &self.file.servers);
+                let again = Asked::StartServer(Box::new(server.read.clone()), true);
+                (
+                    &server.in_full,
+                    approved.map(|approved| Asked::ApproveServer(Box::new(approved))),
+                    server.lacks_credentials.then_some(again),
+                )
+            }
+            _ => return Asked::Nothing,
+        };
+        let does = match letter.to_ascii_lowercase() {
+            'd' => return Asked::ShowInFull(in_full.clone()),
+            'e' => return Asked::OpenFile(None),
+            'y' => yes,
+            'c' => again,
+            _ => None,
+        };
+        let Some(does) = does else {
+            return Asked::Nothing;
+        };
+        if !(self.sheet().whole_in_sight || self.sheet().was_read) {
+            return Asked::NotRead;
+        }
+        self.open.pop();
+        self.said = None;
+        does
+    }
+
+    /// Shows the first step of the review of `server`.
+    pub(crate) fn show_server(&mut self, server: ReadServer) {
+        let sheet = Sheet::ReadServer(Box::new(server));
+        self.open.push(OpenSheet::new(sheet, 0));
+        self.said = None;
+    }
+
+    /// Shows that the server `name` is being started for its review.
+    pub(crate) fn show_starting(&mut self, name: &str) {
+        let sheet = Sheet::StartingServer(name.to_owned());
+        self.open.push(OpenSheet::new(sheet, 0));
+        self.said = None;
+    }
+
+    /// Shows what came of starting a server for its review.
+    pub(crate) fn show_started(&mut self, started: Started) {
+        let sheet = match started {
+            Started::Offers(server) => Sheet::OfferingServer(server),
+            Started::WantsCredentials(server, why) => {
+                Sheet::Question(Question::WithCredentials(server, why))
+            }
+        };
+        self.open.push(OpenSheet::new(sheet, 0));
+        self.said = None;
+    }
+
+    /// Notes that the user has had all of the sheet in sight in their pager.
+    pub(crate) fn was_read(&mut self) {
+        self.sheet_mut().was_read = true;
     }
 
     /// What `d` shows of the chosen row.
@@ -799,6 +952,10 @@ impl SettingsPage {
             Some(OnReturn::SwitchSkill(name, on)) => Asked::SwitchSkill(name, on),
             Some(OnReturn::Review(it)) => Asked::Review(it),
             Some(OnReturn::Approve(reviewed)) => Asked::Approve(reviewed),
+            Some(OnReturn::ReadServer(name)) => Asked::ReadServer(name),
+            Some(OnReturn::StartServer(server, with_credentials)) => {
+                Asked::StartServer(server, with_credentials)
+            }
             Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
@@ -827,6 +984,8 @@ impl SettingsPage {
     pub(crate) fn escape(&self) -> &'static str {
         match &self.sheet().sheet {
             Sheet::Question(question) => question.no(),
+            Sheet::ReadServer(_) | Sheet::OfferingServer(_) => LEAVE_IT_OFF,
+            Sheet::StartingServer(_) => "stop it",
             _ if self.open.len() == 1 => "close",
             _ => "go back",
         }
@@ -844,14 +1003,27 @@ impl SettingsPage {
         if let Sheet::AddHost(_) = &self.sheet().sheet {
             return vec![KeyHint::new(names.send, "go on")];
         }
+        if let Sheet::StartingServer(_) = &self.sheet().sheet {
+            return Vec::new();
+        }
+        if let Sheet::ReadServer(server) = &self.sheet().sheet {
+            return vec![
+                KeyHint::new("y", server.next.clone()),
+                KeyHint::new("d", "show all of it"),
+                KeyHint::new("e", OPEN_THE_FILE),
+            ];
+        }
         let rows = self.rows(look);
-        let mut keys = vec![KeyHint::new("↑ ↓", "choose a row")];
+        let mut keys = Vec::new();
+        if !rows.is_empty() {
+            keys.push(KeyHint::new("↑ ↓", "choose a row"));
+        }
         if let Some(row) = rows.get(self.sheet().chosen) {
             if !matches!(row.then, OnReturn::Stay | OnReturn::Nothing) {
                 keys.push(KeyHint::new(names.send, row.does.clone()));
             }
             match &row.removes {
-                Some(Removal::Hook(_)) => {
+                Some(Removal::Unreviewed(_)) => {
                     keys.push(KeyHint::new("x", format!("turn {} off", row.name)));
                 }
                 Some(Removal::ProjectHost(_) | Removal::SessionHost(_)) => {
@@ -860,13 +1032,24 @@ impl SettingsPage {
                 None => {}
             }
         }
-        match self.sheet().sheet {
+        match &self.sheet().sheet {
+            Sheet::OfferingServer(server) => {
+                if server_steps::approved(server, &self.file.servers).is_some() {
+                    let approves = format!("approve {} and turn it on", server.read.name);
+                    keys.push(KeyHint::new("y", approves));
+                }
+                keys.push(KeyHint::new("d", "show the full tool definitions"));
+                if server.lacks_credentials {
+                    let again = "start it with its credentials, which can list more tools";
+                    keys.push(KeyHint::new("c", again));
+                }
+            }
             Sheet::Skills => keys.push(KeyHint::new("d", "show SKILL.md")),
             Sheet::Hooks => keys.push(KeyHint::new("d", "show the script")),
             _ => {}
         }
         if !matches!(self.sheet().sheet, Sheet::Appearance | Sheet::Look(_)) {
-            keys.push(KeyHint::new("e", "open policy.toml in your editor"));
+            keys.push(KeyHint::new("e", OPEN_THE_FILE));
         }
         keys
     }
@@ -904,6 +1087,23 @@ impl SettingsPage {
             let end = lines.len();
             return PageLines::all_in_sight(lines, 0..end);
         }
+        if let Sheet::StartingServer(name) = &sheet.sheet {
+            let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
+            let words = server_steps::while_it_starts(name);
+            lines.extend(paragraph(&words, room, theme.quiet));
+            let end = lines.len();
+            return PageLines::all_in_sight(lines, 0..end);
+        }
+        if let Sheet::ReadServer(server) = &sheet.sheet {
+            let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
+            lines.extend(server_steps::facts(server, room, theme));
+            for note in &server.notes {
+                lines.push(Line::default());
+                lines.extend(paragraph(note, room, theme.quiet));
+            }
+            let end = lines.len();
+            return PageLines::all_in_sight(lines, 0..end);
+        }
         if let Sheet::AddHost(typed) = &sheet.sheet {
             let (lines, field) = text_field(typed, self.said.as_deref(), width, room, theme);
             let end = lines.len();
@@ -911,39 +1111,60 @@ impl SettingsPage {
         }
         let tables = tables(&sheet.sheet, policy, &self.file, &self.in_force, look);
         let mut lines = vec![title(&sheet.sheet.title()), Line::default()];
+        if let Sheet::OfferingServer(server) = &sheet.sheet {
+            lines.extend(server_steps::facts(&server.read, room, theme));
+            lines.extend([Line::default(), Line::default()]);
+        }
         let first_row = lines.len() + usize::from(!tables[0].headings.is_empty());
+        let last_column = column_starts(&tables).last().copied().unwrap_or_default();
+        let hides_a_column = last_column + LEAST_OF_THE_LAST_COLUMN > room;
         let chosen_row = push_tables(&mut lines, &tables, sheet.chosen, width, theme);
         let rows: Vec<Row> = tables.into_iter().flat_map(|table| table.rows).collect();
         lines.extend([Line::default(), Line::default()]);
         let words_from = lines.len();
-        if let Some(said) = &self.said {
-            lines.extend(paragraph(said, room, theme.quiet));
-            return PageLines {
-                in_sight: words_from..lines.len(),
-                lines,
-                first_row,
-                words_from,
-            };
-        }
-        let words = rows.get(sheet.chosen).map(|row| row.about.clone());
-        let words = words.unwrap_or_default();
-        for (index, words) in words.iter().enumerate() {
+        // What a server is was there to read in the first step.
+        let tools_from = match &sheet.sheet {
+            Sheet::OfferingServer(_) => Some(first_row - 1),
+            _ => None,
+        };
+        for (index, words) in self.words_below(&rows).iter().enumerate() {
             if index > 0 {
                 lines.push(Line::default());
             }
             lines.extend(paragraph(words, room, theme.quiet));
         }
-        if let (Sheet::Settings, Some(target)) = (&sheet.sheet, &self.file.leads_to) {
-            lines.push(Line::default());
-            let words = format!("policy.toml is a link, so changes go to {target}.");
-            lines.extend(paragraph(&words, room, theme.quiet));
-        }
+        let shown_from = if self.said.is_some() {
+            words_from
+        } else {
+            chosen_row
+        };
         PageLines {
-            in_sight: chosen_row..lines.len(),
+            yes_covers_from: tools_from.unwrap_or(shown_from),
+            hides_a_column: tools_from.is_some() && hides_a_column,
+            in_sight: shown_from..lines.len(),
             lines,
             first_row,
             words_from,
         }
+    }
+
+    /// What stands under the tables, whose rows are `rows`, in paragraphs.
+    fn words_below(&self, rows: &[Row]) -> Vec<String> {
+        let sheet = self.sheet();
+        let said = self.said.iter().cloned();
+        if let Sheet::OfferingServer(server) = &sheet.sheet {
+            let means = server_steps::what_a_yes_means(server, &self.file.servers, &self.in_force);
+            return said.chain(means).collect();
+        }
+        if self.said.is_some() {
+            return said.collect();
+        }
+        let chosen = rows.get(sheet.chosen);
+        let mut words = chosen.map_or_else(Vec::new, |row| row.about.clone());
+        if let (Sheet::Settings, Some(target)) = (&sheet.sheet, &self.file.leads_to) {
+            words.push(format!("policy.toml is a link, so changes go to {target}."));
+        }
+        words
     }
 }
 
@@ -953,6 +1174,10 @@ pub(crate) struct PageLines {
     pub(crate) lines: Vec<Line<'static>>,
     /// Which have to be in sight together.
     pub(crate) in_sight: Range<usize>,
+    /// The line from which on all has to be in sight before a yes counts.
+    yes_covers_from: usize,
+    /// Whether the window is too narrow for something that a yes covers.
+    hides_a_column: bool,
     /// The line of the first row, under its heading.
     pub(crate) first_row: usize,
     /// Where the words under the tables start while no row is folded.
@@ -964,15 +1189,31 @@ impl PageLines {
     fn all_in_sight(lines: Vec<Line<'static>>, in_sight: Range<usize>) -> PageLines {
         PageLines {
             lines,
+            yes_covers_from: in_sight.start,
+            hides_a_column: false,
             in_sight,
             first_row: 0,
             words_from: 0,
         }
     }
 
-    /// The lines for a window with room for `rows` of them. Where the chosen row and the words
-    /// about it don't both fit, a mark takes the place of the rows just above the words.
+    /// Whether a window with room for `rows` lines shows all that a yes covers.
+    pub(crate) fn has_a_yes_in(&self, rows: usize) -> bool {
+        self.all_fits_in(rows) && !self.hides_a_column
+    }
+
+    fn all_fits_in(&self, rows: usize) -> bool {
+        self.lines.len() - self.yes_covers_from <= rows
+    }
+
+    /// The lines for a window with room for `rows` of them. All that a yes covers is in sight where
+    /// it fits. Where the chosen row and the words about it don't both fit, a mark takes the place
+    /// of the rows just above the words.
     pub(crate) fn folded_into(mut self, rows: usize) -> PageLines {
+        if self.all_fits_in(rows) {
+            self.in_sight.start = self.yes_covers_from;
+            return self;
+        }
         let too_many = self.in_sight.len().saturating_sub(rows);
         // One empty line stays above the words.
         let between = self.in_sight.start + 1..self.words_from.saturating_sub(1);
@@ -1097,6 +1338,9 @@ impl Sheet {
             Sheet::Server(name) => return format!("MCP server {name}"),
             Sheet::Tool(_, tool) => return format!("Permission for {tool}"),
             Sheet::Question(question) => return question.title(),
+            Sheet::ReadServer(server) => return server_steps::first_title(server),
+            Sheet::OfferingServer(server) => return server_steps::second_title(server),
+            Sheet::StartingServer(name) => return format!("Starting MCP server {name}"),
             Sheet::Settings => "Settings",
             Sheet::Servers => "MCP servers",
             Sheet::Skills => "Skills",
@@ -1202,7 +1446,13 @@ fn tables(
         )],
         Sheet::Appearance => vec![table(["Setting", "Now"], appearance_rows(look))],
         Sheet::Look(command) => vec![table(["Choice", "What it does"], look_rows(command, look))],
-        Sheet::AddHost(_) | Sheet::Question(_) => vec![no_rows()],
+        Sheet::OfferingServer(server) => {
+            vec![server_steps::tools_table(server, servers)]
+        }
+        Sheet::AddHost(_)
+        | Sheet::Question(_)
+        | Sheet::ReadServer(_)
+        | Sheet::StartingServer(_) => vec![no_rows()],
     }
 }
 
@@ -1700,6 +1950,7 @@ pub(crate) mod tests {
             servers: Vec::new(),
             first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
+            approved_anew: BTreeSet::new(),
             has_outside_text: false,
             told_of: BTreeSet::new(),
             joining: BTreeSet::new(),
@@ -1722,7 +1973,7 @@ pub(crate) mod tests {
         view: View::Folded,
     };
 
-    fn at(milliseconds: i64) -> Timestamp {
+    pub(crate) fn at(milliseconds: i64) -> Timestamp {
         let opened: Timestamp = "2026-12-23T07:05:00Z".parse().unwrap();
         opened + jiff::SignedDuration::from_millis(milliseconds)
     }
@@ -1730,7 +1981,7 @@ pub(crate) mod tests {
     /// Presses a key long after the page was drawn whole.
     pub(crate) fn press(page: &mut SettingsPage, code: KeyCode) -> Asked {
         page.drawn_at(at(0), true);
-        assert!(page.takes_key_at(code, at(500)));
+        assert!(page.takes_key_at(code, at(1_000)));
         page.take_key(code, LOOK)
     }
 
@@ -1994,10 +2245,7 @@ pub(crate) mod tests {
         broken.opens_at_line = false;
         let policy = Err(broken);
         let page = on_checkpoints(PolicyFile { policy, ..file("") }, in_force());
-        assert_eq!(
-            page.keys(&MAC, LOOK),
-            [KeyHint::new("e", "open policy.toml in your editor")]
-        );
+        assert_eq!(page.keys(&MAC, LOOK), [KeyHint::new("e", OPEN_THE_FILE)]);
     }
 
     #[test]
