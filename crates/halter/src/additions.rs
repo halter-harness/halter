@@ -81,7 +81,7 @@ pub(crate) fn check(
         ..manifest.clone()
     };
     let credentials = Credentials::of_this_user();
-    let prepared = prepare(&trial, sessions_dir, granted, &credentials);
+    let prepared = prepare(&trial, &lines, sessions_dir, granted, &credentials);
     let checked = prepared.and_then(|(policy, sandbox)| {
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;

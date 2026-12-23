@@ -3,9 +3,11 @@
 
 use std::time::Duration;
 
-use halter_core::event::{Entry, Line};
-use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_rows};
+use halter_core::changed_profile::{ChangedProfile, profile_now};
+use halter_core::event::{Entry, Line, SessionChange};
+use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_now, meter_rows};
 use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
+use halter_core::profile::{Prices, Profile};
 use halter_core::receipt::RewindKind;
 use jiff::Timestamp;
 use serde_json::json;
@@ -46,6 +48,18 @@ impl Record {
         };
         manifest.profile.price_usd_per_million_tokens = None;
         self
+    }
+
+    /// Changes the session's model to one with these settings.
+    fn change_model(&mut self, change: impl FnOnce(&mut Profile)) {
+        let mut profile = profile_now(&self.lines)
+            .expect("line 0 starts the session")
+            .clone();
+        change(&mut profile);
+        self.push(Entry::SessionChanged(Box::new(SessionChange {
+            profile: Some(Box::new(ChangedProfile::new(profile, None))),
+            ..SessionChange::default()
+        })));
     }
 
     fn wait(&mut self, duration: Duration) {
@@ -501,4 +515,137 @@ fn a_review_gets_its_own_row_adds_its_cost_and_leaves_the_cache_check_alone() {
     assert_eq!(rows[1].request_tokens, Some(20_000));
     assert_eq!(rows[1].window_share, None);
     assert_eq!(rows[2].cold, None);
+}
+
+const PRICES: Prices = Prices {
+    input: 1.0,
+    output: 1.0,
+    cache_read: 1.0,
+    cache_write: 1.0,
+};
+
+#[test]
+fn each_call_is_measured_against_the_window_of_the_model_that_got_it() {
+    let mut record = Record::new(Some(1_000_000));
+    record.turn(1);
+    record.reply(1, Some(usage(100_000, 0, 0, 50)), Some(0.5));
+    record.change_model(|profile| profile.model.window_tokens = Some(200_000));
+    record.turn(2);
+    record.reply(2, Some(usage(100_000, 0, 0, 50)), Some(0.5));
+
+    let shares: Vec<_> = record.rows().iter().map(|row| row.window_share).collect();
+    assert_eq!(shares, [Some(0.1), Some(0.5)]);
+}
+
+#[test]
+fn a_new_models_empty_cache_is_not_a_cold_one() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(20_000, 0, 0, 50)), None);
+    record.turn(2);
+    record.reply(2, Some(usage(0, 20_000, 0, 50)), None);
+    record.change_model(|profile| "example-model-2".clone_into(&mut profile.model.id));
+    record.turn(3);
+    record.reply(3, Some(usage(20_000, 0, 0, 50)), None);
+    // This model has served nothing from its cache yet, so it may have none.
+    record.turn(4);
+    record.reply(4, Some(usage(20_000, 0, 0, 50)), None);
+    record.turn(5);
+    record.reply(5, Some(usage(0, 20_000, 0, 50)), None);
+    record.turn(6);
+    record.reply(6, Some(usage(20_000, 0, 0, 50)), None);
+
+    let cold: Vec<_> = record.rows().iter().map(|row| row.cold.is_some()).collect();
+    assert_eq!(cold, [false, false, false, false, false, true]);
+}
+
+#[test]
+fn other_settings_of_the_same_model_leave_the_cache_check_as_it_is() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 20_000, 0, 50)), None);
+    record.change_model(|profile| profile.model.max_output_tokens = 9_000);
+    let now = meter_now(&record.lines).expect("a call was made");
+    assert_eq!(now.cache_read_share, Some(1.0));
+    record.turn(2);
+    record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
+
+    assert!(record.rows()[1].cold.is_some());
+}
+
+#[test]
+fn the_same_model_at_another_address_has_a_cache_of_its_own() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 20_000, 0, 50)), None);
+    record.change_model(|profile| {
+        profile.model.base_url = Some("https://other.example.com/v1".to_owned());
+    });
+    record.turn(2);
+    record.reply(2, Some(usage(20_000, 0, 0, 50)), None);
+
+    assert_eq!(record.rows()[1].cold, None);
+}
+
+#[test]
+fn a_session_keeps_its_cost_until_a_model_without_prices_answers() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(1_000, 0, 0, 50)), Some(0.5));
+    record.change_model(|profile| profile.price_usd_per_million_tokens = None);
+    record.turn(2);
+    record.failed(2, 1_000, None, None);
+    record.reply(2, Some(usage(1_000, 0, 0, 50)), None);
+    // A model with prices again doesn't bring back what the one before it cost.
+    record.change_model(|profile| profile.price_usd_per_million_tokens = Some(PRICES));
+    record.turn(3);
+    record.reply(3, Some(usage(1_000, 0, 0, 50)), Some(0.5));
+
+    let costs: Vec<_> = record.rows().iter().map(|r| r.session_cost_usd).collect();
+    assert_eq!(costs, [Some(0.5), Some(0.5), None, None]);
+}
+
+#[test]
+fn a_session_with_no_paid_call_yet_costs_nothing_once_its_model_has_prices() {
+    let mut record = Record::new(None).without_prices();
+    record.turn(1);
+    record.failed(1, 1_000, None, None);
+    record.change_model(|profile| profile.price_usd_per_million_tokens = Some(PRICES));
+    record.turn(2);
+    record.failed(2, 1_000, None, None);
+
+    let costs: Vec<_> = record.rows().iter().map(|r| r.session_cost_usd).collect();
+    assert_eq!(costs, [None, Some(0.0)]);
+}
+
+#[test]
+fn the_meter_now_measures_the_last_request_against_the_new_model() {
+    let mut record = Record::new(Some(1_000_000));
+    assert_eq!(meter_now(&record.lines), None);
+    record.turn(1);
+    record.reply(1, Some(usage(0, 100_000, 0, 50)), Some(0.5));
+    record.turn(2);
+    record.reply(2, Some(usage(100_000, 0, 0, 50)), Some(0.5));
+    let before = record.rows().pop();
+    assert!(before.as_ref().is_some_and(|row| row.cold.is_some()));
+    record.push(Entry::SessionChanged(Box::default()));
+    assert_eq!(meter_now(&record.lines), before);
+
+    record.change_model(|profile| {
+        "example-model-2".clone_into(&mut profile.model.id);
+        profile.model.window_tokens = Some(200_000);
+    });
+    let now = meter_now(&record.lines).expect("a call was made");
+    assert_eq!(now.window_share, Some(0.5));
+    assert_eq!((now.cache_read_share, now.cold), (None, None));
+    assert_eq!(now.session_cost_usd, Some(1.0));
+
+    record.change_model(|profile| profile.model.window_tokens = None);
+    let unknown = meter_now(&record.lines).expect("a call was made");
+    assert_eq!(unknown.window_share, None);
+
+    record.review(usage(1_000, 0, 0, 50), Some(0.5));
+    record.change_model(|profile| profile.model.window_tokens = Some(200_000));
+    let review = meter_now(&record.lines).expect("a call was made");
+    assert_eq!(review.window_share, None);
 }

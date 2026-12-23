@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::active_path::active_path;
+use crate::changed_profile::profile_now;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::model::{
@@ -56,8 +57,9 @@ pub enum ContextError {
 ///
 /// A caller can rely on this:
 /// - The history is the record's active path, so lines a rewind left behind are not in it.
-/// - `system`, `tools`, the output limit and the effort come from line 0, never from the build
-///   that is running, so a resumed session sends what it sent before.
+/// - `system`, `tools`, the output limit and the effort come from line 0 and the changes the user
+///   made since, never from the build that is running, so a resumed session sends what it sent
+///   before. The lines up to an old turn give the request of that turn, whatever changed later.
 /// - The project instructions line 0 holds, if it holds any, go in a labelled block at the top
 ///   of the first user message, whether that is a prompt or a message. The user's notes follow
 ///   them in a block of their own.
@@ -100,6 +102,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         return Err(ContextError::NoManifest);
     };
     let tools = offered_tools(manifest, lines);
+    let model = &profile_now(lines).unwrap_or(&manifest.profile).model;
     let mut messages = Messages {
         opening: opening(manifest),
         cleared_through: cleared_through(rest),
@@ -116,8 +119,8 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         system: system_prompt_now(manifest, lines),
         tools: tools.into_owned(),
         messages,
-        max_output_tokens: manifest.profile.model.max_output_tokens,
-        effort: manifest.profile.model.effort,
+        max_output_tokens: model.max_output_tokens,
+        effort: model.effort,
     })
 }
 

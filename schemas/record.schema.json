@@ -1446,6 +1446,28 @@
         "tool"
       ]
     },
+    "ChangedProfile": {
+      "description": "The profile a session goes by from its next request on, in place of the one before.",
+      "type": "object",
+      "properties": {
+        "defaults": {
+          "description": "The settings the profile left out that Halter filled from a catalog of models, or none\nwhen it filled nothing. The profile above holds the values used.",
+          "$ref": "#/$defs/ProfileDefaults"
+        },
+        "settings": {
+          "description": "The profile as applied, in full.",
+          "$ref": "#/$defs/Profile"
+        },
+        "sha256": {
+          "description": "The SHA-256 of the profile as applied, in lowercase hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "settings"
+      ]
+    },
     "CheckpointFailure": {
       "description": "Why a snapshot of the workspace could not be taken, or the store not be read.",
       "oneOf": [
@@ -4048,6 +4070,10 @@
         "more_tools": {
           "description": "The tools that the model is offered from here on beside those it had, which stay for the\nrest of the session.",
           "$ref": "#/$defs/MoreTools"
+        },
+        "profile": {
+          "description": "The profile the session goes by from its next request on, or none when it stays the same.\nLine 0 keeps the one the session began with.",
+          "$ref": "#/$defs/ChangedProfile"
         },
         "public_hosts": {
           "description": "The policy's `public_hosts` as the session goes by them now, or none when they are as\nbefore. They hold in this process: a resume reads the policy file again.",
