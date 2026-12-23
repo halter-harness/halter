@@ -1627,7 +1627,7 @@ impl State {
             (None, Some(cut_off)) => {
                 self.page.is_none()
                     && (ends || rewinds || key.code == KeyCode::Enter)
-                    && !cut_off.takes_keys_at(now)
+                    && !cut_off.takes_key_at(key.code, now)
             }
             (None, None) => false,
         };
@@ -1635,10 +1635,9 @@ impl State {
             return self.take_key(key);
         }
         if let Some(cut_off) = &mut self.cut_off {
-            if ends || rewinds {
-                // A key that is held down, or a word with two of the letter, never settles.
-                cut_off.shown_at = None;
-            } else {
+            // A key that is held down, or a word with two of the letter, never settles.
+            cut_off.shown_at = None;
+            if key.code == KeyCode::Enter {
                 cut_off.stop_armed = false;
             }
         }
@@ -5165,6 +5164,22 @@ mod tests {
     }
 
     #[test]
+    fn the_next_session_keeps_the_users_place_among_commands_and_earlier_texts() {
+        let mut state = starting_new();
+        state.sent = vec!["fix the dates".to_owned(), "add a test".to_owned()];
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "add a test");
+        let mut next = state.for_the_next_session();
+        next.take_key(press(KeyCode::Up));
+        assert_eq!(written(&next), "fix the dates");
+
+        let mut state = starting_new();
+        typed(&mut state, "/s");
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(state.for_the_next_session().command_list().1, 1);
+    }
+
+    #[test]
     fn the_rewind_command_says_why_there_is_nothing_to_choose() {
         let rewind = |state: &mut State| {
             typed(state, "/rewind");
@@ -5767,8 +5782,12 @@ mod tests {
         let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
         cut_off.drawn_at(at("50:01.000"));
 
-        assert_eq!(state.take_key_at(enter(), at("50:01.400")), None);
-        let carried_on = state.take_key_at(enter(), at("50:01.500"));
+        assert_eq!(state.take_key_at(enter(), at("50:01.900")), None);
+        let held = state.take_key_at(enter(), at("50:02.100"));
+        assert_eq!(held, None, "an early press begins the wait again");
+        let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
+        cut_off.drawn_at(at("50:02.200"));
+        let carried_on = state.take_key_at(enter(), at("50:03.200"));
         assert_eq!(carried_on, Some(Action::CarryOn));
     }
 
@@ -5795,7 +5814,8 @@ mod tests {
         // Enter right after the text is the text's, and one after a pause is a choice.
         let enter = || press(KeyCode::Enter);
         assert_eq!(state.take_key_at(enter(), at("50:12.600")), None);
-        let chosen = state.take_key_at(enter(), at("50:13.100"));
+        seen_at(&mut state, "50:12.700");
+        let chosen = state.take_key_at(enter(), at("50:13.700"));
         assert_eq!(chosen, Some(Action::CarryOn));
     }
 
