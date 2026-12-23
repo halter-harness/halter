@@ -3546,7 +3546,7 @@ mod tests {
         assert!(back.contains("Choose a model"), "{back}");
         for (columns, whole) in [(76, true), (75, false)] {
             let page = text(&drawn(&mut state, columns, 24, "00:55.000"));
-            let says_all = page.contains("use this model in this session");
+            let says_all = page.contains("use this model, here and in new sessions");
             assert_eq!(says_all, whole, "{columns}: {page}");
         }
     }
