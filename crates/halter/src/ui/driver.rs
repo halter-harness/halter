@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::notes::NoteAnswer;
-use halter_core::policy::ChangeOutcome;
+use halter_core::policy::{ChangeOutcome, PolicyChange};
+use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
@@ -37,7 +38,7 @@ use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
-use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, PolicyFile, saved};
+use crate::ui::settings_page::{BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved};
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
@@ -63,6 +64,8 @@ pub(crate) struct Handover {
     pub(crate) notes: Result<ProjectNotes, String>,
     /// The user's policy file, or none when Halter has no home folder.
     pub(crate) policy: Option<PolicySettings>,
+    /// The open session's public hosts, or none when it runs without Halter's sandbox.
+    pub(crate) public_hosts: Option<PublicHosts>,
     /// The folder the sessions are in, or why there is none.
     pub(crate) sessions: Result<PathBuf, String>,
     /// Set by the session's side to close the list of earlier sessions.
@@ -381,11 +384,20 @@ fn do_with_settings(
 ) -> io::Result<()> {
     let mut said = None;
     let mut policy = None;
+    let mut in_force = in_force_now(facts, handover, state);
     match ask {
         SettingsAsk::Show => {}
         SettingsAsk::Change(shown, change) => match settings.change(&shown, &change, clock) {
             Ok(ChangeOutcome::Written(new)) => {
-                said = Some(saved(&change, &facts.in_force));
+                if let (PolicyChange::Host { host, .. }, Some(hosts)) =
+                    (&change, &handover.public_hosts)
+                {
+                    let is_public = new.public_hosts.contains(host);
+                    change_in_session(hosts, host, is_public);
+                    in_force = in_force_now(facts, handover, state);
+                    state.policy_hosts_are(in_force.policy_hosts.clone());
+                }
+                said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
                 policy = Some(new);
             }
@@ -410,8 +422,30 @@ fn do_with_settings(
         }),
         leads_to: settings.leads_to(),
     };
-    state.show_settings(file, facts.in_force.clone(), said);
+    state.show_settings(file, in_force, said);
     Ok(())
+}
+
+/// Lets the open session's commands reach `host` or stops them, as the policy file now has it.
+fn change_in_session(hosts: &PublicHosts, host: &str, is_public: bool) {
+    if is_public {
+        hosts
+            .allow(host)
+            .expect("the policy file was read again with this host in it");
+    } else {
+        hosts.take_away(host);
+    }
+}
+
+/// What the open session goes by now, with the hosts that were allowed since it started.
+fn in_force_now(facts: &Facts, handover: &Handover, state: &State) -> InForce {
+    let mut in_force = facts.in_force.clone();
+    let public = handover.public_hosts.iter();
+    in_force
+        .policy_hosts
+        .extend(public.flat_map(PublicHosts::as_written));
+    in_force.session_hosts = state.session_hosts();
+    in_force
 }
 
 /// Opens `file` in the user's editor, and says why where it could not. The outer error is the

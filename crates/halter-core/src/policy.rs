@@ -83,6 +83,11 @@ pub struct Policy {
     /// More hosts commands may reach, as written in the project tables that apply. A name
     /// here never leads to this machine or a private network, unless an allowed host names it too.
     pub public_hosts: Vec<String>,
+    /// Those of `allowed_hosts` that stand in no project table, so they hold in every project.
+    pub hosts_everywhere: Vec<String>,
+    /// Those of `public_hosts` that stand in a table of exactly this workspace, which are the
+    /// ones a changed setting can take away.
+    pub own_public_hosts: Vec<String>,
     /// The environment variables passed to every command beyond Halter's own list.
     pub pass: Vec<String>,
     /// The paths hidden from commands beyond Halter's own list: the file's own with `~`
@@ -108,6 +113,17 @@ impl Policy {
     /// Every host commands may reach, as written.
     pub fn reachable_hosts(&self) -> Vec<String> {
         [self.allowed_hosts.as_slice(), &self.public_hosts].concat()
+    }
+
+    /// Every host that no allowed host opens, as written.
+    pub fn refused_hosts(&self) -> Vec<String> {
+        self.rules
+            .iter()
+            .filter_map(|sourced| match &sourced.rule {
+                PolicyRule::RefusedHost(host) => Some(host.clone()),
+                PolicyRule::Frozen(_) | PolicyRule::Refuse(_) | PolicyRule::Ask(_) => None,
+            })
+            .collect()
     }
 }
 
@@ -559,6 +575,9 @@ fn apply_user_file(
         checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")
         .map_err(|(key, problem)| bad(&key, problem))?;
+    policy
+        .hosts_everywhere
+        .clone_from(&file.network.allowed_hosts);
     policy.allowed_hosts = file.network.allowed_hosts;
     for (index, name) in file.environment.pass.iter().enumerate() {
         let key = format!("environment.pass[{index}]");
@@ -668,6 +687,10 @@ fn apply_project_table(
     if let Some(folder) = applied_folder(&folder, workspace) {
         policy.writable.append(&mut writable);
         policy.allowed_hosts.extend(project.allowed_hosts);
+        if folder == workspace {
+            let own = project.public_hosts.iter().cloned();
+            policy.own_public_hosts.extend(own);
+        }
         policy.public_hosts.extend(project.public_hosts);
         policy.loopback |= project.loopback == Loopback::Open;
         policy

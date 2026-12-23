@@ -96,12 +96,11 @@ pub(crate) struct GateQuestion {
 
 impl GateQuestion {
     /// The question an `approval_requested` line asks about the call of `command`, under the
-    /// session's `boundary`, in the folder `project`.
+    /// session's `boundary`.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
         command: &str,
-        project: &Path,
         boundary: Option<&Boundary>,
     ) -> GateQuestion {
         let (findings, script_files, changed_beside, more_changed_beside, runs_unshown_code) =
@@ -119,7 +118,7 @@ impl GateQuestion {
                     more_changed_beside,
                     runs_unshown_code,
                 ),
-                Question::Hosts { hosts } => return hosts_question(call_id, hosts, project),
+                Question::Hosts { hosts } => return hosts_question(call_id, hosts),
             };
         GateQuestion {
             call_id: call_id.to_owned(),
@@ -187,30 +186,19 @@ pub(crate) fn settled(shown_at: Option<Timestamp>, wait: SignedDuration, now: Ti
 
 /// What the hosts question says above the policy line. A host listed there leads only to public
 /// addresses, as one allowed for the session does.
-const HOSTS_IN_THE_POLICY: &str = "To allow them in every session of this project, add these \
-    lines at the end of your policy file. Commands can then send data to them without asking:";
+const HOSTS_IN_EVERY_SESSION: &str = "To allow them in every session of this project, add them \
+    under Allowed hosts in /settings.";
 
-/// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
-/// also gives the lines that allow them in every session, since the answer covers only this one.
-fn hosts_question(call_id: &str, hosts: &[String], project: &Path) -> GateQuestion {
-    // The library quotes each value, so a quote in a name can't end it.
-    let folder = toml::Value::from(shown_in_order(&project.to_string_lossy()));
+/// The question about `hosts`, which the proxy refused while the command of `call_id` ran.
+fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
     let shown_hosts: Vec<String> = hosts.iter().map(|host| shown_in_order(host)).collect();
-    let listed: Vec<String> = shown_hosts
-        .iter()
-        .map(|host| toml::Value::from(host.as_str()).to_string())
-        .collect();
     GateQuestion {
         call_id: call_id.to_owned(),
         asking: Asking::Hosts,
         command: shown_hosts.join("\n"),
         finding: HOSTS_FINDING.to_owned(),
-        reach: HOSTS_IN_THE_POLICY.to_owned(),
-        script_files: vec![
-            "[[project]]".to_owned(),
-            format!("path = {folder}"),
-            format!("public_hosts = [{}]", listed.join(", ")),
-        ],
+        reach: HOSTS_IN_EVERY_SESSION.to_owned(),
+        script_files: Vec::new(),
         files: Vec::new(),
         command_top: 0,
         shown_at: None,
@@ -390,11 +378,7 @@ mod tests {
     }
 
     fn asked(command: &str, boundary: Option<&Boundary>) -> GateQuestion {
-        GateQuestion::new("call_1", &teardown(), command, project(), boundary)
-    }
-
-    fn project() -> &'static Path {
-        Path::new("/home/dev/code/dates")
+        GateQuestion::new("call_1", &teardown(), command, boundary)
     }
 
     #[test]
@@ -423,31 +407,17 @@ mod tests {
     }
 
     #[test]
-    fn a_host_question_lists_the_hosts_and_the_line_that_allows_them_always() {
+    fn a_host_question_lists_the_hosts_and_says_where_to_allow_them_always() {
         let hosts = Question::Hosts {
             hosts: vec!["pypi.org".to_owned(), "files.example:8443".to_owned()],
         };
-        let question = GateQuestion::new("call_1", &hosts, "pip install x", project(), None);
+        let question = GateQuestion::new("call_1", &hosts, "pip install x", None);
         assert_eq!(question.asking, Asking::Hosts);
         assert_eq!(question.first_line(), HOSTS_REFUSED);
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
-        assert_eq!(
-            question.script_files,
-            [
-                "[[project]]",
-                "path = \"/home/dev/code/dates\"",
-                "public_hosts = [\"pypi.org\", \"files.example:8443\"]"
-            ]
-        );
+        assert!(question.reach.contains("/settings"), "{}", question.reach);
         assert_eq!(question.allow_key(), KeyHint::new("y", ALLOW_THEM));
 
-        let odd = Question::Hosts {
-            hosts: vec!["pypi.org\",\"*.com".to_owned()],
-        };
-        let odd = GateQuestion::new("call_1", &odd, "curl", Path::new("/a\"b\nc"), None);
-        let policy: toml::Table = odd.script_files.join("\n").parse().unwrap();
-        let project = &policy["project"][0];
-        assert_eq!(project["public_hosts"].as_array().unwrap().len(), 1);
         assert_eq!(
             question.other_keys(),
             [KeyHint::new("n", KEEP_REFUSING_THEM)]
@@ -479,8 +449,7 @@ mod tests {
             more_changed_beside: 0,
             runs_unshown_code: false,
         };
-        let question =
-            GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", project(), None);
+        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None);
         assert!(!question.command.contains('\u{1b}'));
         assert!(!question.finding.contains('\u{1b}'));
         assert!(
@@ -520,7 +489,7 @@ mod tests {
                 more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
-            GateQuestion::new("call_1", &question, "./a.sh", project(), None)
+            GateQuestion::new("call_1", &question, "./a.sh", None)
         };
         let four = vec![
             script("a.sh"),

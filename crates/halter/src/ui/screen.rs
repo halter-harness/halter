@@ -2891,7 +2891,7 @@ mod tests {
         assert_fixture("settings", &drawn(&mut state, 100, 30, "00:50.000"));
         assert_fixture("settings-80", &drawn(&mut state, 80, 24, "00:50.000"));
         assert_fixture("settings-40", &drawn(&mut state, 40, 12, "00:50.000"));
-        press(&mut state, &[ENTER]);
+        press(&mut state, &[DOWN, ENTER]);
         assert_fixture(
             "settings-checkpoints",
             &drawn(&mut state, 80, 24, "00:50.000"),
@@ -2912,9 +2912,51 @@ mod tests {
     }
 
     #[test]
+    fn the_allowed_hosts_are_listed_with_where_they_hold_and_one_can_be_added() {
+        let mut state = on_the_settings_page(
+            "[network]\nallowed_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]\n\
+             [[project]]\npath = \"/project\"\npublic_hosts = [\"api.dates.example\"]\n",
+        );
+        press(&mut state, &[ENTER, DOWN, DOWN]);
+        assert_fixture("settings-hosts", &drawn(&mut state, 100, 30, "00:50.000"));
+        press(&mut state, &[DOWN]);
+        assert_fixture("settings-hosts-80", &drawn(&mut state, 80, 24, "00:50.000"));
+        assert_fixture("settings-hosts-40", &drawn(&mut state, 40, 12, "00:50.000"));
+        press(&mut state, &[ENTER]);
+        state.take_paste("https://api.frankfurter.dev/v1\n");
+        press(&mut state, &[ENTER]);
+        assert_fixture("settings-add-host", &drawn(&mut state, 80, 24, "00:50.000"));
+        assert_fixture(
+            "settings-add-host-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[KeyCode::Backspace; 30]);
+        state.take_paste("api.frankfurter.dev\n");
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-allow-host",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-allow-host-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        drawn(&mut state, 80, 24, "00:50.000");
+        let yes = KeyEvent::from(KeyCode::Char('y'));
+        state.take_key_at(yes, at("00:55.000"));
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(
+                _,
+                PolicyChange::Host { ref host, allowed: true }
+            ))) if host == "api.frankfurter.dev"
+        ));
+    }
+
+    #[test]
     fn a_yes_on_the_settings_page_waits_a_moment_and_leaving_does_not() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[ENTER, ENTER]);
+        press(&mut state, &[DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         let yes = KeyEvent::from(KeyCode::Char('y'));
         assert_eq!(state.take_key_at(yes, at("00:50.010")), None);
@@ -2924,7 +2966,7 @@ mod tests {
         assert_eq!(state.page, None);
 
         let mut state = on_the_settings_page("");
-        press(&mut state, &[ENTER, ENTER]);
+        press(&mut state, &[DOWN, ENTER, ENTER]);
         drawn(&mut state, 100, 30, "00:50.000");
         state.take_key_at(yes, at("00:55.000"));
         assert!(matches!(
@@ -2954,7 +2996,7 @@ mod tests {
     #[test]
     fn a_change_on_the_settings_page_is_asked_for_and_a_paste_there_changes_nothing() {
         let mut state = on_the_settings_page("");
-        press(&mut state, &[DOWN, ENTER, DOWN]);
+        press(&mut state, &[DOWN, DOWN, ENTER, DOWN]);
         state.take_paste("\ny\n");
         assert_eq!(state.screen_action, None);
         press(&mut state, &[ENTER]);
@@ -3437,7 +3479,7 @@ mod tests {
         assert!(screen.contains("  pypi.org"), "{screen}");
         assert!(screen.contains("  files.pythonhosted.org"), "{screen}");
         assert!(
-            screen.contains("public_hosts = [\"pypi.org\", \"files.pythonhosted.org\"]"),
+            screen.contains("add them under Allowed hosts in /settings."),
             "{screen}"
         );
         assert!(

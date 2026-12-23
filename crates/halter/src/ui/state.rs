@@ -23,7 +23,7 @@ use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
-use halter_core::session::Event;
+use halter_core::session::{Event, recorded_allowed_hosts};
 use halter_core::totals::session_totals;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
@@ -1434,11 +1434,24 @@ impl State {
     ) {
         let look = self.appearance();
         if let Some(Page::Settings(page)) = &mut self.page {
-            page.file_is(file, said, look);
+            page.file_is(file, in_force, said, look);
         } else {
             let page = SettingsPage::new(file, in_force);
             self.open_page(Page::Settings(Box::new(page)));
         }
+    }
+
+    /// Takes in the hosts that the session's policy lets commands reach, which the user has
+    /// changed, since later questions say what a command can reach.
+    pub(crate) fn policy_hosts_are(&mut self, hosts: Vec<String>) {
+        if let Some(boundary) = &mut self.boundary {
+            boundary.allowed_hosts = hosts;
+        }
+    }
+
+    /// The hosts that the user has allowed for the session.
+    pub(crate) fn session_hosts(&self) -> Vec<String> {
+        recorded_allowed_hosts(&self.lines)
     }
 
     /// Gives the text of a note that could not be kept to the writing area, where the user can
@@ -1605,7 +1618,6 @@ impl State {
             call_id,
             question,
             &command,
-            &self.workspace,
             boundary.as_ref(),
         ));
         self.page = None;
@@ -2168,8 +2180,11 @@ impl State {
             cut_off.stop_armed = false;
             return;
         }
-        // On the settings page a pasted line break could change one.
-        if self.question.is_some() || matches!(self.page, Some(Page::Settings(_))) {
+        if self.question.is_some() {
+            return;
+        }
+        if let Some(Page::Settings(page)) = &mut self.page {
+            page.take_paste(text);
             return;
         }
         self.command_held = false;
@@ -6286,6 +6301,14 @@ mod tests {
         let reach = state.question.expect("the gate asks").reach;
         assert!(reach.contains("metrics.example.org"), "{reach}");
         assert!(reach.contains("pypi.org"), "{reach}");
+
+        let mut changed = opened_again(events.clone());
+        changed.policy_hosts_are(vec!["api.example".to_owned()]);
+        changed.take_event(prompt_started(7, "10:01.000", "again"));
+        stop_a_command(&mut changed);
+        let reach = changed.question.expect("the gate asks").reach;
+        assert!(reach.contains("api.example"), "{reach}");
+        assert!(!reach.contains("pypi.org"), "{reach}");
 
         // A later process under line 0's own boundary names none in its line.
         events.push(session_resumed(7, "20:00.000", &serde_json::json!({})));

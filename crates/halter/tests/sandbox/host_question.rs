@@ -382,6 +382,57 @@ async fn a_host_the_person_allows_gets_past_the_allowed_hosts_for_the_next_comma
 }
 
 #[tokio::test]
+async fn a_public_host_changed_while_the_session_is_open_counts_for_the_next_command() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let host = format!("localhost:{port}");
+        let setup = scratch.setup(Policy::default());
+        let public_hosts = setup
+            .os_sandbox
+            .as_ref()
+            .expect("the session has a sandbox")
+            .public_hosts();
+        let calls = ["call_1", "call_2", "call_3"];
+        let script = calls.iter().flat_map(|id| [fetch(id, port), done()]);
+        let model = ScriptedModel::new(script.collect());
+        let mut session = open(setup, model, None).expect("the session opens");
+
+        for asked in [true, false, true] {
+            send(&session, Command::Message("fetch the page".to_owned())).await;
+            if asked {
+                let (call_id, _) = next_host_question(&mut session.events).await;
+                let decision = Decision::Refused;
+                send(&session, Command::Decide { call_id, decision }).await;
+            }
+            assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+            if asked {
+                public_hosts.allow(&host).expect("it reads as a host");
+            } else {
+                public_hosts.take_away(&host);
+            }
+        }
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+
+        // An allowed name's addresses are checked, and this machine's are refused.
+        let reasons: Vec<_> = results(&scratch.lines())
+            .into_iter()
+            .map(|(_, reason)| reason)
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                Some(HostRefusal::NotAllowed),
+                Some(HostRefusal::PrivateAddress),
+                Some(HostRefusal::NotAllowed),
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_host_the_person_keeps_refusing_is_asked_about_again() {
     within_3_seconds(async {
         let scratch = Scratch::new();

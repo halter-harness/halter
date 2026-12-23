@@ -1665,10 +1665,8 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     halter.written.wait_for("Type what you want done");
 
     halter.press("/settings\r");
-    halter
-        .written
-        .wait_for_row(PAGE_ROW + 1, "On, kept for 30 days");
-    halter.press("\r\r");
+    halter.written.wait_for_a_row("On, kept for 30 days");
+    halter.press("\u{1b}[B\r\r");
     halter
         .written
         .wait_for_row(PAGE_ROW - 2, "Turn checkpoints off?");
@@ -1689,6 +1687,41 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
         format!("{before}\n[checkpoints]\nenabled = false\n")
     );
     assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "").unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[]);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("On, kept for");
+    halter.press("\r\r");
+    halter.written.wait_for_a_row("Type one host name");
+    halter.press("api.example\r");
+    halter.written.wait_for_a_row("Allow this host");
+    // A yes counts only once the question has been in sight for a moment.
+    let text = || fs::read_to_string(&policy).unwrap();
+    halter.press_until("y", || text().contains("api.example"));
+    halter.written.wait_for_a_row("in this session");
+    assert!(text().ends_with("\npublic_hosts = [\"api.example\"]\n"));
+    halter.press("\u{1b}[Ax");
+    halter.written.wait_for_a_row("Removed from policy.toml.");
+    assert!(text().ends_with("\npublic_hosts = []\n"));
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        !written.contains("can still"),
+        "the session still reached it"
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 
-use halter_core::host_rule::{BadHost, HostRule};
+use halter_core::host_rule::{BadHost, HostProblem, HostRule, host_problem};
 use halter_core::network_use::HostRefusal;
 use halter_core::public_address::{is_on_a_private_network, is_public};
 use halter_core::request_target::{
@@ -588,4 +588,29 @@ async fn every_name_under_a_domain_is_never_allowed_later() {
 
     let (result, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
     assert_eq!(result, Err(HostRefusal::NotAllowed));
+}
+
+#[test]
+fn a_typed_host_is_told_apart_from_what_a_public_host_cannot_be() {
+    let refused = ["uploads.example", "*.ads.example", "ports.example:8080"].map(str::to_owned);
+    for (text, problem) in [
+        ("pypi.org", None),
+        ("pypi.org:8443", None),
+        (PUBLIC, None),
+        ("ads.example", None),
+        ("ports.example", None),
+        ("ports.example:9090", None),
+        ("", Some(HostProblem::NotAHost)),
+        ("https://pypi.org", Some(HostProblem::NotAHost)),
+        ("pypi.org:0", Some(HostProblem::NotAHost)),
+        ("*.pypi.org", Some(HostProblem::EveryNameUnder)),
+        ("192.168.1.4", Some(HostProblem::PrivateAddress)),
+        ("127.0.0.1:8080", Some(HostProblem::PrivateAddress)),
+        ("uploads.example", Some(HostProblem::Refused)),
+        ("uploads.example:8443", Some(HostProblem::Refused)),
+        ("a.ads.example", Some(HostProblem::Refused)),
+        ("ports.example:8080", Some(HostProblem::Refused)),
+    ] {
+        assert_eq!(host_problem(text, &refused), problem, "{text:?}");
+    }
 }

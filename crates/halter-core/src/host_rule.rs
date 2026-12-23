@@ -12,6 +12,8 @@ use crate::request_target::{Target, TargetHost, read_host, split_port};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRule {
     allowed: Vec<HostEntry>,
+    /// The hosts allowed only while they lead to public addresses, each as it was written.
+    public: Vec<(String, HostEntry)>,
     /// The hosts the user allowed while the session ran.
     allowed_in_session: Vec<HostEntry>,
     refused: Vec<HostEntry>,
@@ -67,11 +69,47 @@ pub(crate) fn is_public_host(text: &str) -> bool {
     HostEntry::read_public(text).is_some()
 }
 
+/// Why a host that the user typed can't become a public host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostProblem {
+    /// It is no host name and no address, with an optional port.
+    NotAHost,
+    /// It is every name under a domain, which only the policy file can allow.
+    EveryNameUnder,
+    /// It is an address off the public internet, which only `allowed_hosts` can allow.
+    PrivateAddress,
+    /// A refused host of the policy covers it, which wins over every allowed one.
+    Refused,
+}
+
+/// What keeps `text` from being allowed as one public host where the policy refuses
+/// `refused_hosts`, or none. No name is looked up, so one that leads to a private address passes
+/// here, and the proxy refuses it.
+pub fn host_problem(text: &str, refused_hosts: &[String]) -> Option<HostProblem> {
+    let Some(entry) = HostEntry::read(text) else {
+        return Some(HostProblem::NotAHost);
+    };
+    let Pattern::Exact(host) = &entry.pattern else {
+        return Some(HostProblem::EveryNameUnder);
+    };
+    if !is_public_host(text) {
+        return Some(HostProblem::PrivateAddress);
+    }
+    let refused = refused_hosts
+        .iter()
+        .filter_map(|refused| HostEntry::read(refused))
+        .any(|refused| {
+            refused.pattern.matches(host) && (refused.port.is_none() || refused.port == entry.port)
+        });
+    refused.then_some(HostProblem::Refused)
+}
+
 impl HostRule {
     /// Reads the allowed and the refused hosts as the policy wrote them.
     pub fn new(allowed_hosts: &[String], refused_hosts: &[String]) -> Result<HostRule, BadHost> {
         Ok(HostRule {
             allowed: read_entries(allowed_hosts, "allowed_hosts")?,
+            public: Vec::new(),
             allowed_in_session: Vec::new(),
             refused: read_entries(refused_hosts, "refused_hosts")?,
         })
@@ -80,9 +118,37 @@ impl HostRule {
     /// This rule with `hosts` allowed too, each only while it leads to public addresses. An
     /// entry that is itself an address off the public internet is an error.
     pub fn with_public_hosts(mut self, hosts: &[String]) -> Result<HostRule, BadHost> {
-        self.allowed
-            .extend(read_each(hosts, "public_hosts", HostEntry::read_public)?);
+        let entries = read_each(hosts, "public_hosts", HostEntry::read_public)?;
+        self.public.extend(hosts.iter().cloned().zip(entries));
         Ok(self)
+    }
+
+    /// Allows `host` as `with_public_hosts` does, unless it is allowed so already.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `host` does not read as a host, or is an address off the public internet.
+    pub(crate) fn allow_public(&mut self, host: &str) -> Result<(), BadHost> {
+        let entry = HostEntry::read_public(host).ok_or_else(|| BadHost {
+            key: "the public host".to_owned(),
+        })?;
+        if self.public.iter().all(|(_, allowed)| *allowed != entry) {
+            self.public.push((host.to_owned(), entry));
+        }
+        Ok(())
+    }
+
+    /// Takes `host` off the public hosts, however it was written there. What another list allows
+    /// stays allowed.
+    pub(crate) fn take_away_public(&mut self, host: &str) {
+        if let Some(entry) = HostEntry::read_public(host) {
+            self.public.retain(|(_, allowed)| *allowed != entry);
+        }
+    }
+
+    /// The public hosts, as they were written.
+    pub(crate) fn public_hosts(&self) -> Vec<String> {
+        self.public.iter().map(|(host, _)| host.clone()).collect()
     }
 
     /// Adds `host`, one host written as a policy's allowed host, to the allowed hosts. A
@@ -159,6 +225,7 @@ impl HostRule {
         let named: Vec<&HostEntry> = self
             .allowed
             .iter()
+            .chain(self.public.iter().map(|(_, entry)| entry))
             .chain(&self.allowed_in_session)
             .filter(|entry| entry.pattern.matches(&target.host))
             .collect();
