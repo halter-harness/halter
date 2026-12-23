@@ -4,6 +4,7 @@
 //! reach the loop. The provider adapters live in `halter-models`.
 
 pub mod active_path;
+pub mod added_tool;
 pub mod approval;
 pub mod boundary;
 pub mod call_gate;

@@ -223,12 +223,14 @@ mod tests {
                     output: "ok".to_owned(),
                     is_error: false,
                     cleared: false,
+                    cleared_line: None,
                 },
                 ToolResult {
                     call_id: "call_b".to_owned(),
                     output: "exit status 1".to_owned(),
                     is_error: true,
                     cleared: false,
+                    cleared_line: None,
                 },
             ],
         }]);
@@ -250,6 +252,7 @@ mod tests {
                 output: "a long old output".to_owned(),
                 is_error: false,
                 cleared: true,
+                cleared_line: None,
             }],
         }]);
         assert_eq!(
@@ -318,6 +321,7 @@ mod tests {
                     output: "ok".to_owned(),
                     is_error: false,
                     cleared: false,
+                    cleared_line: None,
                 }],
             },
             ask("Now commit."),

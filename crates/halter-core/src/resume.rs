@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use jiff::Timestamp;
 
 use crate::active_path::active_path;
+use crate::added_tool::AddedTool;
 use crate::approval::{DecidedBy, Decision, Question};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
@@ -30,8 +31,9 @@ use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
-    boundary_with_sandbox, checks_finish, end_after, gate_environment, granted_uses, hidden_keys,
-    os_sandbox, review_setup, session_and_client, spawn, spawn_open, workspace_folder,
+    added_tools_in, boundary_with_sandbox, checks_finish, end_after, gate_environment,
+    granted_uses, hidden_keys, os_sandbox, review_setup, session_and_client, spawn, spawn_open,
+    workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -75,6 +77,9 @@ pub struct ResumeSetup<C> {
     /// records. The record of a session that an older Halter started has no place for them, so
     /// it says nothing of them there and takes none.
     pub checkpoints: CheckpointSetup,
+    /// The tools beyond the shell and the edit tool that this process has. A call to one that line
+    /// 0 offers and this leaves out is refused. The `outside` setting leaves them unused.
+    pub added_tools: Vec<AddedTool>,
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
@@ -419,6 +424,7 @@ fn take_over<C: Clock, M, T>(
         finish_check: checks_finish(&manifest.profile),
         // Nobody is at a terminal to answer a question about a host.
         asks_about_hosts: false,
+        added_tools: added_tools_in(setting, setup.added_tools),
     };
     Ok((parts, resumed, planned))
 }

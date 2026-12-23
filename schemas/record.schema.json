@@ -3791,7 +3791,7 @@
           "const": "rejected"
         },
         {
-          "description": "The harness stopped while the tool ran, and nobody can tell how far it got.",
+          "description": "Nobody can tell how far the tool got: the harness stopped while it ran, or the call was\nsent to an MCP server or the web and no answer came.",
           "type": "string",
           "const": "unknown"
         },

@@ -127,6 +127,8 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         os_sandbox: None,
         credential_files: CredentialFiles::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        extensions: None,
+        added_tools: Vec::new(),
     }
 }
 

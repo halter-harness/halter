@@ -1,6 +1,7 @@
 //! A session: the loop that sends the conversation to the model, runs the tools it asks for and
 //! writes every step to the record, until something ends the prompt.
 
+mod added_call;
 mod masked_line;
 mod rewinding;
 
@@ -16,6 +17,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::active_path::active_path;
+use crate::added_tool::{AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE};
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
 };
@@ -36,6 +38,7 @@ use crate::credential_files::CredentialFiles;
 use crate::cut_off_commands::cut_off_commands;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
+use crate::extensions::Extensions;
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
@@ -134,6 +137,12 @@ pub struct SessionSetup<C> {
     pub credential_files: CredentialFiles,
     /// Whether this process takes checkpoints of the workspace, which line 0 records.
     pub checkpoints: CheckpointSetup,
+    /// What the session has beyond the two built-in tools, as line 0 records it. The `outside`
+    /// setting leaves it and `added_tools` out, since a command there could write to what the
+    /// user approved them by.
+    pub extensions: Option<Extensions>,
+    /// The tools the model is offered after the shell and the edit tool.
+    pub added_tools: Vec<AddedTool>,
 }
 
 /// What a session tells its client.
@@ -541,6 +550,14 @@ fn create<C: Clock, M>(
         .as_ref()
         .map(|review| review.reviewer.described(&manifest.profile.model.id));
     manifest.boundary = Some(boundary);
+    let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
+    manifest
+        .tools
+        .extend(added_tools.iter().map(|tool| tool.spec.clone()));
+    manifest.extensions = match setup.sandbox {
+        SandboxSetting::Os => setup.extensions,
+        SandboxSetting::Outside => None,
+    };
     let (record, first_line) = Record::create(&setup.sessions_dir, setup.clock.now(), manifest)?;
     let parts = Parts {
         record,
@@ -559,6 +576,7 @@ fn create<C: Clock, M>(
         asks_about_hosts: mode == Mode::Interactive,
         started: first_line.ts,
         checkpoints: setup.checkpoints,
+        added_tools,
     };
     Ok((parts, first_line))
 }
@@ -623,6 +641,15 @@ pub(crate) fn os_sandbox(
     }
 }
 
+/// The tools beyond the two that a session in `setting` has: `given` in the `os` setting, and
+/// none in the `outside` setting.
+pub(crate) fn added_tools_in(setting: SandboxSetting, given: Vec<AddedTool>) -> Vec<AddedTool> {
+    match setting {
+        SandboxSetting::Os => given,
+        SandboxSetting::Outside => Vec::new(),
+    }
+}
+
 /// What the gate reads where commands run: `given`, or in a sandbox what it passes on.
 pub(crate) fn gate_environment(
     given: GateEnvironment,
@@ -671,6 +698,8 @@ pub(crate) struct Parts<C, M> {
     /// Whether snapshots of the workspace are taken, or none when the record has no place for
     /// them.
     pub(crate) checkpoints: CheckpointSetup,
+    /// The tools beyond the shell and the edit tool that this process has.
+    pub(crate) added_tools: Vec<AddedTool>,
 }
 
 /// A session's reviewer and what it is told a command can reach.
@@ -810,6 +839,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         opened: parts.clock.now(),
         clock: parts.clock,
         started: parts.started,
+        added_tools: parts.added_tools,
     };
     session.allow_recorded_hosts();
     (session, events_receiver, commands_sender)
@@ -895,6 +925,9 @@ pub(crate) struct Session<C, M> {
     opened: Timestamp,
     /// When line 0 was written. A script file changed since was changed in this session.
     started: Timestamp,
+    /// The tools beyond the shell and the edit tool that this process has. One that line 0 does
+    /// not offer is never called.
+    added_tools: Vec<AddedTool>,
 }
 
 /// The record, the lines written to it, and the client the lines go to.
@@ -1293,6 +1326,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 let after = self.checkpoint_late(&call_id, has_before).await?;
                 closed_late(line, after)
             }
+            Checked::Other { .. } => {
+                let has_before = in_doubt.workspace_before.is_some();
+                let after = self.checkpoint_late(&call_id, has_before).await?;
+                let text = format!("{CUT_OFF_BY_A_STOP} {MAY_HAVE_BEEN_DONE}");
+                closed_late(finished(call_id, ToolStatus::Unknown, text), after)
+            }
             // A rejected call writes no intent line, so it is never in doubt.
             Checked::Rejected(reason) => finished(call_id, ToolStatus::Rejected, reason),
         };
@@ -1612,6 +1651,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 self.run_shell(call.id, input_sha256, &command, limit).await
             }
             Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
+            Checked::Other { input } => self.run_added(call.id, call.name, input).await,
         }
     }
 
@@ -1663,7 +1703,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 } => {
                     let input = match &call.checked {
                         Checked::Shell { input, .. } => input.clone(),
-                        Checked::Edit { .. } | Checked::Rejected(_) => {
+                        Checked::Edit { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
                             return Err(SessionError::WaitingForDecision {
                                 call_id: call.id.clone(),
                                 finding: findings_text(&findings),
@@ -2199,55 +2239,36 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         limit: TimeLimit,
     ) -> Result<ShellRun, SessionError> {
         let (stop, stopped) = oneshot::channel::<()>();
-        // Only a sent stop cancels the command; the sender going away does not.
-        let cancel = async move {
-            if stopped.await.is_err() {
-                pending::<()>().await;
-            }
-        };
-        let mut stop = Some(stop);
-        let seq = self
-            .log
-            .lines
-            .last()
-            .expect("the call's tool_call_started line was just written")
-            .seq;
-        let (live, mut pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
+        let cancel = only_when_sent(stopped);
+        let seq = self.last_seq();
+        let (live, pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
         let running = self
             .shell
             .run(command, seq, limit, &self.clock, cancel, live);
-        tokio::pin!(running);
-        let mut dropped = Dropped::default();
-        let run = loop {
-            tokio::select! {
-                biased;
-                run = &mut running => break run,
-                arrival = self.inbox.next() => match arrival {
-                    Arrival::Cancel => {
-                        if let Some(stop) = stop.take() {
-                            // The receiver lives in the command's future, which is still here.
-                            let _ = stop.send(());
-                        }
-                    }
-                    Arrival::Message(text) => {
-                        let entry = Entry::UserMessage { prompt: self.prompt, text };
-                        self.log.write_now(&self.clock, entry)?;
-                    }
-                    Arrival::Decide { .. } => {}
-                },
-                () = self.log.send_one() => {}
-                // Last, so output that never pauses can't hold up a cancel or queued lines.
-                Some(piece) = pieces.recv() => pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped),
-            }
-        };
-        // The last pieces were sent as the command ended, before its result line is written.
-        while let Ok(piece) = pieces.try_recv() {
-            pass_live(&self.log.events, &self.log.unsent, seq, piece, &mut dropped);
-        }
-        if stop.is_none() && !matches!(run.ending, Ending::Cancelled) {
+        let watched = Watched { seq, pieces };
+        let (run, asked_to_stop) = until_done(
+            running,
+            stop,
+            watched,
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await?;
+        if asked_to_stop && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
         }
         Ok(run)
+    }
+
+    /// The record number of the line written last.
+    fn last_seq(&self) -> u64 {
+        self.log
+            .lines
+            .last()
+            .expect("line 0 is there before any call")
+            .seq
     }
 
     /// Plans an edit, writes its intent line with both hashes, then makes it. An edit that
@@ -2829,6 +2850,71 @@ async fn in_time<T>(
         () = clock.sleep(left) => None,
         done = work => Some(done),
     }
+}
+
+/// Resolves once a stop was sent. The sender going away stops nothing.
+async fn only_when_sent(stopped: oneshot::Receiver<()>) {
+    if stopped.await.is_err() {
+        pending::<()>().await;
+    }
+}
+
+/// The live output of a call under way.
+struct Watched {
+    /// The record number of the call's `tool_call_started` line.
+    seq: u64,
+    pieces: Receiver<Piece>,
+}
+
+impl Watched {
+    /// For a call whose output comes all at once.
+    fn nothing() -> Watched {
+        // With no sender left, the channel never gives a piece.
+        let (_, pieces) = mpsc::channel(1);
+        Watched { seq: 0, pieces }
+    }
+}
+
+/// Waits for `running` to end, however long that takes. The first cancel sends `stop` and the
+/// wait goes on. Each message that comes meanwhile is written at once, and each piece of output is
+/// passed on. Returns what `running` gave, and whether it was asked to stop.
+async fn until_done<T>(
+    running: impl Future<Output = T>,
+    stop: oneshot::Sender<()>,
+    mut watched: Watched,
+    inbox: &mut Inbox,
+    log: &mut Log,
+    clock: &impl Clock,
+    prompt: u32,
+) -> Result<(T, bool), SessionError> {
+    tokio::pin!(running);
+    let mut stop = Some(stop);
+    let mut dropped = Dropped::default();
+    let seq = watched.seq;
+    let done = loop {
+        tokio::select! {
+            biased;
+            done = &mut running => break done,
+            arrival = inbox.next() => match arrival {
+                Arrival::Cancel => {
+                    if let Some(stop) = stop.take() {
+                        // The receiver lives in the call's future, which is still here.
+                        let _ = stop.send(());
+                    }
+                }
+                Arrival::Message(text) => log.write_now(clock, Entry::UserMessage { prompt, text })?,
+                Arrival::Decide { .. } => {}
+            },
+            () = log.send_one() => {}
+            // Last, so output that never pauses can't hold up a cancel or queued lines.
+            Some(piece) = watched.pieces.recv() => pass_live(&log.events, &log.unsent, seq, piece, &mut dropped),
+        }
+    };
+    // The last pieces were sent as the call ended, before its result line is written.
+    while let Ok(piece) = watched.pieces.try_recv() {
+        pass_live(&log.events, &log.unsent, seq, piece, &mut dropped);
+    }
+    Ok((done, stop.is_none()))
 }
 
 /// Waits for `work`, while each message that comes for the running prompt is written at once. A

@@ -121,6 +121,7 @@ async fn run(model: &AnthropicModel) -> Result<Vec<Usage>, ModelFailure> {
                 output,
                 is_error: false,
                 cleared: false,
+                cleared_line: None,
             }],
         });
     }

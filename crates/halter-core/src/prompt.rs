@@ -75,6 +75,9 @@ mod tests {
     use jiff::Timestamp;
 
     use super::*;
+    use crate::added_tool::{
+        CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, REFUSED_NEEDS_A_YES, REFUSED_NOT_SET_UP,
+    };
     use crate::approval::{Effect, Finding, UnreadableReason};
     use crate::call_gate::{
         FINDING_PHRASES, REFUSED_BY_A_STOP, REFUSED_BY_RULE, REFUSED_BY_THE_REVIEWER,
@@ -83,7 +86,7 @@ mod tests {
         REFUSED_WITH_NOBODY_TO_ASK, step_text,
     };
     use crate::finish_check::FINISH_CHECK_TEXT;
-    use crate::model::CLEARED_LINE;
+    use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
     use crate::project_instructions::{
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
@@ -193,7 +196,32 @@ mod tests {
                 ALLOWED_HOSTS_LINE.as_bytes().to_vec(),
             ),
         ]);
+        texts.extend(added_tool_texts());
         texts
+    }
+
+    /// The texts about calls to tools beyond the shell and the edit tool.
+    fn added_tool_texts() -> Vec<(&'static str, Vec<u8>)> {
+        let texts = [
+            (
+                "Line for a cleared answer that was saved",
+                CLEARED_SAVED_LINE,
+            ),
+            (
+                "Line for a cleared answer that was not saved",
+                CLEARED_NOT_SAVED_LINE,
+            ),
+            ("Refusal of a tool that needs a yes", REFUSED_NEEDS_A_YES),
+            (
+                "Refusal of a tool that is no longer set up",
+                REFUSED_NOT_SET_UP,
+            ),
+            ("Line for a call that got no answer", MAY_HAVE_BEEN_DONE),
+            ("Line for a call cut off by a stop", CUT_OFF_BY_A_STOP),
+        ];
+        texts
+            .map(|(name, text)| (name, text.as_bytes().to_vec()))
+            .into()
     }
 
     /// The messages after a rewind, by their names in the changelog.

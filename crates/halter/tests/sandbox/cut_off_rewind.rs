@@ -130,6 +130,7 @@ async fn rewound(
         os_sandbox: Some(sandbox(scratch)),
         checkpoints: CheckpointSetup::On(Box::new(store)),
         decision: None,
+        added_tools: Vec::new(),
     };
     let to = RewindTo {
         target: 0,

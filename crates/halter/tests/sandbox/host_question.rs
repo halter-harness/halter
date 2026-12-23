@@ -128,6 +128,8 @@ impl Scratch {
             gate_environment: GateEnvironment::default(),
             credential_files: CredentialFiles::default(),
             checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+            extensions: None,
+            added_tools: Vec::new(),
         }
     }
 }
@@ -472,6 +474,7 @@ fn resume_setup(
         gate_environment: GateEnvironment::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         decision: None,
+        added_tools: Vec::new(),
     }
 }
 

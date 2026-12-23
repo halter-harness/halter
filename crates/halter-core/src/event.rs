@@ -415,7 +415,8 @@ pub enum ToolStatus {
     NotRun,
     /// The call named no known tool, or its input did not fit the tool's schema. Nothing ran.
     Rejected,
-    /// The harness stopped while the tool ran, and nobody can tell how far it got.
+    /// Nobody can tell how far the tool got: the harness stopped while it ran, or the call was
+    /// sent to an MCP server or the web and no answer came.
     Unknown,
     /// The boundary refused the call before it ran, so nothing ran.
     // Not the end reason `Refused`, which is the model declining a task, so the code names
