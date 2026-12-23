@@ -35,6 +35,7 @@ use serde_json::Value;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::ui::background::Shade;
+use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, edit_diff};
@@ -221,6 +222,8 @@ pub(crate) enum Action {
     PreviewRewind(RewindTo),
     /// Read what this rewind would change in each file.
     ReadDifferences(RewindTo),
+    /// Say what the session has changed in the project.
+    ReadChanges,
     /// Do this rewind.
     Rewind(RewindTo),
     /// Start a new session, and close this one once that has started.
@@ -327,6 +330,8 @@ pub(crate) enum Page {
     Notes(NotesPage),
     /// Halter's settings.
     Settings(Box<SettingsPage>),
+    /// What Halter changed in the session.
+    Changes(Box<ChangesPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -624,6 +629,11 @@ impl State {
                     self.screen_action = Some(ScreenAction::Differences { place, differences });
                 }
             }
+            Event::Changes(changes) => {
+                if let Some(Page::Changes(page)) = &mut self.page {
+                    page.told(changes);
+                }
+            }
             Event::RewindRefused { to, why } => {
                 let chosen = self
                     .rewinding
@@ -631,14 +641,27 @@ impl State {
                     .is_some();
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
-                    Some(Page::Keys | Page::Status | Page::Notes(_) | Page::Settings(_)) | None
+                    Some(
+                        Page::Keys
+                        | Page::Status
+                        | Page::Notes(_)
+                        | Page::Settings(_)
+                        | Page::Changes(_),
+                    )
+                    | None
                         if chosen =>
                     {
                         self.note = Some(format!("Halter didn't rewind, because {why}."));
                     }
                     // What it would do was asked, and the user has left the page since.
-                    Some(Page::Keys | Page::Status | Page::Notes(_) | Page::Settings(_)) | None => {
-                    }
+                    Some(
+                        Page::Keys
+                        | Page::Status
+                        | Page::Notes(_)
+                        | Page::Settings(_)
+                        | Page::Changes(_),
+                    )
+                    | None => {}
                 }
             }
         }
@@ -1278,7 +1301,7 @@ impl State {
                 None
             }
             Some(Page::Settings(_)) => self.key_in_settings(code),
-            Some(Page::Keys | Page::Status) | None => None,
+            Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
         }
     }
 
@@ -1310,7 +1333,10 @@ impl State {
     pub(crate) fn show_notes(&mut self, notes: Vec<ListedNote>) {
         match &mut self.page {
             Some(Page::Notes(page)) => page.changed(notes),
-            Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Settings(_)) | None => {
+            Some(
+                Page::Keys | Page::Status | Page::Rewind(_) | Page::Settings(_) | Page::Changes(_),
+            )
+            | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
             }
         }
@@ -1783,7 +1809,7 @@ impl State {
         };
         if matches!(
             command,
-            SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind
+            SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind | SlashCommand::Diff
         ) && let Some(busy) = self.busy_with()
         {
             self.note = Some(busy.to_owned());
@@ -1817,6 +1843,10 @@ impl State {
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Rewind => self.open_rewind(),
+            SlashCommand::Diff => {
+                self.open_page(Page::Changes(Box::default()));
+                return Some(Action::ReadChanges);
+            }
             SlashCommand::Settings => {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
@@ -3690,10 +3720,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 9);
+        assert_eq!(choices.len(), 10);
         assert_eq!(chosen, 0);
 
-        for _ in 0..7 {
+        for _ in 0..8 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -3962,7 +3992,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 8);
+        assert_eq!(state.command_list().1, 9);
 
         typed(&mut state, "v");
 
@@ -4501,6 +4531,7 @@ mod tests {
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
+                | Event::Changes(_)
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }
@@ -5118,6 +5149,10 @@ mod tests {
             "Halter is still working. Press esc twice to stop it."
         );
         assert_eq!(busy.text(), "/rewind", "the command stays to be run later");
+        busy.clear_writing();
+        typed(&mut busy, "/diff");
+        assert_eq!((busy.take_key(enter()), busy.page.take()), (None, None));
+        assert_eq!(busy.text(), "/diff");
 
         let mut old = State::new();
         let mut lines = rewound_lines(18);

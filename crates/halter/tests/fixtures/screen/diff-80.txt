@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      What Halter changed in this session
+
+      File             Status     Lines
+      docs/plums.png   added
+      list.txt         modified   +2 −1
+      new.txt          added      +1
+      old.txt          deleted    −1
+
+
+      Also changed outside Halter, so there is no separate diff
+
+      notes.md
+
+
+      1 command or edit ran without a checkpoint. A file that only it changed
+
+      ↑ ↓   scroll
+      esc   go back
+
+   esc go back   ↑ ↓ scroll    context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

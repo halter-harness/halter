@@ -24,6 +24,8 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the places the session can be rewound to.
     Rewind,
+    /// Shows every file Halter changed in the session.
+    Diff,
     /// Shows Halter's settings.
     Settings,
     /// Shows the user's notes about the project.
@@ -58,7 +60,7 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 9] = [
+static COMMANDS: [Choice; 10] = [
     Choice {
         label: "/new",
         about: "start a new session, and keep this one's record",
@@ -73,6 +75,11 @@ static COMMANDS: [Choice; 9] = [
         label: "/rewind",
         about: "rewind the files and the conversation to an earlier prompt",
         then: Then::Run(SlashCommand::Rewind),
+    },
+    Choice {
+        label: "/diff",
+        about: "see every file Halter changed in this session",
+        then: Then::Run(SlashCommand::Diff),
     },
     Choice {
         label: "/status",
@@ -310,6 +317,7 @@ mod tests {
                 "/new",
                 "/resume",
                 "/rewind",
+                "/diff",
                 "/status",
                 "/settings",
                 "/remember",

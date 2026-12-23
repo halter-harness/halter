@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -17,6 +18,7 @@ use ratatui_textarea::WrapMode;
 
 use crate::meter_line::grouped;
 use crate::text_log::shown;
+use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
 use crate::ui::gate_question::{Asking, GateQuestion};
@@ -296,6 +298,27 @@ fn page_text_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(TEXT_START + MARGIN)
 }
 
+/// The rows of the status page, and those a click copies the meter's command from.
+fn status_rows(
+    state: &State,
+    facts: &Facts,
+    now: Timestamp,
+    width: usize,
+    look: &Look,
+) -> (Vec<Line<'static>>, Range<usize>) {
+    let session = status_page::Session {
+        id: &facts.session_id,
+        prompts: state.prompt_count(),
+        meter_command: &facts.meter_command,
+        copy_key: look.keys.copy,
+        clicks: state.clicks,
+        prices_known: facts.prices_known,
+        checkpoints: &checkpoints(state, facts).paragraphs(now),
+    };
+    let rows = state.meter_rows();
+    status_page_lines(&session, &rows, width, &look.theme)
+}
+
 /// A page in place of the conversation and the writing area, scrolled where it is too long
 /// for the window. The rewind and notes pages have the keys they take at their foot.
 fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp, look: &Look) {
@@ -306,9 +329,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     let mut copy_lines = 0..0;
     let mut in_sight = None;
     let look_now = state.appearance();
-    let (lines, foot) = match &mut state.page {
+    let (lines, foot): (Arc<[Line]>, _) = match &mut state.page {
         None => return,
-        Some(Page::Keys) => (key_list_lines(width, &look.keys, &look.theme), Vec::new()),
+        Some(Page::Keys) => (
+            key_list_lines(width, &look.keys, &look.theme).into(),
+            Vec::new(),
+        ),
         Some(Page::Rewind(page)) => {
             page.drawn_at(now);
             let (lines, chosen) = if low {
@@ -317,33 +343,32 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
                 page.lines(now, width, &look.theme)
             };
             in_sight = chosen.map(|line| (line..line + 1, PAGE_HEADING));
-            (lines, rewind_keys(page, area, look))
+            (lines.into(), rewind_keys(page, area, look))
         }
         Some(Page::Notes(page)) => {
             let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
             in_sight = Some((chosen, heading));
-            (lines, notes_keys(page, area, &look.theme))
+            (lines.into(), notes_keys(page, area, &look.theme))
         }
         Some(Page::Settings(page)) => {
             let (lines, chosen, heading) = page.lines(look_now, width, &look.theme);
             in_sight = (!page.is_broken()).then_some((chosen, heading));
             let keys = page.keys(&look.keys, look_now);
+            (lines.into(), foot_keys(&keys, area, &look.theme))
+        }
+        Some(Page::Changes(page)) => {
+            let project = Project {
+                in_git: facts.branch.is_some(),
+                keep_days: facts.in_force.keep_days,
+            };
+            let lines = page.lines(project, width, &look.theme);
+            let keys = ChangesPage::keys(&look.keys);
             (lines, foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Status) => {
-            let session = status_page::Session {
-                id: &facts.session_id,
-                prompts: state.prompt_count(),
-                meter_command: &facts.meter_command,
-                copy_key: look.keys.copy,
-                clicks: state.clicks,
-                prices_known: facts.prices_known,
-                checkpoints: &checkpoints(state, facts).paragraphs(now),
-            };
-            let rows = state.meter_rows();
-            let (lines, command) = status_page_lines(&session, &rows, width, &look.theme);
+            let (lines, command) = status_rows(state, facts, now, width, look);
             copy_lines = command;
-            (lines, Vec::new())
+            (lines.into(), Vec::new())
         }
     };
     let status_row = area.height - 1;
@@ -374,7 +399,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         match &mut state.page {
             Some(Page::Notes(page)) => page.drawn_at(now, whole),
             Some(Page::Settings(page)) => page.drawn_at(now, whole),
-            Some(Page::Keys | Page::Status | Page::Rewind(_)) | None => {}
+            Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_)) | None => {}
         }
     }
     state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
@@ -1060,6 +1085,7 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Rewind(_) | Page::Notes(_) => ("close", false),
         Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
+        Page::Changes(_) => ("go back", true),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
     if scrolls && !fits {
@@ -1306,6 +1332,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::note_words::made_up_notes;
@@ -2811,6 +2838,27 @@ mod tests {
         state.take_key(KeyEvent::from(KeyCode::Enter));
 
         assert_fixture("status-page", &drawn(&mut state, 100, 30, "01:10.000"));
+    }
+
+    #[test]
+    fn slash_diff_shows_every_file_halter_changed_as_a_list_and_then_line_by_line() {
+        let mut state = finished();
+        typed(&mut state, "/diff");
+        let asked = state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert_eq!(asked, Some(Action::ReadChanges));
+        assert_fixture("diff-waiting", &drawn(&mut state, 80, 24, "00:50.000"));
+
+        state.take_event(Event::Changes(Ok(Box::new(some_changes()))));
+        assert_fixture("diff", &drawn(&mut state, 100, 30, "00:50.000"));
+        assert_fixture("diff-80", &drawn(&mut state, 80, 24, "00:50.000"));
+        assert_fixture("diff-40", &drawn(&mut state, 40, 12, "00:50.000"));
+        press(&mut state, &[KeyCode::PageDown; 9]);
+        assert_fixture("diff-end", &drawn(&mut state, 80, 24, "00:50.000"));
+
+        press(&mut state, &[KeyCode::Esc]);
+        assert_eq!(state.page, None);
+        state.take_event(Event::Changes(Ok(Box::default())));
+        assert_eq!(state.page, None, "an answer that comes late opens nothing");
     }
 
     /// The settings page of a session nobody set up, whose policy file holds `text`.

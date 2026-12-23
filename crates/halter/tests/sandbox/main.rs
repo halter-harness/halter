@@ -19,5 +19,6 @@ mod rewind_plan;
 mod scripts;
 #[cfg(target_os = "linux")]
 mod server;
+mod session_changes;
 mod store;
 mod support;

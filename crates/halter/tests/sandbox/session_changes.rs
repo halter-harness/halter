@@ -1,0 +1,182 @@
+//! Checks what a session says it has changed in its workspace, from the snapshots of a real store.
+
+use std::ffi::OsString;
+use std::fs;
+
+use halter_core::checkpoint_store::git_program::find_git;
+use halter_core::checkpoint_store::serve_job::StorePaths;
+use halter_core::checkpoint_store::store_folder::make_store_folder;
+use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+use halter_core::clock::ManualClock;
+use halter_core::event::Entry;
+use halter_core::model::{Block, StopReason};
+use halter_core::policy::{CheckpointSettings, Policy};
+use halter_core::receipt::{FilesUntouched, LeftAlonePath, LeftAloneReason, RewindKind};
+use halter_core::rewind::RewindTo;
+use halter_core::rewind::differences::{FileContents, FileDifference, HeldFile};
+use halter_core::rewind::session_changes::SessionChanges;
+use halter_core::scripted_model::ScriptedModel;
+use halter_core::session::{Command, Event, OpenSessionHandle, open};
+use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
+use serde_json::json;
+
+use crate::failed_snapshot::{TOKEN, failing_store, hidden_failure};
+use crate::host_question::{Scratch, clock, done, prompt_end, reply, send};
+use crate::store::halter;
+use crate::support::within_3_seconds;
+
+/// A store of its own for the workspace of `scratch`.
+async fn real_store(scratch: &Scratch, clock: &ManualClock) -> CheckpointStore {
+    let store = scratch.0.join("store");
+    make_store_folder(&store).expect("the scratch folder is writable");
+    let paths = StorePaths {
+        git: find_git().expect("git is installed"),
+        store,
+        workspace: scratch.0.join("work"),
+    };
+    let jobs = StoreJobs::new(StorePlace::Outside(halter().to_owned()), paths);
+    let settings = CheckpointSettings::default();
+    let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, clock).await;
+    store.expect("the store opens")
+}
+
+/// A session with `checkpoints` whose prompts run one of `commands` each.
+fn opened(scratch: &Scratch, checkpoints: CheckpointStore, commands: &[&str]) -> OpenSessionHandle {
+    let mut setup = scratch.setup(Policy::default());
+    let current = [(OsString::from("CI_TOKEN"), OsString::from(TOKEN))];
+    setup.os_sandbox = setup
+        .os_sandbox
+        .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
+    setup.checkpoints = CheckpointSetup::On(Box::new(checkpoints));
+    let replies = commands.iter().zip(1..).flat_map(|(command, number)| {
+        let call = Block::ToolCall {
+            id: format!("call_{number}"),
+            name: "shell".to_owned(),
+            input: json!({"command": command}),
+        };
+        [reply(StopReason::ToolUse, vec![call]), done()]
+    });
+    let model = ScriptedModel::new(replies.collect());
+    open(setup, model, None).expect("the session opens")
+}
+
+async fn prompt(session: &mut OpenSessionHandle) {
+    send(session, Command::Message("go on".to_owned())).await;
+    prompt_end(&mut session.events).await;
+}
+
+async fn changes(session: &mut OpenSessionHandle) -> Result<Box<SessionChanges>, FilesUntouched> {
+    send(session, Command::ReadChanges).await;
+    loop {
+        match session.events.recv().await {
+            Some(Event::Changes(changes)) => return changes,
+            Some(_) => {}
+            None => panic!("the session ended"),
+        }
+    }
+}
+
+fn text(text: &str) -> HeldFile {
+    HeldFile::File {
+        mode: 0o644,
+        contents: FileContents::Text(text.to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn a_session_tells_what_it_changed_since_it_began_whatever_was_rewound() {
+    let scratch = Scratch::new();
+    let write = |name: &str, contents: &str| {
+        fs::write(scratch.0.join("work").join(name), contents).expect("the workspace is writable");
+    };
+    for name in ["list.txt", "notes.md", "old.txt", "later.txt"] {
+        write(name, "pears\n");
+    }
+    let store = real_store(&scratch, &clock()).await;
+    let first =
+        format!("echo {TOKEN} >> list.txt; echo x > new.txt; rm old.txt; echo a >> notes.md");
+    let second = "echo more >> list.txt; echo more >> later.txt";
+
+    let told = within_3_seconds(async {
+        let mut session = opened(&scratch, store, &[&first, second]);
+        assert_eq!(changes(&mut session).await, Ok(Box::default()));
+        prompt(&mut session).await;
+        write("notes.md", "the user's\n");
+        write("theirs.txt", "the user's\n");
+        prompt(&mut session).await;
+        write("later.txt", "the user's\n");
+        let second = scratch
+            .lines()
+            .into_iter()
+            .find_map(|line| match line.entry {
+                Entry::PromptStarted { prompt: 2, .. } => line.parent,
+                _ => None,
+            });
+        let to = RewindTo {
+            target: second.expect("a second prompt has started"),
+            kind: RewindKind::FilesAndConversation,
+            include_interrupted: false,
+        };
+        send(&session, Command::Rewind(to)).await;
+        let lines = scratch.lines().len();
+        let told = changes(&mut session).await;
+        assert!(scratch.lines().len() > lines, "the rewind was done");
+        let lines = scratch.lines().len();
+        assert_eq!(changes(&mut session).await, told);
+        assert_eq!(scratch.lines().len(), lines, "asking leaves no line");
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        told
+    });
+
+    let changed = |path: &str, then, now| FileDifference {
+        path: path.to_owned(),
+        now,
+        then,
+    };
+    let outside = |path: &str| LeftAlonePath {
+        path: path.to_owned(),
+        reason: LeftAloneReason::ChangedOutsideHalter,
+    };
+    let told = told.await.expect("the store has the files");
+    assert_eq!(
+        told.files.files,
+        [
+            changed(
+                "list.txt",
+                Some(text("pears\n")),
+                Some(text("pears\n[CI_TOKEN]\n"))
+            ),
+            changed("new.txt", None, Some(text("x\n"))),
+            changed("old.txt", Some(text("pears\n")), None),
+        ]
+    );
+    assert_eq!(
+        told.no_difference,
+        [outside("later.txt"), outside("notes.md")]
+    );
+    assert_eq!(
+        (told.files.more, told.more_no_difference),
+        (0, 0),
+        "{told:?}"
+    );
+    assert_eq!(told.calls_without_checkpoint, 0);
+}
+
+#[tokio::test]
+async fn a_credential_is_hidden_in_why_the_changes_cannot_be_told() {
+    let scratch = Scratch::new();
+    let store = failing_store(&scratch.0, scratch.0.join("work")).await;
+
+    let told = within_3_seconds(async {
+        let mut session = opened(&scratch, store, &["echo x > new.txt"]);
+        prompt(&mut session).await;
+        let told = changes(&mut session).await;
+        send(&session, Command::Close).await;
+        session.finish().await.expect("the session ends cleanly");
+        told
+    });
+
+    let failure = hidden_failure();
+    assert_eq!(told.await, Err(FilesUntouched::SnapshotFailed { failure }));
+}
