@@ -19,6 +19,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::ui::driver::{FRAME, wait_for_the_terminal};
+use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{MARGIN, display_width, plain};
 use crate::ui::key_hints::{KeyHint, first_that_fit, one_to_a_row};
@@ -76,6 +77,8 @@ pub(crate) struct Picker {
     chosen: usize,
     /// Whether the last key asked for a session that another Halter has open.
     refused: bool,
+    /// When the list came into sight, or none until it is drawn after an early send key.
+    shown_at: Option<Timestamp>,
 }
 
 /// How the list ended.
@@ -96,6 +99,7 @@ impl Picker {
             leaves_to,
             chosen: 0,
             refused: false,
+            shown_at: None,
         }
     }
 
@@ -114,13 +118,14 @@ impl Picker {
         while !stop.load(Ordering::Relaxed) {
             if changed {
                 screen.draw(|frame| self.draw(frame, look, clock.now()))?;
+                self.shown_at.get_or_insert_with(|| clock.now());
                 changed = false;
             }
             wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
             while event::poll(Duration::ZERO)? {
                 changed = true;
                 if let TerminalEvent::Key(key) = event::read()?
-                    && let Some(picked) = self.take_key(key, &in_use)
+                    && let Some(picked) = self.take_key_at(key, clock.now(), &in_use)
                 {
                     return Ok(match picked {
                         Picked::Session(session_id) => Some(session_id),
@@ -130,6 +135,25 @@ impl Picker {
             }
         }
         Ok(None)
+    }
+
+    /// Takes one key that came at `now`, as [`take_key`](Self::take_key) does. The send key also
+    /// opens the list over a session, so there it counts only once the list was in sight for a
+    /// moment with no early press.
+    fn take_key_at(
+        &mut self,
+        key: KeyEvent,
+        now: Timestamp,
+        in_use: impl Fn(&str) -> bool,
+    ) -> Option<Picked> {
+        if self.leaves_to == LeavesTo::TheSession
+            && key.code == KeyCode::Enter
+            && !settled(self.shown_at, SETTLE_AFTER_THE_SAME_KEY, now)
+        {
+            self.shown_at = None;
+            return None;
+        }
+        self.take_key(key, in_use)
     }
 
     /// Takes one key: the arrows move, the send key opens the chosen session, and Esc, q,
@@ -784,6 +808,32 @@ mod tests {
             screen.lines().nth(1),
             Some("   Open an earlier session in ~/work…")
         );
+    }
+
+    #[test]
+    fn the_key_that_opened_the_list_over_a_session_opens_nothing_while_it_is_held() {
+        let at = |seconds: &str| -> Timestamp {
+            format!("2026-12-22T14:05:{seconds}Z").parse().unwrap()
+        };
+        let send = KeyEvent::from(KeyCode::Enter);
+        let mut picker = picker(0);
+        picker.leaves_to = LeavesTo::TheSession;
+        assert_eq!(picker.take_key_at(send, at("00"), |_| false), None);
+
+        picker.shown_at = Some(at("00"));
+        assert_eq!(picker.take_key_at(send, at("00.900"), |_| false), None);
+        assert_eq!(picker.shown_at, None, "the wait begins again");
+        picker.shown_at = Some(at("01"));
+        let escape = KeyEvent::from(KeyCode::Esc);
+        let left = picker.take_key_at(escape, at("01"), |_| false);
+        assert_eq!(left, Some(Picked::Nothing));
+        let opened = picker.take_key_at(send, at("02"), |_| false);
+        assert!(matches!(opened, Some(Picked::Session(_))));
+
+        picker.leaves_to = LeavesTo::TheShell;
+        picker.shown_at = None;
+        let opened = picker.take_key_at(send, at("02"), |_| false);
+        assert!(matches!(opened, Some(Picked::Session(_))));
     }
 
     #[test]

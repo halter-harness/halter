@@ -121,6 +121,11 @@ impl Written {
         });
     }
 
+    /// Whether some row of the screen shows `wanted` now.
+    fn has_a_row(&self, wanted: &str) -> bool {
+        (1..=STATUS_ROW).any(|row| shown_row(&self.seen, row).contains(wanted))
+    }
+
     /// Waits until halter has written `wanted` after the first `from` bytes.
     fn wait_for_after(&mut self, wanted: &str, from: usize) {
         self.wait_for_seen(wanted, |seen| {
@@ -319,6 +324,20 @@ impl OnTerminal {
             "{keys:?} did nothing within 3 seconds: {:?}",
             self.written.text()
         );
+    }
+
+    /// Opens the first session of the list that `/resume` shows, and waits until a row says
+    /// `wanted`. The list takes return once it was in sight a second with no early press.
+    fn open_the_first(&mut self, wanted: &str) {
+        for _ in 0..3 {
+            self.press("\r");
+            while self.written.read_within(1050) {
+                if self.written.has_a_row(wanted) {
+                    return;
+                }
+            }
+        }
+        panic!("no row said {wanted:?}: {:?}", self.written.text());
     }
 
     /// Does `last`, which ends halter, and waits for halter to end while what it writes is
@@ -1062,7 +1081,7 @@ fn a_new_session_reads_the_files_again_and_starts_on_the_same_screen() {
     scratch.cap_turns_in_profile(7);
 
     halter.press("/new\r");
-    halter.written.wait_for_a_row("This is a new session.");
+    halter.written.wait_for_a_row("saved, and /resume opens it");
     let shown_so_far = halter.written.seen.len();
     halter.press("add a test\r");
     halter.written.wait_until("the second session's end", || {
@@ -1175,8 +1194,7 @@ fn an_earlier_session_picked_over_the_open_one_takes_its_place() {
     halter
         .written
         .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
-    halter.press("\r");
-    halter.written.wait_for_a_row("The dates are fixed.");
+    halter.open_the_first("The dates are fixed.");
     let shown_so_far = halter.written.seen.len();
     halter.press("add a test\r");
     halter.written.wait_until("the second prompt's end", || {
@@ -1211,8 +1229,7 @@ fn halter_started_read_only_opens_no_earlier_session_that_can_change_files() {
     halter
         .written
         .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
-    halter.press("\r");
-    halter.written.wait_for_a_row("can change files");
+    halter.open_the_first("can change files");
     // The command may be cut over two rows, but an id never is.
     halter.written.wait_for_a_row(&id);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -1599,7 +1616,8 @@ fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
     halter.press("\u{1b}");
     halter.written.wait_for_a_row("Type what you want done");
     halter.press("/new\r");
-    halter.written.wait_for_a_row("This is a new session.");
+    // The list has no session without a prompt, so its own command is named.
+    halter.written.wait_for_a_row("and halter --resume");
 }
 
 #[test]
