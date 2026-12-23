@@ -58,14 +58,19 @@ pub(crate) fn unsent_words(standing: &Standing) -> Option<String> {
 /// The day of `then` as a sentence has it: `today`, `on 20 Dec`, or `on 20 Dec 2025` in another
 /// year.
 fn day_words(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
-    let words = time_words(then, now, time_zone);
-    let day = match words.rsplit_once(' ') {
-        Some((day, time)) if time.contains(':') => day,
-        _ => &words,
-    };
-    match day {
-        "today" => day.to_owned(),
+    let day = day_of(then, now, time_zone);
+    match day.as_str() {
+        "today" => day,
         _ => format!("on {day}"),
+    }
+}
+
+/// The day of `then`: `today`, `20 Dec`, or `20 Dec 2025` in another year.
+pub(crate) fn day_of(then: Timestamp, now: Timestamp, time_zone: &TimeZone) -> String {
+    let words = time_words(then, now, time_zone);
+    match words.rsplit_once(' ') {
+        Some((day, time)) if time.contains(':') => day.to_owned(),
+        _ => words,
     }
 }
 
