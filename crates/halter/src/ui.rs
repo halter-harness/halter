@@ -69,7 +69,7 @@ use halter_core::grant::GrantedValues;
 use halter_core::hook::Hook;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
-use halter_core::profile::Profile;
+use halter_core::profile::{Prices, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
@@ -566,13 +566,18 @@ fn facts(
         meter_command: meter_command(session_id, session_dir),
         window_known: profile.model.window_tokens.is_some(),
         prices_known: profile.price_usd_per_million_tokens.is_some(),
-        // A provider that has no price of its own for writing to the cache takes the input's.
         price_of_a_cache_miss: profile
             .price_usd_per_million_tokens
-            .map(|prices| prices.input.max(prices.cache_write) - prices.cache_read),
+            .map(price_of_a_cache_miss),
         in_force,
         time_zone: jiff::tz::TimeZone::system(),
     }
+}
+
+/// What a million tokens cost more that are read anew and not from the cache.
+fn price_of_a_cache_miss(prices: Prices) -> f64 {
+    // A provider that has no price of its own for writing to the cache takes the input's.
+    prices.input.max(prices.cache_write) - prices.cache_read
 }
 
 /// The settings a session goes by that is set up with these, for a Halter started with `args`.
@@ -1521,6 +1526,35 @@ fn session_command(action: Option<Action>) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_miss_costs_what_it_adds_to_a_read_from_the_cache() {
+        let prices = |cache_write| Prices {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.5,
+            cache_write,
+        };
+        for (cache_write, more) in [(3.75, 3.25), (0.0, 2.5)] {
+            let missed = price_of_a_cache_miss(prices(cache_write));
+            assert!((missed - more).abs() < 1e-9, "{missed}");
+        }
+    }
+
+    #[test]
+    fn a_quit_that_came_as_the_session_closed_counts_whatever_came_around_it() {
+        for (pressed, quits) in [
+            (vec![], false),
+            (vec![Action::CarryOn, Action::Cancel], false),
+            (vec![Action::CarryOn, Action::Quit, Action::Cancel], true),
+        ] {
+            let (keys, mut actions) = mpsc::channel(4);
+            for action in pressed {
+                keys.try_send(action).unwrap();
+            }
+            assert_eq!(quits_still(&mut actions), quits);
+        }
+    }
 
     #[test]
     fn each_screen_action_asks_the_session_for_its_own_command() {
