@@ -582,6 +582,18 @@ mod tests {
     }
 
     #[test]
+    fn halter_s_home_is_hidden_from_commands_and_the_workspace_is_not() {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        let policy = Policy::default();
+        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap();
+        assert!(sandbox.hides(Path::new("/no-such-root/home/.halter/policy.toml")));
+        assert!(!sandbox.hides(Path::new("/no-such-root/work/notes.txt")));
+    }
+
+    #[test]
     fn the_store_and_its_git_must_lie_where_no_command_can_write() {
         let paths = paths();
         let program = SandboxProgram::Seatbelt {

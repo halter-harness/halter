@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -174,6 +175,26 @@ fn a_link_on_the_way_to_the_projects_skills_is_not_followed() {
         };
         assert_eq!(*folder, at);
         assert_eq!(error.to_string(), "it is a link, which could lead anywhere");
+    }
+}
+
+#[test]
+fn a_file_where_a_folder_of_skills_should_be_is_told_and_not_passed_over() {
+    for file in [
+        "project/.agents",
+        "project/.agents/skills",
+        "home/.agents/skills",
+    ] {
+        let scratch = Scratch::new();
+        scratch.write(file, "not a folder");
+
+        let found = scratch.found();
+
+        assert!(found.skills.is_empty(), "{file}: {:?}", found.skills);
+        let [(_, error)] = found.unreadable.as_slice() else {
+            panic!("{file}: {:?}", found.unreadable);
+        };
+        assert_eq!(error.kind(), ErrorKind::NotADirectory, "{file}");
     }
 }
 
