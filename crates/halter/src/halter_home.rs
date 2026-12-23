@@ -1,9 +1,11 @@
 //! Halter's home folder, `$HALTER_HOME` or else `~/.halter`, and the files Halter keeps there.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use halter_core::policy::USER_POLICY_FILE;
+
+use crate::NewSessionArgs;
 
 /// The sessions folder for this command: the flag, else `sessions` in Halter's home folder.
 pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -12,6 +14,45 @@ pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
         None => Ok(halter_home()
             .map_err(|unset| format!("{unset}, so give --session-dir"))?
             .join("sessions")),
+    }
+}
+
+/// The profile file that this command goes by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProfilePlace {
+    path: PathBuf,
+    /// The flag that names the model of new sessions, or the file it stands in, when one does.
+    flag: Option<&'static str>,
+}
+
+impl ProfilePlace {
+    /// The place for a command with the flags `args`.
+    pub(crate) fn of(args: &NewSessionArgs) -> Result<ProfilePlace, String> {
+        let flags = [
+            ("--profile", args.profile.is_some()),
+            ("--model", args.model.is_some()),
+            ("--base-url", args.base_url.is_some()),
+        ];
+        Ok(ProfilePlace {
+            path: profile_path(args.profile.clone())?,
+            flag: flags
+                .into_iter()
+                .find_map(|(flag, is_given)| is_given.then_some(flag)),
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The flag that decides the model of new sessions, whatever the file says.
+    pub(crate) fn flag(&self) -> Option<&'static str> {
+        self.flag
+    }
+
+    /// The file that a change of the model is saved to, or none where a flag decides it.
+    pub(crate) fn saves_to(&self) -> Option<&Path> {
+        self.flag.is_none().then_some(self.path.as_path())
     }
 }
 

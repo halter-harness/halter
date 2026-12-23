@@ -10,15 +10,17 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
+use halter_core::changed_profile::{ChangedProfile, profiles_so_far};
+use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
-use halter_core::meter::CallOutcome;
 use halter_core::notes::NoteAnswer;
 use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
+use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
 use halter_core::skills::Skill;
@@ -35,7 +37,9 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
+use crate::halter_home::ProfilePlace;
 use crate::hook_scripts;
+use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
@@ -52,6 +56,7 @@ use crate::ui::file_differences::difference_lines;
 use crate::ui::foreground::OpenProgram;
 use crate::ui::gate_question::scripts_text;
 use crate::ui::item_lines::{conversation_lines, dollars, token_count};
+use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
@@ -62,7 +67,7 @@ use crate::ui::settings_page::{
     search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
     skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
-use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
+use crate::ui::state::{Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
 use crate::web_search_setup::search_problem;
@@ -88,8 +93,8 @@ pub(crate) struct Handover {
     pub(crate) notes: Result<ProjectNotes, String>,
     /// What the screen's thread waits on for answers from this machine's model servers.
     pub(crate) runtime: Handle,
-    /// Where a new session has its profile from, when Halter has a home folder.
-    pub(crate) profile_file: Option<PathBuf>,
+    /// Where a new session has its profile from, or why there is no such place.
+    pub(crate) profile: Result<ProfilePlace, String>,
     /// The user's policy file, or none when Halter has no home folder.
     pub(crate) policy: Option<PolicySettings>,
     /// The open session's public hosts, or none when it runs without Halter's sandbox.
@@ -279,8 +284,8 @@ fn do_screen_action(
                 }
             },
         },
-        ScreenAction::Models(name) => {
-            find_models(state, facts, handover, clock.now(), name.as_deref());
+        ScreenAction::Models(ask) => {
+            do_with_models(screen, state, facts, handover, clock.now(), ask)?;
         }
         ScreenAction::KeepAnswer(choice) => {
             state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
@@ -315,6 +320,31 @@ fn do_screen_action(
     Ok(())
 }
 
+/// Does what a key asked of the models that Halter can work with.
+fn do_with_models(
+    screen: &mut Screen,
+    state: &mut State,
+    facts: &Facts,
+    handover: &Handover,
+    now: Timestamp,
+    ask: ModelsAsk,
+) -> io::Result<()> {
+    match ask {
+        ModelsAsk::Show(name) => find_models(state, facts, handover, now, name.as_deref()),
+        ModelsAsk::Keep => state.note = Some(kept_for_new_sessions(state, handover)),
+        ModelsAsk::Edit => {
+            if let Ok(place) = &handover.profile {
+                let failed = opened(screen, handover, place.path(), None)?;
+                find_models(state, facts, handover, now, None);
+                if failed.is_some() {
+                    state.note = failed;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Finds the models that the session can change to, and shows them or takes the one that `name`
 /// stands for.
 fn find_models(
@@ -330,11 +360,29 @@ fn find_models(
         return;
     }
     let setting = facts.in_force.sandbox;
-    let file = handover.profile_file.as_deref();
-    let (choices, problem) = models_here(&handover.runtime, state.lines(), setting, file, now);
+    let place = handover.profile.as_ref().ok();
+    let (choices, problem) = models_here(&handover.runtime, state.lines(), setting, place, now);
     state.show_models(choices, name);
     if problem.is_some() {
         state.note = problem;
+    }
+}
+
+/// Makes the model that the session uses the one new sessions start with, and says what came of it.
+fn kept_for_new_sessions(state: &State, handover: &Handover) -> String {
+    let Some((now, filled)) = profiles_so_far(state.lines()).last() else {
+        return "The session has not started yet.".to_owned();
+    };
+    let id = plain(&now.model.id);
+    let change = ChangedProfile::new(now.clone(), filled.cloned());
+    let kept = match &handover.profile {
+        Ok(place) => keep_for_new_sessions(&handover.runtime, &change, place.path()),
+        Err(unset) => Err(format!("New sessions keep their model: {unset}.")),
+    };
+    match kept {
+        Ok(Saved::Changed) => format!("New sessions use {id} too now."),
+        Ok(Saved::AsItWas) => format!("This session uses {id} already, and so do new ones."),
+        Err(why) => why,
     }
 }
 
@@ -978,27 +1026,14 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
 }
 
 /// What a model call costs more that reads the conversation without the cache, whose tokens each
-/// cost `price` more per million then, when that is known. None before the first call.
+/// cost `price` more per million then, when that is known. None before the first reply.
 fn uncached_once(state: &State, price: Option<f64>) -> Option<String> {
-    let rows = state.meter_rows();
-    let mut calls = rows.iter().rev();
-    let tokens = calls
-        .find(|row| row.outcome == CallOutcome::Reply)?
-        .request_tokens?;
+    let tokens = conversation_tokens(state.lines())?;
     let count = format!("{} tokens", token_count(tokens));
     Some(match price {
         Some(price) => format!("{count}, about {} more", dollars(cost_of(tokens, price))),
         None => count,
     })
-}
-
-/// What `tokens` cost at `price` per million.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "no conversation has the 2^53 tokens past which a count is rounded"
-)]
-fn cost_of(tokens: u64, price: f64) -> f64 {
-    tokens as f64 * price / 1_000_000.0
 }
 
 /// Opens `file` in the user's editor, and says why where it could not. The outer error is the
@@ -1280,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_without_the_cache_costs_what_the_last_reply_was_sent() {
+    fn a_read_without_the_cache_costs_the_last_request_and_its_reply() {
         let mut state = State::new();
         assert_eq!(uncached_once(&state, Some(0.14)), None);
         state.take_event(session_started());
@@ -1288,11 +1323,11 @@ mod tests {
         state.take_event(turn_started(2, "00:00.010"));
         state.take_event(reply(3, "00:01.000", "Hello.", 0));
 
-        let sent = state.meter_rows()[0].request_tokens.unwrap();
-        let count = format!("{} tokens", token_count(sent));
+        // 120 went to the model and 60 came back, which the next request carries too.
+        let count = "180 tokens".to_owned();
         assert_eq!(uncached_once(&state, None), Some(count.clone()));
         // At a million dollars per million tokens, the cost is the count.
-        let cost = format!("{count}, about ${sent}.0000 more");
+        let cost = format!("{count}, about $180.0000 more");
         assert_eq!(uncached_once(&state, Some(1_000_000.0)), Some(cost));
     }
 

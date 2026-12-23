@@ -32,6 +32,7 @@ use crate::ui::key_list::key_list_lines;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_page::switch::SwitchPage;
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
@@ -297,6 +298,20 @@ fn foot_keys(keys: &[KeyHint], area: Rect, theme: &Theme) -> Vec<Vec<Span<'stati
     }
 }
 
+/// What the question about the conversation shows in `area`, as `SwitchPage::lines` gives it.
+fn switch_lines(
+    page: &SwitchPage,
+    area: Rect,
+    look: &Look,
+) -> (Vec<Line<'static>>, Range<usize>, usize) {
+    let width = usize::from(area.width);
+    if area.height < ROOM_FOR_SENTENCES.1 {
+        page.tight_lines(width, &look.theme)
+    } else {
+        page.lines(width, &look.theme)
+    }
+}
+
 /// The columns a page's text can take.
 fn page_text_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(TEXT_START + MARGIN)
@@ -348,6 +363,7 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
         Some(Page::Notes(page)) => page.drawn_at(now, whole),
         Some(Page::Settings(page)) => page.drawn_at(now, whole),
         Some(Page::Models(page)) => page.drawn_at(now, whole),
+        Some(Page::Switch(page)) => page.drawn_at(now),
         Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_)) | None => {}
     }
 }
@@ -387,6 +403,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
             in_sight = Some((chosen, heading));
             let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
+            (lines.into(), foot_keys(&keys, area, &look.theme))
+        }
+        Some(Page::Switch(page)) => {
+            let (lines, chosen, heading) = switch_lines(page, area, look);
+            in_sight = Some((chosen, heading));
+            let keys = page.keys(look.keys.send);
             (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Settings(page)) => {
@@ -1195,6 +1217,9 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Rewind(page) if page.goes_back() => ("go back", true),
         Page::Rewind(_) | Page::Notes(_) => ("close", false),
         Page::Models(page) => (page.escape(), false),
+        Page::Switch(page) => {
+            return vec![KeyHint::new(keys.escape, page.escape())];
+        }
         Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
@@ -1466,7 +1491,7 @@ mod tests {
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
     use crate::ui::settings_page::tests::{file as policy_file, in_force};
-    use crate::ui::state::{Action, NotesAsk, ScreenAction, SettingsAsk};
+    use crate::ui::state::{Action, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
@@ -3515,10 +3540,10 @@ mod tests {
         let mut state = finished();
         let mut settings = made_up_choices().used[0].profile.clone();
         settings.model.window_tokens = Some(1_000_000);
-        state.take_event(changed_to(6, "00:51.000", &settings));
+        state.take_event(changed_to(5, "00:51.000", &settings));
         typed(&mut state, command);
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        let Some(ScreenAction::Models(name)) = state.screen_action.take() else {
+        let Some(ScreenAction::Models(ModelsAsk::Show(name))) = state.screen_action.take() else {
             panic!("{command} asks for the models");
         };
         state.show_models(choices, name.as_deref());
@@ -3546,8 +3571,53 @@ mod tests {
         assert!(back.contains("Choose a model"), "{back}");
         for (columns, whole) in [(76, true), (75, false)] {
             let page = text(&drawn(&mut state, columns, 24, "00:55.000"));
-            let says_all = page.contains("use this model in this session");
+            let says_all = page.contains("use this model, here and in new sessions");
             assert_eq!(says_all, whole, "{columns}: {page}");
+        }
+    }
+
+    #[test]
+    fn another_model_asks_what_becomes_of_the_conversation() {
+        let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
+        let mut state = on_the_page_of(made_up_choices(), "/model claude");
+        let Some(Action::PreviewRewind(to)) = state.due() else {
+            panic!("the page asks what the rewind would do");
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: Box::default(),
+        });
+        for (size, columns, rows) in sizes {
+            let name = format!("model-switch{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        // The lowest window that has room for all of the words.
+        let whole = text(&drawn(&mut state, 100, ROOM_FOR_SENTENCES.1, "00:55.000"));
+        let short = text(&drawn(
+            &mut state,
+            100,
+            ROOM_FOR_SENTENCES.1 - 1,
+            "00:55.000",
+        ));
+        assert!(whole.contains("Later requests"), "{whole}");
+        assert!(!short.contains("Later requests"), "{short}");
+        // The second choice is in sight in a small window once it is the chosen one.
+        state.take_key(KeyEvent::from(KeyCode::Down));
+        let second = drawn(&mut state, 40, 12, "00:55.000");
+        assert_fixture("model-switch-again-40", &second);
+    }
+
+    #[test]
+    fn a_model_the_conversation_does_not_fit_offers_a_new_session() {
+        let mut choices = made_up_choices();
+        let offered = choices.providers.iter_mut().flat_map(|of| &mut of.models);
+        for choice in choices.used.iter_mut().chain(offered) {
+            choice.window_tokens = Some(2_000);
+        }
+        let mut state = on_the_page_of(choices, "/model claude");
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-too-small{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }
 

@@ -27,7 +27,6 @@ use crate::when_asked::WhenAsked;
 
 mod changed_text;
 mod extension_settings;
-mod file_swap;
 mod name_list;
 mod project_extensions;
 mod setting_change;

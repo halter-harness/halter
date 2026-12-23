@@ -1,7 +1,7 @@
 //! Checks the clearing rule on made-up records: when a batch of old tool output is due, and
 //! which results it holds.
 
-use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn};
+use halter_core::clearing::{Batch, batch_after_too_long, batch_before_turn, conversation_tokens};
 use halter_core::event::{Entry, Guard, Line, SessionChange, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
 use halter_core::message_file::{MessageFile, MessageFileKind};
@@ -586,4 +586,28 @@ fn results_the_model_has_not_read_are_never_cleared() {
     assert_eq!(batch.results, 1);
     let forced = batch_after_too_long(&record.lines, &keep_none).expect("one result was read");
     assert_eq!(forced.through_seq, read);
+}
+
+#[test]
+fn a_conversation_is_as_long_as_the_branch_it_is_on() {
+    let mut record = Record::new();
+    assert_eq!(conversation_tokens(&record.lines), None);
+    record.reply(Some(5_000));
+    record.result(4_000);
+    let kept = record.lines.len() as u64 - 1;
+    assert_eq!(conversation_tokens(&record.lines), Some(6_000));
+
+    record.reply(Some(300_000));
+    assert_eq!(conversation_tokens(&record.lines), Some(300_000));
+    let left = record.push(Entry::Rewound {
+        target: kept,
+        kind: RewindKind::Conversation,
+        receipt: Box::default(),
+        message: None,
+        workspace_after: None,
+        closed_late: false,
+    });
+    record.lines[usize::try_from(left).unwrap()].parent = Some(kept);
+
+    assert_eq!(conversation_tokens(&record.lines), Some(6_000));
 }
