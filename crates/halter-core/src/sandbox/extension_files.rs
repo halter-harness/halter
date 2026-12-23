@@ -560,6 +560,7 @@ mod tests {
             let install = ExtensionInstall {
                 roots: vec![(*root).into()],
                 pinned: crate::pinned_files::PinnedFiles::default(),
+                certificate_check: crate::extension_install::CertificateCheck::Program,
             };
             let refused = extension_files(
                 &scratch.rules(),

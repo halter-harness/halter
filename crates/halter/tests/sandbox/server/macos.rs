@@ -1,12 +1,13 @@
 //! What only the macOS sandbox of a server does. Its rules go by the names of paths.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use halter_core::policy::ServerWorkspace;
 
-use super::{NOT_SEEN, NOT_WRITTEN, Place, shown};
-use crate::support::SECRET;
+use super::{NOT_SEEN, NOT_WRITTEN, OBEYS, Place, shown};
+use crate::support::{SECRET, write_program};
 
 #[tokio::test]
 async fn a_hidden_file_saved_as_a_new_file_or_made_later_stays_hidden() {
@@ -136,4 +137,43 @@ async fn a_server_lists_and_starts_nothing_outside_its_files() {
     let started = server.does(&format!("{} started", shown(&other))).await;
     assert!(started.contains(NOT_SEEN), "{started}");
     server.end().await;
+}
+
+#[tokio::test]
+async fn only_a_compiled_server_with_a_host_asks_the_system_about_a_certificate() {
+    let place = Place::new();
+    let roots = Command::new("/usr/bin/security")
+        .args([
+            "find-certificate",
+            "-p",
+            "/System/Library/Keychains/SystemRootCertificates.keychain",
+        ])
+        .output()
+        .unwrap();
+    assert!(roots.status.success());
+    let root = place.path("home/root.pem");
+    fs::write(&root, &roots.stdout).unwrap();
+    // What counts is the name of the program that runs the script.
+    symlink("/bin/bash", place.path("home/server/python3")).unwrap();
+    let python = place.path("home/server/python3").display().to_string();
+    let in_python = place.path("home/server/serve-in-python");
+    write_program(&in_python, &OBEYS.replace("/bin/bash", &python));
+
+    let mut compiled = place.settings();
+    compiled.read = vec![root.clone()];
+    let without_hosts = compiled.clone();
+    compiled.hosts = vec!["example.com:443".to_owned()];
+    let mut scripted = compiled.clone();
+    scripted.command = vec![in_python.display().to_string()];
+
+    let check = format!(
+        "/usr/bin/security verify-cert -c {} -p basic -L",
+        shown(&root)
+    );
+    for (settings, is_answered) in [(compiled, true), (scripted, false), (without_hosts, false)] {
+        let mut server = place.start(&settings);
+        let said = server.does(&check).await;
+        assert_eq!(said.ends_with("\n0"), is_answered, "{settings:?}: {said}");
+        server.end().await;
+    }
 }

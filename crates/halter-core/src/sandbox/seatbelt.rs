@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
+use crate::extension_install::CertificateCheck;
 use crate::sandbox::bubblewrap::PROGRAM_MODE;
 use crate::sandbox::entry_status::STATUS_FD_FLAG;
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
@@ -156,13 +157,15 @@ impl Seatbelt {
 
     /// The profile for the program of an extension, started by the same halter binary. The
     /// program sees `files` and the system's own folders. It can't open, list or start anything
-    /// else, though it learns that the folders above what it sees are there. It reaches its proxy
-    /// at `proxy_port` and the services that check a certificate, or nothing without a proxy.
+    /// else, though it learns that the folders above what it sees are there. It reaches nothing
+    /// but its proxy at `proxy_port`, and the system's certificate check when that is what checks
+    /// for it. Without a proxy it reaches neither.
     #[must_use]
     pub(crate) fn for_extension(
         &self,
         files: &ExtensionFiles,
         proxy_port: Option<u16>,
+        certificate_check: CertificateCheck,
     ) -> Seatbelt {
         let rules = &files.rules;
         let mut profile = Profile::opening("file-read* process-exec");
@@ -173,10 +176,12 @@ impl Seatbelt {
         profile.pin_folders(rules);
         profile.keep_writable_folders(rules);
         profile.allow_unix_sockets(rules);
-        profile.allow_network(Network {
-            proxy_port,
-            loopback: false,
-        });
+        if let Some(port) = proxy_port {
+            profile.allow_proxy(port);
+            if certificate_check == CertificateCheck::System {
+                profile.add(TRUST_RULES);
+            }
+        }
         profile.finish(&self.entry)
     }
 
@@ -515,11 +520,15 @@ impl Profile {
     /// Opens the proxy's port and, when the policy says so, the rest of the loopback address.
     /// Names cannot be looked up, since no lookup service is allowed: a client that uses the
     /// proxy leaves that to the proxy.
+    fn allow_proxy(&mut self, port: u16) {
+        self.add(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))"
+        ));
+    }
+
     fn allow_network(&mut self, network: Network) {
         if let Some(port) = network.proxy_port {
-            self.add(&format!(
-                "(allow network-outbound (remote ip \"localhost:{port}\"))"
-            ));
+            self.allow_proxy(port);
             self.add(TRUST_RULES);
         }
         if network.loopback {
@@ -943,6 +952,11 @@ mod tests {
 
     /// The profile of a program that sees `/nonexistent/install` and, below it, not `private`.
     fn extension(proxy_port: Option<u16>) -> Seatbelt {
+        extension_with(proxy_port, CertificateCheck::Program)
+    }
+
+    /// As `extension`, for a program whose certificates are checked by `certificate_check`.
+    fn extension_with(proxy_port: Option<u16>, certificate_check: CertificateCheck) -> Seatbelt {
         let files = ExtensionFiles {
             rules: FileRules {
                 workspace: "/nonexistent/home/.halter/own".into(),
@@ -961,7 +975,11 @@ mod tests {
                 "/nonexistent/install".into(),
             )]),
         };
-        Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE).for_extension(&files, proxy_port)
+        Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE).for_extension(
+            &files,
+            proxy_port,
+            certificate_check,
+        )
     }
 
     /// Where the profile has `rule`, with the parameter for `path` where the rule says `PATH`.
@@ -1039,6 +1057,14 @@ mod tests {
         let profile = with_proxy.profile();
         assert!(profile.contains("(allow network-outbound (remote ip \"localhost:4321\"))"));
         assert_eq!(profile.matches(" ip \"").count(), 1, "{profile}");
+    }
+
+    #[test]
+    fn only_a_program_with_a_proxy_that_needs_it_asks_the_system_about_certificates() {
+        let asks = |port, check| extension_with(port, check).profile().contains("trustd");
+        assert!(asks(Some(4321), CertificateCheck::System));
+        assert!(!asks(Some(4321), CertificateCheck::Program));
+        assert!(!asks(None, CertificateCheck::System));
     }
 
     #[test]

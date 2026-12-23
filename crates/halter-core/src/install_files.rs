@@ -54,26 +54,52 @@ const MOST_INTERPRETERS: usize = 4;
 /// does not exist is returned too, so that pinning it fails with its name.
 pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
-    let Some((program, arguments)) = command.split_first() else {
-        return Vec::new();
-    };
-    add_with_install(Path::new(program), &mut found);
-    let words: Vec<&[u8]> = command.iter().map(String::as_bytes).collect();
-    let mut next =
-        run_by_env(&words, search_path).or_else(|| interpreter(Path::new(program), search_path));
-    for _ in 0..MOST_INTERPRETERS {
-        let Some(program) = next else {
-            break;
-        };
+    for program in programs(command, search_path) {
         add_with_install(&program, &mut found);
-        next = interpreter(&program, search_path);
     }
-    for argument in arguments.iter().map(Path::new) {
+    for argument in command.iter().skip(1).map(Path::new) {
         if argument.is_absolute() && argument.is_file() {
             add_with_install(argument, &mut found);
         }
     }
     found.into_iter().collect()
+}
+
+/// Whether Node, one of its relatives or Python runs the program that `command` starts. All of
+/// them come with their own list of the authorities they trust, and check a host's certificate
+/// by it.
+pub(crate) fn runs_in_node_or_python(command: &[String], search_path: &OsStr) -> bool {
+    programs(command, search_path).iter().any(|program| {
+        // The link `python3` may lead to `python3.13`, and any other name to either.
+        let real = fs::canonicalize(program).ok();
+        [Some(program), real.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file.file_name()?.to_str())
+            .any(|name| NODE_PROGRAMS.contains(&name) || is_python(name))
+    })
+}
+
+/// Whether `name` is one of Python's, such as `python3.13`. The program inside a Mac's framework
+/// is called `Python`.
+fn is_python(name: &str) -> bool {
+    name.to_ascii_lowercase()
+        .strip_prefix("python")
+        .is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// The program that `command` starts, the one that `env` starts for it, and the interpreters that
+/// run it.
+fn programs(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
+    let Some(program) = command.first().map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let words: Vec<&[u8]> = command.iter().map(String::as_bytes).collect();
+    let next = run_by_env(&words, search_path).or_else(|| interpreter(&program, search_path));
+    let interpreters = std::iter::successors(next, |program| interpreter(program, search_path));
+    std::iter::once(program)
+        .chain(interpreters.take(MOST_INTERPRETERS))
+        .collect()
 }
 
 /// Adds `file` and the install around it.
