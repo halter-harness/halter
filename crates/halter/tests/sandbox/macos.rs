@@ -2,60 +2,22 @@
 //! own process, a temporary folder named by TMPDIR, and the network through the proxy.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use halter_core::host_rule::HostRule;
 use halter_core::proxy::Proxy;
 use halter_core::sandbox::seatbelt::Network;
 use halter_core::tool::shell::Ending;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
 use halter_core::sandbox::startup_check::LoopbackPorts;
 
+use crate::local_server::{SERVED, Task, local_server};
 use crate::support::{
     Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, swap_for_a_link,
     without_and_with,
 };
-
-/// What the local test server sends back.
-const SERVED: &str = "served by the test server";
-
-/// A task that is stopped when it is dropped.
-struct Task(JoinHandle<()>);
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// An HTTP server on a free loopback port that answers every request with [`SERVED`].
-async fn local_server() -> (SocketAddr, Task) {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("a loopback port is free");
-    let address = listener
-        .local_addr()
-        .expect("a bound listener has an address");
-    let task = tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let mut request = [0_u8; 4096];
-            // One read holds curl's whole short request.
-            if stream.read(&mut request).await.is_err() {
-                continue;
-            }
-            let answer = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SERVED}",
-                SERVED.len()
-            );
-            let _ = stream.write_all(answer.as_bytes()).await;
-        }
-    });
-    (address, Task(task))
-}
 
 /// Halter's proxy on a free loopback port, letting commands reach `allowed` only.
 async fn proxy_allowing(allowed: &[String]) -> (u16, Task) {

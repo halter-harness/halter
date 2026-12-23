@@ -13,7 +13,7 @@ use crate::boundary::{Boundary, SandboxTool};
 use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
-use crate::extension_install::ExtensionInstall;
+use crate::extension_install::{CertificateCheck, ExtensionInstall};
 use crate::grant::{GrantError, GrantedValues, Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
@@ -23,11 +23,11 @@ use crate::proxy::password::ProxyPassword;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bubblewrap::{BRIDGE_PORT, Bubblewrap};
 use crate::sandbox::clean_environment::{CleanEnvironment, clean_environment, paths_that};
-use crate::sandbox::extension_files::extension_files;
+use crate::sandbox::extension_files::{ExtensionFiles, extension_files};
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
-use crate::sandbox::running_program::ProgramSandbox;
+use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
@@ -123,9 +123,6 @@ pub enum ServerSandboxError {
     /// Its proxy could not start.
     #[error("cannot start the server's proxy: {0}")]
     Proxy(io::Error),
-    /// Halter has no sandbox for a server on this system.
-    #[error("a server runs only on Linux for now")]
-    NotOnThisSystem,
 }
 
 impl SessionSandbox {
@@ -380,8 +377,9 @@ impl SessionSandbox {
     /// system's own folders, the files of its install, and of the workspace what its settings
     /// say. It reaches only its own hosts, through a proxy that takes nobody else's requests,
     /// and gets only its own credentials, with their values from `current`, Halter's own
-    /// environment. A host the `policy` refuses stays refused. The program starts in its own
-    /// temporary folder. No variable but its credentials names a folder that commands may write.
+    /// environment. A host the `policy` refuses stays refused. On macOS a program with a host may
+    /// also ask the system to check a certificate, when `ExtensionInstall::certificate_check` says
+    /// that the system does so. The program starts in its own temporary folder. No variable but its credentials names a folder that commands may write.
     /// Nothing starts here but the proxy.
     ///
     /// Fails when a file of the install lies where a command can write or in a hidden place,
@@ -393,9 +391,6 @@ impl SessionSandbox {
         policy: &Policy,
         current: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<ProgramSandbox, ServerSandboxError> {
-        let Launcher::Bubblewrap(bubblewrap) = &self.launcher else {
-            return Err(ServerSandboxError::NotOnThisSystem);
-        };
         let settings = server.settings;
         let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
         let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
@@ -412,26 +407,70 @@ impl SessionSandbox {
                 return Err(ServerSandboxError::NoCredential(name.clone()));
             }
         }
-        let mut bubblewrap = bubblewrap.for_extension(&files);
-        let mut proxy = None;
-        if !settings.hosts.is_empty() {
+        let password = server.password;
+        let way_out = if settings.hosts.is_empty() {
+            None
+        } else {
             let rule = host_rule(&settings.hosts, policy)?;
-            let socket = server_proxy_socket(&self.rules.temp, server.name);
-            environment =
-                environment.through_own_proxy(BRIDGE_PORT, &server.password, &settings.hosts);
-            proxy = Some(Arc::new(
-                RunningProxy::at_socket_with_password(rule, server.password, &socket)
-                    .map_err(ServerSandboxError::Proxy)?,
-            ));
-            bubblewrap = bubblewrap.through_proxy(socket);
-        }
+            Some((rule, password.clone()))
+        };
+        let (launcher, proxy) = self
+            .server_launcher(
+                &files,
+                server.name,
+                server.install.certificate_check(),
+                way_out,
+            )
+            .map_err(ServerSandboxError::Proxy)?;
+        let proxy = proxy.map(|(proxy, port)| {
+            environment = environment
+                .clone()
+                .through_own_proxy(port, &password, &settings.hosts);
+            Arc::new(proxy)
+        });
         Ok(ProgramSandbox {
-            bubblewrap,
+            launcher,
             command: settings.command.clone(),
             environment: environment.passed,
             temp,
             proxy,
         })
+    }
+
+    /// What starts the server `name`, which sees `files`. With a `way_out` it has a proxy that
+    /// keeps to the rule and asks for the password. The proxy comes with the port of the loopback
+    /// address where the server finds it.
+    fn server_launcher(
+        &self,
+        files: &ExtensionFiles,
+        name: &str,
+        certificate_check: CertificateCheck,
+        way_out: Option<(HostRule, ProxyPassword)>,
+    ) -> io::Result<(ProgramLauncher, Option<(RunningProxy, u16)>)> {
+        match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                let bubblewrap = bubblewrap.for_extension(files);
+                let Some((rule, password)) = way_out else {
+                    return Ok((ProgramLauncher::Bubblewrap(bubblewrap), None));
+                };
+                let socket = server_proxy_socket(&self.rules.temp, name);
+                let proxy = RunningProxy::at_socket_with_password(rule, password, &socket)?;
+                let bubblewrap = bubblewrap.through_proxy(socket);
+                Ok((
+                    ProgramLauncher::Bubblewrap(bubblewrap),
+                    Some((proxy, BRIDGE_PORT)),
+                ))
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                let proxy = way_out
+                    .map(|(rule, password)| RunningProxy::on_port_with_password(rule, password))
+                    .transpose()?;
+                let port = proxy.as_ref().map(|(_, port)| *port);
+                let seatbelt = seatbelt.for_extension(files, port, certificate_check);
+                let rules = Box::new(files.rules.clone());
+                Ok((ProgramLauncher::Seatbelt(seatbelt, rules), proxy))
+            }
+        }
     }
 
     /// Writes what this sandbox does into `boundary`: the program, the folders and the
@@ -534,7 +573,7 @@ fn path_text(path: &Path) -> String {
 mod tests {
     use super::*;
     use crate::network_use::HostRefusal;
-    use crate::policy::SourcedRule;
+    use crate::policy::{ServerWorkspace, SourcedRule};
     use crate::request_target::connect_target;
 
     fn paths() -> SessionPaths {
@@ -714,6 +753,75 @@ mod tests {
             shown.contains(&format!("writable: Some({writable:?})")),
             "{shown}"
         );
+    }
+
+    /// The sandbox of a server that may reach `hosts`, in a session under Seatbelt.
+    fn server_under_seatbelt(hosts: &[&str]) -> (ProgramSandbox, Seatbelt) {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let policy = Policy::default();
+        let session = SessionSandbox::new(
+            program,
+            &paths(),
+            &policy,
+            &[],
+            [],
+            WorkspaceAccess::Writable,
+        )
+        .unwrap();
+        let settings = LocalServer {
+            command: vec!["/bin/sh".to_owned()],
+            credentials: Vec::new(),
+            hosts: hosts.iter().map(ToString::to_string).collect(),
+            workspace: ServerWorkspace::None,
+            read: Vec::new(),
+        };
+        let install = ExtensionInstall::read(&settings.command, &[], OsStr::new("")).unwrap();
+        let server = ServerProgram {
+            name: "example",
+            settings: &settings,
+            install: &install,
+            password: ProxyPassword::new([7; 16]),
+        };
+        let sandbox = session.for_server(server, &policy, []).unwrap();
+        let ProgramLauncher::Seatbelt(seatbelt, _) = &sandbox.launcher else {
+            panic!("the launcher is not Seatbelt");
+        };
+        let seatbelt = seatbelt.clone();
+        (sandbox, seatbelt)
+    }
+
+    #[test]
+    fn a_server_under_seatbelt_gets_the_one_port_its_profile_opens() {
+        use std::io::{Read, Write};
+
+        let (sandbox, seatbelt) = server_under_seatbelt(&["example.com"]);
+        let (_, address) = sandbox
+            .environment
+            .iter()
+            .find(|(name, _)| name == "https_proxy")
+            .unwrap();
+        let address = address.to_string_lossy();
+        let port = address.rsplit(':').next().unwrap();
+        let opened = format!("(remote ip \"localhost:{port}\")");
+        assert!(seatbelt.profile().contains(&opened), "{address}");
+
+        let mut client =
+            std::net::TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+        client
+            .write_all(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 407"), "{answer}");
+    }
+
+    #[test]
+    fn a_server_under_seatbelt_with_no_hosts_gets_no_proxy() {
+        let (sandbox, seatbelt) = server_under_seatbelt(&[]);
+        assert!(sandbox.proxy.is_none());
+        assert!(!seatbelt.profile().contains("(remote ip"));
     }
 
     #[test]
