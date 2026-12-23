@@ -1,6 +1,7 @@
 //! `halter` with no command, on a pseudo-terminal: the screen comes up, takes a prompt, and gives
 //! the terminal back on every way out.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -10,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
+use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, output};
@@ -1747,7 +1749,7 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for 30 days");
-    halter.press("\u{1b}[B\r\r");
+    halter.press("\u{1b}[B\u{1b}[B\r\r");
     halter
         .written
         .wait_for_row(PAGE_ROW - 2, "Turn checkpoints off?");
@@ -1784,7 +1786,7 @@ fn a_host_added_on_the_page_is_reached_in_the_open_session_until_it_is_removed()
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("On, kept for");
-    halter.press("\r\r");
+    halter.press("\u{1b}[B\r\r");
     halter.written.wait_for_a_row("Type one host name");
     halter.press("api.example\r");
     halter.written.wait_for_a_row("Allow this host");
@@ -1838,7 +1840,7 @@ fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
     let erased = "\u{7f}".repeat(60);
     halter.press(&format!("{erased}/settings\r"));
     halter.written.wait_for_a_row("Allowed hosts");
-    halter.press("\r");
+    halter.press("\u{1b}[B\r");
     halter.written.wait_for_a_row("You allowed files.example");
     halter.press("x");
     halter.written.wait_for_a_row("without asking any more.");
@@ -1857,6 +1859,81 @@ fn a_host_allowed_for_the_session_is_taken_back_on_the_page() {
             ..SessionChange::default()
         })
     );
+}
+
+/// Opens the settings page at the server tracker and presses return on its switch.
+fn switch_the_tracker(halter: &mut OnTerminal, before: &str, said: &str) {
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("MCP servers");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Tool definitions");
+    halter.press("\r");
+    halter.written.wait_for_a_row(before);
+    halter.press("\r");
+    halter.written.wait_for_a_row(said);
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Tool definitions");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press("\u{1b}");
+    // An escape and a letter in one read are one key.
+    halter.written.wait_for_a_row("Type what you want done");
+}
+
+#[test]
+fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_is_on_again() {
+    let server = ModelServer::start(vec![
+        tool_call("c1", "tracker__look", &json!({})),
+        text("It is off."),
+        tool_call("c2", "tracker__look", &json!({})),
+        text("It answered."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_up(&scratch, "");
+    approve(&scratch, &ALL_TOOLS);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let before = fs::read_to_string(&policy).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
+    halter.written.wait_for("Type what you want done");
+
+    switch_the_tracker(&mut halter, "turn tracker off", "tracker is off in this");
+    let off = fs::read_to_string(&policy).unwrap();
+    halter.press("look\r");
+    halter.written.wait_for("It is off.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    switch_the_tracker(&mut halter, "turn tracker on", "tracker is on in this");
+    halter.press("look again\r");
+    halter.written.wait_until("the second answer in the record", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(off, format!("{before}mcp_off = [\"tracker\"]\n"));
+    let requests = server.requests();
+    let read = results(&requests[3].body);
+    assert!(
+        read[0].contains("the user switched the MCP server tracker off"),
+        "{}",
+        read[0]
+    );
+    assert!(
+        read[1].starts_with("The MCP server tracker answered:"),
+        "{}",
+        read[1]
+    );
+    let switched: Vec<_> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => Some(change.servers),
+            _ => None,
+        })
+        .collect();
+    let to = |on| BTreeMap::from([("tracker".to_owned(), on)]);
+    assert_eq!(switched, [to(false), to(true)]);
 }
 
 #[test]

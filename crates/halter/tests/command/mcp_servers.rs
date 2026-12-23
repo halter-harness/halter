@@ -80,7 +80,7 @@ pub(crate) fn write_script(path: &Path, script: &str) {
 }
 
 /// Says yes to the server as it is now, with those of its tools that are named.
-fn approve(scratch: &Scratch, tools: &[&str]) {
+pub(crate) fn approve(scratch: &Scratch, tools: &[&str]) {
     let halter_home = scratch.path().join("home/.halter");
     let policy = halter_home.join("policy.toml");
     let policy = read_policy(Some(&policy), &scratch.workspace(), None).unwrap();
@@ -118,7 +118,7 @@ fn approve(scratch: &Scratch, tools: &[&str]) {
     pins.write(&halter_home.join("pins.json")).unwrap();
 }
 
-const ALL_TOOLS: [&str; 3] = ["look", "fetch", "end"];
+pub(crate) const ALL_TOOLS: [&str; 3] = ["look", "fetch", "end"];
 
 /// Runs a session in Halter's own sandbox, with the credential set.
 pub(crate) fn run(scratch: &Scratch) -> Output {
@@ -140,7 +140,7 @@ pub(crate) fn offered(body: &Value) -> Vec<&str> {
 }
 
 /// What the model read of each tool call, in order.
-fn results(body: &Value) -> Vec<&str> {
+pub(crate) fn results(body: &Value) -> Vec<&str> {
     let messages = body["messages"].as_array().unwrap().iter();
     messages
         .filter(|message| message["role"] == "tool")
