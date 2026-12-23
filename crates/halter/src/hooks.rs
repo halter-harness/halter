@@ -87,7 +87,7 @@ async fn list_and_ask(width: usize) -> Result<Ending, Outcome> {
         let line = format!("{line}, and no session starts while one of its hooks can't");
         return Ok((list, Outcome::Shown(line)));
     }
-    print(&list)?;
+    print(&format!("{list}\n"))?;
     ask_about(&waiting, width).await
 }
 
