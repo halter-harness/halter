@@ -245,3 +245,53 @@ fn approve(settings: &HookSettings, pin: Pin) -> Result<(), Outcome> {
     pins.hooks.insert(hook_key(settings), approved);
     write_pins(&pins)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use halter_core::extensions::HookTime;
+    use halter_core::policy::ProjectExtensions;
+
+    use super::*;
+
+    fn hook(command: &str) -> HookSettings {
+        HookSettings {
+            when: HookTime::BeforeCall,
+            tools: vec!["shell".to_owned()],
+            command: vec![command.to_owned()],
+            read: Vec::new(),
+            time_limit: Duration::from_secs(10),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_hook_of_two_projects_is_listed_once_and_one_for_all_names_none() {
+        let project = |folder: &str, commands: &[&str]| ProjectExtensions {
+            folder: folder.into(),
+            hooks: commands.iter().map(|command| hook(command)).collect(),
+            on: Vec::new(),
+            off: Vec::new(),
+            writable: Vec::new(),
+        };
+        let extensions = ExtensionSettings {
+            hooks: vec![hook("/all")],
+            projects: vec![
+                project("/shop", &["/some", "/all"]),
+                project("/blog", &["/other", "/some"]),
+            ],
+            ..ExtensionSettings::default()
+        };
+        let listed = listed(&extensions);
+        let listed: Vec<(&str, String)> = listed
+            .iter()
+            .map(|hook| (program(&hook.settings), hook.projects.join(" ")))
+            .collect();
+        let expected = [("/all", ""), ("/some", "/shop /blog"), ("/other", "/blog")];
+        assert_eq!(
+            listed,
+            expected.map(|(name, projects)| (name, projects.to_owned()))
+        );
+    }
+}
