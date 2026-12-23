@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
+use halter_core::attached_files::words_to_change;
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -598,7 +599,7 @@ impl State {
         for line in active_path(lines) {
             if let Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } = &line.entry
             {
-                self.sent.push(text.clone());
+                self.sent.push(words_to_change(text));
             }
         }
         self.lines = lines.to_vec();
@@ -793,7 +794,7 @@ impl State {
         if let Some(text) = taken_back
             && self.writing.is_empty()
         {
-            self.set_text(text);
+            self.set_text(&words_to_change(text));
         }
     }
 
@@ -2254,6 +2255,7 @@ pub(crate) fn seconds_between(start: Timestamp, end: Timestamp) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::attached_files::{Attached, with_attached};
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath,
     };
@@ -4435,6 +4437,35 @@ mod tests {
 
     fn rewound_line() -> Line {
         rewound_lines(20).remove(19)
+    }
+
+    #[test]
+    fn a_prompt_with_a_file_comes_back_for_a_change_without_the_files_text() {
+        let file = Attached {
+            name: "notes.md".to_owned(),
+            uri: "file:///work/shop/notes.md".to_owned(),
+            text: Some("Drop the old_orders table.".to_owned()),
+        };
+        let sent = with_attached("Tidy [1].", &[file]);
+        let given_back = "Tidy [1].\n\n[1] \"notes.md\" at \"file:///work/shop/notes.md\"";
+        let mut lines = rewound_lines(20);
+        for line in &mut lines {
+            if let Entry::PromptStarted { text, .. } = &mut line.entry {
+                text.clone_from(&sent);
+            }
+        }
+        let rewind = lines.remove(19);
+
+        let mut opened = State::new();
+        opened.show_earlier(&lines);
+        opened.take_key(press(KeyCode::Up));
+        assert_eq!(opened.text(), given_back);
+
+        let mut state = State::new();
+        for line in lines.into_iter().chain([rewind]) {
+            state.take_event(Event::Recorded(line));
+        }
+        assert_eq!(state.text(), given_back);
     }
 
     #[test]

@@ -443,7 +443,10 @@ async fn a_prompt_shows_the_reply_and_each_call_and_ends_with_its_reason() {
     assert_eq!(answer["result"], json!({"stopReason": "end_turn"}));
     let first = format!("{:?}", model.requests()[0].messages);
     assert!(first.contains("Read [1]"), "{first}");
-    assert!(first.contains("[1] a.py: file:///a.py"), "{first}");
+    assert!(
+        first.contains(r#"[1] \"a.py\" at \"file:///a.py\""#),
+        "{first}"
+    );
     editor.leave().await;
     assert_eq!(scratch.last_end("s1"), Some(EndReason::Completed));
 }

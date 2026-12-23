@@ -102,7 +102,7 @@ mod tests {
         INSTRUCTIONS_CLOSE, INSTRUCTIONS_CUT_NOTE, INSTRUCTIONS_OPEN,
     };
     use crate::refused_hosts::{ALLOWED_HOSTS_LINE, REFUSED_HOSTS_LINE};
-    use crate::reviewer::REVIEWER_INSTRUCTIONS;
+    use crate::reviewer::{ATTACHED_NAMES, REVIEWER_INSTRUCTIONS};
     use crate::rewind::message::{
         CONVERSATION_TEXT, FILES_AND_CONVERSATION_TEXT, FILES_TEXT, UNFINISHED_TEXT,
     };
@@ -213,7 +213,7 @@ mod tests {
     }
 
     /// The texts around what is sent with the user's words.
-    fn texts_around_words() -> [(&'static str, Vec<u8>); 4] {
+    fn texts_around_words() -> [(&'static str, Vec<u8>); 5] {
         [
             ("Opening lines of the notes", NOTES_OPEN.as_bytes().to_vec()),
             ("Closing line of the notes", NOTES_CLOSE.as_bytes().to_vec()),
@@ -224,6 +224,10 @@ mod tests {
             (
                 "Closing line of attached files",
                 ATTACHED_CLOSE.as_bytes().to_vec(),
+            ),
+            (
+                "Reviewer line before attached names",
+                ATTACHED_NAMES.as_bytes().to_vec(),
             ),
         ]
     }

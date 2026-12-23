@@ -78,8 +78,9 @@ mod tests {
         assert_eq!(
             words(blocks).unwrap(),
             "Compare [1] with [2].\n\n<attached_files>\n\
-             [1] old.py: file:///work/shop/old.py\n\
-             [2] new.py: file:///work/shop/new.py\n<file>\ntax = 2\n</file>\n\
+             [1] \"old.py\" at \"file:///work/shop/old.py\"\n\
+             [2] \"new.py\" at \"file:///work/shop/new.py\"\n\
+             <file number=\"2\">\ntax = 2\n</file>\n\
              </attached_files>"
         );
     }
