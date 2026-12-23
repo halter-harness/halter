@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::user_texts;
-use crate::scratch::{Scratch, end_of, statuses};
+use crate::scratch::{Scratch, end_of, output, statuses};
 use crate::skills::{LIST, approve_all, put_pdf};
 use crate::web_search::{offered, set_policy};
 
@@ -111,6 +112,13 @@ impl Editor {
 
     /// Greets Halter and asks for a session in the scratch workspace. Returns the answer.
     fn open(&mut self, scratch: &Scratch) -> Value {
+        self.greet();
+        let params = json!({"cwd": scratch.workspace(), "mcpServers": []});
+        self.send("session/new", &params);
+        self.answer().1
+    }
+
+    fn greet(&mut self) {
         let params = json!({
             "protocolVersion": 1,
             "clientInfo": {"name": "Example Editor", "version": "1.2"},
@@ -118,9 +126,14 @@ impl Editor {
         });
         self.send("initialize", &params);
         self.answer();
-        let params = json!({"cwd": scratch.workspace(), "mcpServers": []});
-        self.send("session/new", &params);
-        self.answer().1
+    }
+
+    /// Asks for the session `session` with its conversation, for an editor that has `folder`
+    /// open. Returns what comes before the answer, and the answer.
+    fn load(&mut self, session: &str, folder: &Path) -> (Vec<Value>, Value) {
+        let params = json!({"sessionId": session, "cwd": folder, "mcpServers": []});
+        self.send("session/load", &params);
+        self.answer()
     }
 
     fn prompt(&mut self, session: &Value, words: &str) {
@@ -412,6 +425,101 @@ fn an_editors_session_is_offered_the_approved_skills_and_can_call_them() {
     assert!(sent[1].starts_with("/pdf fill in a.pdf\n\n<called_skill name=\"pdf\">"));
     let session = scratch.sessions().join(scratch.session_id());
     assert!(session.join("skills/pdf/SKILL.md").exists());
+}
+
+#[test]
+fn a_session_from_the_terminal_is_listed_opened_and_closed_in_the_editor() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "echo listed"})),
+        text("Done."),
+        text("Still here."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let ran = output(scratch.run("Look around.", &[]));
+    assert!(ran.status.success(), "{ran:?}");
+    let session = scratch.session_id();
+    let mut editor = Editor::start(&scratch, &[]);
+    editor.greet();
+
+    for (folder, listed) in [
+        (None, 1),
+        (Some(scratch.workspace()), 1),
+        (Some("/".into()), 0),
+    ] {
+        editor.send("session/list", &json!({"cwd": folder}));
+        let (_, answer) = editor.answer();
+        let sessions = answer["result"]["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), listed, "{folder:?}: {answer}");
+        for one in sessions {
+            assert_eq!(one["sessionId"], session);
+            assert_eq!(one["title"], "Look around.");
+            let folder = scratch.workspace().canonicalize().unwrap();
+            assert_eq!(one["cwd"], json!(folder));
+        }
+    }
+    let (shown, answer) = editor.load(&session, &scratch.workspace());
+    assert!(answer["error"].is_null(), "{answer}");
+    let texts: Vec<_> = shown
+        .iter()
+        .filter_map(|update| update["content"]["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["Look around.", "Done."]);
+    editor.prompt(&json!(session), "Are you there?");
+    let (updates, _) = editor.answer();
+    assert_eq!(updates.last().unwrap()["content"]["text"], "Still here.");
+
+    // While it is open here nobody else can open it. Once it is closed it leaves nothing behind.
+    let elsewhere = output(scratch.resume(&["--prompt", "Hello?"]));
+    assert!(!elsewhere.status.success(), "{elsewhere:?}");
+    let temp = scratch.path().join("home/.halter/temp");
+    let left = || fs::read_dir(&temp).unwrap().count();
+    assert_ne!(left(), 0);
+    editor.send("session/close", &json!({"sessionId": session}));
+    let (_, answer) = editor.answer();
+    assert_eq!(answer["result"], json!({}), "{answer}");
+    assert_eq!(left(), 0);
+    editor.wait();
+}
+
+#[test]
+fn a_session_opens_again_only_in_its_own_project_and_within_the_editors_flags() {
+    let server = ModelServer::start(vec![text("Hello.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let ran = output(scratch.run("Say hello.", &[]));
+    assert!(ran.status.success(), "{ran:?}");
+    let session = scratch.session_id();
+    let own = scratch.workspace().canonicalize().unwrap();
+    let other = scratch.path().join("other");
+    fs::create_dir(&other).unwrap();
+
+    for (flags, folder, problem) in [
+        (
+            &[][..],
+            &other,
+            format!(
+                "this session works in {}, and your editor has {} open. Open the session from \
+                 its own folder",
+                own.display(),
+                other.display()
+            ),
+        ),
+        (
+            &["--read-only"],
+            &own,
+            format!(
+                "your editor starts Halter with --read-only, and that session can change files. \
+                 You can open it in a terminal with halter --resume {session}"
+            ),
+        ),
+    ] {
+        let before = scratch.record();
+        let mut editor = Editor::start(&scratch, flags);
+        editor.greet();
+        let (_, answer) = editor.load(&session, folder);
+        assert_eq!(answer["error"]["message"], problem);
+        editor.wait();
+        assert_eq!(scratch.record(), before);
+    }
 }
 
 #[test]

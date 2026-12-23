@@ -1,4 +1,4 @@
-//! What a person needs to pick one of a workspace's earlier sessions: when it was last used,
+//! What a person needs to pick one of their earlier sessions: when it was last used,
 //! its latest prompt, what it cost, and whether it can be opened.
 
 use std::fs::File;
@@ -12,12 +12,12 @@ use crate::event::{Entry, Line};
 use crate::record::{RecordError, in_use, read_lines, record_path};
 use crate::totals::session_totals;
 
-/// The sessions of one workspace that had a prompt, the one used last first.
+/// The sessions that had a prompt, the one used last first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionList {
     /// The sessions whose records could be read.
     pub sessions: Vec<SessionSummary>,
-    /// How many more records name the workspace and can't be read, such as one that a later
+    /// How many more records name such a workspace and can't be read, such as one that a later
     /// Halter wrote or a damaged one.
     pub unreadable: usize,
 }
@@ -27,6 +27,8 @@ pub struct SessionList {
 pub struct SessionSummary {
     /// The session's id.
     pub session_id: String,
+    /// The folder it works in, with its links followed.
+    pub workspace: PathBuf,
     /// When its last line was written.
     pub last_used: Timestamp,
     /// The latest prompt of the conversation the session is on.
@@ -51,13 +53,14 @@ pub enum Standing {
 }
 
 /// Finds the sessions in `sessions_dir` that worked in `workspace`, which is a path with its
-/// links followed, as a session's first line has it.
+/// links followed, as a session's first line has it. With none it finds those of every
+/// workspace.
 ///
 /// It changes nothing in any record. A folder that is no session, or whose record is still
 /// empty, is passed over, and a session that never had a prompt is left out, since there is
 /// nothing to go back to. A sessions folder that does not exist holds no sessions. Any other
 /// failure to list the folder is an error.
-pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<SessionList> {
+pub fn sessions_of(sessions_dir: &Path, workspace: Option<&Path>) -> std::io::Result<SessionList> {
     let mut list = SessionList {
         sessions: Vec::new(),
         unreadable: 0,
@@ -75,10 +78,13 @@ pub fn sessions_of(sessions_dir: &Path, workspace: &Path) -> std::io::Result<Ses
         let Ok(record) = record_path(sessions_dir, session_id) else {
             continue;
         };
-        if workspace_of(&record).as_deref() != Some(workspace) {
+        let Some(folder) = workspace_of(&record) else {
+            continue;
+        };
+        if workspace.is_some_and(|workspace| workspace != folder) {
             continue;
         }
-        match summary(sessions_dir, session_id) {
+        match summary(sessions_dir, session_id, folder) {
             Ok(summary) => list.sessions.extend(summary),
             Err(_) => list.unreadable += 1,
         }
@@ -100,7 +106,11 @@ pub(crate) fn workspace_of(path: &Path) -> Option<PathBuf> {
 }
 
 /// The session's summary, or none when it never had a prompt.
-fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummary>, RecordError> {
+fn summary(
+    sessions_dir: &Path,
+    session_id: &str,
+    workspace: PathBuf,
+) -> Result<Option<SessionSummary>, RecordError> {
     let lines = read_lines(sessions_dir, session_id)?;
     let (Some(prompt), Some(last)) = (last_prompt(&lines), lines.last()) else {
         return Ok(None);
@@ -118,6 +128,7 @@ fn summary(sessions_dir: &Path, session_id: &str) -> Result<Option<SessionSummar
     };
     Ok(Some(SessionSummary {
         session_id: session_id.to_owned(),
+        workspace,
         last_used: last.ts,
         prompt,
         prompts,

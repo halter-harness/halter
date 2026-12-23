@@ -51,7 +51,7 @@ impl Sessions {
     }
 
     fn list(&self) -> SessionList {
-        sessions_of(&self.0, Path::new(WORKSPACE)).expect("the folder can be read")
+        sessions_of(&self.0, Some(Path::new(WORKSPACE))).expect("the folder can be read")
     }
 }
 
@@ -88,6 +88,7 @@ fn each_session_shows_its_latest_prompt_its_count_and_its_cost() {
         whole,
         &SessionSummary {
             session_id: "whole".to_owned(),
+            workspace: PathBuf::from(WORKSPACE),
             last_used: "2027-01-12T09:14:01Z".parse().unwrap(),
             prompt: "run the tests once more".to_owned(),
             prompts: 4,
@@ -165,6 +166,19 @@ fn only_this_workspaces_sessions_with_a_prompt_are_listed() {
 }
 
 #[test]
+fn without_a_workspace_the_sessions_of_every_one_are_listed_with_theirs() {
+    let sessions = Sessions::new();
+    sessions.write("ours", 35, &[]);
+    sessions.write("other-folder", 9, &[(WORKSPACE, "/home/dev/shop")]);
+
+    let list = sessions_of(&sessions.0, None).unwrap();
+
+    let folders: Vec<_> = list.sessions.iter().map(|one| &one.workspace).collect();
+    assert_eq!(ids(&list), ["ours", "other-folder"]);
+    assert_eq!(folders, [Path::new(WORKSPACE), Path::new("/home/dev/shop")]);
+}
+
+#[test]
 fn records_of_this_workspace_that_cannot_be_read_are_counted() {
     let sessions = Sessions::new();
     sessions.write("ours", 35, &[]);
@@ -190,7 +204,7 @@ fn records_of_this_workspace_that_cannot_be_read_are_counted() {
 #[test]
 fn no_sessions_folder_holds_no_sessions_and_a_file_in_its_place_is_an_error() {
     let sessions = Sessions::new();
-    let workspace = Path::new(WORKSPACE);
+    let workspace = Some(Path::new(WORKSPACE));
 
     let none = sessions_of(&sessions.0.join("missing"), workspace).unwrap();
     assert_eq!((none.sessions.len(), none.unreadable), (0, 0));

@@ -134,7 +134,7 @@ pub fn words_to_send_again(text: &str) -> String {
 /// `[1] "notes.md" at "file:///work/notes.md"`. The texts of files are left out. The name of a
 /// file is not the user's own words.
 #[must_use]
-pub(crate) fn attached_list(text: &str) -> Vec<&str> {
+pub fn attached_list(text: &str) -> Vec<&str> {
     // The list ends where the first file's text or the closing tag begins.
     split_at_attached(text).map_or_else(Vec::new, |(_, list)| {
         list.lines()

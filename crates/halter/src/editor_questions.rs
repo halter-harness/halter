@@ -20,9 +20,10 @@ const HOSTS_IN_EVERY_SESSION: &str = "To allow them in every session of this pro
 /// How the questions of a session in `workspace`, whose links are followed already, are put to the
 /// editor's user, in the words of the terminal UI. An answer about the web search is kept in the
 /// policy file, as there.
-pub(crate) fn questions(workspace: &Path) -> Questions {
+pub(crate) fn questions(workspace: &Path, certain_person: bool) -> Questions {
     let settings = Arc::new(PolicySettings::new(workspace));
     Questions {
+        certain_person,
         words,
         answered: Box::new(move |question, decision| {
             let settings = Arc::clone(&settings);

@@ -553,6 +553,7 @@ pub(crate) fn resume_setup(
         gate_environment: GateEnvironment::default(),
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         skills: None,
+        person: PersonAt::Terminal,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

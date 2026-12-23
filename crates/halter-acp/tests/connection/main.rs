@@ -6,6 +6,7 @@
 )]
 
 mod questions;
+mod sessions;
 
 use std::fs;
 use std::future::{Future, pending};
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use halter_acp::{ConnectionError, NewSession, Opening, Questions, serve};
+use halter_acp::{ConnectionError, EarlierSession, OpenedSession, Opening, Questions, serve};
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::clock::ManualClock;
 use halter_core::credential_files::CredentialFiles;
@@ -228,7 +229,7 @@ impl Editor {
     fn new<O, F>(open: O, stop: impl Future<Output = ()> + Send + 'static) -> Editor
     where
         O: Fn(Opening) -> F + Send + Sync + 'static,
-        F: Future<Output = Result<NewSession, String>> + Send + 'static,
+        F: Future<Output = Result<OpenedSession, String>> + Send + 'static,
     {
         Editor::with_clock(open, stop, clock())
     }
@@ -241,11 +242,32 @@ impl Editor {
     ) -> Editor
     where
         O: Fn(Opening) -> F + Send + Sync + 'static,
-        F: Future<Output = Result<NewSession, String>> + Send + 'static,
+        F: Future<Output = Result<OpenedSession, String>> + Send + 'static,
+    {
+        let list = |folder: Option<PathBuf>| {
+            let none: Result<Vec<EarlierSession>, String> = Ok(Vec::new());
+            assert_eq!(folder, None, "nothing is listed here");
+            std::future::ready(none)
+        };
+        Editor::connected(open, list, stop, clock)
+    }
+
+    /// As `with_clock`, for a Halter that lists the user's sessions with `list`.
+    fn connected<O, F, L, G>(
+        open: O,
+        list: L,
+        stop: impl Future<Output = ()> + Send + 'static,
+        clock: ManualClock,
+    ) -> Editor
+    where
+        O: Fn(Opening) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<OpenedSession, String>> + Send + 'static,
+        L: Fn(Option<PathBuf>) -> G + Send + Sync + 'static,
+        G: Future<Output = Result<Vec<EarlierSession>, String>> + Send + 'static,
     {
         let (to_halter, input) = tokio::io::duplex(64 * 1024);
         let (output, from_halter) = tokio::io::duplex(64 * 1024);
-        let served = tokio::spawn(serve(input, output, "0.0.1", clock, open, stop));
+        let served = tokio::spawn(serve(input, output, "0.0.1", clock, open, list, stop));
         Editor {
             to_halter,
             from_halter: BufReader::new(from_halter).lines(),
@@ -293,14 +315,18 @@ impl Editor {
         self.answer(id).await
     }
 
-    /// Greets Halter and opens the session `s1` in the workspace of `scratch`.
-    async fn open(&mut self, scratch: &Scratch) {
+    async fn greet(&mut self) {
         let info = json!({"name": "Example Editor", "version": "1.2"});
         self.ask(
             "initialize",
             json!({"protocolVersion": 1, "clientInfo": info}),
         )
         .await;
+    }
+
+    /// Greets Halter and opens the session `s1` in the workspace of `scratch`.
+    async fn open(&mut self, scratch: &Scratch) {
+        self.greet().await;
         let params = json!({"cwd": scratch.work(), "mcpServers": []});
         let (_, answer) = self.ask("session/new", params).await;
         assert_eq!(answer["result"]["sessionId"], "s1", "{answer}");
@@ -324,7 +350,7 @@ fn editor(
 fn opener(
     scratch: &Arc<Scratch>,
     model: impl ModelClient + Clone + Send + Sync + 'static,
-) -> impl Fn(Opening) -> std::future::Ready<Result<NewSession, String>> + Send + Sync + 'static {
+) -> impl Fn(Opening) -> std::future::Ready<Result<OpenedSession, String>> + Send + Sync + 'static {
     let scratch = Arc::clone(scratch);
     let count = AtomicU32::new(0);
     move |opening| {
@@ -339,16 +365,19 @@ fn opener(
 }
 
 /// The session `id` with no skills and nothing to say, which puts no question to anybody.
-fn new_session(id: &str, handle: OpenSessionHandle) -> NewSession {
-    NewSession {
+fn new_session(id: &str, handle: OpenSessionHandle) -> OpenedSession {
+    OpenedSession {
         id: id.to_owned(),
         handle,
+        earlier: Vec::new(),
         notices: Vec::new(),
         skills: Vec::new(),
         questions: Questions {
+            certain_person: false,
             words: |asked| panic!("nothing is asked here: {asked:?}"),
             answered: Box::new(|question, _| panic!("nothing was asked: {question:?}")),
         },
+        tidy: Box::pin(std::future::ready(())),
     }
 }
 
@@ -395,7 +424,11 @@ async fn halter_introduces_itself_and_what_it_takes() {
     let takes = &result["agentCapabilities"];
     assert_eq!(takes["promptCapabilities"]["embeddedContext"], true);
     assert_eq!(takes["promptCapabilities"]["image"], false);
-    assert_eq!(takes["loadSession"], false);
+    assert_eq!(takes["loadSession"], true);
+    assert_eq!(
+        takes["sessionCapabilities"],
+        json!({"list": {}, "resume": {}, "close": {}})
+    );
     editor.leave().await;
 }
 

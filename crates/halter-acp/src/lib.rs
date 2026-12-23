@@ -7,6 +7,7 @@
 mod connection;
 mod editor_lines;
 mod event_updates;
+mod listed_sessions;
 mod markdown;
 mod offered_servers;
 mod prompt_words;
@@ -14,6 +15,7 @@ mod question;
 mod tool_call_view;
 
 pub use connection::{
-    CallableSkill, ConnectionError, NewSession, Opening, Questions, TakesAnAnswer, serve,
+    CallableSkill, ConnectionError, OpenedSession, Opening, Questions, TakesAnAnswer, serve,
 };
+pub use listed_sessions::EarlierSession;
 pub use question::{AskedQuestion, QuestionPart, QuestionWords};

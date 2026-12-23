@@ -280,7 +280,7 @@ fn pick_session(
 ) -> io::Result<Option<String>> {
     let sessions = handover.sessions.as_ref().map_err(Clone::clone);
     let listed = sessions.and_then(|sessions| {
-        sessions_of(sessions, &facts.workspace)
+        sessions_of(sessions, Some(&facts.workspace))
             .map(|list| (sessions, list))
             .map_err(|error| error.to_string())
     });
