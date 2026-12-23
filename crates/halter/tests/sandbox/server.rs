@@ -16,15 +16,15 @@ use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, Wor
 use halter_core::sandbox::running_program::{
     END_TIME_LIMIT, ProgramPipes, ProgramSandbox, RunningProgram,
 };
-use halter_core::sandbox::session_sandbox::{ServerProgram, ServerSandboxError, SessionSandbox};
+use halter_core::sandbox::session_sandbox::{
+    SandboxProgram, ServerProgram, ServerSandboxError, SessionSandbox,
+};
 use halter_core::tool::shell::Shell;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 
 #[cfg(target_os = "linux")]
-use halter_core::sandbox::{
-    bubblewrap::Bubblewrap, session_sandbox::SandboxProgram, stand_in::StandInLock,
-};
+use halter_core::sandbox::{bubblewrap::Bubblewrap, stand_in::StandInLock};
 
 use crate::host_question::program;
 use crate::local_server::{SERVED, local_server};
@@ -63,12 +63,14 @@ const TOKEN: &str = "made-up-server-token";
 
 /// The folders of a session with a server whose program lies in the user's home folder.
 pub(crate) struct Place {
-    scratch: Scratch,
+    pub(crate) scratch: Scratch,
     /// The server's name.
     name: String,
     pub(crate) paths: SessionPaths,
     pub(crate) policy: Policy,
     access: WorkspaceAccess,
+    /// What makes the sandboxes.
+    pub(crate) program: SandboxProgram,
 }
 
 impl Place {
@@ -109,6 +111,7 @@ impl Place {
             paths,
             policy: Policy::default(),
             access: WorkspaceAccess::Writable,
+            program: program(),
         }
     }
 
@@ -130,7 +133,7 @@ impl Place {
     /// The sandbox of a session that finds its programs by `search_path`.
     pub(crate) fn session(&self, search_path: &OsStr) -> SessionSandbox {
         SessionSandbox::new(
-            program(),
+            self.program.clone(),
             &self.paths,
             &self.policy,
             &[],
