@@ -3823,6 +3823,11 @@
           "description": "A call runs until the session has read outside text. From then on it stops for a decision.",
           "type": "string",
           "const": "free"
+        },
+        {
+          "description": "The model isn't offered the tool. Any review the user gave it still holds.",
+          "type": "string",
+          "const": "off"
         }
       ]
     },

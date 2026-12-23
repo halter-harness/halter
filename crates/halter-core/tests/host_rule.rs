@@ -488,6 +488,45 @@ async fn a_host_allowed_later_never_leads_to_a_private_network() {
     assert_eq!(result, Err(HostRefusal::PrivateAddress));
 }
 
+#[tokio::test]
+async fn a_public_host_is_reached_only_at_public_addresses() {
+    let rule = rule(&["pypi.org"], &["refused.example"])
+        .with_public_hosts(
+            &["registry.example", "*.cdn.example", "refused.example"].map(str::to_owned),
+        )
+        .unwrap();
+    for (target, address, reached) in [
+        ("registry.example:443", PUBLIC, Ok(())),
+        ("files.cdn.example:443", PUBLIC, Ok(())),
+        ("pypi.org:443", PUBLIC, Ok(())),
+        (
+            "registry.example:443",
+            "10.0.0.7",
+            Err(HostRefusal::PrivateAddress),
+        ),
+        (
+            "registry.example:443",
+            "127.0.0.1",
+            Err(HostRefusal::PrivateAddress),
+        ),
+        ("refused.example:443", PUBLIC, Err(HostRefusal::Rule)),
+        ("other.example:443", PUBLIC, Err(HostRefusal::NotAllowed)),
+    ] {
+        let (result, _) = check(&rule, &connect(target), &[address]).await;
+        assert_eq!(result.map(|_| ()), reached, "{target} at {address}");
+    }
+}
+
+#[test]
+fn a_private_address_is_no_public_host() {
+    let with = |host: &str| rule(&[], &[]).with_public_hosts(&[PUBLIC.to_owned(), host.to_owned()]);
+    for host in ["10.0.0.7", "127.0.0.1:8080", "[::ffff:10.0.0.7]", "*."] {
+        let error = with(host).unwrap_err();
+        assert_eq!(error.key, "public_hosts[1]", "{host}");
+    }
+    assert!(with("[2606:4700::1111]:8443").is_ok());
+}
+
 #[test]
 fn this_machine_and_private_networks_are_told_apart_from_other_addresses() {
     for text in [

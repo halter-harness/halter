@@ -26,7 +26,7 @@ pub(crate) fn session_boundary(
 ) -> Boundary {
     let (allowed_hosts, loopback, rules) = match sandbox {
         SandboxSetting::Os => (
-            policy.allowed_hosts.clone(),
+            policy.reachable_hosts(),
             policy.loopback,
             policy.rules.iter().map(boundary_rule).collect(),
         ),
@@ -151,6 +151,7 @@ mod tests {
     fn policy_with_everything() -> Policy {
         Policy {
             allowed_hosts: vec!["pypi.org".to_owned()],
+            public_hosts: vec!["docs.example".to_owned()],
             loopback: true,
             rules: vec![
                 SourcedRule {
@@ -195,7 +196,7 @@ mod tests {
             &[],
         );
 
-        assert_eq!(boundary.allowed_hosts, ["pypi.org"]);
+        assert_eq!(boundary.allowed_hosts, ["pypi.org", "docs.example"]);
         assert!(boundary.loopback);
         assert_eq!(
             boundary.rules,

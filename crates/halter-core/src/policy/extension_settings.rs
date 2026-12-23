@@ -52,12 +52,13 @@ const CONTAINERS: [&str; 3] = ["docker", "podman", "nerdctl"];
 pub struct ExtensionSettings {
     /// Every MCP server the file describes, by name.
     pub servers: BTreeMap<String, ServerSettings>,
-    /// The names of the servers that the project tables that apply turn on.
+    /// The names of the servers that are on in this workspace. Where the project tables that
+    /// apply differ on one, the table of the deepest folder decides.
     pub project_servers: BTreeSet<String>,
     /// The hooks, in the order they run: the file's own, then those of each project table that
     /// applies.
     pub hooks: Vec<HookSettings>,
-    /// The web search, or none when it is not set up.
+    /// The web search, or none when the file doesn't say whether it is on.
     pub search: Option<SearchSettings>,
     /// How notes about the project are kept.
     pub notes: NoteSettings,
@@ -144,11 +145,15 @@ pub struct HookSettings {
     pub command: Vec<String>,
     /// How long it may take.
     pub time_limit: Duration,
+    /// Whether it runs. One that is switched off keeps its place in the file.
+    pub enabled: bool,
 }
 
 /// The web search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchSettings {
+    /// Whether the model is offered it.
+    pub enabled: bool,
     /// The service that answers.
     pub provider: SearchService,
     /// The variable that holds the service's key, or none to use it without an account.
@@ -192,7 +197,7 @@ pub(super) struct ServerTable {
 #[derive(Debug, Deserialize)]
 #[serde(
     untagged,
-    expecting = "expected a list of names, or a word for each: read, ask or free"
+    expecting = "expected a list of names, or a word for each: read, ask, free or off"
 )]
 enum ToolList {
     Words(BTreeMap<String, ToolWord>),
@@ -212,11 +217,14 @@ pub(super) struct HookTable {
     tools: Vec<String>,
     command: Vec<String>,
     timeout_s: Option<u32>,
+    enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SearchTable {
+    enabled: Option<bool>,
+    #[serde(default)]
     provider: SearchService,
     key: Option<String>,
 }
@@ -393,15 +401,17 @@ fn hook(
         tools: table.tools,
         command: program_and_arguments(&table.command, home)?,
         time_limit: time_limit(table.timeout_s, HOOK_DEFAULT_SECONDS)?,
+        enabled: table.enabled.unwrap_or(true),
     })
 }
 
-/// The web search a `[search]` table sets up.
+/// The web search a `[search]` table sets up, which is on unless the table says otherwise.
 pub(super) fn search(table: SearchTable) -> Result<SearchSettings, BadValue> {
     if let Some(key) = &table.key {
         check_variable(key).map_err(|problem| ("search.key".to_owned(), problem))?;
     }
     Ok(SearchSettings {
+        enabled: table.enabled.unwrap_or(true),
         provider: table.provider,
         key: table.key,
     })
@@ -415,14 +425,47 @@ pub(super) fn notes(table: &NotesTable) -> NoteSettings {
     }
 }
 
-/// Checks that each name of a project's `mcp` list is a server that `servers` describes.
+/// What the project tables that apply say about which servers are on.
+#[derive(Debug, Default)]
+pub(super) struct ServerSwitches(Vec<(usize, bool, String)>);
+
+impl ServerSwitches {
+    /// Adds what the table of `folder` says: `on` lists servers to have, and `off` those to
+    /// leave out.
+    pub(super) fn add(&mut self, folder: &Path, on: Vec<String>, off: Vec<String>) {
+        let depth = folder.components().count();
+        self.0
+            .extend(on.into_iter().map(|name| (depth, false, name)));
+        self.0
+            .extend(off.into_iter().map(|name| (depth, true, name)));
+    }
+
+    /// The servers that are on. The deepest folder that names a server decides, and there off
+    /// wins over on.
+    pub(super) fn servers_on(mut self) -> BTreeSet<String> {
+        self.0.sort();
+        let mut servers = BTreeSet::new();
+        for (_, is_off, name) in self.0 {
+            if is_off {
+                servers.remove(&name);
+            } else {
+                servers.insert(name);
+            }
+        }
+        servers
+    }
+}
+
+/// Checks that each of `names`, the project's list under `key`, is a server that `servers`
+/// describes.
 pub(super) fn check_project_servers(
+    key: &str,
     names: &[String],
     servers: &BTreeMap<String, ServerSettings>,
 ) -> Result<(), BadValue> {
     match names.iter().position(|name| !servers.contains_key(name)) {
         Some(index) => Err((
-            format!("mcp[{index}]"),
+            format!("{key}[{index}]"),
             "no [mcp] table has this name".to_owned(),
         )),
         None => Ok(()),

@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use halter_core::policy::USER_POLICY_FILE;
+
 /// The sessions folder for this command: the flag, else `sessions` in Halter's home folder.
 pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
     match flag {
@@ -36,7 +38,7 @@ pub(crate) fn prices_dir() -> Result<PathBuf, String> {
 /// The user's policy file: `policy.toml` in Halter's home folder, or none when Halter has no
 /// home folder, which leaves no place for one.
 pub(crate) fn policy_path() -> Option<PathBuf> {
-    halter_home().ok().map(|home| home.join("policy.toml"))
+    halter_home().ok().map(|home| home.join(USER_POLICY_FILE))
 }
 
 /// The user's home folder, from `HOME`, or none when it is unset or empty.
