@@ -135,7 +135,7 @@ What you should know before you turn it on:
 
 - Parallel sees each search and each address that is opened, and may keep them and train models on them. Halter says so the first time a session uses the search.
 - `web_fetch` opens an address only when it stands in one of your own messages or a search returned it. A link inside a page is not enough.
-- A page on a host in your `refused_hosts` is not opened. Its extract can still stand in the result of a search.
+- A page on a host in your `refused_hosts` is not opened, and the text of one that leads there is left out. Its extract can still stand in the result of a search.
 - A search or an address that holds a credential of the session is never sent.
 - One prompt gets 30 of these calls and one session 100.
 

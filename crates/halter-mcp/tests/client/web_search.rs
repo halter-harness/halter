@@ -160,6 +160,14 @@ async fn a_page_is_returned_whole_and_named_as_text_from_the_web() {
         fetch(&web).await.ending,
         answered(&format!("{start}It led to https://moved.example/\n\nStep"))
     );
+
+    page["final_url"] = json!("https://Uploads.example/guide");
+    will_find(&front, &json!({ "results": [page] }));
+    let CallEnding::Answered { text, is_error } = fetch(&web).await.ending else {
+        panic!("the service answered");
+    };
+    assert!(is_error && text.contains("refused_hosts names"), "{text}");
+    assert!(!text.contains("Step"), "{text}");
 }
 
 #[tokio::test]
