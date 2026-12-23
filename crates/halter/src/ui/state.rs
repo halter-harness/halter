@@ -265,6 +265,9 @@ pub(crate) enum ScreenAction {
     Notes(NotesAsk),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
+    /// Keep this answer to a question in the user's policy file. It holds in the open session
+    /// already.
+    KeepAnswer(PolicyChange),
     /// Show the project's earlier sessions, and open the one the user picks with
     /// `open_session`.
     Sessions,
@@ -1003,12 +1006,20 @@ impl State {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
     }
 
-    /// Keeps the hosts of `question` once the user has allowed them, since later questions say
-    /// what a command can reach.
+    /// Keeps what the user's answer to `question` means for later: the hosts they allowed, since
+    /// later questions say what a command can reach, and whether the web search is on.
     fn answered(&mut self, question: &GateQuestion, decision: Decision) {
-        if question.asking == Asking::Hosts && decision == Decision::Allowed {
-            self.hosts_allowed
-                .extend(question.command.split('\n').map(str::to_owned));
+        let allowed = decision == Decision::Allowed;
+        match question.asking {
+            Asking::Hosts if allowed => {
+                let hosts = question.command.split('\n').map(str::to_owned);
+                self.hosts_allowed.extend(hosts);
+            }
+            Asking::Search => {
+                let choice = PolicyChange::Search(allowed);
+                self.screen_action = Some(ScreenAction::KeepAnswer(choice));
+            }
+            Asking::Hosts | Asking::Command | Asking::ToolCall | Asking::Address => {}
         }
     }
 

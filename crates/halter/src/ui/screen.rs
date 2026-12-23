@@ -960,12 +960,12 @@ fn body_row(text: String, theme: &Theme) -> Vec<Span<'static>> {
     vec![Span::styled(text, Style::new().fg(theme.text))]
 }
 
-/// The colour of a question's bar and first line: red for a command the gate stopped, green
-/// for hosts the proxy refused.
+/// The colour of a question's bar and first line: red for one step that could do harm, green for
+/// what is allowed from then on.
 fn question_colour(question: &GateQuestion, theme: &Theme) -> Color {
     match question.asking {
-        Asking::Command | Asking::ToolCall => theme.red,
-        Asking::Hosts => theme.green,
+        Asking::Command | Asking::ToolCall | Asking::Address => theme.red,
+        Asking::Hosts | Asking::Search => theme.green,
     }
 }
 
@@ -1181,6 +1181,8 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
             Asking::Command => "show more of the command",
             Asking::ToolCall => "show more of the arguments",
             Asking::Hosts => "show more of the hosts",
+            Asking::Search => "show more of the search",
+            Asking::Address => "show more of the address",
         };
         let mut keys = vec![stop()];
         if question.scrolls {

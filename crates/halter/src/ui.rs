@@ -47,6 +47,7 @@ mod step_lines;
 mod terminal;
 mod theme;
 mod tool_question;
+mod web_question;
 
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;

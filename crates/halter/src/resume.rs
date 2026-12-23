@@ -35,7 +35,7 @@ use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewe
 use crate::run::utc_day;
 use crate::sandbox_choice::warn_of_unapplied_settings;
 use crate::start_warnings::warn_before_the_start;
-use crate::web_search_setup::web_tools_for_a_resume;
+use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{Answering, WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
@@ -159,7 +159,12 @@ pub(crate) fn get_ready(
         os_sandbox.as_ref(),
     );
     let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
-    let web = web_tools_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
+    let web = web_tools_for_a_resume(
+        &policy,
+        os_sandbox.as_ref(),
+        stopped.manifest(),
+        AskingAboutSearch::in_a_session(when_asked, reviewer.as_ref()),
+    );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),
         halter: build_info(),

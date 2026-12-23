@@ -4,8 +4,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::tool::ToolSpec;
+use crate::tool_word::ToolWord;
 use crate::web_address::{WebAddress, may_open};
 
 /// What the user is told the first time a session uses a web tool.
@@ -21,10 +23,16 @@ const MOST_CALLS_IN_A_PROMPT: usize = 30;
 /// The most calls to both web tools together in a session, on every branch of its record.
 const MOST_CALLS_IN_A_SESSION: usize = 100;
 
-/// The result of a fetch of an address that neither the user nor a search gave.
+/// The result of a fetch of an address that neither the user nor a search gave, where nobody is
+/// there to be asked about it.
 pub(crate) const REFUSED_ADDRESS: &str = "Halter refused this call: web_fetch opens an address \
     only when the user wrote it or web_search returned it, exactly as it was given. A link inside \
     a page doesn't count. Nothing was sent. Search for the page, or ask the user for its address.";
+
+/// The result of a web call after the user said no to the web search in this session.
+pub(crate) const REFUSED_SEARCH_KEPT_OFF: &str = "Halter refused this call: the user was asked \
+    about the web search in this session and keeps it off. Nothing was sent. Go on without it, or \
+    say what you would look for.";
 
 /// The result of a web call past the most that one prompt may make.
 pub(crate) const REFUSED_PROMPT_LIMIT: &str = "Halter refused this call: 30 web calls were made \
@@ -110,10 +118,13 @@ impl WebTool {
     }
 
     /// The status and the text of the result when a call with `input` can't run after what the
-    /// record's `lines` hold, or none when it can.
+    /// record's `lines` hold, or none when it can. Some of those have to be asked about first.
     pub(crate) fn refusal(self, input: &Value, lines: &[Line]) -> Option<(ToolStatus, String)> {
         let (in_the_prompt, in_the_session) = calls_made(lines);
         let refused = |text: &str| Some((ToolStatus::RefusedByBoundary, text.to_owned()));
+        if search_choice(lines) == Some(Decision::Refused) {
+            return refused(REFUSED_SEARCH_KEPT_OFF);
+        }
         match self.address_to_open(input) {
             Err(problem) => {
                 let text = format!("the input does not fit the {} tool: {problem}", self.name());
@@ -121,9 +132,19 @@ impl WebTool {
             }
             Ok(_) if in_the_session >= MOST_CALLS_IN_A_SESSION => refused(REFUSED_SESSION_LIMIT),
             Ok(_) if in_the_prompt >= MOST_CALLS_IN_A_PROMPT => refused(REFUSED_PROMPT_LIMIT),
-            Ok(Some(address)) if !may_open(&address, lines) => refused(REFUSED_ADDRESS),
             Ok(Some(_) | None) => None,
         }
+    }
+
+    /// Why a call with `input` that can run needs an answer after what the record's `lines` hold,
+    /// where the user's word on the web search is `word`. Empty when it needs none.
+    pub(crate) fn findings(self, word: ToolWord, input: &Value, lines: &[Line]) -> Vec<Finding> {
+        let not_chosen = word == ToolWord::Ask && search_choice(lines).is_none();
+        let address = self.address_to_open(input).ok().flatten();
+        let not_given = address.is_some_and(|address| !may_open(&address, lines));
+        let search = not_chosen.then_some(Finding::SearchNotChosen);
+        let address = not_given.then_some(Finding::AddressNotGiven);
+        search.into_iter().chain(address).collect()
     }
 
     /// The address that `input` asks to open, or none for a search. Fails with what is wrong
@@ -175,15 +196,39 @@ fn calls_made(lines: &[Line]) -> (usize, usize) {
     (in_the_prompt, in_all)
 }
 
+/// What the user said when they were asked whether the web search is on, or none when they were
+/// not asked or gave no answer. The answer holds for the session, whatever is rewound after it.
+fn search_choice(lines: &[Line]) -> Option<Decision> {
+    let mut asked = None;
+    let mut choice = None;
+    for line in lines {
+        match &line.entry {
+            Entry::ApprovalRequested {
+                call_id,
+                question: Question::ToolCall { findings, .. },
+                ..
+            } if findings.contains(&Finding::SearchNotChosen) => asked = Some(call_id),
+            Entry::ApprovalDecided {
+                call_id,
+                decision,
+                decided_by: DecidedBy::Person | DecidedBy::ResumeFlag,
+                ..
+            } if asked == Some(call_id) => choice = Some(*decision),
+            _ => {}
+        }
+    }
+    choice
+}
+
 /// Whether `line` is the first call to a web tool in the session `record`, which can hold later
-/// lines too.
+/// lines too, and the user was not told in a question where it goes.
 pub fn is_first_web_call(record: &[Line], line: &Line) -> bool {
     let is_web_call = |line: &Line| match &line.entry {
         Entry::ToolCallStarted { name, .. } => WebTool::named(name).is_some(),
         _ => false,
     };
     let mut earlier = record.iter().filter(|other| other.seq < line.seq);
-    is_web_call(line) && !earlier.any(is_web_call)
+    is_web_call(line) && !earlier.any(is_web_call) && search_choice(record).is_none()
 }
 
 #[cfg(test)]

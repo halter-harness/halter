@@ -10,9 +10,11 @@ use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
 use halter_core::manifest::Manifest;
 use halter_core::policy::{Policy, PolicyRule, SearchSettings};
+use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::WebTool;
+use halter_core::when_asked::WhenAsked;
 use halter_mcp::{HostedServerError, WebSearch, search_server};
 
 use crate::exit::Outcome;
@@ -32,6 +34,44 @@ pub(crate) struct WebTools {
     pub(crate) notices: Vec<String>,
 }
 
+/// Whether the user can be asked, while the session runs, if the web search is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskingAboutSearch {
+    /// A person at the terminal answers questions as they come.
+    Possible,
+    /// Nobody does, so a search that was not chosen stays off.
+    NotPossible,
+}
+
+impl AskingAboutSearch {
+    /// Whether it is possible in a session whose questions `when_asked` answers, and `reviewer`
+    /// where that is the reviewer model.
+    pub(crate) fn in_a_session<M>(when_asked: WhenAsked, reviewer: Option<&Reviewer<M>>) -> Self {
+        let person = match when_asked {
+            WhenAsked::Ask => true,
+            WhenAsked::Review => {
+                reviewer.is_some_and(|reviewer| reviewer.fallback == Fallback::Person)
+            }
+            WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
+        };
+        if person {
+            AskingAboutSearch::Possible
+        } else {
+            AskingAboutSearch::NotPossible
+        }
+    }
+}
+
+/// What the user has said about the web search.
+enum Choice<'a> {
+    /// It is on, as these settings say.
+    On(&'a SearchSettings),
+    /// It is off.
+    Off,
+    /// Nothing yet, so the first search asks.
+    AskFirst,
+}
+
 /// Why a search that is turned on can't be used.
 enum Unusable {
     /// The key can't be sent, for this reason.
@@ -41,15 +81,23 @@ enum Unusable {
 }
 
 /// The web tools a new session in `sandbox` gets, which are none without a sandbox of Halter's or
-/// when the user has not turned the search on.
+/// when the user keeps the search off. When they have not said yet and can be asked, the session
+/// gets tools that ask first.
 ///
 /// Fails when the policy names a variable for the search's key that holds none.
 pub(crate) fn web_tools_for_a_new_session(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
+    asking: AskingAboutSearch,
 ) -> Result<WebTools, Outcome> {
-    let (Some(_), Some(settings)) = (sandbox, turned_on(policy)) else {
+    if sandbox.is_none() {
         return Ok(WebTools::default());
+    }
+    let settings = match choice(policy, asking) {
+        Choice::On(settings) => settings,
+        Choice::Off => return Ok(WebTools::default()),
+        // Someone who never chose it is told nothing of a search that can't be used.
+        Choice::AskFirst => return Ok(asking_first(policy).unwrap_or_default()),
     };
     match web_tools(settings, policy) {
         Ok(tools) => Ok(tools),
@@ -67,16 +115,19 @@ pub(crate) fn web_tools_for_a_resume(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     line_0: &Manifest,
+    asking: AskingAboutSearch,
 ) -> WebTools {
     let extensions = line_0.extensions.as_ref();
     let had_them = extensions.is_some_and(|extensions| extensions.search.is_some());
     if sandbox.is_none() || !had_them {
         return WebTools::default();
     }
-    let Some(settings) = turned_on(policy) else {
-        return none_used("the policy file doesn't turn it on any more");
+    let tools = match choice(policy, asking) {
+        Choice::On(settings) => web_tools(settings, policy),
+        Choice::Off => return none_used("the policy file doesn't turn it on"),
+        Choice::AskFirst => asking_first(policy),
     };
-    match web_tools(settings, policy) {
+    match tools {
         Ok(tools) => tools,
         Err(Unusable::Key(why) | Unusable::Other(why)) => none_used(&why),
     }
@@ -96,9 +147,26 @@ pub(crate) fn with_search(
     })
 }
 
-fn turned_on(policy: &Policy) -> Option<&SearchSettings> {
-    let search = policy.extensions.search.as_ref();
-    search.filter(|search| search.enabled)
+fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
+    match (&policy.extensions.search, asking) {
+        (Some(settings), _) if settings.enabled => Choice::On(settings),
+        (Some(_), _) | (None, AskingAboutSearch::NotPossible) => Choice::Off,
+        (None, AskingAboutSearch::Possible) => Choice::AskFirst,
+    }
+}
+
+/// The two tools for a user who has not chosen yet, whose first call asks.
+fn asking_first(policy: &Policy) -> Result<WebTools, Unusable> {
+    let settings = SearchSettings {
+        enabled: false,
+        provider: SearchService::Parallel,
+        key: None,
+    };
+    let mut web = web_tools(&settings, policy)?;
+    for tool in &mut web.tools {
+        tool.word = ToolWord::Ask;
+    }
+    Ok(web)
 }
 
 /// Halter's two tools over the search service, which gets the user's key when the policy names one.

@@ -23,7 +23,7 @@ use crate::approval::{
 };
 use crate::boundary::Boundary;
 use crate::call_gate::{
-    CallGate, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
+    CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
     refused_command, refused_tool_call, scripts_changed,
 };
 use crate::checkpoint_store::difference::SnapshotPair;
@@ -34,7 +34,6 @@ use crate::clearing::{batch_before_turn, can_clear_after_too_long};
 use crate::clock::Clock;
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
-use crate::cut_off_commands::cut_off_commands;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, ToolStatus};
 use crate::extensions::Extensions;
@@ -1590,8 +1589,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 limit,
                 grants,
             } => {
-                let cut_off = cut_off_commands(&self.log.lines);
-                let mut findings = match self.gate.check(&command, &grants, &cut_off) {
+                let earlier = Earlier::of(&self.log.lines);
+                let mut findings = match self.gate.check(&command, &grants, &earlier) {
                     GateStep::Run => Vec::new(),
                     GateStep::Ask(findings) => findings,
                     GateStep::Refuse(text) => {

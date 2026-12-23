@@ -17,6 +17,7 @@ use crate::text_log::shown;
 use crate::ui::checkpoint_words::size;
 use crate::ui::key_hints::KeyHint;
 use crate::ui::tool_question::tool_question;
+use crate::ui::web_question::web_question;
 
 /// How long after a question appears its keys start to count. A `y` typed in the middle of a
 /// word as the question arrives must not approve it.
@@ -65,6 +66,10 @@ pub(crate) enum Asking {
     Hosts,
     /// Whether a call to an MCP server's tool may be made once.
     ToolCall,
+    /// Whether the web search is on, in this session and later ones.
+    Search,
+    /// Whether to open a web address that nobody gave, once.
+    Address,
 }
 
 /// A command or a call the gate stopped, or hosts the proxy refused, waiting for the person's
@@ -137,7 +142,11 @@ impl GateQuestion {
                     name,
                     server,
                     findings,
-                } => return tool_question(call_id, name, server.as_ref(), findings, command),
+                } => {
+                    return web_question(call_id, name, findings, command).unwrap_or_else(|| {
+                        tool_question(call_id, name, server.as_ref(), findings, command)
+                    });
+                }
             };
         GateQuestion {
             call_id: call_id.to_owned(),
@@ -168,6 +177,8 @@ impl GateQuestion {
         match self.asking {
             Asking::Command | Asking::ToolCall => KeyHint::new("y", RUN_IT),
             Asking::Hosts => KeyHint::new("y", ALLOW_THEM),
+            Asking::Search => KeyHint::new("y", "turn on web search, here and in new sessions"),
+            Asking::Address => KeyHint::new("y", "open it this once"),
         }
     }
 
@@ -177,6 +188,8 @@ impl GateQuestion {
         let mut keys = vec![match self.asking {
             Asking::Command | Asking::ToolCall => KeyHint::new("n", DONT_RUN_IT),
             Asking::Hosts => KeyHint::new("n", KEEP_REFUSING_THEM),
+            Asking::Search => KeyHint::new("n", "keep it off"),
+            Asking::Address => KeyHint::new("n", "don't open it"),
         }];
         if !self.files.is_empty() {
             keys.push(KeyHint::new("v", READ_THE_SCRIPTS));
