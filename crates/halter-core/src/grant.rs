@@ -143,7 +143,8 @@ impl Grants {
 
 /// The mask for a session that was granted the credentials `names`, with their values from
 /// `current`. It finds a value as it is, in the escaped text a path is shown as, and
-/// percent-encoded as in a URL, with its slashes encoded or left as they are.
+/// percent-encoded as in a URL, with its slashes encoded or left as they are. It finds each of
+/// these in lower case too, since programs write the host names they were given that way.
 ///
 /// No command gets a value by this, so nothing is refused: a name that is not set is left out.
 pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Mask {
@@ -160,6 +161,8 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
             percent_encoded(value, b"-._~"),
             percent_encoded(value, b"-._~/"),
         ];
+        let lowered: Vec<_> = forms.iter().map(|form| form.to_ascii_lowercase()).collect();
+        forms.extend(lowered);
         forms.sort();
         forms.dedup();
         for form in forms {
@@ -237,15 +240,9 @@ impl Mask {
         self.replaced(&held, true).0
     }
 
-    /// `host` with every value replaced in any case. The proxy reads a host name in lower
-    /// case, so a value a command put in a name is found whatever its case was.
+    /// `host` in lower case, with every value replaced whatever its case was.
     pub(crate) fn host(&self, host: &str) -> String {
-        let lowered = self
-            .values
-            .iter()
-            .map(|(value, replacement)| (value.to_ascii_lowercase(), replacement.clone()))
-            .collect();
-        Mask::new(lowered).text(&host.to_ascii_lowercase())
+        self.text(&host.to_ascii_lowercase())
     }
 
     /// `network` with every value replaced in the names of its hosts.
@@ -418,6 +415,15 @@ mod tests {
         assert_eq!(
             mask.text("https://example.org/ab%2Bcd/ef-gh%3D%3D%0A/x"),
             "https://example.org/[CI_TOKEN]/x"
+        );
+    }
+
+    #[test]
+    fn a_value_is_masked_in_lower_case_too() {
+        let mask = masking_token("MadeUp/Token42");
+        assert_eq!(
+            mask.text("MadeUp/Token42 madeup/token42 madeup%2ftoken42"),
+            "[CI_TOKEN] [CI_TOKEN] [CI_TOKEN]"
         );
     }
 
