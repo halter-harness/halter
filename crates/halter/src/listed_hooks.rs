@@ -162,17 +162,12 @@ fn folders_of(
         }
     }
     let here = policy.extensions.hooks.iter().filter(is_it);
-    let (on, off): (Vec<_>, Vec<_>) = here.partition(|same| same.enabled);
+    let on = here.filter(|same| same.enabled).count();
     let on_in_folders = in_folders.iter().filter(|(_, _, is_on)| *is_on).count();
-    let for_all = if on.is_empty() {
-        in_folders.is_empty() && !off.is_empty()
-    } else {
-        on.len() > on_in_folders
-    };
-    if for_all {
+    if on > on_in_folders {
         return Vec::new();
     }
-    if on.is_empty() {
+    if on == 0 {
         let closest = in_folders
             .iter()
             .map(|(folder, _, _)| folder.components().count());

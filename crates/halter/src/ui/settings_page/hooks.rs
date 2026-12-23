@@ -696,6 +696,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn hooks_that_have_left_the_file_and_the_session_close_their_sheet() {
+        let mut page = page(vec![guard(true)], in_force());
+        assert!(!text(&page).contains("Appearance"));
+        page.file_is(file(""), in_force(), None, super::super::tests::LOOK);
+        assert!(text(&page).contains("Appearance"));
+    }
+
+    #[test]
+    fn d_shows_a_script_on_the_hooks_own_sheet_alone() {
+        let hooks: Vec<ListedHook> = (0..8).map(|_| guard(true)).collect();
+        let mut page = page(hooks, in_force());
+        let command = guard(true).command;
+        let show = KeyCode::Char('d');
+        assert_eq!(press(&mut page, show), Asked::ShowScript(command));
+        press(&mut page, KeyCode::Esc);
+        assert_eq!(press(&mut page, show), Asked::Nothing);
+    }
+
+    #[test]
     fn a_hook_is_named_by_its_files_and_a_long_or_hidden_name_is_made_plain() {
         for (command, expected) in [
             (&["/home/dev/hooks/guard.sh"][..], "guard.sh"),
