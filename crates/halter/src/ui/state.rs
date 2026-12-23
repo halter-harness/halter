@@ -13,8 +13,9 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{
-    CalledServer, EndReason, Entry, Guard, Line, SessionChange, ToolStatus, Totals,
+    CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, ToolStatus, Totals,
 };
+use halter_core::extensions::SetHook;
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
@@ -28,7 +29,7 @@ use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
-    Event, recorded_allowed_hosts, recorded_servers_off, recorded_tool_words,
+    Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
 };
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
@@ -311,6 +312,11 @@ pub(crate) enum SettingsAsk {
     TakeBack(String),
     /// Switch this MCP server on or off in the open session, and leave the file as it is.
     SwitchServer(String, bool),
+    /// Switch the hook with settings of this SHA-256 on or off in the open session, and leave the
+    /// file as it is.
+    SwitchHook(String, bool),
+    /// Show the script of a hook with this command in the user's pager.
+    ShowScript(Vec<String>),
     /// Give the tool that the model calls by this name another word in the open session, and leave
     /// the file as it is.
     SetToolHere(String, ToolWord),
@@ -416,6 +422,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    // The hooks that the user switched on this screen, the last one last, for the same reason.
+    hooks_switched: Vec<SwitchedHook>,
     // The words that the user gave tools of MCP servers on this screen, for the same reason.
     tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
@@ -590,6 +598,7 @@ impl State {
             start_says: Vec::new(),
             settings_changed: false,
             servers_switched: BTreeMap::new(),
+            hooks_switched: Vec::new(),
             tools_given: BTreeMap::new(),
             replaced_by: None,
             after_rewind: None,
@@ -1497,6 +1506,8 @@ impl State {
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
+            settings_page::Asked::SwitchHook(hook, on) => SettingsAsk::SwitchHook(hook, on),
+            settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
             settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
             settings_page::Asked::SwitchProposals(on) => SettingsAsk::SwitchProposals(on),
@@ -1543,6 +1554,26 @@ impl State {
         self.servers_switched.extend(servers.clone());
         Action::Change(SessionChange {
             servers,
+            ..SessionChange::default()
+        })
+    }
+
+    /// Whether the user switched `hook` on or off in the open session, or none when they did
+    /// neither.
+    pub(crate) fn hook_switched(&self, hook: &SetHook) -> Option<bool> {
+        let mut switched = self.hooks_switched.iter().rev();
+        switched
+            .find(|switched| switched.hook == *hook)
+            .map(|switched| switched.on)
+            .or_else(|| recorded_hook_switch(&self.lines, hook))
+    }
+
+    /// Takes in that the user switched `hook` on or off, and returns what tells the session.
+    pub(crate) fn switch_hook(&mut self, hook: SetHook, on: bool) -> Action {
+        let switched = SwitchedHook { hook, on };
+        self.hooks_switched.push(switched.clone());
+        Action::Change(SessionChange {
+            hooks: vec![switched],
             ..SessionChange::default()
         })
     }

@@ -137,7 +137,7 @@ mod tests {
     /// The page on the row of the proposals.
     fn page(written: &str, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(file(written), in_force);
-        press_all(&mut page, &[KeyCode::Down; 3]);
+        press_all(&mut page, &[KeyCode::Down; 4]);
         page
     }
 

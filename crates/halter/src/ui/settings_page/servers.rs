@@ -250,9 +250,20 @@ fn new_sessions_only(name: &str, in_force: &InForce) -> String {
 /// goes by `in_force`.
 pub(super) fn saved_server(name: &str, on: bool, in_force: &InForce) -> String {
     let has_it = in_force.servers.iter().any(|server| server == name);
+    saved_switch(name, on, has_it, || new_sessions_only(name, in_force))
+}
+
+/// What the page says once the policy file has the thing called `name` on or off. The open session
+/// is switched with it where it has it, and `only_new` says how it is where it doesn't.
+pub(super) fn saved_switch(
+    name: &str,
+    on: bool,
+    has_it: bool,
+    only_new: impl FnOnce() -> String,
+) -> String {
     let now = match (on, has_it) {
         (true, true) => format!("{name} is on in this session and in new ones."),
-        (true, false) => new_sessions_only(name, in_force),
+        (true, false) => only_new(),
         (false, true) => format!(
             "{name} is off in this session and in new ones. Other sessions that are open keep it."
         ),
@@ -261,7 +272,7 @@ pub(super) fn saved_server(name: &str, on: bool, in_force: &InForce) -> String {
     format!("Saved to policy.toml. {now}")
 }
 
-/// What the page says once the server `name` is switched in the open session alone, since the
+/// What the page says once the server or the hook `name` is switched in the open session alone, since the
 /// policy file has it that way already.
 pub(crate) fn switched_here(name: &str, on: bool) -> String {
     format!("{name} is {} in this session now.", on_or_off(on))

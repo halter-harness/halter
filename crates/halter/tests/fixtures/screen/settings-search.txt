@@ -6,6 +6,7 @@
 
       This project    Now
       MCP servers     None
+      Hooks           None
       Allowed hosts   None
 
 
@@ -21,7 +22,6 @@
       may keep them and train models on them.
 
       This session goes on without it. New sessions get it, such as the one /new starts.
-
 
       ↑ ↓      choose a row
       return   turn the web search on
@@ -41,8 +41,8 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

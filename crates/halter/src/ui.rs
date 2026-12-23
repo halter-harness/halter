@@ -90,6 +90,7 @@ use crate::closed_session::tidy_closed_session;
 use crate::exit::{CANCELLED, Outcome};
 use crate::grant_warning::{grant_warning, unhidden_warning};
 use crate::halter_home::{sessions_dir, ui_settings_path};
+use crate::listed_hooks::session_hooks;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::policy_settings::PolicySettings;
@@ -482,6 +483,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         setup.when_asked,
         &setup.added_tools,
     );
+    in_force.hooks = session_hooks(&setup.hooks);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
     let facts = facts(
@@ -563,6 +565,7 @@ fn in_force(
         servers: servers_of(tools),
         first_servers: servers_of(tools),
         servers_off: BTreeSet::new(),
+        hooks: Vec::new(),
         tools: words_on(tools),
         sandbox,
         when_asked,
@@ -614,15 +617,18 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.session_id,
         session_dir.as_deref(),
-        in_force(
-            args,
-            &setup.workspace,
-            setup.sandbox,
-            &setup.checkpoints,
-            &setup.policy,
-            setup.when_asked,
-            &setup.added_tools,
-        ),
+        InForce {
+            hooks: session_hooks(&setup.hooks),
+            ..in_force(
+                args,
+                &setup.workspace,
+                setup.sandbox,
+                &setup.checkpoints,
+                &setup.policy,
+                setup.when_asked,
+                &setup.added_tools,
+            )
+        },
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
