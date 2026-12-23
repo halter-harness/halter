@@ -109,6 +109,8 @@ mod tests {
             "[3 more files were not saved: one answer gets 20]"
         );
         assert_eq!(fs::read_dir(session.join("outputs")).unwrap().count(), 20);
+        let all_of_them = save_files(&mut folder, &Mask::default(), &files[..20], 8);
+        assert_eq!(all_of_them.len(), 20, "{all_of_them:?}");
         fs::remove_dir_all(session).unwrap();
     }
 
