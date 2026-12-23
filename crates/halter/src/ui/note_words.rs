@@ -11,12 +11,12 @@ use crate::ui::session_picker::time_words;
 /// When a note that waits was proposed, as seen from `now` in the user's time zone, and what it
 /// is about.
 pub(crate) fn proposal_words(note: &Note, now: Timestamp, time_zone: &TimeZone) -> String {
-    let from = format!("from {}", time_words(note.at, now, time_zone));
+    let proposed = format!("proposed {}", time_words(note.at, now, time_zone));
     if note.about.is_empty() {
-        return from;
+        return proposed;
     }
     let paths: Vec<String> = note.about.iter().map(path_words).collect();
-    format!("{from} · about {}", paths.join(", "))
+    format!("{proposed}, about {}", paths.join(", "))
 }
 
 /// The day a kept note was written, as seen from `now` in the user's time zone: `today`,
@@ -32,17 +32,14 @@ pub(crate) fn day_words(note: &Note, now: Timestamp, time_zone: &TimeZone) -> St
 /// Who wrote a kept note, when that was the user.
 pub(crate) fn writer_words(note: &Note) -> &'static str {
     match note.writer {
-        Writer::User => "you",
+        Writer::User => "by you",
         Writer::Model { .. } => "",
     }
 }
 
 /// Why a kept note is sent to no session, when `path` is gone.
 pub(crate) fn gone_words(path: &WorkspacePath) -> String {
-    format!(
-        "out of date: {} is gone, so no session is sent it",
-        path_words(path)
-    )
+    format!("not sent, because {} no longer exists", path_words(path))
 }
 
 /// A path that a model may have named, with what would hide or reorder its characters escaped.

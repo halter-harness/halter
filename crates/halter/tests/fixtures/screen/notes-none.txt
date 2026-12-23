@@ -2,14 +2,14 @@
    ◆ halter   ~/code/dates · main          deepseek-flash
 
 
-      Notes about this project
+      Notes on this project
 
-      There are none yet.
+      There are no notes yet. Halter sends the ones you
+      keep to every new session.
 
 
 
-      /remember and one line of text keeps a note
-      Each new session here is sent the kept notes.
+      Type /remember and one line of text to add one.
 
    esc closes   context ━━━━━━━━ 2%   cache 96%   $0.0041
 --- fills

@@ -283,7 +283,10 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         Some(Page::Notes(page)) => {
             let (lines, chosen) = page.lines(now, &facts.time_zone, width, &look.theme);
             in_sight = Some((chosen, notes_page::HEADING));
-            (lines, page.foot().map(foot_line).to_vec())
+            (
+                lines,
+                page.foot().iter().map(|row| foot_line(row)).collect(),
+            )
         }
         Some(Page::Status) => {
             let session = status_page::Session {
@@ -2604,7 +2607,7 @@ mod tests {
             state.take_key(KeyEvent::from(KeyCode::Up));
         }
         let back = text(&drawn(&mut state, 60, 18, "00:50.000"));
-        assert!(back.contains("Notes about this project"), "{back}");
+        assert!(back.contains("Notes on this project"), "{back}");
         state.show_notes(Vec::new());
         assert_fixture("notes-none", &drawn(&mut state, 60, 14, "00:50.000"));
     }

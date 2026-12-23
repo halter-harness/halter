@@ -2,24 +2,24 @@
    ◆ halter   ~/code/dates · main                                                  deepseek-flash
 
 
-      Notes about this project                                                          2 waiting
+      Notes on this project                                                           2 to answer
 
-      waiting
+      Halter won't send these until you keep them
+
    ❯  Tests need `docker compose up db` first, or they hang.
-        from 22 Dec 2026 · about tests/conftest.py
+        proposed 22 Dec 2026, about tests/conftest.py
+
       Dates are stored in UTC and shown in the shop's zone.
-        from 22 Dec 2026 · about src/dates.py, src/zone\u{202e}s.py
+        proposed 22 Dec 2026, about src/dates.py, src/zone\u{202e}s.py
 
-      kept
+
+      Halter sends these to every new session
+
       20 Dec 2026   The API client is generated. Edit openapi.yaml instead.
-      11 Dec 2025   src/legacy/ is frozen until the March release.                            you
-                    out of date: src/legacy is gone, so no session is sent it
 
-
-
-
-      y keep   n drop   e edit   x delete a kept note
-      Each new session here is sent the kept notes.
+      y   keep this note
+      n   discard it
+      e   change it in your editor, and keep it
 
    esc closes                                           context ━━━━━━━━ 2%   cache 96%   $0.0041
 --- fills
@@ -30,9 +30,9 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

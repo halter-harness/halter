@@ -12,8 +12,8 @@
       /theme     auto, dark, light or the terminal's own colours
       /status    tokens, cache and cost for every turn
       /rewind    take back what an earlier prompt changed
-      /notes     what new sessions are told about this project
-      /remember  keep one line of text as a note about this project
+      /notes     read, answer and change your notes about this project
+      /remember  add a note about this project that new sessions get
       /help      every key
       /quit      leave Halter
    ┃  /

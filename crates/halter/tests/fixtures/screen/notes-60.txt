@@ -2,18 +2,18 @@
    ◆ halter   ~/code/dates · main          deepseek-flash
 
 
-        src/zone\u{202e}s.py
 
-      kept
+      Halter sends these to every new session
+
       20 Dec 2026   The API client is generated.
                     Edit openapi.yaml instead.
-   ❯  11 Dec 2025   src/legacy/ is frozen until the   you
-                    March release.
-                    out of date: src/legacy is
-                    gone, so no session is sent it
+   ❯  11 Dec 2025   src/legacy/ is frozen until    by you
+                    the March release.
+                    not sent, because src/legacy
+                    no longer exists
 
-      y keep   n drop   e edit   x delete a kept note
-      Each new session here is sent the kept notes.
+      e   change this note in your editor
+      x   delete it
 
    esc closes   context ━━━━━━━━ 2%   cache 96%   $0.0041
 --- fills

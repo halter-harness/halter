@@ -80,12 +80,12 @@ static COMMANDS: [Choice; 9] = [
     },
     Choice {
         label: "/notes",
-        about: "what new sessions are told about this project",
+        about: "read, answer and change your notes about this project",
         then: Then::Run(SlashCommand::Notes),
     },
     Choice {
         label: REMEMBER,
-        about: "keep one line of text as a note about this project",
+        about: "add a note about this project that new sessions get",
         then: Then::Fill("/remember "),
     },
     Choice {

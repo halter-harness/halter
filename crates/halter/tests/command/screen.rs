@@ -1330,7 +1330,7 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
     halter.press("/notes\r");
     halter
         .written
-        .wait_for_row(PAGE_ROW + 1, "The tests need a data base.");
+        .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
     halter.press("y");
     halter.written.wait_until("the yes", || {
         texts()
@@ -1390,7 +1390,7 @@ fn a_note_that_cannot_be_kept_leaves_its_text_to_put_right() {
     halter.press("/notes\r");
     halter
         .written
-        .wait_for_row(PAGE_ROW + 1, "The tests need a data base.");
+        .wait_for_row(PAGE_ROW + 2, "The tests need a data base.");
     halter.press("e");
     let why = "not kept: a note is one line, and this has more";
     halter.written.wait_for_row(STATUS_ROW, why);
