@@ -46,6 +46,7 @@ use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults,
 use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
+use crate::person_at::PersonAt;
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
@@ -142,9 +143,8 @@ pub struct SessionSetup<C> {
     pub extensions: Option<Extensions>,
     /// The tools the model is offered after the shell and the edit tool.
     pub added_tools: Vec<AddedTool>,
-    /// Whether a person is asked, while a session that stays open runs, about a host the proxy
-    /// refused. Otherwise it stays refused with no question, as in a session of one prompt.
-    pub asks_about_hosts: bool,
+    /// Where a person answers while the session stays open. A session of one prompt has nobody.
+    pub person: PersonAt,
 }
 
 /// What a session tells its client.
@@ -583,7 +583,10 @@ fn create<C: Clock, M>(
         model,
         review,
         finish_check,
-        asks_about_hosts: mode == Mode::Interactive && setup.asks_about_hosts,
+        person: match mode {
+            Mode::Interactive => setup.person,
+            Mode::Headless => PersonAt::Nowhere,
+        },
         started: first_line.ts,
         checkpoints: setup.checkpoints,
         added_tools,
@@ -701,8 +704,8 @@ pub(crate) struct Parts<C, M> {
     /// Whether the model is asked to check its work before a prompt ends as completed: the
     /// profile turns the guard on and nobody is at the terminal.
     pub(crate) finish_check: bool,
-    /// Whether a person at the terminal is asked about a host the proxy refused.
-    pub(crate) asks_about_hosts: bool,
+    /// Where a person answers as the session runs.
+    pub(crate) person: PersonAt,
     /// When line 0 was written.
     pub(crate) started: Timestamp,
     /// Whether snapshots of the workspace are taken, or none when the record has no place for
@@ -844,7 +847,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         model: parts.model,
         review: parts.review,
         finish_check: parts.finish_check,
-        asks_about_hosts: parts.asks_about_hosts,
+        person: parts.person,
         inbox: Inbox {
             commands,
             open: true,
@@ -934,8 +937,8 @@ pub(crate) struct Session<C, M> {
     model: M,
     review: Option<Review<M>>,
     finish_check: bool,
-    /// Whether a person at the terminal is asked about a host the proxy refused.
-    asks_about_hosts: bool,
+    /// Where a person answers as the session runs.
+    person: PersonAt,
     inbox: Inbox,
     prompt: u32,
     prompt_started: Timestamp,
@@ -1564,7 +1567,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 findings,
                 script_files,
                 asked_at,
-                decided: (decision, DecidedBy::Person),
+                decided: (decision, self.answered_by()),
             },
             (asked, _) => asked,
         }
@@ -1915,7 +1918,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 .await?
             {
                 Reviewed::Answer(answer) => answer,
-                Reviewed::ByPerson(decision) => return Ok((decision, DecidedBy::Person)),
+                Reviewed::ByPerson(decision) => return Ok((decision, self.answered_by())),
                 Reviewed::Cancelled => return Ok((Decision::Refused, DecidedBy::Cancel)),
             },
         };
@@ -2056,6 +2059,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             decision,
             decided_by,
             waited_ms: millis(self.since(asked_at)),
+            editor: self.editor_behind(decided_by),
         })
         .await?;
         Ok(match decision {
@@ -2085,6 +2089,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             decision,
             decided_by,
             waited_ms: millis(waited),
+            editor: self.editor_behind(decided_by),
         })
         .await?;
         match decision {
@@ -2117,6 +2122,30 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
+    /// Whether a person is asked about a host the proxy refused. An editor is asked only while
+    /// questions are the person's to answer, and the terminal always.
+    fn asks_about_hosts(&self) -> bool {
+        match self.person {
+            PersonAt::Terminal => true,
+            PersonAt::Editor(_) => self.gate.when_asked == WhenAsked::Ask,
+            PersonAt::Nowhere | PersonAt::PerhapsEditor(_) => false,
+        }
+    }
+
+    /// Whom an answer that the client sent is recorded as.
+    fn answered_by(&self) -> DecidedBy {
+        match self.person.editor() {
+            Some(_) => DecidedBy::Editor,
+            None => DecidedBy::Person,
+        }
+    }
+
+    /// The editor to name beside an answer from `decided_by`.
+    fn editor_behind(&self, decided_by: DecidedBy) -> Option<String> {
+        let editor = self.person.editor().map(str::to_owned);
+        editor.filter(|_| decided_by == DecidedBy::Editor)
+    }
+
     /// Waits for the client's answer to the question about `call_id`. A message that comes
     /// meanwhile is written at once. A cancel, a close, or every sender going away refuses the
     /// call, since nobody is left to answer.
@@ -2135,7 +2164,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     }
                     Some(Arrival::Decide { call_id: answered, decision }) => {
                         if answered == call_id {
-                            return Ok((decision, DecidedBy::Person));
+                            return Ok((decision, self.answered_by()));
                         }
                     }
                 },
@@ -2174,7 +2203,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             ends = Some(EndReason::Cancelled);
         }
         let hosts = hosts_to_ask_about(run.network.as_ref());
-        if self.asks_about_hosts && ends.is_none() && !hosts.is_empty() {
+        if self.asks_about_hosts() && ends.is_none() && !hosts.is_empty() {
             let (allowed, cancelled) = self.ask_about_hosts(&call_id, input_sha256, hosts).await?;
             if !allowed.is_empty() {
                 run.output.push('\n');
@@ -2233,11 +2262,13 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             decision,
             decided_by,
             waited_ms: millis(waited),
+            editor: self.editor_behind(decided_by),
         })
         .await?;
         let cancelled = match decided_by {
             DecidedBy::Cancel => true,
             DecidedBy::Person
+            | DecidedBy::Editor
             | DecidedBy::Reviewer
             | DecidedBy::RefuseSetting
             | DecidedBy::AllowSetting
@@ -3402,6 +3433,7 @@ fn closed_question(call_id: String, waited: Duration) -> Entry {
         decision: Decision::Refused,
         decided_by: DecidedBy::Cancel,
         waited_ms: millis(waited),
+        editor: None,
     }
 }
 
@@ -3558,6 +3590,7 @@ mod tests {
             decision,
             decided_by: DecidedBy::Person,
             waited_ms: 0,
+            editor: None,
         }
     }
 

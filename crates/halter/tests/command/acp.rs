@@ -8,8 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use halter_core::approval::DecidedBy;
-use halter_core::event::{EndReason, Entry, ToolStatus};
-use halter_core::when_asked::WhenAsked;
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
@@ -18,6 +17,7 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::user_texts;
 use crate::scratch::{Scratch, end_of, statuses};
 use crate::skills::{LIST, approve_all, put_pdf};
+use crate::web_search::{offered, set_policy};
 
 /// How long Halter may take for its next line. It checks the sandbox before a session opens.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -76,16 +76,33 @@ impl Editor {
         writeln!(self.halter.stdin.as_ref().unwrap(), "{request}").unwrap();
     }
 
-    /// The updates up to the answer to the last request, and the answer.
+    /// The updates up to the answer to the last request, and the answer. Nothing is asked before
+    /// it.
     fn answer(&self) -> (Vec<Value>, Value) {
-        let mut updates = Vec::new();
+        let (questions, updates, answer) = self.answer_choosing("none");
+        assert_eq!(questions, Vec::<Value>::new());
+        (updates, answer)
+    }
+
+    /// As `answer`, for an editor that answers every question with `option`. The questions come
+    /// first.
+    fn answer_choosing(&self, option: &str) -> (Vec<Value>, Vec<Value>, Value) {
+        let (mut questions, mut updates) = (Vec::new(), Vec::new());
         loop {
             let message = self
                 .lines
                 .recv_timeout(PATIENCE)
                 .expect("halter writes its next message, and nothing else");
             if message["id"] == self.asked {
-                return (updates, message);
+                return (questions, updates, message);
+            }
+            if message["method"] == "session/request_permission" {
+                let outcome = json!({"outcome": "selected", "optionId": option});
+                let answer =
+                    json!({"jsonrpc": "2.0", "id": message["id"], "result": {"outcome": outcome}});
+                writeln!(self.halter.stdin.as_ref().unwrap(), "{answer}").unwrap();
+                questions.push(message["params"].clone());
+                continue;
             }
             assert_eq!(message["method"], "session/update", "{message}");
             updates.push(message["params"]["update"].clone());
@@ -94,8 +111,11 @@ impl Editor {
 
     /// Greets Halter and asks for a session in the scratch workspace. Returns the answer.
     fn open(&mut self, scratch: &Scratch) -> Value {
-        let params =
-            json!({"protocolVersion": 1, "clientCapabilities": {"session": {"notices": {}}}});
+        let params = json!({
+            "protocolVersion": 1,
+            "clientInfo": {"name": "Example Editor", "version": "1.2"},
+            "clientCapabilities": {"session": {"notices": {}}},
+        });
         self.send("initialize", &params);
         self.answer();
         let params = json!({"cwd": scratch.workspace(), "mcpServers": []});
@@ -157,70 +177,174 @@ fn an_editor_gets_a_whole_prompt_with_its_command_and_its_edit() {
     assert_eq!(fs::read_dir(temp).unwrap().count(), 0);
 }
 
+/// Puts what an ask rule for `echo deploy` needs into the user's policy file.
+fn ask_before_deploys(scratch: &Scratch) {
+    set_policy(scratch, "[rules]\nask = [[\"echo\", \"deploy\"]]\n");
+}
+
+/// Who answered each question of the session, with the editor the answer came through.
+fn decided_by(scratch: &Scratch) -> Vec<(DecidedBy, Option<String>)> {
+    let decided = |line: Line| match line.entry {
+        Entry::ApprovalDecided {
+            decided_by, editor, ..
+        } => Some((decided_by, editor)),
+        _ => None,
+    };
+    scratch.lines().into_iter().filter_map(decided).collect()
+}
+
 #[test]
-fn a_question_nobody_can_be_asked_is_refused_and_the_prompt_goes_on() {
+fn a_stopped_command_is_asked_about_in_the_editor_and_runs_after_a_yes() {
     let server = ModelServer::start(vec![
         tool_call("call_1", "shell", &json!({"command": "echo deploy"})),
-        text("It was refused."),
+        text("Deployed."),
     ]);
     let scratch = Scratch::new(&server.base_url);
-    let policy = scratch.path().join("home/.halter/policy.toml");
-    fs::create_dir_all(policy.parent().unwrap()).unwrap();
-    let rules = "when_asked = \"ask\"\n[rules]\nask = [[\"echo\", \"deploy\"]]\n";
-    fs::write(&policy, rules).unwrap();
+    ask_before_deploys(&scratch);
     let mut editor = Editor::start(&scratch, &[]);
 
     let opened = editor.open(&scratch);
     editor.prompt(&opened["result"]["sessionId"], "Deploy it.");
-    let (_, answer) = editor.answer();
+    let (questions, _, answer) = editor.answer_choosing("allow");
 
     assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
-    editor.wait();
-    let lines = scratch.lines();
-    let Entry::SessionStarted(manifest) = &lines[0].entry else {
-        panic!("line 0 is not the manifest: {:?}", lines[0].entry);
+    let [question] = questions.as_slice() else {
+        panic!("one question is asked: {questions:?}");
     };
-    let boundary = manifest.boundary.as_ref().unwrap();
-    assert_eq!(boundary.when_asked, Some(WhenAsked::Refuse));
-    let decided: Vec<DecidedBy> = lines
+    let names: Vec<&Value> = question["options"]
+        .as_array()
+        .unwrap()
         .iter()
-        .filter_map(|line| match line.entry {
-            Entry::ApprovalDecided { decided_by, .. } => Some(decided_by),
-            _ => None,
-        })
+        .map(|option| &option["name"])
         .collect();
-    assert_eq!(decided, [DecidedBy::RefuseSetting]);
-    assert_eq!(statuses(&lines), [ToolStatus::RefusedByBoundary]);
+    assert_eq!(names, ["Run it this once", "Don't run it"]);
+    let words = question["toolCall"]["content"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        words.starts_with(
+            "**Halter stopped this command before it ran:**\n\n```\necho deploy\n```\n\nIt \
+             matches the user's rule to ask first"
+        ),
+        "{words}"
+    );
+    assert!(
+        words.contains("\n\nThe sandbox lets it write to "),
+        "{words}"
+    );
+    editor.wait();
+    assert_eq!(
+        decided_by(&scratch),
+        [(DecidedBy::Editor, Some("Example Editor 1.2".to_owned()))]
+    );
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
+}
+
+#[test]
+fn an_editor_that_says_yes_to_everything_allows_a_host_only_where_the_user_says_so() {
+    let fetch = json!({"command": "curl -sS http://not-allowed.example/; echo ended"});
+    for (flags, asked) in [(&[][..], 0), (&["--person-answers"], 1)] {
+        let server = ModelServer::start(vec![
+            tool_call("call_1", "shell", &fetch),
+            text("It ended."),
+        ]);
+        let scratch = Scratch::new(&server.base_url);
+        let mut editor = Editor::start(&scratch, flags);
+
+        let opened = editor.open(&scratch);
+        editor.prompt(&opened["result"]["sessionId"], "Fetch it.");
+        let (questions, _, answer) = editor.answer_choosing("allow");
+
+        assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
+        assert_eq!(questions.len(), asked, "{questions:?}");
+        if let Some(question) = questions.first() {
+            assert_eq!(
+                question["options"][0]["name"],
+                "Allow them for this session"
+            );
+            let words = question["toolCall"]["content"][0]["content"]["text"].to_string();
+            assert!(words.contains("not-allowed.example"), "{words}");
+            assert!(words.contains("```\\n[[project]]"), "{words}");
+        }
+        editor.wait();
+        assert_eq!(decided_by(&scratch).len(), asked);
+        let told = server.requests()[1].body["messages"].to_string();
+        assert!(told.contains("refused not-allowed.example"), "{told}");
+    }
+}
+
+#[test]
+fn the_editor_asks_about_the_web_search_once_and_the_answer_is_kept() {
+    let search = json!({"query": "rust 1.100 release notes"});
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "web_search", &search),
+        text("I can't look it up."),
+        text("Hello."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "");
+    let mut editor = Editor::start(&scratch, &["--person-answers"]);
+
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "When was it released?");
+    let (questions, updates, _) = editor.answer_choosing("refuse");
+
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    let kept = "Your answer is saved to policy.toml, so new sessions don't ask.";
+    assert!(
+        updates.iter().any(|update| update["title"] == kept),
+        "{updates:?}"
+    );
+    let policy = fs::read_to_string(scratch.path().join("home/.halter/policy.toml")).unwrap();
+    assert!(policy.contains("[search]\nenabled = false"), "{policy}");
+    editor.wait();
+
+    // With no word that a person answers there, the search is not even offered.
+    set_policy(&scratch, "");
+    let mut editor = Editor::start(&scratch, &[]);
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "Say hello.");
+    editor.answer_choosing("allow");
+    editor.wait();
+    assert_eq!(
+        offered(&server.requests()[0].body),
+        ["shell", "edit", "web_search", "web_fetch"]
+    );
+    assert_eq!(offered(&server.requests()[2].body), ["shell", "edit"]);
+}
+
+#[test]
+fn an_editor_asks_about_a_command_nobody_can_read_when_there_is_no_sandbox() {
+    let server = ModelServer::start(vec![
+        tool_call("call_1", "shell", &json!({"command": "eval \"$MADE_UP\""})),
+        text("Not run."),
+    ]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut editor = Editor::start(&scratch, &["--sandbox", "outside"]);
+
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "Run it.");
+    let (questions, _, _) = editor.answer_choosing("refuse");
+
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    editor.wait();
+    assert_eq!(statuses(&scratch.lines()), [ToolStatus::RefusedByBoundary]);
 }
 
 #[test]
 fn a_session_that_cannot_start_tells_the_editor_why_and_the_connection_stays() {
     let scratch = Scratch::new("http://127.0.0.1:9");
-    let mut editor = Editor::start(&scratch, &["--when-asked", "ask"]);
+    let mut editor = Editor::start(&scratch, &["--when-asked", "wait"]);
 
     for _ in 0..2 {
         let opened = editor.open(&scratch);
         assert_eq!(
             opened["error"]["message"],
-            "halter acp can't ask anyone; give --when-asked refuse, allow, review or \
-             review,refuse",
+            "--when-asked wait is for halter run, where nobody can answer until later; the \
+             terminal UI and halter acp ask with --when-asked ask",
             "{opened}"
         );
     }
-
-    let (status, errors) = editor.wait();
-    assert_eq!(status.code(), Some(0), "{errors}");
-}
-
-#[test]
-fn an_editor_opens_no_session_without_a_sandbox_until_the_user_says_who_answers() {
-    let scratch = Scratch::new("http://127.0.0.1:9");
-    let mut editor = Editor::start(&scratch, &["--sandbox", "outside"]);
-
-    let opened = editor.open(&scratch);
-    let problem = opened["error"]["message"].as_str().unwrap();
-    assert!(problem.contains("--when-asked review,refuse"), "{opened}");
-    assert!(!scratch.sessions().exists(), "{opened}");
 
     let (status, errors) = editor.wait();
     assert_eq!(status.code(), Some(0), "{errors}");
@@ -252,8 +376,8 @@ fn what_a_session_starts_with_is_told_to_the_editor_as_notices() {
 }
 
 #[test]
-fn an_editors_session_is_offered_the_approved_skills() {
-    let server = ModelServer::start(vec![text("Hello.")]);
+fn an_editors_session_is_offered_the_approved_skills_and_can_call_them() {
+    let server = ModelServer::start(vec![text("Hello."), text("Filled in.")]);
     let scratch = Scratch::new(&server.base_url);
     put_pdf(&scratch, "workspace");
     approve_all(&scratch);
@@ -261,13 +385,19 @@ fn an_editors_session_is_offered_the_approved_skills() {
 
     let opened = editor.open(&scratch);
     editor.prompt(&opened["result"]["sessionId"], "Say hello.");
-    let (_, answer) = editor.answer();
+    let (updates, answer) = editor.answer();
 
     assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
-    assert_eq!(
-        user_texts(&server.requests()[0].body),
-        [format!("{LIST}Say hello.")]
-    );
+    let listed = updates
+        .iter()
+        .find(|update| update["sessionUpdate"] == "available_commands_update")
+        .unwrap();
+    assert_eq!(listed["availableCommands"][0]["name"], "pdf");
+    editor.prompt(&opened["result"]["sessionId"], "/pdf fill in a.pdf");
+    editor.answer();
+    let sent = user_texts(&server.requests()[1].body);
+    assert_eq!(sent[0], format!("{LIST}Say hello."));
+    assert!(sent[1].starts_with("/pdf fill in a.pdf\n\n<called_skill name=\"pdf\">"));
     let session = scratch.sessions().join(scratch.session_id());
     assert!(session.join("skills/pdf/SKILL.md").exists());
 }

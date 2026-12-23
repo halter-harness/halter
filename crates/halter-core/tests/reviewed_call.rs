@@ -24,6 +24,7 @@ use halter_core::model::{
     Block, DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
@@ -163,7 +164,7 @@ fn setup(
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         extensions: None,
         added_tools: Vec::new(),
-        asks_about_hosts: true,
+        person: PersonAt::Terminal,
     }
 }
 

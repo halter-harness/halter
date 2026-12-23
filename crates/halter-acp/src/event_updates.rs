@@ -1,15 +1,20 @@
 //! What the editor is told of each thing a session does.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{ContentChunk, MessageId, SessionUpdate, StopReason};
+use halter_core::approval::{DecidedBy, Decision, Question};
+use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::session::Event;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
+use halter_core::when_asked::WhenAsked;
 use serde_json::Value;
 
+use crate::question::AskedQuestion;
 use crate::tool_call_view::{asked, finished, output_so_far, started};
 
 /// The most bytes of a running command's output the editor is shown. Each update carries all of
@@ -23,6 +28,13 @@ pub(crate) enum Told {
     Update(Box<SessionUpdate>),
     /// Something Halter itself has to say, in a sentence.
     Notice(String),
+    /// A question the session waits on, for the editor's user.
+    Question(Box<AskedQuestion>),
+    /// The last question has its answer, from the editor or from elsewhere.
+    Decided {
+        /// The answer the user gave in the editor, or none when it came from elsewhere.
+        in_the_editor: Option<Decision>,
+    },
 }
 
 impl Told {
@@ -47,6 +59,12 @@ pub(crate) struct EventUpdates {
     running: Option<RunningCall>,
     /// Whether a web tool was called, which its first call tells the user something of.
     used_the_web: bool,
+    /// The workspace as the session has it, with its links followed.
+    project: PathBuf,
+    /// What the session's commands can reach, and who answers its questions.
+    boundary: Option<Box<Boundary>>,
+    /// What each call of the last reply was made with, by the id the model gave it.
+    called_with: HashMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -71,6 +89,9 @@ impl EventUpdates {
             streamed: String::new(),
             running: None,
             used_the_web: false,
+            project: PathBuf::new(),
+            boundary: None,
+            called_with: HashMap::new(),
         }
     }
 
@@ -151,18 +172,30 @@ impl EventUpdates {
                 let update = finished(&self.shown_id(&call_id), status, &output, edit);
                 vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
             }
+            Entry::SessionStarted(manifest) => {
+                self.project = PathBuf::from(manifest.workspace);
+                self.boundary = manifest.boundary.map(Box::new);
+                Vec::new()
+            }
+            Entry::ApprovalRequested {
+                call_id, question, ..
+            } => self.question(call_id, question).into_iter().collect(),
+            Entry::ApprovalDecided {
+                decision,
+                decided_by,
+                ..
+            } => vec![Told::Decided {
+                in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
+            }],
             // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
             // the user stopped with their prompt.
             Entry::CheckpointFailed {
                 failure: CheckpointFailure::Stopped,
                 ..
             }
-            | Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
             | Entry::GuardMessage { .. }
-            | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
-            | Entry::ApprovalDecided { .. }
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
@@ -186,6 +219,7 @@ impl EventUpdates {
         };
         let mut words = String::new();
         let mut calls = Vec::new();
+        self.called_with.clear();
         for block in blocks {
             let call = match block {
                 Block::Text { text } => {
@@ -193,6 +227,9 @@ impl EventUpdates {
                     continue;
                 }
                 Block::ToolCall { id, name, input } => {
+                    let command = input["command"].as_str().filter(|_| name == "shell");
+                    let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
+                    self.called_with.insert(id.clone(), called_with);
                     asked(&self.shown_id(&id), &name, &input, &self.workspace)
                 }
                 Block::MalformedToolCall {
@@ -213,6 +250,22 @@ impl EventUpdates {
         let rest = words.strip_prefix(&shown).unwrap_or(&words);
         let rest = (!rest.is_empty()).then(|| self.message(rest.to_owned()));
         rest.into_iter().chain(calls).collect()
+    }
+
+    /// The question about `call_id`, when the user of the editor answers it. A setting or the
+    /// reviewer model answers the others by itself.
+    fn question(&self, call_id: String, question: Question) -> Option<Told> {
+        let boundary = self.boundary.as_ref()?;
+        (boundary.when_asked == Some(WhenAsked::Ask)).then(|| {
+            Told::Question(Box::new(AskedQuestion {
+                shown_id: self.shown_id(&call_id),
+                called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
+                call_id,
+                question,
+                project: self.project.clone(),
+                boundary: Some(boundary.clone()),
+            }))
+        })
     }
 
     /// The id the editor knows a call of this turn by. A model may give a call of a later

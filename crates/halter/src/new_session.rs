@@ -7,6 +7,7 @@ use halter_core::added_tool::AddedTool;
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
 use halter_core::extensions::{OfferedServer, SearchService};
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
@@ -32,9 +33,7 @@ use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warnings};
 use crate::skills_setup::FoundAndApproved;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
-use crate::when_asked_choice::{
-    Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
-};
+use crate::when_asked_choice::{WhenAskedChoice, when_asked_setting};
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
@@ -50,14 +49,14 @@ pub(crate) struct ReadyToStart {
 
 /// Gets a new session in `workspace` ready, or says why it can't start.
 ///
-/// `when_asked` is the `--when-asked` flag, and `answering` where a person can answer. This
+/// `when_asked` is the `--when-asked` flag, and `person` where a person can answer. This
 /// reads files, starts programs to check the sandbox and may download a price list, so it can
 /// take seconds, and it can't be called inside an async runtime's own thread.
 pub(crate) fn ready_to_start(
     args: &NewSessionArgs,
     workspace: &Path,
     when_asked: Option<WhenAskedChoice>,
-    answering: Answering,
+    person: PersonAt,
 ) -> Result<ReadyToStart, Outcome> {
     let profile_file = profile_path(args.profile.clone()).map_err(Outcome::CannotRun)?;
     let now = SystemClock.now();
@@ -73,12 +72,11 @@ pub(crate) fn ready_to_start(
     clear_left_stand_ins(&workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
-    check_unread_commands_have_an_answer(when_asked, &policy, answering, sandbox)?;
-    let who_answers = when_asked_setting(when_asked, &policy, answering)?;
+    let who_answers = when_asked_setting(when_asked, &policy, &person)?;
     let reviewer = reviewer(
         who_answers,
         &policy,
-        fallback(when_asked, answering),
+        fallback(when_asked, &person),
         &utc_day(now),
         |provider| price_list::newest_in_home(provider, now),
     )?;
@@ -102,8 +100,8 @@ pub(crate) fn ready_to_start(
         &workspace,
         os_sandbox.as_ref(),
         &session_id,
-        AskingAboutSearch::in_a_session(who_answers, fallback),
-        answering,
+        AskingAboutSearch::in_a_session(&person, who_answers, fallback),
+        &person,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
@@ -147,10 +145,7 @@ pub(crate) fn ready_to_start(
         checkpoints,
         extensions: with_search(with_servers(extensions, added.servers), added.search),
         added_tools: added.tools,
-        asks_about_hosts: match answering {
-            Answering::AtTheTerminal => true,
-            Answering::Later | Answering::InAnEditor => false,
-        },
+        person,
     };
     Ok(ReadyToStart {
         setup,
@@ -181,11 +176,11 @@ fn added_tools(
     sandbox: Option<&SessionSandbox>,
     session_id: &str,
     asking: AskingAboutSearch,
-    answering: Answering,
+    person: &PersonAt,
 ) -> Result<Added, Outcome> {
     let servers = servers_for_a_new_session(policy, sandbox)?;
     let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
-    let proposals = note_proposals(policy, workspace, sandbox, session_id, answering);
+    let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
     let tools = servers.tools.into_iter().chain(web.tools).chain(proposals);
     Ok(Added {
         servers: servers.offered,

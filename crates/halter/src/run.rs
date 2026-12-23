@@ -4,6 +4,7 @@ use std::path::Path;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::manifest::ProfileDefaults;
+use halter_core::person_at::PersonAt;
 use halter_core::profile::Profile;
 use halter_core::session::{SessionSetup, start};
 use jiff::Timestamp;
@@ -34,7 +35,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::skills_setup::FoundAndApproved;
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
-use crate::when_asked_choice::{Answering, warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
 
 /// Runs a new session's first prompt, and says how it ended.
@@ -59,12 +60,12 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let policy = check_policy(&args.workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
     warn_of_unapplied_settings(sandbox, &policy);
-    let when_asked = when_asked_setting(args.when_asked, &policy, Answering::Later)?;
+    let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
     warn_of_allow(when_asked, sandbox);
     let reviewer = reviewer(
         when_asked,
         &policy,
-        fallback(args.when_asked, Answering::Later),
+        fallback(args.when_asked, &PersonAt::Nowhere),
         &utc_day(now),
         |provider| price_list::newest_in_home(provider, now),
     )?;
@@ -128,7 +129,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         checkpoints,
         extensions: with_search(with_servers(extensions, servers.offered), web.service),
         added_tools: [servers.tools, web.tools].concat(),
-        asks_about_hosts: false,
+        person: PersonAt::Nowhere,
     };
     let folder = setup.sessions_dir.clone();
     let outcome = run_session(

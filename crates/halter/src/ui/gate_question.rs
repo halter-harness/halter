@@ -171,26 +171,29 @@ impl GateQuestion {
         }
     }
 
+    /// What a yes does and what a no does, in a few words each.
+    pub(crate) fn answers(&self) -> (&'static str, &'static str) {
+        match self.asking {
+            Asking::Command | Asking::ToolCall => (RUN_IT, DONT_RUN_IT),
+            Asking::Hosts => (ALLOW_THEM, KEEP_REFUSING_THEM),
+            Asking::Search => (
+                "turn on web search, here and in new sessions",
+                "keep it off",
+            ),
+            Asking::Address => ("open it this once", "don't open it"),
+        }
+    }
+
     /// The key that allows what the question asks about, which answers once everything the
     /// question shows has been in sight.
     pub(crate) fn allow_key(&self) -> KeyHint {
-        match self.asking {
-            Asking::Command | Asking::ToolCall => KeyHint::new("y", RUN_IT),
-            Asking::Hosts => KeyHint::new("y", ALLOW_THEM),
-            Asking::Search => KeyHint::new("y", "turn on web search, here and in new sessions"),
-            Asking::Address => KeyHint::new("y", "open it this once"),
-        }
+        KeyHint::new("y", self.answers().0)
     }
 
     /// The keys that work whatever the question shows: the one that refuses, and the one that
     /// opens the script files when the command runs any.
     pub(crate) fn other_keys(&self) -> Vec<KeyHint> {
-        let mut keys = vec![match self.asking {
-            Asking::Command | Asking::ToolCall => KeyHint::new("n", DONT_RUN_IT),
-            Asking::Hosts => KeyHint::new("n", KEEP_REFUSING_THEM),
-            Asking::Search => KeyHint::new("n", "keep it off"),
-            Asking::Address => KeyHint::new("n", "don't open it"),
-        }];
+        let mut keys = vec![KeyHint::new("n", self.answers().1)];
         if !self.files.is_empty() {
             keys.push(KeyHint::new("v", READ_THE_SCRIPTS));
         }

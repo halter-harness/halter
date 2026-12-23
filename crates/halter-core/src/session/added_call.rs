@@ -18,6 +18,7 @@ use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
 use crate::notes::proposal;
+use crate::person_at::PersonAt;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool_findings::tool_findings;
@@ -113,8 +114,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
-    /// Whether a person answers this session's questions as they come.
+    /// Whether a person answers this session's questions as they come. An editor that may say yes
+    /// by itself doesn't count.
     fn a_person_is_there(&self) -> bool {
+        if let PersonAt::PerhapsEditor(_) = self.person {
+            return false;
+        }
         match self.gate.when_asked {
             WhenAsked::Ask => true,
             WhenAsked::Review => {

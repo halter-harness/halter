@@ -26,6 +26,7 @@ use halter_core::manifest::BuildInfo;
 use halter_core::model::{
     Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason, Usage,
 };
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::receipt::{FilesUntouched, RewindKind};
@@ -186,7 +187,7 @@ impl Scratch {
             credential_files: CredentialFiles::default(),
             extensions: None,
             added_tools: Vec::new(),
-            asks_about_hosts: true,
+            person: PersonAt::Terminal,
         }
     }
 }

@@ -22,6 +22,7 @@ use crate::grant::Mask;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
+use crate::person_at::PersonAt;
 use crate::policy::Policy;
 use crate::receipt::{Receipt, RewindKind};
 use crate::record::{Record, Reopened};
@@ -216,7 +217,7 @@ where
     });
     let (mut parts, resumed, cut_off) = take_over(stopped, setup, cut_off, model, reviewer)?;
     parts.finish_check = false;
-    parts.asks_about_hosts = true;
+    parts.person = PersonAt::Terminal;
     Ok(spawn_open(parts, move |mut session| async move {
         session.reopen(resumed, cut_off).await
     }))
@@ -429,8 +430,7 @@ fn take_over<C: Clock, M, T>(
         review,
         // `halter resume` runs headless, whatever mode line 0 names.
         finish_check: checks_finish(&manifest.profile),
-        // Nobody is at a terminal to answer a question about a host.
-        asks_about_hosts: false,
+        person: PersonAt::Nowhere,
         added_tools,
     };
     Ok((parts, resumed, planned))

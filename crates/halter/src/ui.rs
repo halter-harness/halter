@@ -38,7 +38,7 @@ mod screen_fixture;
 mod selection;
 mod session_picker;
 mod settings;
-mod settings_page;
+pub(crate) mod settings_page;
 mod short_id;
 pub(crate) mod slash_command;
 mod small_file;
@@ -62,9 +62,10 @@ use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::{Entry, Line};
-use halter_core::extensions::{Extensions, OfferedSkill};
+use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::manifest::Manifest;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::record::{in_use, read_lines};
@@ -94,7 +95,7 @@ use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::SandboxChoice;
 use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
-use crate::skill_commands::{SkillCommand, skill_commands};
+use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
@@ -105,7 +106,7 @@ use crate::ui::settings_page::InForce;
 use crate::ui::state::{Action, Activity, State};
 use crate::ui::terminal::Mouse;
 use crate::ui::theme::ColourSupport;
-use crate::when_asked_choice::{Answering, allow_warning, warn_of_allow};
+use crate::when_asked_choice::{allow_warning, warn_of_allow};
 
 /// How long to wait for each piece of the terminal's answer about its background. A terminal
 /// answers in a few milliseconds, and over ssh in a round trip. One that answers later still has
@@ -448,7 +449,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
             session_id,
             granted,
             when_asked: args.when_asked,
-            answering: Answering::AtTheTerminal,
+            person: PersonAt::Terminal,
             decision: None,
             no_checkpoints: args.session.no_checkpoints,
             caps: &args.session.caps,
@@ -483,7 +484,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
     let skills = setup.skills.clone();
-    let offered = skills.unwrap_or_else(|| offered(manifest.extensions.as_ref()));
+    let offered = skills.unwrap_or_else(|| offered_skills(manifest.extensions.as_ref()));
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
     Ok(Opening {
@@ -563,7 +564,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &args.session,
         workspace,
         args.when_asked,
-        Answering::AtTheTerminal,
+        PersonAt::Terminal,
     )?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let session_dir = args.session.session_dir.clone();
@@ -583,7 +584,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
-    let offered = offered(setup.extensions.as_ref());
+    let offered = offered_skills(setup.extensions.as_ref());
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -602,11 +603,6 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         offered,
         granted,
     })
-}
-
-/// The skills a session offers the model, from what its line 0 says of its `extensions`.
-fn offered(extensions: Option<&Extensions>) -> Vec<OfferedSkill> {
-    extensions.map_or_else(Vec::new, |extensions| extensions.skills.clone())
 }
 
 /// Gets the earlier session `session_id` ready to take the place of the one the screen shows. It

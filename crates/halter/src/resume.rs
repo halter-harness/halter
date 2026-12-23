@@ -6,6 +6,7 @@ use halter_core::approval::Decision;
 use halter_core::clock::SystemClock;
 use halter_core::event::Entry;
 use halter_core::manifest::Manifest;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::record::read_lines;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume as resume_session};
@@ -38,7 +39,7 @@ use crate::run::utc_day;
 use crate::sandbox_choice::warn_of_unapplied_settings;
 use crate::start_warnings::warn_before_the_start;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
-use crate::when_asked_choice::{Answering, WhenAskedChoice, warn_of_allow, when_asked_setting};
+use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
 use crate::{CapArgs, ResumeArgs, build_info};
 use halter_core::clock::Clock;
 
@@ -65,7 +66,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
             session_id: &args.session_id,
             granted: &args.grant,
             when_asked: args.when_asked,
-            answering: Answering::Later,
+            person: PersonAt::Nowhere,
             decision: resume_decision(args.allow, args.refuse),
             no_checkpoints: args.no_checkpoints,
             caps: &args.common.caps,
@@ -116,8 +117,8 @@ pub(crate) struct AskedOfAResume<'a> {
     pub(crate) granted: &'a [String],
     /// The flag `--when-asked`.
     pub(crate) when_asked: Option<WhenAskedChoice>,
-    /// Whether somebody answers questions while it runs.
-    pub(crate) answering: Answering,
+    /// Where somebody answers questions while it runs, if anywhere.
+    pub(crate) person: PersonAt,
     /// The answer to the question the session waits on, if one was given.
     pub(crate) decision: Option<ResumeDecision>,
     /// The flag `--no-checkpoints`.
@@ -139,7 +140,7 @@ pub(crate) fn get_ready(
         session_id,
         granted,
         when_asked,
-        answering,
+        person,
         decision,
         no_checkpoints,
         caps,
@@ -147,11 +148,11 @@ pub(crate) fn get_ready(
     let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy| {
-        let setting = when_asked_setting(when_asked, policy, answering)?;
+        let setting = when_asked_setting(when_asked, policy, &person)?;
         let reviewer = reviewer(
             setting,
             policy,
-            fallback(when_asked, answering),
+            fallback(when_asked, &person),
             &utc_day(now),
             |provider| price_list::newest_in_home(provider, now),
         )?;
@@ -191,6 +192,7 @@ pub(crate) fn get_ready(
         os_sandbox.as_ref(),
         &stopped,
         AskingAboutSearch::in_a_session(
+            &person,
             when_asked,
             reviewer.as_ref().map(|reviewer| reviewer.fallback),
         ),
@@ -201,7 +203,7 @@ pub(crate) fn get_ready(
         Path::new(&stopped.manifest().workspace),
         os_sandbox.as_ref(),
         session_id,
-        answering,
+        &person,
     );
     let setup = ResumeSetup {
         limits: caps.limits(&stopped.manifest().profile.model),

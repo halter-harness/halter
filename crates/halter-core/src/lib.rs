@@ -47,6 +47,7 @@ pub mod network_log;
 pub mod network_use;
 pub mod notes;
 mod outside_actions;
+pub mod person_at;
 pub mod pinned_files;
 pub mod pins;
 pub mod policy;

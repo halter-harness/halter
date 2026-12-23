@@ -304,7 +304,9 @@ pub(crate) fn refused_command(findings: &[Finding], decided_by: DecidedBy) -> St
         DecidedBy::Cancel => return REFUSED_BY_A_STOP.to_owned(),
         DecidedBy::RefuseSetting => REFUSED_WITH_NOBODY_TO_ASK,
         DecidedBy::Reviewer => REFUSED_BY_THE_REVIEWER,
-        DecidedBy::Person | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => REFUSED_BY_THE_USER,
+        DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
+            REFUSED_BY_THE_USER
+        }
     };
     refusal(template, findings)
 }
@@ -315,7 +317,7 @@ pub(crate) fn refused_tool_call(findings: &[Finding], decided_by: DecidedBy) -> 
         DecidedBy::Cancel => return CALL_REFUSED_BY_A_STOP.to_owned(),
         // The reviewer is never asked about one.
         DecidedBy::RefuseSetting | DecidedBy::Reviewer => CALL_REFUSED_WITH_NOBODY_TO_ASK,
-        DecidedBy::Person | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
+        DecidedBy::Person | DecidedBy::Editor | DecidedBy::AllowSetting | DecidedBy::ResumeFlag => {
             CALL_REFUSED_BY_THE_USER
         }
     };

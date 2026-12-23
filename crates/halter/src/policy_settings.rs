@@ -69,6 +69,29 @@ impl PolicySettings {
     }
 }
 
+/// Writes `choice`, which the user made in answer to a question, into their policy file, and says
+/// what came of it.
+pub(crate) fn keep_answer(
+    settings: Option<&PolicySettings>,
+    choice: &PolicyChange,
+    clock: &impl Clock,
+) -> String {
+    let written = match settings {
+        None => Err("neither HALTER_HOME nor HOME is set".to_owned()),
+        Some(settings) => settings
+            .read()
+            .map_err(|error| error.to_string())
+            .and_then(|shown| settings.change(&shown, choice, clock)),
+    };
+    match written {
+        // A file that has it already, such as from another Halter, is as good.
+        Ok(ChangeOutcome::Written(_) | ChangeOutcome::NotWritten(_)) => {
+            "Your answer is saved to policy.toml, so new sessions don't ask.".to_owned()
+        }
+        Err(why) => format!("Your answer holds in this session only. It was not saved: {why}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

@@ -209,6 +209,10 @@ pub enum Entry {
         decided_by: DecidedBy,
         /// How long the session waited for the answer, across every process that held it.
         waited_ms: u64,
+        /// The editor the answer came through, as it names itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        editor: Option<String>,
     },
     /// A tool is about to run. Written before the tool starts, so a resume knows it may have run.
     ToolCallStarted {
