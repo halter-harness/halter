@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use halter_core::credential_files::{CredentialFiles, MOST_ENTRIES_SEARCHED};
 use halter_core::sandbox_setting::SandboxSetting;
 
+use crate::stored_keys::readable_keys_warning;
+
 /// The lines of the warning for what the search found in `workspace`, or none when commands can
 /// read none of it and the search looked everywhere. In the `os` setting a file under one of
 /// the policy's `hidden` paths is left out, since commands cannot read it. Each line is a
@@ -63,7 +65,8 @@ fn is_hidden(path: &Path, hidden: &[PathBuf]) -> bool {
     })
 }
 
-/// Prints the warning for `found`, if any, on standard error before the session starts.
+/// Prints the warning for `found`, if any, and the one for stored API keys that commands can read,
+/// on standard error before the session starts.
 #[expect(
     clippy::print_stderr,
     reason = "the warning goes to the terminal before the session starts"
@@ -74,7 +77,8 @@ pub(crate) fn warn_of_credential_files(
     hidden: &[PathBuf],
     setting: SandboxSetting,
 ) {
-    for line in credential_warning(found, workspace, hidden, setting) {
+    let of_files = credential_warning(found, workspace, hidden, setting);
+    for line in of_files.into_iter().chain(readable_keys_warning(setting)) {
         eprintln!("halter: {line}");
     }
 }

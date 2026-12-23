@@ -319,13 +319,20 @@ fn each_file_that_holds_keys_is_named_the_one_a_kill_left_too() {
 }
 
 #[test]
-fn a_file_that_cant_be_looked_at_counts_as_one_with_keys() {
+fn a_file_that_cant_be_looked_at_is_never_taken_for_none() {
     let scratch = Scratch::new();
     // A path that goes through a file can't be looked at, whoever asks.
     let not_a_folder = scratch.0.join("file");
     fs::write(&not_a_folder, "").unwrap();
     let home = not_a_folder.join(".halter");
     assert_eq!(places_with_keys(&home).len(), 2);
+    let refused = KeyStore::in_a_file(&home)
+        .key_of(&at("https://a.example"))
+        .unwrap_err();
+    assert!(
+        matches!(refused, KeyStoreError::Unreadable { .. }),
+        "{refused:?}"
+    );
 }
 
 /// The user's login Keychain holds a made-up entry for a moment here, named after the scratch

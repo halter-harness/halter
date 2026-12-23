@@ -19,7 +19,7 @@ use crate::extensions_setup::extensions_setup;
 use crate::gate_environment::gate_environment;
 use crate::halter_home::sessions_dir;
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
-use crate::model_catalog::{self, ProviderList};
+use crate::model_catalog::{self, ProviderList, Wanted};
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -35,7 +35,7 @@ use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::start_warnings::warn_before_the_start;
-use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::stored_keys::stored_keys;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
@@ -49,21 +49,21 @@ pub(crate) fn run(args: RunArgs) -> Outcome {
 
 fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let prompt = read_prompt(&args.prompt)?;
+    clear_left_stand_ins(&args.workspace);
+    let policy = check_policy(&args.workspace)?;
+    let sandbox = sandbox_setting(args.sandbox, &policy)?;
     let now = SystemClock.now();
     let (profile, profile_defaults) = profile(
         &args.profile,
         args.model,
         args.base_url,
         &utc_day(now),
+        Wanted::in_a_session(sandbox),
         |provider| price_list::newest_in_home(provider, now),
     )?;
-    clear_left_stand_ins(&args.workspace);
-    let policy = check_policy(&args.workspace)?;
-    let sandbox = sandbox_setting(args.sandbox, &policy)?;
     let stored = stored_keys(sandbox);
     let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
     warn_of_unapplied_settings(sandbox, &policy);
-    warn_before_the_start(readable_keys_warning(sandbox).as_slice());
     let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
     warn_of_allow(when_asked, sandbox);
     let reviewer = reviewer(
@@ -151,8 +151,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     Ok(outcome)
 }
 
-/// Reads the profile, applies the flags that replace its values and fills the prices and the
-/// context window it leaves out from the list of models `list_for` gives for its provider, as of
+/// Reads the profile, applies the flags that replace its values and fills what of `wanted` it
+/// leaves out from the list of models `list_for` gives for its provider, as of
 /// `today` (`YYYY-MM-DD`), with what it filled for the record. The session checks the result
 /// again before it starts.
 pub(crate) fn profile(
@@ -160,6 +160,7 @@ pub(crate) fn profile(
     model: Option<String>,
     base_url: Option<String>,
     today: &str,
+    wanted: Wanted,
     list_for: impl FnOnce(&'static str) -> ProviderList,
 ) -> Result<(Profile, Option<ProfileDefaults>), Outcome> {
     let text = std::fs::read_to_string(path).map_err(|error| {
@@ -176,8 +177,12 @@ pub(crate) fn profile(
     if let Some(base_url) = base_url {
         profile.model.base_url = Some(base_url);
     }
-    let defaults = model_catalog::provider_to_ask(&profile)
-        .and_then(|provider| model_catalog::fill_from(&mut profile, &list_for(provider), today));
+    // A start that needs no price waits for no download, unless the model is a new one.
+    let mut defaults = model_catalog::fill_pictures_from_built_in(&mut profile, today, wanted);
+    if let Some(provider) = model_catalog::provider_to_ask(&profile, wanted) {
+        let list = list_for(provider);
+        defaults = model_catalog::fill_from(&mut profile, &list, today, wanted);
+    }
     profile
         .check()
         .map_err(|error| Outcome::CannotRun(error.to_string()))?;
@@ -198,7 +203,14 @@ mod tests {
     fn read(name: &str, text: &str) -> (Profile, Option<ProfileDefaults>) {
         let path = std::env::temp_dir().join(format!("halter-run-{}-{name}", std::process::id()));
         std::fs::write(&path, text).unwrap();
-        let read = profile(&path, None, None, "2026-12-16", model_catalog::built_in);
+        let read = profile(
+            &path,
+            None,
+            None,
+            "2026-12-16",
+            Wanted::PricesAndWindow,
+            model_catalog::built_in,
+        );
         std::fs::remove_file(&path).unwrap();
         read.unwrap()
     }
@@ -231,6 +243,32 @@ mod tests {
 
         assert_eq!(profile.price_usd_per_million_tokens.unwrap().input, 1.0);
         assert_eq!(defaults.unwrap().filled, ["model.window_tokens"]);
+    }
+
+    /// Reads a profile that gives everything but whether its model `id` reads pictures, and says
+    /// for which providers it asked for a list.
+    fn asked_for(name: &str, id: &str) -> (Option<bool>, Vec<&'static str>) {
+        let text = format!(
+            "{}window_tokens = 200000\n[price_usd_per_million_tokens]\n\
+             input = 1.0\noutput = 2.0\ncache_read = 0.1\ncache_write = 1.5\n",
+            CLAUDE.replace("claude-opus-5-5", id)
+        );
+        let path = std::env::temp_dir().join(format!("halter-run-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let mut asked = Vec::new();
+        let list = |provider| {
+            asked.push(provider);
+            model_catalog::built_in(provider)
+        };
+        let read = profile(&path, None, None, "2026-12-16", Wanted::PicturesToo, list);
+        std::fs::remove_file(&path).unwrap();
+        (read.unwrap().0.model.reads_pictures, asked)
+    }
+
+    #[test]
+    fn a_list_is_downloaded_for_pictures_alone_only_for_a_model_halter_does_not_know() {
+        assert_eq!(asked_for("known", "claude-opus-5-5"), (Some(true), vec![]));
+        assert_eq!(asked_for("new", "claude-new"), (None, vec!["anthropic"]));
     }
 
     #[test]
