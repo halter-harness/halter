@@ -38,12 +38,14 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
-use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, answer};
+use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
+use crate::tool::file_read::{FileRequest, read_file};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
-    OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
+    NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
 };
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
+use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
 
 /// How much of the start and of the end of a command's output is kept.
@@ -663,6 +665,61 @@ impl Shell {
                 read
             }
         }
+    }
+
+    /// Reads the file `request` names where this shell's commands run: in this process for a plain
+    /// shell, and in the sandbox otherwise, so a link to a file a command could not read gives
+    /// nothing. It runs no Git, so a planted repository doesn't hold it up.
+    ///
+    /// Returns its bytes, or why there are none, as `read_file` does. When `over` comes first, the
+    /// read is given up and what `over` gave is the error. In the sandbox nothing of it is left
+    /// then. Outside, a read that hangs on a network disk can go on by itself, and changes nothing.
+    pub(crate) async fn read_file<T>(
+        &self,
+        request: FileRequest,
+        over: impl Future<Output = T>,
+        clock: &impl Clock,
+    ) -> Result<Result<Vec<u8>, String>, T> {
+        match &self.launch {
+            Launch::Plain => {
+                let reading = tokio::task::spawn_blocking(move || read_file(&request));
+                tokio::select! {
+                    biased;
+                    read = reading => Ok(read.unwrap_or_else(|error| Err(error.to_string()))),
+                    why = over => Err(why),
+                }
+            }
+            Launch::Seatbelt { seatbelt, .. } => {
+                let mut program = Command::new(SANDBOX_EXEC);
+                program
+                    .args(seatbelt.mode_arguments(EDIT_MODE))
+                    .current_dir(&self.workspace);
+                ask_for_file(program, &EntryRequest::File(request), over, clock).await
+            }
+            Launch::Bubblewrap { bubblewrap, .. } => {
+                let start = match bubblewrap.start_mode(EDIT_MODE) {
+                    Ok(start) => start,
+                    Err(problem) => return Ok(Err(problem)),
+                };
+                let mut program = Command::new(bubblewrap.program());
+                program.args(start.arguments());
+                let read = ask_for_file(program, &EntryRequest::File(request), over, clock).await;
+                start.restore_protected();
+                read
+            }
+        }
+    }
+
+    /// The folder that holds what this shell saves.
+    pub(crate) fn outputs(&self) -> &Path {
+        self.outputs.path()
+    }
+
+    /// Saves `bytes`, a file that Halter made itself, to the same folder under the new name `name`.
+    /// Returns where it is, as a path inside the session folder.
+    pub(crate) fn keep_file(&mut self, name: &str, bytes: &[u8]) -> Result<String, NotSaved> {
+        self.outputs.save_file(name, bytes)?;
+        Ok(format!("{OUTPUTS_FOLDER}/{name}"))
     }
 
     /// The command that starts bash: bash itself with Halter's environment less the hidden

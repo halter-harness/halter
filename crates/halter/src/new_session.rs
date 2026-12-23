@@ -38,6 +38,7 @@ use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::FoundAndApproved;
 use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{WhenAskedChoice, when_asked_setting};
 use crate::{NewSessionArgs, build_info};
@@ -130,9 +131,8 @@ fn ready_as(
     let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
     let added = added_tools(
         &policy,
-        &workspace,
+        &places,
         os_sandbox.as_ref(),
-        session_id,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
         &person,
     )?;
@@ -192,42 +192,49 @@ fn ready_as(
 }
 
 /// What a new session has beyond the shell and the edit tool, its skills and its notes.
-struct Added {
+pub(crate) struct Added {
     /// The MCP servers, for line 0.
     servers: Vec<OfferedServer>,
     /// The service behind the web tools, for line 0.
     search: Option<SearchService>,
     /// Every tool, for the session to call.
-    tools: Vec<AddedTool>,
+    pub(crate) tools: Vec<AddedTool>,
     /// The user's hooks, in the order they run.
-    hooks: Vec<Hook>,
+    pub(crate) hooks: Vec<Hook>,
     /// What the user should know of them, a sentence or two each.
-    notices: Vec<String>,
+    pub(crate) notices: Vec<String>,
 }
 
 impl Added {
     /// What line 0 lists, when `extensions` holds the skills and the notes.
-    fn listed_in(&self, extensions: Option<Extensions>) -> Option<Extensions> {
+    pub(crate) fn listed_in(&self, extensions: Option<Extensions>) -> Option<Extensions> {
         let extensions = with_servers(extensions, self.servers.clone());
         with_hooks(with_search(extensions, self.search), &self.hooks)
     }
 }
 
-/// The hooks and the tools of the MCP servers, of the web search and for proposing notes that the
-/// session `session_id` gets, or why it can't start.
-fn added_tools(
+/// The hooks and the tools for showing files, of the MCP servers, of the web search and for
+/// proposing notes that the session in these `places` gets, or why it can't start.
+pub(crate) fn added_tools(
     policy: &Policy,
-    workspace: &Path,
+    places: &SandboxPlaces<'_>,
     sandbox: Option<&SessionSandbox>,
-    session_id: &str,
     asking: AskingAboutSearch,
     person: &PersonAt,
 ) -> Result<Added, Outcome> {
+    let SandboxPlaces {
+        workspace,
+        sessions_dir,
+        session_id,
+        ..
+    } = *places;
+    let session_folder = sessions_dir.join(session_id);
     let hooks = hooks_for_a_session(policy, sandbox)?;
     let servers = servers_for_a_new_session(policy, sandbox)?;
     let web = web_tools_for_a_new_session(policy, sandbox, asking)?;
     let proposals = note_proposals(policy, workspace, sandbox, session_id, person);
-    let tools = servers.tools.into_iter().chain(web.tools).chain(proposals);
+    let view = view_for_a_new_session(policy, sandbox, workspace, &session_folder)?.into_iter();
+    let tools = view.chain(servers.tools).chain(web.tools).chain(proposals);
     Ok(Added {
         servers: servers.offered,
         search: web.service,

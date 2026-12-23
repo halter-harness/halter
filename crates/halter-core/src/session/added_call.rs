@@ -25,6 +25,7 @@ use crate::more_tools::offered_tools;
 use crate::network_use::NetworkUse;
 use crate::notes::proposal;
 use crate::person_at::PersonAt;
+use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool::shell::KeptAnswer;
@@ -34,14 +35,15 @@ use crate::web_tools::{REFUSED_ADDRESS, the_user_answered_last};
 use crate::when_asked::WhenAsked;
 
 /// The answer to a call that was made, once it is saved.
-struct SavedAnswer {
-    status: ToolStatus,
+pub(super) struct SavedAnswer {
+    pub(super) status: ToolStatus,
     /// A call that was never sent has no duration.
-    was_sent: bool,
-    kept: KeptAnswer,
-    network: Option<NetworkUse>,
-    outside_text: bool,
-    addresses: Vec<String>,
+    pub(super) was_sent: bool,
+    pub(super) kept: KeptAnswer,
+    pub(super) network: Option<NetworkUse>,
+    pub(super) outside_text: bool,
+    pub(super) addresses: Vec<String>,
+    pub(super) pictures: Vec<SavedPicture>,
 }
 
 impl SavedAnswer {
@@ -60,7 +62,7 @@ impl SavedAnswer {
             closed_late: false,
             outside_text: self.outside_text,
             addresses: self.addresses,
-            pictures: Vec::new(),
+            pictures: self.pictures,
         }
     }
 }
@@ -143,7 +145,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let began = self.clock.now();
         let (answer, asked_to_stop) = self.answer_of(&tool, &name, &input).await?;
         let lasted = self.since(began);
-        let answered = matches!(answer.ending, CallEnding::Answered { .. });
+        let answered = matches!(
+            answer.ending,
+            CallEnding::Answered { .. } | CallEnding::Viewed(_)
+        );
         if asked_to_stop && answered {
             // It ended before the cancel reached it, so the cancel is for the next step.
             self.inbox.cancel_waiting = true;
@@ -202,7 +207,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
-            Some(OwnTool::ProposeNote) | None => tool_findings(word, &tool.spec.name, input, lines),
+            Some(OwnTool::ProposeNote | OwnTool::View) | None => {
+                tool_findings(word, &tool.spec.name, input, lines)
+            }
         }
     }
 
@@ -311,7 +318,29 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// text as a command's output is.
     fn keep(&mut self, answer: ToolAnswer, asked_to_stop: bool, seq: u64) -> SavedAnswer {
         let was_sent = !matches!(answer.ending, CallEnding::NotSent { .. });
-        let (status, mut text) = ended_as(answer.ending, asked_to_stop);
+        let (status, mut text) = match answer.ending {
+            CallEnding::Viewed(viewed) => return self.keep_viewed(*viewed, seq),
+            CallEnding::Answered { text, is_error } => {
+                let status = if is_error {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Completed
+                };
+                // A provider may refuse a request that holds a failed result with no text.
+                let text = if text.trim().is_empty() {
+                    ANSWERED_WITH_NO_TEXT.to_owned()
+                } else {
+                    text
+                };
+                (status, text)
+            }
+            CallEnding::NotSent { why } if asked_to_stop => (ToolStatus::Cancelled, why),
+            CallEnding::NotSent { why } => (ToolStatus::Failed, why),
+            // It may have been done, whatever stopped it.
+            CallEnding::NoAnswer { why } => {
+                (ToolStatus::Unknown, format!("{why} {MAY_HAVE_BEEN_DONE}"))
+            }
+        };
         // At the end, which is kept when the middle is cut out.
         for line in self.shell.keep_files(&answer.files, seq) {
             text.push('\n');
@@ -328,6 +357,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             network,
             outside_text: answer.outside_text,
             addresses: answer.addresses,
+            pictures: Vec::new(),
         }
     }
 
@@ -364,7 +394,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
-            None => None,
+            Some(OwnTool::View) | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
@@ -395,31 +425,5 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             self.prompt,
         )
         .await
-    }
-}
-
-/// The status and the text of a call to a tool beyond the two that ended as `ending`. One that
-/// was sent and got no answer is `unknown` whatever stopped it, since it may have been done.
-fn ended_as(ending: CallEnding, asked_to_stop: bool) -> (ToolStatus, String) {
-    match ending {
-        CallEnding::Answered { text, is_error } => {
-            let status = if is_error {
-                ToolStatus::Failed
-            } else {
-                ToolStatus::Completed
-            };
-            // A provider may refuse a request that holds a failed result with no text.
-            let text = if text.trim().is_empty() {
-                ANSWERED_WITH_NO_TEXT.to_owned()
-            } else {
-                text
-            };
-            (status, text)
-        }
-        CallEnding::NotSent { why } if asked_to_stop => (ToolStatus::Cancelled, why),
-        CallEnding::NotSent { why } => (ToolStatus::Failed, why),
-        CallEnding::NoAnswer { why } => {
-            (ToolStatus::Unknown, format!("{why} {MAY_HAVE_BEEN_DONE}"))
-        }
     }
 }

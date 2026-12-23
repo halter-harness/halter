@@ -171,7 +171,7 @@ fn a_servers_tool_takes_the_name_of_a_built_in_one() {
     let read = run(&scratch, &model);
 
     let names = mcp_servers::offered(&model.requests()[0].body).join(" ");
-    assert_eq!(names, "shell edit tracker__shell");
+    assert_eq!(names, "shell edit view tracker__shell");
     assert!(read[0].contains("the real shell"), "{read:?}");
     stopped(
         "The server's tool is offered as tracker__shell, and Halter's own shell ran the command.",

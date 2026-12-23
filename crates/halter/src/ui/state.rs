@@ -37,6 +37,7 @@ use halter_core::skills::FoundSkill;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
+use halter_core::view_tool::{VIEW, asked_for};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
@@ -1218,6 +1219,7 @@ impl State {
                 command: match name {
                     "shell" => text("command"),
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
+                    VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
                 },
                 started: at,
@@ -3964,6 +3966,18 @@ mod tests {
                 assert_eq!(notice, said, "{ends:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_look_at_a_file_names_it_with_its_page() {
+        use crate::ui::sample::own_call_started;
+        let mut state = working();
+        let input = serde_json::json!({"path": "scan.pdf", "page": 3});
+        state.take_event(own_call_started(3, "00:01.000", "call-1", ("view", &input)));
+        let Some(Item::Command { command, .. }) = state.items.last() else {
+            panic!("{:?}", state.items.last());
+        };
+        assert_eq!(command, "view scan.pdf, page 3");
     }
 
     #[test]

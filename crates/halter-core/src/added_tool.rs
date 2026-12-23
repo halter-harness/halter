@@ -11,6 +11,7 @@ use crate::event::CalledServer;
 use crate::network_use::NetworkUse;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
+use crate::viewed::Viewed;
 use crate::web_tools::WebTool;
 
 /// The result of a call to a tool of `server`, which the user switched off in the session.
@@ -49,6 +50,9 @@ pub(crate) const MAY_HAVE_BEEN_DONE: &str = "The call was sent, so what it asks 
 /// The result of a call that was running when Halter stopped.
 pub(crate) const CUT_OFF_BY_A_STOP: &str = "Halter stopped while this call ran.";
 
+/// The end of the result of a call that was cut off and changes nothing.
+pub(crate) const SAFE_TO_REPEAT: &str = "It changes nothing, so you can make it again.";
+
 /// One tool beyond the shell and the edit tool, as a session is given it.
 #[derive(Debug, Clone)]
 pub struct AddedTool {
@@ -79,6 +83,8 @@ pub enum OwnTool {
     Web(WebTool),
     /// The one with which the model proposes a note about the project.
     ProposeNote,
+    /// The one that shows the model a picture or a PDF.
+    View,
 }
 
 /// Resolves when the call is to stop, and never when it is not.
@@ -160,6 +166,8 @@ pub enum CallEnding {
         /// Whether the tool said it failed.
         is_error: bool,
     },
+    /// A file was opened. The session saves what was made of it and tells the model of it.
+    Viewed(Box<Viewed>),
     /// The call never left Halter, so nothing was done.
     NotSent {
         /// Why, as a sentence for the model.

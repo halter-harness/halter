@@ -7,6 +7,7 @@ mod hooks_after;
 mod hooks_before;
 mod masked_line;
 mod rewinding;
+mod viewed_call;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, pending};
@@ -20,7 +21,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::active_path::active_path;
-use crate::added_tool::{AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE};
+use crate::added_tool::{
+    AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
+};
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
 };
@@ -85,6 +88,7 @@ use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
 use crate::totals::{cost_usd, prompt_and_session_totals};
+use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
 use crate::workspace_loss::workspace_losses;
 
@@ -678,11 +682,16 @@ pub(crate) fn os_sandbox(
 }
 
 /// The tools beyond the two that a session in `setting` has: `given` in the `os` setting, and
-/// none in the `outside` setting.
+/// only the one that shows files in the `outside` setting.
 pub(crate) fn added_tools_in(setting: SandboxSetting, given: Vec<AddedTool>) -> Vec<AddedTool> {
     match setting {
         SandboxSetting::Os => given,
-        SandboxSetting::Outside => Vec::new(),
+        SandboxSetting::Outside => {
+            let given = given.into_iter();
+            given
+                .filter(|tool| tool.own == Some(OwnTool::View))
+                .collect()
+        }
     }
 }
 
@@ -1487,7 +1496,14 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             Checked::Other { .. } => {
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
-                let mut text = format!("{CUT_OFF_BY_A_STOP} {MAY_HAVE_BEEN_DONE}");
+                let mut text = format!(
+                    "{CUT_OFF_BY_A_STOP} {}",
+                    if name == VIEW {
+                        SAFE_TO_REPEAT
+                    } else {
+                        MAY_HAVE_BEEN_DONE
+                    }
+                );
                 self.tell_of_cut_off_hooks(&call_id, &name, &mut text);
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }

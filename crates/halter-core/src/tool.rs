@@ -9,6 +9,7 @@ use crate::sandbox_setting::SandboxSetting;
 mod answered_files;
 pub mod edit;
 pub mod edit_step;
+pub mod file_read;
 pub mod live_output;
 pub mod output_file;
 pub mod script_read;
