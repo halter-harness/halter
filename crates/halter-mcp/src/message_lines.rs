@@ -1,35 +1,16 @@
 //! The connection to a server: one JSON message per line, each way.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::{io, mem};
 
 use rmcp::RoleClient;
-use rmcp::model::{
-    ClientJsonRpcMessage, ClientRequest, JsonRpcMessage, ServerJsonRpcMessage, ServerResult,
-};
+use rmcp::model::{ClientJsonRpcMessage, ServerJsonRpcMessage};
 use rmcp::transport::Transport;
 use rmcp::transport::async_rw::AsyncRwTransport;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader, Empty};
 
-use crate::answer::with_readable_content;
 use crate::fault::Fault;
-
-/// The longest line a server may send, its line ending included.
-const LINE_LIMIT: usize = 16 * 1024 * 1024;
-
-/// The most requests a server may have open at once. The library writes an answer to each and
-/// keeps it until the server reads it, so one that only asks would fill Halter's memory.
-const OPEN_REQUEST_LIMIT: usize = 16;
-
-/// What the client has to know about its connection, and the library does not tell.
-#[derive(Debug, Default)]
-pub(crate) struct Watched {
-    /// The first thing that broke the connection.
-    pub(crate) fault: OnceLock<Fault>,
-    /// Whether the server was asked to open in the old way.
-    pub(crate) initialized: AtomicBool,
-}
+use crate::watched::{MESSAGE_LIMIT, Watched, read_message};
 
 /// Reads and writes a server's messages, and stops at the first line that breaks a rule.
 ///
@@ -43,17 +24,6 @@ pub(crate) struct MessageLines<R, W: AsyncWrite> {
     /// The library's own writer, which never leaves half a message behind.
     writer: AsyncRwTransport<RoleClient, Empty, W>,
     watched: Arc<Watched>,
-    /// How many of the server's requests have no answer yet that the server has read.
-    open_requests: Arc<AtomicUsize>,
-}
-
-/// An answer to a server's request on its way. The request is open until this is dropped.
-struct Answering(Arc<AtomicUsize>);
-
-impl Drop for Answering {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 impl<R, W> MessageLines<R, W>
@@ -67,24 +37,17 @@ where
             line: Vec::new(),
             writer: AsyncRwTransport::new_client(tokio::io::empty(), writer),
             watched,
-            open_requests: Arc::default(),
         }
     }
 
     async fn next_message(&mut self) -> Result<ServerJsonRpcMessage, Fault> {
         loop {
-            fill_line(&mut self.reader, &mut self.line, LINE_LIMIT).await?;
+            fill_line(&mut self.reader, &mut self.line, MESSAGE_LIMIT).await?;
             // Taken, not cleared, so one long line does not hold its memory to the end.
             let line = mem::take(&mut self.line);
-            let Some(message) = read_message(&line)? else {
-                continue;
-            };
-            if let JsonRpcMessage::Request(_) = message
-                && self.open_requests.fetch_add(1, Ordering::AcqRel) >= OPEN_REQUEST_LIMIT
-            {
-                return Err(Fault::TooManyRequests);
+            if let Some(message) = read_message(&line)? {
+                return self.watched.came_in(message);
             }
-            return Ok(message);
         }
     }
 }
@@ -100,16 +63,7 @@ where
         &mut self,
         message: ClientJsonRpcMessage,
     ) -> impl Future<Output = Result<(), io::Error>> + Send + 'static {
-        if let JsonRpcMessage::Request(sent) = &message
-            && let ClientRequest::InitializeRequest(_) = sent.request
-        {
-            self.watched.initialized.store(true, Ordering::Release);
-        }
-        let answers = matches!(
-            message,
-            JsonRpcMessage::Response(_) | JsonRpcMessage::Error(_)
-        );
-        let answering = answers.then(|| Answering(Arc::clone(&self.open_requests)));
+        let answering = self.watched.goes_out(&message);
         let sending = self.writer.send(message);
         async move {
             let _answering = answering;
@@ -147,7 +101,7 @@ async fn fill_line(
         let end = ready.iter().position(|&byte| byte == b'\n');
         let taken = end.map_or(ready.len(), |at| at + 1);
         if line.len() + taken > limit {
-            return Err(Fault::LineTooLong);
+            return Err(Fault::MessageTooLong);
         }
         line.extend_from_slice(&ready[..taken]);
         reader.consume(taken);
@@ -155,20 +109,6 @@ async fn fill_line(
             return Ok(());
         }
     }
-}
-
-/// The message in a line, or `None` for an empty line.
-fn read_message(line: &[u8]) -> Result<Option<ServerJsonRpcMessage>, Fault> {
-    if line.trim_ascii().is_empty() {
-        return Ok(None);
-    }
-    let mut message = serde_json::from_slice(line).map_err(|_| Fault::NotTheProtocol)?;
-    if let JsonRpcMessage::Response(response) = &mut message
-        && let ServerResult::CustomResult(unread) = &mut response.result
-    {
-        response.result = with_readable_content(mem::take(&mut unread.0));
-    }
-    Ok(Some(message))
 }
 
 #[cfg(test)]
@@ -192,7 +132,7 @@ mod tests {
     async fn a_line_may_be_as_long_as_the_limit_and_no_longer() {
         assert_eq!(
             lines("1234567\n12345678\n", 8).await,
-            [Ok("1234567\n".to_owned()), Err(Fault::LineTooLong)]
+            [Ok("1234567\n".to_owned()), Err(Fault::MessageTooLong)]
         );
     }
 
@@ -202,30 +142,5 @@ mod tests {
             lines("one\ntwo", 8).await,
             [Ok("one\n".to_owned()), Err(Fault::Closed)]
         );
-    }
-
-    #[test]
-    fn only_messages_of_the_protocol_are_read() {
-        let messages = [
-            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
-            r#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"no"}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/of_its_own","params":{"odd":1}}"#,
-            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"odd":1}}"#,
-        ];
-        for line in messages {
-            assert!(read_message(line.as_bytes()).unwrap().is_some(), "{line}");
-        }
-        assert!(read_message(b"\r\n").unwrap().is_none());
-        let others = [
-            "Server ready on stdio",
-            r#"{"level":"info","msg":"ready"}"#,
-            r#"{"method":"notifications/progress"}"#,
-            r#"{"jsonrpc":"2.0","id":1}"#,
-            r#"[{"jsonrpc":"2.0","id":1,"result":{}}]"#,
-        ];
-        for line in others {
-            let read = read_message(line.as_bytes()).unwrap_err();
-            assert_eq!(read, Fault::NotTheProtocol, "{line}");
-        }
     }
 }
