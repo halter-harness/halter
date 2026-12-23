@@ -6914,6 +6914,21 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn the_last_answer_about_the_web_search_is_the_records() {
+        let mut state = opened_again(vec![session_started()]);
+        assert_eq!(state.search_choice(), None);
+        for (seq, word, choice) in [
+            (1, "off", Decision::Refused),
+            (2, "read", Decision::Allowed),
+        ] {
+            let switched = serde_json::json!({ "tools": { "web_search": word } });
+            state.take_event(line(seq, "00:00.000", "session_changed", switched));
+            assert_eq!(state.search_choice(), Some(choice));
+        }
+    }
+
     #[test]
     fn the_words_on_the_tools_are_the_records_with_what_was_given_since() {
         let given = |tools: Value| serde_json::json!({ "tools": tools });
