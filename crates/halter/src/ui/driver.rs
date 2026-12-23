@@ -1362,6 +1362,44 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_to_a_server_turns_it_on_wherever_it_is_off_and_can_be_on() {
+        use crate::server_review::tests::offering;
+        use crate::ui::settings_page::ApprovedServer;
+
+        let yes = SettingsAsk::ApproveServer(Box::new(ApprovedServer {
+            server: offering(Vec::new()),
+            tools: [].into(),
+        }));
+        let name = || vec!["tracker".to_owned()];
+        let policy = |on: Vec<String>| {
+            let mut policy = Policy::default();
+            policy.extensions.project_servers = on.into_iter().collect();
+            policy
+        };
+        let session = |has: Vec<String>, first: Vec<String>| InForce {
+            servers: has,
+            first_servers: first,
+            approved_anew: name().into_iter().collect(),
+            ..in_force()
+        };
+        let lacks_it = session(Vec::new(), Vec::new());
+        let SettingsAsk::Change(_, change) = turn_on(&yes, policy(Vec::new()), &lacks_it) else {
+            panic!("the file has it off");
+        };
+        assert_eq!(change, server("tracker", true));
+        let switches = SettingsAsk::SwitchServer("tracker".to_owned(), true);
+        assert_eq!(turn_on(&yes, policy(name()), &lacks_it), switches);
+        for keeps in [
+            session(name(), Vec::new()),
+            session(name(), name()),
+            session(Vec::new(), name()),
+        ] {
+            let does = turn_on(&yes, policy(name()), &keeps);
+            assert_eq!(does, SettingsAsk::Show);
+        }
+    }
+
+    #[test]
     fn only_what_the_session_has_is_switched_in_it() {
         let mut session = in_force();
         session.servers = vec!["github".to_owned()];

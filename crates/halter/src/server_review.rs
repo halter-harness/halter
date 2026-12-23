@@ -475,6 +475,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_first_step_says_what_changed_since_the_last_yes() {
+        let approved = |changes: &[&str]| Standing::Approved {
+            day: "3 Dec 2026".to_owned(),
+            changes: changes.iter().map(|&change| change.to_owned()).collect(),
+        };
+        assert_eq!(since("tracker", &Standing::New), None);
+        assert_eq!(
+            since("tracker", &approved(&[])).unwrap(),
+            "You approved tracker on 3 Dec 2026. Its settings and files are the same."
+        );
+        assert_eq!(
+            since("tracker", &approved(&["its files", "its hosts"])).unwrap(),
+            "tracker has changed since you approved it on 3 Dec 2026: its files, its hosts."
+        );
+    }
+
+    #[test]
+    fn a_failure_is_a_whole_sentence() {
+        for why in ["It stopped", "It stopped."] {
+            assert_eq!(sentence(&Outcome::CannotRun(why.to_owned())), "It stopped.");
+        }
+        assert_eq!(more_tools(1), "1 more tool");
+        assert_eq!(more_tools(2), "2 more tools");
+    }
+
+    #[test]
     fn the_first_step_names_the_folders_of_libraries_from_elsewhere() {
         let page = FilesPage {
             name: "tracker".to_owned(),
@@ -494,9 +520,20 @@ pub(crate) mod tests {
         };
         let libraries = ("Libraries", "2 under /opt/lib, 1 under /srv/lib".to_owned());
         assert!(facts(&page).contains(&libraries));
+        assert!(facts(&page).contains(&("Allowed hosts", "None".to_owned())));
+        assert!(facts(&page).contains(&("Files", "1 file, 2.0 KB".to_owned())));
+        let hashed = FilesPage {
+            sha256: Some("9f2c0123456789ab41d7".to_owned()),
+            hosts: ["a.example", "b.example"].map(str::to_owned).to_vec(),
+            ..page
+        };
+        let hash = "1 file, 2.0 KB, SHA-256 9f2c…41d7".to_owned();
+        assert!(facts(&hashed).contains(&("Files", hash)));
+        let hosts = "a.example, b.example".to_owned();
+        assert!(facts(&hashed).contains(&("Allowed hosts", hosts)));
         let none = FilesPage {
             libraries: Vec::new(),
-            ..page
+            ..hashed
         };
         assert!(!facts(&none).iter().any(|(label, _)| *label == "Libraries"));
     }
