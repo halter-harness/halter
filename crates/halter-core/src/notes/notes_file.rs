@@ -89,8 +89,8 @@ pub enum NotesError {
         /// What is wrong with it.
         problem: String,
     },
-    /// The note was answered before, or there never was one.
-    #[error("no note {number} is there to {to}")]
+    /// The note was answered before, or no such note was ever written.
+    #[error("note {number} is no longer there to {to}")]
     NoSuchNote {
         /// Its number.
         number: u64,
@@ -169,64 +169,88 @@ impl NotesFile {
     /// Writes a note and returns its number. One of the user's is kept at once, and one of a
     /// model waits.
     pub fn write(&self, note: NewNote, at: Timestamp) -> Result<u64, NotesError> {
+        let mut number = 0;
         self.append(|contents| {
-            Ok(NoteLine::Written {
-                note: contents.last_number + 1,
-                at,
-                text: note.text,
-                writer: note.writer,
-                about: note.about,
-            })
-        })
+            number = contents.last_number + 1;
+            Ok(vec![written(number, note, at)])
+        })?;
+        Ok(number)
     }
 
-    /// Writes what the user said about the note `number`. A note that another process answered
-    /// meanwhile is reported.
-    pub fn answer(&self, number: u64, answer: NoteAnswer, at: Timestamp) -> Result<(), NotesError> {
+    /// Writes what the user said about `note`, as they saw it. A note that another process
+    /// answered meanwhile is reported.
+    pub fn answer(&self, note: &Note, answer: NoteAnswer, at: Timestamp) -> Result<(), NotesError> {
         self.append(|contents| {
-            let note = number;
+            let number = note.number;
             let (line, from, to) = match answer {
-                NoteAnswer::Keep => (NoteLine::Kept { note, at }, &contents.notes.waiting, "keep"),
+                NoteAnswer::Keep => (
+                    NoteLine::Kept { note: number, at },
+                    &contents.notes.waiting,
+                    "keep",
+                ),
                 NoteAnswer::Drop => (
-                    NoteLine::Dropped { note, at },
+                    NoteLine::Dropped { note: number, at },
                     &contents.notes.waiting,
                     "drop",
                 ),
                 NoteAnswer::Delete => (
-                    NoteLine::Deleted { note, at },
+                    NoteLine::Deleted { note: number, at },
                     &contents.notes.kept,
                     "delete",
                 ),
             };
-            if from.iter().any(|note| note.number == number) {
-                Ok(line)
+            if from.contains(note) {
+                Ok(vec![line])
             } else {
                 Err(NotesError::NoSuchNote { number, to })
             }
-        })?;
-        Ok(())
+        })
     }
 
-    /// Adds the line that `make` gives for what the file holds now, and returns the number of
-    /// its note.
+    /// Puts a note of the user's that says `text` in the place of `note`, as they saw it. The new
+    /// one is kept, about the same files and folders. After a crash part way both can be there,
+    /// and never neither.
+    pub fn reword(&self, note: &Note, text: NoteText, at: Timestamp) -> Result<(), NotesError> {
+        self.append(|contents| {
+            let number = note.number;
+            let old = if contents.notes.waiting.contains(note) {
+                NoteLine::Dropped { note: number, at }
+            } else if contents.notes.kept.contains(note) {
+                NoteLine::Deleted { note: number, at }
+            } else {
+                return Err(NotesError::NoSuchNote { number, to: "edit" });
+            };
+            let new = NewNote {
+                text,
+                writer: Writer::User,
+                about: note.about.clone(),
+            };
+            Ok(vec![written(contents.last_number + 1, new, at), old])
+        })
+    }
+
+    /// Adds the lines that `make` gives for what the file holds now.
     fn append(
         &self,
-        make: impl FnOnce(&Contents) -> Result<NoteLine, NotesError>,
-    ) -> Result<u64, NotesError> {
+        make: impl FnOnce(&Contents) -> Result<Vec<NoteLine>, NotesError>,
+    ) -> Result<(), NotesError> {
         let Locked(file) = &self.open_locked()?;
         let mut bytes = Vec::new();
         (&*file)
             .read_to_end(&mut bytes)
             .map_err(|source| self.failed("read", source))?;
         let contents = self.contents(&bytes)?;
-        let line = make(&contents)?;
+        let lines = make(&contents)?;
         if bytes.is_empty() {
             self.flush_folders()
                 .map_err(|source| self.failed("flush the folder of", source))?;
         }
-        let mut text =
-            serde_json::to_vec(&line).expect("a note's line holds no map, so it converts");
-        text.push(b'\n');
+        let mut text = Vec::new();
+        for line in &lines {
+            serde_json::to_writer(&mut text, line)
+                .expect("a note's line holds no map, so it converts");
+            text.push(b'\n');
+        }
         let written = file
             .set_len(contents.whole_bytes)
             .and_then(|()| (&*file).write_all(&text))
@@ -234,7 +258,7 @@ impl NotesFile {
         if let Err(source) = written {
             return Err(self.undone(file, contents.whole_bytes, source));
         }
-        Ok(line.number())
+        Ok(())
     }
 
     /// Takes a write that failed as `source` off again, down to the first `length` bytes, and
@@ -310,14 +334,14 @@ impl NotesFile {
     }
 }
 
-impl NoteLine {
-    fn number(&self) -> u64 {
-        match self {
-            NoteLine::Written { note, .. }
-            | NoteLine::Kept { note, .. }
-            | NoteLine::Dropped { note, .. }
-            | NoteLine::Deleted { note, .. } => *note,
-        }
+/// The line that writes `note` as the one numbered `number`.
+fn written(number: u64, note: NewNote, at: Timestamp) -> NoteLine {
+    NoteLine::Written {
+        note: number,
+        at,
+        text: note.text,
+        writer: note.writer,
+        about: note.about,
     }
 }
 

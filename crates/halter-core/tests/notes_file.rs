@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use halter_core::notes::{NewNote, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Writer};
+use halter_core::notes::{
+    NewNote, Note, NoteAnswer, NoteText, Notes, NotesError, NotesFile, Writer,
+};
 use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 
@@ -74,8 +76,15 @@ fn from_model(text: &str) -> NewNote {
 
 /// The numbers of the notes that wait, and of those that are kept.
 fn numbers(notes: &Notes) -> (Vec<u64>, Vec<u64>) {
-    let of = |notes: &[halter_core::notes::Note]| notes.iter().map(|note| note.number).collect();
+    let of = |notes: &[Note]| notes.iter().map(|note| note.number).collect();
     (of(&notes.waiting), of(&notes.kept))
+}
+
+/// The note `number` as someone who read the file now sees it.
+fn seen(file: &NotesFile, number: u64) -> Note {
+    let Notes { waiting, kept } = file.read().unwrap();
+    let mut notes = waiting.into_iter().chain(kept);
+    notes.find(|note| note.number == number).unwrap()
 }
 
 #[test]
@@ -146,16 +155,64 @@ fn an_answer_moves_a_note_and_the_kept_ones_stay_in_the_order_they_were_written(
     file.write(from_user("Fourth."), at()).unwrap();
     file.write(from_model("Fifth."), at()).unwrap();
 
-    file.answer(3, NoteAnswer::Keep, at()).unwrap();
-    file.answer(1, NoteAnswer::Keep, at()).unwrap();
-    file.answer(5, NoteAnswer::Keep, at()).unwrap();
-    file.answer(2, NoteAnswer::Drop, at()).unwrap();
+    file.answer(&seen(&file, 3), NoteAnswer::Keep, at())
+        .unwrap();
+    file.answer(&seen(&file, 1), NoteAnswer::Keep, at())
+        .unwrap();
+    file.answer(&seen(&file, 5), NoteAnswer::Keep, at())
+        .unwrap();
+    file.answer(&seen(&file, 2), NoteAnswer::Drop, at())
+        .unwrap();
     assert_eq!(numbers(&file.read().unwrap()), (vec![], vec![1, 3, 4, 5]));
 
-    file.answer(3, NoteAnswer::Delete, at()).unwrap();
+    file.answer(&seen(&file, 3), NoteAnswer::Delete, at())
+        .unwrap();
     assert_eq!(numbers(&file.read().unwrap()), (vec![], vec![1, 4, 5]));
     // The number of a note that is gone is not given again.
     assert_eq!(file.write(from_user("Sixth."), at()).unwrap(), 6);
+}
+
+#[test]
+fn a_reworded_note_is_the_users_and_kept_and_the_old_one_goes() {
+    let home = Home::new();
+    let file = home.file();
+    file.write(from_model("Waits."), at()).unwrap();
+    file.write(from_user("Kept."), at()).unwrap();
+    let later = "2027-01-11T09:00:00Z".parse().unwrap();
+
+    for (number, text) in [(1, "Waited."), (2, "Kept, and right.")] {
+        let new = NoteText::new(text).unwrap();
+        file.reword(&seen(&file, number), new, later).unwrap();
+    }
+
+    let notes = file.read().unwrap();
+    assert_eq!(numbers(&notes), (vec![], vec![3, 4]));
+    assert_eq!(notes.kept[0].text.as_str(), "Waited.");
+    assert_eq!(notes.kept[0].writer, Writer::User);
+    assert_eq!(notes.kept[0].about, from_model("Waits.").about);
+    assert_eq!(notes.kept[0].at, later);
+    assert_eq!(notes.kept[1].text.as_str(), "Kept, and right.");
+}
+
+#[test]
+fn a_crash_as_a_note_is_reworded_never_loses_both() {
+    let home = Home::new();
+    let file = home.file();
+    file.write(from_model("Waits."), at()).unwrap();
+    let before = home.text();
+    let new = NoteText::new("Waited.").unwrap();
+    file.reword(&seen(&file, 1), new, at()).unwrap();
+    let after = home.text();
+
+    let mut states = Vec::new();
+    for end in before.len()..=after.len() {
+        fs::write(home.path(), &after[..end]).unwrap();
+        states.push(numbers(&file.read().unwrap()));
+    }
+
+    states.dedup();
+    let both = (vec![1], vec![2]);
+    assert_eq!(states, [(vec![1], vec![]), both, (vec![], vec![2])]);
 }
 
 #[test]
@@ -165,19 +222,43 @@ fn an_answer_to_a_note_that_is_not_there_for_it_writes_nothing() {
     file.write(from_user("Kept."), at()).unwrap();
     file.write(from_model("Waits."), at()).unwrap();
     file.write(from_model("Dropped."), at()).unwrap();
-    file.answer(3, NoteAnswer::Drop, at()).unwrap();
+    let [kept, waits, dropped] = [1, 2, 3].map(|number| seen(&file, number));
+    file.answer(&dropped, NoteAnswer::Drop, at()).unwrap();
     let before = home.text();
 
-    for (number, answer, problem) in [
-        (1, NoteAnswer::Keep, "no note 1 is there to keep"),
-        (3, NoteAnswer::Keep, "no note 3 is there to keep"),
-        (3, NoteAnswer::Drop, "no note 3 is there to drop"),
-        (2, NoteAnswer::Delete, "no note 2 is there to delete"),
-        (4, NoteAnswer::Delete, "no note 4 is there to delete"),
+    let other_text = Note {
+        text: NoteText::new("Not what the file says.").unwrap(),
+        ..waits.clone()
+    };
+    for (note, answer, problem) in [
+        (&kept, NoteAnswer::Keep, "note 1 is no longer there to keep"),
+        (
+            &dropped,
+            NoteAnswer::Keep,
+            "note 3 is no longer there to keep",
+        ),
+        (
+            &dropped,
+            NoteAnswer::Drop,
+            "note 3 is no longer there to drop",
+        ),
+        (
+            &waits,
+            NoteAnswer::Delete,
+            "note 2 is no longer there to delete",
+        ),
+        (
+            &other_text,
+            NoteAnswer::Keep,
+            "note 2 is no longer there to keep",
+        ),
     ] {
-        let error = file.answer(number, answer, at()).unwrap_err();
+        let error = file.answer(note, answer, at()).unwrap_err();
         assert_eq!(error.to_string(), problem);
     }
+    let new = NoteText::new("Dropped, then reworded.").unwrap();
+    let error = file.reword(&dropped, new, at()).unwrap_err();
+    assert_eq!(error.to_string(), "note 3 is no longer there to edit");
 
     assert_eq!(home.text(), before);
 }

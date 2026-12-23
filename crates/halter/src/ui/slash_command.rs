@@ -1,10 +1,12 @@
 //! The commands typed after a slash in the writing area, and the list that offers them.
 
+use halter_core::notes::NoteText;
+
 use crate::ui::layout::{Spacing, View};
 use crate::ui::theme::ThemeName;
 
 /// A command the writing area runs instead of sending.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SlashCommand {
     /// Shows this view.
     View(View),
@@ -18,12 +20,16 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the places the session can be rewound to.
     Rewind,
+    /// Shows the user's notes about the project.
+    Notes,
+    /// Keeps this note about the project.
+    Remember(NoteText),
     /// Leaves Halter.
     Quit,
 }
 
 /// One row of the list above the writing area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
     /// What the row offers, as it would be typed.
     pub(crate) label: &'static str,
@@ -34,7 +40,7 @@ pub(crate) struct Choice {
 }
 
 /// What Enter on a row of the list does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Then {
     /// Runs the command.
     Run(SlashCommand),
@@ -42,8 +48,11 @@ pub(crate) enum Then {
     Fill(&'static str),
 }
 
+/// The command that takes a note after it.
+const REMEMBER: &str = "/remember";
+
 /// The commands, in the order the list shows them.
-const COMMANDS: [Choice; 7] = [
+static COMMANDS: [Choice; 9] = [
     Choice {
         label: "/view",
         about: "how much of each step to show: outline, folded or full",
@@ -70,6 +79,16 @@ const COMMANDS: [Choice; 7] = [
         then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
+        label: "/notes",
+        about: "read, answer and change your notes about this project",
+        then: Then::Run(SlashCommand::Notes),
+    },
+    Choice {
+        label: REMEMBER,
+        about: "add a note about this project that new sessions get",
+        then: Then::Fill("/remember "),
+    },
+    Choice {
         label: "/help",
         about: "every key",
         then: Then::Run(SlashCommand::Help),
@@ -82,7 +101,7 @@ const COMMANDS: [Choice; 7] = [
 ];
 
 /// The choices after `/view`.
-const VIEWS: [Choice; 3] = [
+static VIEWS: [Choice; 3] = [
     Choice {
         label: "outline",
         about: "one line for each step",
@@ -101,7 +120,7 @@ const VIEWS: [Choice; 3] = [
 ];
 
 /// The choices after `/spacing`.
-const SPACINGS: [Choice; 2] = [
+static SPACINGS: [Choice; 2] = [
     Choice {
         label: "roomy",
         about: "an empty row between steps",
@@ -115,7 +134,7 @@ const SPACINGS: [Choice; 2] = [
 ];
 
 /// The choices after `/theme`.
-const THEMES: [Choice; 4] = [
+static THEMES: [Choice; 4] = [
     Choice {
         label: "auto",
         about: "dark or light, as the terminal's background is",
@@ -162,9 +181,9 @@ pub(crate) fn choices(text: &str) -> Vec<Choice> {
 /// The writing after Tab on `choice`, a row listed for `text`: the command's name, followed by
 /// a space when it takes a choice, or the command and the whole choice.
 pub(crate) fn completed(text: &str, choice: &Choice) -> String {
-    match (text.split_once(' '), choice.then) {
+    match (text.split_once(' '), &choice.then) {
         (Some((name, _)), _) => format!("{name} {}", choice.label),
-        (None, Then::Fill(name)) => name.to_owned(),
+        (None, Then::Fill(name)) => (*name).to_owned(),
         (None, Then::Run(_)) => choice.label.to_owned(),
     }
 }
@@ -174,7 +193,7 @@ fn starting_with(choices: &[Choice], typed: &str) -> Vec<Choice> {
     choices
         .iter()
         .filter(|choice| choice.label.starts_with(typed))
-        .copied()
+        .cloned()
         .collect()
 }
 
@@ -199,14 +218,21 @@ pub(crate) fn parse(text: &str) -> Result<SlashCommand, String> {
             "{name} is not a command · a space first sends it as words"
         ));
     };
-    match (command.then, rest) {
-        (Then::Run(run), []) => Ok(run),
+    if command.label == REMEMBER {
+        // Its spaces are the user's own, so what follows is not read word by word.
+        let note = text.trim_start().strip_prefix(REMEMBER).unwrap_or_default();
+        return NoteText::new(note)
+            .map(SlashCommand::Remember)
+            .map_err(|why| why.to_string());
+    }
+    match (&command.then, rest) {
+        (Then::Run(run), []) => Ok(run.clone()),
         (Then::Run(_), _) => Err(format!("{name} takes nothing after it")),
         (Then::Fill(_), [argument]) => arguments(name)
             .iter()
             .find(|choice| choice.label == *argument)
-            .and_then(|choice| match choice.then {
-                Then::Run(run) => Some(run),
+            .and_then(|choice| match &choice.then {
+                Then::Run(run) => Some(run.clone()),
                 Then::Fill(_) => None,
             })
             .ok_or_else(|| takes(name)),
@@ -237,7 +263,15 @@ mod tests {
         assert_eq!(
             labels("/"),
             [
-                "/view", "/spacing", "/theme", "/status", "/rewind", "/help", "/quit"
+                "/view",
+                "/spacing",
+                "/theme",
+                "/status",
+                "/rewind",
+                "/notes",
+                "/remember",
+                "/help",
+                "/quit"
             ]
         );
     }
@@ -279,6 +313,26 @@ mod tests {
         assert_eq!(parse("/help"), Ok(SlashCommand::Help));
         assert_eq!(parse("/status"), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit"), Ok(SlashCommand::Quit));
+    }
+
+    #[test]
+    fn remember_takes_the_text_after_it_as_it_was_typed() {
+        let note = |text| SlashCommand::Remember(NoteText::new(text).unwrap());
+        assert_eq!(
+            parse("/remember  Use tabs,  not spaces. "),
+            Ok(note("Use tabs,  not spaces."))
+        );
+        assert_eq!(parse("/remember /view full"), Ok(note("/view full")));
+        for (text, why) in [
+            ("/remember ", "the note is empty"),
+            (
+                "/remember one\ntwo",
+                "a note is one line, and this has more",
+            ),
+        ] {
+            assert_eq!(parse(text), Err(why.to_owned()));
+        }
+        assert_eq!(labels("/remember Use tabs."), Vec::<&str>::new());
     }
 
     #[test]

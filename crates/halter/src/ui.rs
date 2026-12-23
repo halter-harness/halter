@@ -20,6 +20,8 @@ mod item_lines;
 mod key_list;
 mod key_names;
 mod layout;
+pub(crate) mod note_words;
+mod notes_page;
 mod outline_lines;
 mod pager;
 mod reply_text;
@@ -72,12 +74,13 @@ use crate::environment_names::environment_names;
 use crate::exit::{CANCELLED, Outcome};
 use crate::gate_environment::gate_environment;
 use crate::halter_home::{profile_path, sessions_dir, ui_settings_path};
-use crate::notes_setup::notes_setup;
+use crate::notes_setup::{granted_values, notes_setup};
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
 use crate::policy_file::check_policy;
 use crate::price_list;
+use crate::project_notes::ProjectNotes;
 use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::run::{profile, utc_day};
 use halter_core::credential_files::{MOST_ENTRIES_SEARCHED, find as find_credential_files};
@@ -147,6 +150,8 @@ struct Opening {
     session_dir: Option<PathBuf>,
     /// Who gets the mouse.
     mouse: Mouse,
+    /// The user's notes about the project, or why there is nowhere to keep them.
+    notes: Result<ProjectNotes, String>,
 }
 
 /// What a screen before the session's found out and took hold of, which the session's screen
@@ -338,6 +343,8 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         args.session_dir.as_deref(),
         &setup.checkpoints,
     );
+    let granted = granted_values(setup.os_sandbox.as_ref());
+    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
     let earlier = stopped.lines().to_vec();
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -346,6 +353,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         earlier,
         session_dir: args.session_dir,
         mouse: mouse(args.no_mouse),
+        notes,
     })
 }
 
@@ -375,6 +383,7 @@ fn facts(
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
+        time_zone: jiff::tz::TimeZone::system(),
     }
 }
 
@@ -444,6 +453,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
     start_notices.extend(no_checkpoints);
     let (extensions, notes_warnings) = notes_setup(&workspace, os_sandbox.as_ref());
     start_notices.extend(notes_warnings);
+    let notes = ProjectNotes::new(&workspace, granted_values(os_sandbox.as_ref()));
     let setup = SessionSetup {
         limits: args.caps.limits(&profile.model),
         profile,
@@ -471,6 +481,7 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         earlier: Vec::new(),
         session_dir,
         mouse: mouse(args.no_mouse),
+        notes,
     })
 }
 
@@ -484,6 +495,7 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         earlier,
         session_dir,
         mouse,
+        notes,
     } = opening;
     let session_id = facts.session_id.clone();
     let closed_session = session_id.clone();
@@ -502,11 +514,13 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
         };
         let handle = start().map_err(Outcome::from)?;
         let looks = looks.unwrap_or_else(Looks::ask);
-        let first = First {
+        let given = Given {
             notices: start_notices,
             earlier,
+            mouse,
+            notes,
         };
-        Ok::<_, Outcome>(run_both(handle, signals, facts, first, looks, mouse, print).await)
+        Ok::<_, Outcome>(run_both(handle, signals, facts, given, looks, print).await)
     });
     runtime.shutdown_background();
     if let Ok(folder) = sessions_dir(closed_in)
@@ -732,11 +746,12 @@ fn outcome_of(closed: &Result<State, Outcome>) -> Outcome {
 }
 
 /// What the screen needs from this machine to hand the terminal to other programs, keep
-/// settings and copy text.
+/// settings and `notes`, and copy text.
 fn handover(
     mouse: Mouse,
     open_program: Arc<foreground::OpenProgram>,
     editor_file: PathBuf,
+    notes: Result<ProjectNotes, String>,
 ) -> driver::Handover {
     driver::Handover {
         open_program,
@@ -748,15 +763,21 @@ fn handover(
         clipboard: Clipboard::for_this_machine(std::env::consts::OS, |name| {
             std::env::var(name).ok()
         }),
+        notes,
     }
 }
 
-/// What the screen shows before anything the session does.
-struct First {
+/// What the screen gets beside the session: what it shows before anything the session does, the
+/// mouse and the notes.
+struct Given {
     /// Warnings found before the session started.
     notices: Vec<String>,
     /// The record so far of a session opened again.
     earlier: Vec<Line>,
+    /// Who gets the mouse.
+    mouse: Mouse,
+    /// The user's notes about the project, or why there is nowhere to keep them.
+    notes: Result<ProjectNotes, String>,
 }
 
 /// Runs the screen on a thread of its own and the session on this one, until the session has
@@ -770,11 +791,16 @@ async fn run_both(
     mut handle: OpenSessionHandle,
     mut signals: Signals,
     facts: Facts,
-    first: First,
+    given: Given,
     looks: Looks,
-    mouse: Mouse,
     print: impl FnOnce(&State) + Send + 'static,
 ) -> Outcome {
+    let Given {
+        notices,
+        earlier,
+        mouse,
+        notes,
+    } = given;
     let mut screen = match take_the_screen(mouse) {
         Ok(screen) => screen,
         Err(outcome) => return outcome,
@@ -784,7 +810,7 @@ async fn run_both(
     let keys = key_names::this_machine();
     let open_program = Arc::new(foreground::OpenProgram::default());
     let editor_file = editor_file(&std::env::temp_dir(), &facts.session_id);
-    let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone());
+    let handover = handover(mouse, Arc::clone(&open_program), editor_file.clone(), notes);
     let (settings, settings_problem) = match &handover.settings_file {
         Ok(path) => settings::read(path),
         Err(_) => (settings::Settings::default(), None),
@@ -792,8 +818,8 @@ async fn run_both(
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
-        state.show_earlier(&first.earlier);
-        state.add_notices(first.notices);
+        state.show_earlier(&earlier);
+        state.add_notices(notices);
         state.colour_support = looks.colour_support;
         state.background = looks.background;
         state.glyphs = looks.glyphs;

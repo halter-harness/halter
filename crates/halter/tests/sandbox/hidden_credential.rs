@@ -201,3 +201,13 @@ async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_ca
     );
     assert!(!told.contains(TOKEN), "{told}");
 }
+
+#[test]
+fn a_short_credential_from_a_sessions_start_is_still_known_when_it_is_opened_again() {
+    let scratch = Scratch::new();
+    let sandbox = scratch.setup(Policy::default()).os_sandbox;
+    let current = [(OsString::from("PIN"), OsString::from("4711"))];
+    let sandbox = sandbox.map(|sandbox| sandbox.hiding(&["PIN".to_owned()], current));
+    let granted = sandbox.expect("the setup has a sandbox").granted_values();
+    assert!(granted.are_in("The door opens with 4711."));
+}
