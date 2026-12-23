@@ -54,6 +54,15 @@ impl StandInLock {
         )
     }
 
+    /// Removes the lock's file, if there is one. Only for a workspace that goes too and that no
+    /// other Halter knows: two that lock different files at one path would not see each other.
+    pub fn remove(self) -> io::Result<()> {
+        match std::fs::remove_file(&self.0) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    }
+
     /// Takes the lock for one sandbox. Call it before looking at the paths the sandbox protects,
     /// so a stand-in seen there is not removed before the sandbox binds it.
     ///

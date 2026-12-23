@@ -12,17 +12,17 @@ use halter_core::added_tool::{
 };
 use halter_core::clock::Clock;
 use halter_core::network_use::NetworkUse;
-use halter_core::pins::{Changed, PinChange, PinnedPart, PinnedTool};
+use halter_core::pins::{Changed, Opening, PinChange, PinnedPart, PinnedTool};
 use halter_core::policy::offered_tool_name;
 use serde_json::Value;
 
 use crate::answer::{Answer, AnswerPart};
-use crate::client::{CallEnd, Client, Opening, ServerTool};
+use crate::client::{CallEnd, Client, ServerTool};
 use crate::fault::Fault;
 use crate::server_start::{Input, NotStarted, Output, ServerProgram, StartServer};
 
 /// How long a server gets from its start until it has listed its tools.
-const START_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const START_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long a server gets to answer a question after a call it did not finish in time.
 const STILL_THERE_LIMIT: Duration = Duration::from_secs(5);
@@ -160,7 +160,9 @@ impl<C: Clock> ServerLife<C> {
                 cut = patience.run_out() => Err(cut),
             };
             let why = match sent {
-                Ok(CallEnd::Answered(answer)) => return self.read(answer),
+                Ok(CallEnd::Answered(answer)) => {
+                    return self.read(answer, running.program.as_ref());
+                }
                 // It died since the last call. Each time counts, so this comes to an end.
                 Ok(CallEnd::NeverSent(fault)) => {
                     let _ = self.give_up(state, fault).await;
@@ -257,6 +259,13 @@ impl<C: Clock> ServerLife<C> {
                 program: started.program,
             }),
             Err(problem) => {
+                // It can repeat what the server said.
+                let problem = match problem {
+                    NotReady::Failed(why) => {
+                        NotReady::Failed(without_secrets(started.program.as_ref(), &why))
+                    }
+                    NotReady::CutShort(_) | NotReady::Changed(_) => problem,
+                };
                 network.add(started.program.take_network_use());
                 let words = started.program.end().await;
                 Err(match problem {
@@ -379,15 +388,18 @@ impl<C: Clock> ServerLife<C> {
     }
 
     /// The server's answer as the model reads it, under a line that names the server, and the
-    /// files that came with it.
-    fn read(&self, answer: Answer) -> (CallEnding, Vec<AnsweredFile>) {
+    /// files that came with it. The secrets that `program` was given are hidden in both.
+    fn read(&self, answer: Answer, program: &dyn ServerProgram) -> (CallEnding, Vec<AnsweredFile>) {
         let mut texts = Vec::new();
         let mut files = Vec::new();
         for part in answer.parts {
             match part {
-                AnswerPart::Text(text) => texts.push(text),
+                AnswerPart::Text(text) => texts.push(without_secrets(program, &text)),
                 AnswerPart::Binary { mime_type, bytes } => {
-                    files.push(AnsweredFile { mime_type, bytes });
+                    files.push(AnsweredFile {
+                        mime_type: without_secrets(program, &mime_type),
+                        bytes: program.hide_secrets(&bytes),
+                    });
                 }
             }
         }
@@ -402,6 +414,11 @@ impl<C: Clock> ServerLife<C> {
     }
 }
 
+/// `text` from `program`, with the secrets that it was given hidden.
+pub(crate) fn without_secrets(program: &dyn ServerProgram, text: &str) -> String {
+    String::from_utf8_lossy(&program.hide_secrets(text.as_bytes())).into_owned()
+}
+
 /// Ends a server and returns its last words. The hosts it asked for go to `network`.
 async fn end(running: Running, network: &mut NetworkUse) -> String {
     network.add(running.program.take_network_use());
@@ -411,7 +428,7 @@ async fn end(running: Running, network: &mut NetworkUse) -> String {
 }
 
 /// `why` with the last a server wrote to its error output, when it wrote anything.
-fn with_last_words(why: &str, words: &str) -> String {
+pub(crate) fn with_last_words(why: &str, words: &str) -> String {
     match words.trim() {
         "" => why.to_owned(),
         words => format!("{why} The end of its error output is \"{words}\"."),

@@ -1,5 +1,7 @@
 //! Tests of the client against a small server of each version of the protocol.
 
+#[path = "client/first_look.rs"]
+mod first_look;
 #[path = "client/life.rs"]
 mod life;
 #[path = "client/server.rs"]
@@ -7,7 +9,8 @@ mod server;
 
 use std::time::Duration;
 
-use halter_mcp::{Answer, AnswerPart, CallEnd, Client, Fault, Opening, ServerError, ServerTool};
+use halter_core::pins::Opening;
+use halter_mcp::{Answer, AnswerPart, CallEnd, Client, Fault, ServerError, ServerTool};
 use serde_json::{Map, Value, json};
 use server::{Seen, Speaks, discovered, start};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};

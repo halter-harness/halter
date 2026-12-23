@@ -9,10 +9,12 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use url::Url;
 
 use crate::extensions::{HookTime, SearchService};
+use crate::policy::project_servers::ProjectServers;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
 use crate::profile::is_variable_name;
 use crate::tool_word::ToolWord;
@@ -55,6 +57,9 @@ pub struct ExtensionSettings {
     /// The names of the servers that are on in this workspace. Where the project tables that
     /// apply differ on one, the table of the deepest folder decides.
     pub project_servers: BTreeSet<String>,
+    /// What each project table says that bears on servers, in the file's order. These are all
+    /// tables, whichever the workspace is.
+    pub projects: Vec<ProjectServers>,
     /// The hooks, in the order they run: the file's own, then those of each project table that
     /// applies.
     pub hooks: Vec<HookSettings>,
@@ -90,6 +95,38 @@ pub struct ServerSettings {
     pub time_limit: Duration,
 }
 
+impl ServerSettings {
+    /// What the user approves of these settings, by the keys of the server's table: where it runs
+    /// and all it may use. The words on its tools and the time limit are left out, so a change of
+    /// one of those needs no new yes, unless it switches on a tool that was off at the yes and so not
+    /// shown.
+    pub fn pinned(&self) -> BTreeMap<String, serde_json::Value> {
+        let settings = match &self.place {
+            ServerPlace::Local(local) => vec![
+                ("command", json!(local.command)),
+                ("credentials", json!(local.credentials)),
+                ("hosts", json!(local.hosts)),
+                ("workspace", json!(local.workspace)),
+                (
+                    "read",
+                    local
+                        .read
+                        .iter()
+                        .map(|path| path.to_string_lossy())
+                        .collect(),
+                ),
+            ],
+            ServerPlace::Hosted { url, token } => {
+                vec![("url", json!(url.as_str())), ("token", json!(token))]
+            }
+        };
+        settings
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect()
+    }
+}
+
 /// Where a server runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerPlace {
@@ -121,7 +158,7 @@ pub struct LocalServer {
 }
 
 /// What a server may do with the workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerWorkspace {
     /// It cannot see the workspace.
@@ -487,7 +524,7 @@ fn is_server_name(name: &str) -> bool {
 }
 
 /// Whether every model provider takes the name `tool` is offered under.
-fn is_tool_name(server: &str, tool: &str) -> bool {
+pub fn is_tool_name(server: &str, tool: &str) -> bool {
     !tool.is_empty()
         && offered_tool_name(server, tool).len() <= LONGEST_TOOL_NAME
         && tool

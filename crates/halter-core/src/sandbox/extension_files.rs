@@ -123,11 +123,18 @@ pub(crate) fn extension_files(
         .chain([session.workspace.as_path()])
         .filter(|path| !in_shown_workspace(path))
         .map(Path::to_owned);
+    // One that is a link leads to what is not shown, so only a folder has to be hidden.
+    let left_out = install
+        .left_out
+        .iter()
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()))
+        .cloned();
     let hidden = session
         .hidden
         .iter()
         .cloned()
         .chain(written_by_commands)
+        .chain(left_out)
         .filter(|path| is_inside(path, &seen))
         .collect();
     let protected = match access {
@@ -562,6 +569,8 @@ mod tests {
         for root in ["/"].iter().chain(NEVER_SHOWN) {
             let install = ExtensionInstall {
                 roots: vec![(*root).into()],
+                left_out: Vec::new(),
+                libraries: Vec::new(),
                 pinned: crate::pinned_files::PinnedFiles::default(),
                 certificate_check: crate::extension_install::CertificateCheck::Program,
             };
@@ -693,6 +702,32 @@ mod tests {
         fs::write(&git, "").unwrap();
         fs::set_permissions(&git, fs::Permissions::from_mode(0o444)).unwrap();
         assert!(is_refused(), "an empty file that will go");
+    }
+
+    #[test]
+    fn packages_a_virtual_environment_passes_over_are_hidden_from_it() {
+        let scratch = Scratch::new("shared");
+        let library = scratch.path("python/lib/python3.13");
+        for folder in ["site-packages", "json"] {
+            fs::create_dir_all(library.join(folder)).unwrap();
+        }
+        fs::create_dir_all(scratch.path("python/bin")).unwrap();
+        fs::create_dir_all(scratch.path("own/bin")).unwrap();
+        fs::write(library.join("os.py"), "").unwrap();
+        fs::write(scratch.path("python/bin/python3.13"), "").unwrap();
+        let settings = "home = elsewhere\ninclude-system-site-packages = false\n";
+        fs::write(scratch.path("own/pyvenv.cfg"), settings).unwrap();
+        let python = scratch.path("own/bin/python");
+        symlink("../../python/bin/python3.13", python).unwrap();
+        let shared = library.join("site-packages");
+        let files = || scratch.files("own/bin/python", &[], ServerWorkspace::None);
+        let found = files().unwrap();
+        assert!(found.rules.readable.contains(&library));
+        assert!(found.rules.hidden.contains(&shared));
+        // Homebrew's leads out of the library, to a folder that nothing shows.
+        fs::remove_dir(&shared).unwrap();
+        symlink("../../../cache", &shared).unwrap();
+        assert!(!files().unwrap().rules.hidden.contains(&shared));
     }
 
     #[test]

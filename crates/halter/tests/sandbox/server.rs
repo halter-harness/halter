@@ -141,7 +141,7 @@ impl Place {
         let mut folders = vec![self.path("work/bin")];
         folders.extend(std::env::split_paths(&search_path));
         let search_path = std::env::join_paths(folders).expect("no folder has a colon");
-        let install_path = session.server_search_path(&search_path);
+        let install_path = session.server_search_path(&search_path, &self.policy, &self.name);
         let install = ExtensionInstall::read(&settings.command, &settings.read, &install_path)
             .expect("the install can be read");
         let current: Vec<(OsString, OsString)> = vec![
@@ -334,6 +334,40 @@ async fn a_program_reached_by_links_starts_and_finds_what_lies_beside_it() {
 
     let real = packages.join("serve");
     assert_eq!(beside, format!("a package\n{}\n0", real.display()));
+    server.end().await;
+}
+
+#[tokio::test]
+async fn a_python_sees_its_library_without_the_packages_its_environment_passes_over() {
+    let place = Place::new();
+    let library = place.path("home/python/lib/python3.13");
+    for file in ["os.py", "site-packages/shared.py"] {
+        let file = library.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "a module\n").unwrap();
+    }
+    for folder in ["home/python/bin", "home/tool/bin"] {
+        fs::create_dir_all(place.path(folder)).unwrap();
+    }
+    write_program(&place.path("home/python/bin/python3.13"), OBEYS);
+    let settings = "include-system-site-packages = false\n";
+    fs::write(place.path("home/tool/pyvenv.cfg"), settings).unwrap();
+    let python = place.path("home/tool/bin/python");
+    symlink("../../python/bin/python3.13", &python).unwrap();
+    let mut settings = place.settings();
+    settings.command = vec![python.display().to_string()];
+    let mut server = place.start(&settings);
+
+    let module = server
+        .does(&format!("cat {}", shown(&library.join("os.py"))))
+        .await;
+    assert_eq!(module, "a module\n0");
+    let shared = library.join("site-packages/shared.py");
+    let shared = server.does(&format!("cat {}", shown(&shared))).await;
+    assert!(
+        shared.contains("shared.py") && !shared.ends_with("\n0"),
+        "{shared}"
+    );
     server.end().await;
 }
 
@@ -573,6 +607,44 @@ async fn a_server_gets_its_own_credential_and_no_command_can_see_it_or_use_its_p
 }
 
 #[tokio::test]
+async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
+    let (listed, _listed) = local_server().await;
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    settings.hosts = vec![listed.to_string()];
+    let mut server = place.start(&settings);
+    let line = format!(
+        "echo ${TOKEN_NAME} $HTTP_PROXY; curl -sv http://{listed}/ 2>&1 | grep -i 'authorization: basic'"
+    );
+    let written = server.does(&line).await;
+    let password = "07".repeat(16);
+    let in_header = "aGFsdGVyOjA3";
+    for secret in [TOKEN, &password, in_header] {
+        assert!(written.contains(secret), "{written}");
+    }
+
+    let hidden = server.running.hide_secrets(written.as_bytes());
+    let hidden = String::from_utf8(hidden).unwrap();
+    for secret in [TOKEN, &password, in_header] {
+        assert!(!hidden.contains(secret), "{hidden}");
+    }
+    assert!(hidden.contains(&format!("[{TOKEN_NAME}]")), "{hidden}");
+    assert!(hidden.contains("[proxy password]"), "{hidden}");
+    let image = [b"\x89PNG\xff".as_slice(), TOKEN.as_bytes(), b"\xfe"].concat();
+    let expected = [b"\x89PNG\xff[".as_slice(), TOKEN_NAME.as_bytes(), b"]\xfe"].concat();
+    assert_eq!(server.running.hide_secrets(&image), expected);
+    server.running.take_network_use();
+    server
+        .does(&fetch(&format!("http://{TOKEN}.example/")))
+        .await;
+    let used = server.running.take_network_use();
+    let refused: Vec<_> = used.refused.iter().map(|refused| &refused.host).collect();
+    assert_eq!(refused, [&format!("[{TOKEN_NAME}].example")]);
+    server.end().await;
+}
+
+#[tokio::test]
 async fn a_credential_is_on_no_command_line_of_the_machine() {
     let place = Place::new();
     let mut settings = place.settings();
@@ -644,6 +716,21 @@ async fn the_last_words_of_a_server_say_why_it_ended() {
     assert!(said.contains("cannot find the package example"), "{said}");
     assert!(said.ends_with("ended with exit status: 3"), "{said}");
     assert!((3000..=4 * 1024).contains(&said.len()), "{}", said.len());
+}
+
+#[tokio::test]
+async fn the_last_words_of_a_server_hold_no_part_of_its_credential() {
+    let place = Place::new();
+    let script = format!(
+        "#!/bin/bash\nfor i in {{1..600}}; do printf %s \"${TOKEN_NAME}\"; done >&2\nexit 3\n"
+    );
+    write_program(&place.path("home/server/serve"), &script);
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    let said = place.start(&settings).end().await;
+    // The start of what it wrote is dropped, in the middle of one of them.
+    assert!(!said.contains("token"), "{said}");
+    assert!(said.contains(&format!("[{TOKEN_NAME}]")), "{said}");
 }
 
 #[tokio::test]

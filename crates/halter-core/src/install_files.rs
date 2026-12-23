@@ -18,8 +18,8 @@ const NODE_PACKAGES: &str = "node_modules";
 /// The file that marks a Node package's own folder.
 const NODE_MANIFEST: &str = "package.json";
 
-/// The file that marks a Python virtual environment.
-const PYTHON_ENVIRONMENT: &str = "pyvenv.cfg";
+/// The file that marks a Python virtual environment, and holds its settings.
+pub(crate) const PYTHON_ENVIRONMENT: &str = "pyvenv.cfg";
 
 /// The endings of a script that Node or one of its relatives runs.
 const NODE_ENDINGS: [&str; 6] = ["js", "mjs", "cjs", "ts", "mts", "cts"];
@@ -80,7 +80,7 @@ pub(crate) fn is_node_or_python(file: &Path) -> bool {
 /// Whether `name` is one of Python's: `python` or `pypy` with a version, such as `python3.13`.
 /// The build without a global lock is called `python3.13t`, the one without a terminal `pythonw`,
 /// and the program inside a Mac's framework `Python`.
-fn is_python(name: &str) -> bool {
+pub(crate) fn is_python(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["python", "pypy"]
         .iter()
@@ -117,7 +117,8 @@ fn add_with_install(file: &Path, found: &mut BTreeSet<PathBuf>) {
     }
 }
 
-fn python_environment(file: &Path) -> Option<PathBuf> {
+/// The virtual environment that `file` lies in.
+pub(crate) fn python_environment(file: &Path) -> Option<PathBuf> {
     folders_above(file)
         .find(|folder| folder.join(PYTHON_ENVIRONMENT).is_file())
         .map(Path::to_owned)

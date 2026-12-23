@@ -111,6 +111,8 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
             ("issue-tracker_2".to_owned(), tracker),
         ]),
         project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
+        // Another test says what is in these.
+        projects: read.projects.clone(),
         hooks: vec![
             HookSettings {
                 when: HookTime::BeforeCall,
@@ -135,6 +137,45 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
         notes: NoteSettings { propose: false },
     };
     assert_eq!(read, expected);
+}
+
+#[test]
+fn a_yes_covers_all_a_server_may_use_and_neither_its_tools_words_nor_its_time() {
+    let pinned = |table: &str| {
+        let scratch = Scratch::new();
+        scratch.write_user(&format!("[mcp.made-up]\n{table}"));
+        scratch.read().unwrap().extensions.servers["made-up"].pinned()
+    };
+    let local = "command = [\"/opt/serve\"]\ntools = [\"look\"]\n";
+    let approved = pinned(local);
+    let keys: Vec<&str> = approved.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["command", "credentials", "hosts", "read", "workspace"]
+    );
+    for wider in [
+        "credentials = [\"A_TOKEN\"]\n",
+        "hosts = [\"api.example\"]\n",
+        "workspace = \"write\"\n",
+        "read = [\"/opt/data\"]\n",
+    ] {
+        assert_ne!(pinned(&format!("{local}{wider}")), approved, "{wider}");
+    }
+    let other_program = "command = [\"/opt/other\"]\ntools = [\"look\"]\n";
+    assert_ne!(pinned(other_program), approved);
+    let same = "command = [\"/opt/serve\"]\ntools = { look = \"free\", more = \"ask\" }\n\
+                timeout_s = 90\n";
+    assert_eq!(pinned(same), approved);
+
+    let hosted = "url = \"https://one.example/mcp\"\ntoken = \"A_TOKEN\"\ntools = [\"look\"]\n";
+    for changed in ["two.example", "B_TOKEN"] {
+        let was = if changed == "B_TOKEN" {
+            "A_TOKEN"
+        } else {
+            "one.example"
+        };
+        assert_ne!(pinned(&hosted.replace(was, changed)), pinned(hosted));
+    }
 }
 
 #[test]
@@ -459,4 +500,78 @@ fn a_project_table_that_does_not_apply_is_still_checked() {
         "{project}hooks = [{{ when = \"after_call\", tools = [\"edit\"], command = [] }}]\n"
     ));
     assert_eq!(key, "project[0].hooks[0].command");
+}
+
+#[test]
+fn what_commands_may_write_beside_a_server_is_known_wherever_the_workspace_is() {
+    let scratch = Scratch::new();
+    let home = scratch.home();
+    for folder in [
+        "code/shop",
+        "code/tools",
+        "code/tools/deep",
+        "site",
+        "all",
+        "shop-data",
+        "tools-data",
+        "deep-data",
+        "site-data",
+    ] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink(home.join("code"), home.join("work")).unwrap();
+    scratch.write_user(
+        r#"
+mcp = { github = { command = ["/opt/github"] }, wiki = { command = ["/opt/wiki"] }, idle = { command = ["/opt/idle"] } }
+
+[[project]]
+path = "~/work"
+mcp = ["wiki"]
+writable = ["~/all", "~/not-there"]
+
+[[project]]
+path = "~/code/shop"
+mcp = ["github"]
+writable = ["~/shop-data"]
+
+[[project]]
+path = "~/code/tools"
+mcp_off = ["wiki"]
+writable = ["~/tools-data"]
+
+[[project]]
+path = "~/code/tools/deep"
+writable = ["~/deep-data"]
+
+[[project]]
+path = "~/site"
+mcp = ["github"]
+writable = ["~/site-data"]
+"#,
+    );
+    let read = scratch.read().unwrap().extensions;
+    let home = home.canonicalize().unwrap();
+    let written = |server: &str| {
+        let folders = read.written_beside(server);
+        let inside = folders.iter().map(|path| path.strip_prefix(&home).unwrap());
+        let inside = inside.map(|path| path.display().to_string());
+        inside.collect::<Vec<_>>()
+    };
+
+    // The table of the folder above applies in the shop too, by the other name of that folder.
+    assert_eq!(
+        written("github"),
+        ["all", "code/shop", "shop-data", "site", "site-data"]
+    );
+    // No session with the wiki may write what only the tools' tables list.
+    assert_eq!(written("wiki"), ["all", "code", "code/shop", "shop-data"]);
+    assert_eq!(written("idle"), [""; 0]);
+    let projects: Vec<_> = read.projects_with("github").collect();
+    assert_eq!(
+        projects,
+        [
+            scratch.home().join("code/shop"),
+            scratch.home().join("site")
+        ]
+    );
 }

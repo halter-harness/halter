@@ -12,9 +12,9 @@ use std::time::Duration;
 use halter_core::added_tool::{AnsweredFile, CallEnding, RunTool, ToolAnswer};
 use halter_core::clock::ManualClock;
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
-use halter_core::pins::PinnedTool;
+use halter_core::pins::{Opening, PinnedTool};
 use halter_mcp::{
-    EndingProgram, NotStarted, Opening, ServerLife, ServerProgram, StartServer, StartedServer,
+    EndingProgram, NotStarted, ServerLife, ServerProgram, StartServer, StartedServer,
     StartingServer,
 };
 use serde_json::{Value, json};
@@ -37,7 +37,7 @@ const TOOLS: [&str; 6] = [
 
 /// How one start of the server goes.
 #[derive(Debug, Clone)]
-enum Start {
+pub(crate) enum Start {
     /// The program runs and lists these tools.
     Runs(Speaks, Value),
     /// It does not run, for this reason.
@@ -48,29 +48,29 @@ enum Start {
 
 /// What the starter and its programs did and are to do.
 #[derive(Debug, Default)]
-struct Told {
+pub(crate) struct Told {
     /// How the next starts go. Once it is empty, the server runs as it should.
-    starts: VecDeque<Start>,
+    pub(crate) starts: VecDeque<Start>,
     /// What happened, in order: `start`, then `ended itself`, `was stopped` or `was killed`.
     events: Vec<&'static str>,
     /// Every message each started server read.
-    seen: Vec<Seen>,
+    pub(crate) seen: Vec<Seen>,
     /// The path that is open to a program that runs now.
     opened: Option<PathBuf>,
     /// The path that is open to every program from its start.
-    always_opened: Option<PathBuf>,
+    pub(crate) always_opened: Option<PathBuf>,
     network: NetworkUse,
 }
 
 #[derive(Debug, Clone, Default)]
-struct Starter(Arc<Mutex<Told>>);
+pub(crate) struct Starter(Arc<Mutex<Told>>);
 
 impl Starter {
-    fn told(&self) -> MutexGuard<'_, Told> {
+    pub(crate) fn told(&self) -> MutexGuard<'_, Told> {
         self.0.lock().expect("no test panics while it holds this")
     }
 
-    fn events(&self) -> Vec<&'static str> {
+    pub(crate) fn events(&self) -> Vec<&'static str> {
         self.told().events.clone()
     }
 
@@ -131,6 +131,14 @@ impl ServerProgram for Program {
         std::mem::take(&mut self.starter.told().network)
     }
 
+    fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
+        // Bytes that are no text come back as they were, as from a real program.
+        match std::str::from_utf8(written) {
+            Ok(text) => text.replace("made-up-token", "[TOKEN]").into_bytes(),
+            Err(_) => written.to_vec(),
+        }
+    }
+
     fn end(mut self: Box<Self>) -> EndingProgram {
         let task = self.task.take().expect("a program ends once");
         Box::pin(async move {
@@ -151,7 +159,7 @@ impl Drop for Program {
 }
 
 /// One tool per name, as the server lists them.
-fn offered(names: &[&str]) -> Value {
+pub(crate) fn offered(names: &[&str]) -> Value {
     names
         .iter()
         .map(|name| {
@@ -319,6 +327,25 @@ async fn texts_are_joined_and_files_are_kept_apart() {
             "The MCP server github answered with no text."
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_secret_that_the_server_was_given_is_hidden_in_all_it_answers() {
+    let life = Life::new([]);
+    let content = json!([
+        { "type": "text", "text": "sent with made-up-token" },
+        { "type": "image", "mimeType": "image/made-up-token", "data": "bWFkZS11cC10b2tlbg==" },
+    ]);
+    let answer = life.call("answer", json!({ "content": content })).await;
+    let file = AnsweredFile {
+        mime_type: "image/[TOKEN]".to_owned(),
+        bytes: b"[TOKEN]".to_vec(),
+    };
+    assert_eq!(answer.files, [file]);
+    assert_eq!(
+        answered(answer),
+        "The MCP server github answered:\nsent with [TOKEN]"
+    );
 }
 
 #[tokio::test(start_paused = true)]

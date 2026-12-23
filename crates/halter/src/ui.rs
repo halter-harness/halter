@@ -13,10 +13,10 @@ mod editor;
 mod exit_print;
 mod file_differences;
 mod foreground;
-mod gate_question;
+pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
-mod item_lines;
+pub(crate) mod item_lines;
 mod key_hints;
 mod key_list;
 mod key_names;
@@ -42,7 +42,7 @@ mod slash_command;
 mod small_file;
 mod state;
 mod status_page;
-mod step_lines;
+pub(crate) mod step_lines;
 mod terminal;
 mod theme;
 
@@ -296,6 +296,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         model,
         reviewer,
         no_checkpoints,
+        server_notices,
     } = get_ready(
         &sessions_folder,
         session_id,
@@ -316,6 +317,7 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         start_notices.extend(unhidden_warning(manifest, sandbox.grants()));
     }
     start_notices.extend(no_checkpoints);
+    start_notices.extend(server_notices);
     let facts = facts(
         &manifest.profile,
         "the session's own".to_owned(),

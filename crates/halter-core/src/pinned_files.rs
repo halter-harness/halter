@@ -98,7 +98,8 @@ impl PinnedFiles {
     }
 }
 
-/// Pins `roots`, each an absolute path to a file or a folder with all it holds.
+/// Pins `roots`, each an absolute path to a file or a folder with all it holds but the paths in
+/// `left_out`.
 ///
 /// Links are followed: a link is pinned with the path it leads to, and so is what lies there,
 /// even outside the roots. A link that leads nowhere is pinned as one, so whatever appears
@@ -108,14 +109,19 @@ impl PinnedFiles {
 ///
 /// The files are read one after another, so the pin says what each held at the moment it was
 /// read. Only paths that nothing can write meanwhile are safe to use on its word.
-pub fn pin_install(roots: &[PathBuf]) -> Result<PinnedFiles, PinError> {
+pub fn pin_install(roots: &[PathBuf], left_out: &[PathBuf]) -> Result<PinnedFiles, PinError> {
     pin_within(
         roots,
+        left_out,
         Allowance::new(MOST_INSTALL_ENTRIES, MOST_INSTALL_BYTES),
     )
 }
 
-fn pin_within(roots: &[PathBuf], mut left: Allowance) -> Result<PinnedFiles, PinError> {
+fn pin_within(
+    roots: &[PathBuf],
+    left_out: &[PathBuf],
+    mut left: Allowance,
+) -> Result<PinnedFiles, PinError> {
     let mut pinned = BTreeMap::new();
     let mut folders = BTreeSet::new();
     let mut waiting: Vec<PathBuf> = Vec::new();
@@ -148,7 +154,8 @@ fn pin_within(roots: &[PathBuf], mut left: Allowance) -> Result<PinnedFiles, Pin
             };
             pinned.insert(name, PinnedEntry::Link(text(&target)?));
         } else if found.is_dir() {
-            waiting.append(&mut children(&path, &left)?);
+            let inside = children(&path, &left)?;
+            waiting.extend(inside.into_iter().filter(|path| !left_out.contains(path)));
             folders.insert(path);
         } else {
             let (file, opened) = open_file(&path, &found)?;
@@ -278,6 +285,13 @@ fn children(folder: &Path, allowance: &Allowance) -> Result<Vec<PathBuf>, PinErr
         .map_err(|error| unreadable(folder, error))
 }
 
+/// Opens the file at `path`, which a pin has by its real path. What took its place since is
+/// refused unless it is a regular file too, and the open waits for nothing.
+pub(crate) fn open_pinned(path: &Path) -> Result<File, PinError> {
+    let found = fs::symlink_metadata(path).map_err(|error| unreadable(path, error))?;
+    open_file(path, &found).map(|(file, _)| file)
+}
+
 /// Opens a regular file with what the opened file is. `found` says what was at its path: a socket
 /// or a device is refused without an open. A link or a pipe that took the file's place since is
 /// refused too, and the open waits for nothing.
@@ -335,6 +349,7 @@ mod tests {
         fn pin(&self, entries: usize, bytes: u64) -> Result<PinnedFiles, PinError> {
             pin_within(
                 std::slice::from_ref(&self.0),
+                &[],
                 Allowance::new(entries, bytes),
             )
         }
@@ -371,9 +386,9 @@ mod tests {
     fn a_file_found_twice_does_not_hide_that_the_limit_is_passed() {
         let install = Install::new("halter-file-found-twice");
         let roots = [install.0.clone(), install.0.join("a")];
-        assert!(pin_within(&roots, Allowance::new(4, 6)).is_ok());
+        assert!(pin_within(&roots, &[], Allowance::new(4, 6)).is_ok());
         assert!(matches!(
-            pin_within(&roots, Allowance::new(2, 6)),
+            pin_within(&roots, &[], Allowance::new(2, 6)),
             Err(PinError::TooManyEntries(2))
         ));
     }

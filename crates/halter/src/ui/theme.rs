@@ -217,6 +217,8 @@ pub(crate) mod marks {
     pub(crate) const REPLY: &str = "●";
     /// A shell command.
     pub(crate) const COMMAND: &str = "$";
+    /// A call to a tool that is no command and no edit, such as one of an MCP server.
+    pub(crate) const TOOL: &str = "◇";
     /// A file edit.
     pub(crate) const EDIT: &str = "±";
     /// A notice from Halter itself, and a tool call that never ran.

@@ -994,6 +994,7 @@ dependencies = [
  "clap",
  "halter-acp",
  "halter-core",
+ "halter-mcp",
  "halter-models",
  "jiff 1.1.1",
  "nix",
