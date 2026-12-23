@@ -4,8 +4,8 @@
    ❯  MCP servers     None
       …
 
-      Programs that give the model
-      more tools, over the Model
+      Programs and services that give
+      the model more tools, over the
       ↑ ↓ choose a row
       e open policy.toml in your editor
 

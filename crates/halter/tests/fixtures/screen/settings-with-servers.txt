@@ -15,8 +15,8 @@
       Appearance      Auto theme, spacing by window height
 
 
-      Programs that give the model more tools, over the Model Context Protocol. Each runs in a
-      sandbox of its own.
+      Programs and services that give the model more tools, over the Model Context Protocol. A
+      program runs in a sandbox of its own.
 
 
 
