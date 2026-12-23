@@ -332,6 +332,20 @@ fn a_window_is_part_of_the_hash_only_when_given() {
 }
 
 #[test]
+fn whether_the_model_reads_pictures_is_part_of_the_hash_only_when_given() {
+    let profile = read(EXAMPLE).unwrap();
+    assert_eq!(profile.model.reads_pictures, None);
+    let json = serde_json::to_string(&profile).unwrap();
+    assert!(!json.contains("reads_pictures"));
+    for said in [true, false] {
+        let effort = format!("effort = \"high\"\nreads_pictures = {said}");
+        let given = read(&example_with("effort = \"high\"", &effort)).unwrap();
+        assert_eq!(given.model.reads_pictures, Some(said));
+        assert_ne!(given.sha256(), profile.sha256());
+    }
+}
+
+#[test]
 fn a_turn_cap_is_read_when_given_and_none_when_not() {
     assert_eq!(read(EXAMPLE).unwrap().model.max_turns, None);
     let given = example_with("effort = \"high\"", "effort = \"high\"\nmax_turns = 600");

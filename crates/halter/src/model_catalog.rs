@@ -1,21 +1,28 @@
-//! Prices and window sizes from models.dev, for a profile that leaves them out.
+//! Prices, window sizes and whether a model reads pictures from models.dev, for a profile that
+//! leaves them out.
 //!
 //! A catalog is models.dev's provider list in the shape its version 2 API serves one
-//! provider: `{"models": {"<id>": {"cost": {...}, "limit": {"context": N}}}}` for each
-//! provider id. Prices can depend on things Halter can't know ahead, such as the hour a call
+//! provider: `{"models": {"<id>": {"cost": {...}, "limit": {"context": N}, "modalities":
+//! {"input": ["text", ...]}}}}` for each provider id. Prices can depend on things Halter can't know ahead, such as the hour a call
 //! is made. Those are read so the price is never lower than the one charged, since a cost
 //! cap counts against it.
 
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::Provider;
 use halter_core::profile::{Prices, Profile};
+use halter_core::sandbox_setting::SandboxSetting;
 use serde_json::Value;
 
 /// The catalog built into Halter, used when no newer one is at hand.
 const BUILT_IN: &str = include_str!("../data/models-dev.json");
 
-/// The day the built-in catalog was taken from models.dev.
-pub(crate) const BUILT_IN_DATE: &str = "2026-12-16";
+/// The day the built-in catalog's prices were taken from models.dev. What each model reads was
+/// taken a week later.
+const BUILT_IN_DATE: &str = "2026-12-16";
+
+/// The providers that were added to the built-in catalog, and the day all of theirs was taken.
+const ADDED: [&str; 2] = ["deepinfra", "nvidia"];
+const ADDED_DATE: &str = "2026-12-23";
 
 /// The built-in catalog's name in the record.
 const BUILT_IN_NAME: &str = "models.dev, built into Halter";
@@ -42,16 +49,47 @@ pub(crate) fn built_in(provider: &str) -> ProviderList {
     ProviderList {
         models,
         catalog: BUILT_IN_NAME.to_owned(),
-        date: BUILT_IN_DATE.to_owned(),
+        date: if ADDED.contains(&provider) {
+            ADDED_DATE.to_owned()
+        } else {
+            BUILT_IN_DATE.to_owned()
+        },
         download_failed: None,
     }
 }
 
-/// The catalog provider to ask for what `profile` leaves out, or none when it leaves nothing
-/// out or Halter doesn't know whose server it talks to.
-pub(crate) fn provider_to_ask(profile: &Profile) -> Option<&'static str> {
-    let wants =
-        profile.price_usd_per_million_tokens.is_none() || profile.model.window_tokens.is_none();
+/// What a catalog is asked for when a profile leaves it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// The prices and the context window.
+    PricesAndWindow,
+    /// Those, and whether the model reads pictures.
+    PicturesToo,
+}
+
+impl Wanted {
+    /// What a session with the sandbox `setting` asks for. Outside, where benchmarks run, Halter
+    /// offers no tool that shows a picture unless the user sets one up, and a benchmark's records
+    /// stay as they were.
+    pub(crate) fn in_a_session(setting: SandboxSetting) -> Wanted {
+        match setting {
+            SandboxSetting::Os => Wanted::PicturesToo,
+            SandboxSetting::Outside => Wanted::PricesAndWindow,
+        }
+    }
+
+    /// Whether `profile` leaves out whether its model reads pictures, and that is asked for.
+    fn wants_pictures(self, profile: &Profile) -> bool {
+        self == Wanted::PicturesToo && profile.model.reads_pictures.is_none()
+    }
+}
+
+/// The catalog provider to ask for what of `wanted` the `profile` leaves out, or none when it
+/// leaves nothing out or Halter doesn't know whose server it talks to.
+pub(crate) fn provider_to_ask(profile: &Profile, wanted: Wanted) -> Option<&'static str> {
+    let wants = profile.price_usd_per_million_tokens.is_none()
+        || profile.model.window_tokens.is_none()
+        || wanted.wants_pictures(profile);
     if wants {
         catalog_provider(profile)
     } else {
@@ -59,17 +97,34 @@ pub(crate) fn provider_to_ask(profile: &Profile) -> Option<&'static str> {
     }
 }
 
-/// Fills what `profile` leaves out from `list`, as of `today` (`YYYY-MM-DD`), and says what it
+/// Fills whether the model reads pictures from the built-in catalog, when that is all of `wanted`
+/// that `profile` leaves out. A model doesn't stop reading pictures, so no newer list is needed.
+/// None when more is left out or the catalog doesn't know the model.
+pub(crate) fn fill_pictures_from_built_in(
+    profile: &mut Profile,
+    today: &str,
+    wanted: Wanted,
+) -> Option<ProfileDefaults> {
+    if provider_to_ask(profile, Wanted::PricesAndWindow).is_some() {
+        return None;
+    }
+    let provider = provider_to_ask(profile, wanted)?;
+    fill_from(profile, &built_in(provider), today, wanted)
+}
+
+/// Fills what of `wanted` the `profile` leaves out from `list`, as of `today` (`YYYY-MM-DD`), and says what it
 /// filled for the record, or none when it filled nothing.
 pub(crate) fn fill_from(
     profile: &mut Profile,
     list: &ProviderList,
     today: &str,
+    wanted: Wanted,
 ) -> Option<ProfileDefaults> {
-    let filled = fill(profile, &list.models, today);
+    let filled = fill(profile, &list.models, today, wanted);
     let names: Vec<String> = [
         (filled.prices, "price_usd_per_million_tokens"),
         (filled.window_tokens, "model.window_tokens"),
+        (filled.reads_pictures, "model.reads_pictures"),
     ]
     .into_iter()
     .filter(|(done, _)| *done)
@@ -90,6 +145,8 @@ pub(crate) struct ModelFacts {
     pub(crate) prices: Option<Prices>,
     /// The model's context window in tokens, if the catalog gives it.
     pub(crate) window_tokens: Option<u64>,
+    /// Whether the model reads pictures, if the catalog says what it reads.
+    pub(crate) reads_pictures: Option<bool>,
 }
 
 /// Which parts of a profile the catalog filled.
@@ -99,12 +156,14 @@ pub(crate) struct Filled {
     pub(crate) prices: bool,
     /// The context window came from the catalog.
     pub(crate) window_tokens: bool,
+    /// Whether the model reads pictures came from the catalog.
+    pub(crate) reads_pictures: bool,
 }
 
-/// Fills the prices and the context window that `profile` leaves out from `models`, one
-/// provider's models by id, as of `today` (`YYYY-MM-DD`). Says which it filled: nothing when
-/// the profile already has both, or `models` doesn't hold its model.
-fn fill(profile: &mut Profile, models: &Value, today: &str) -> Filled {
+/// Fills what of `wanted` the `profile` leaves out from `models`, one provider's models by id, as of
+/// `today` (`YYYY-MM-DD`). Says which it filled: nothing when the profile already has all of it, or
+/// `models` doesn't hold its model.
+fn fill(profile: &mut Profile, models: &Value, today: &str, wanted: Wanted) -> Filled {
     let wants_prices = profile.price_usd_per_million_tokens.is_none();
     let wants_window = profile.model.window_tokens.is_none();
     let Some(facts) = models
@@ -121,6 +180,10 @@ fn fill(profile: &mut Profile, models: &Value, today: &str) -> Filled {
     if wants_window && let Some(window) = facts.window_tokens {
         profile.model.window_tokens = Some(window);
         filled.window_tokens = true;
+    }
+    if wanted.wants_pictures(profile) && facts.reads_pictures.is_some() {
+        profile.model.reads_pictures = facts.reads_pictures;
+        filled.reads_pictures = true;
     }
     filled
 }
@@ -152,7 +215,7 @@ fn host_provider(url: &str) -> Option<&'static str> {
 }
 
 /// The OpenAI-compatible servers whose prices models.dev keeps, by host.
-const HOSTS: [(&str, &str); 13] = [
+const HOSTS: [(&str, &str); 15] = [
     ("api.deepseek.com", "deepseek"),
     ("api.openai.com", "openai"),
     ("generativelanguage.googleapis.com", "google"),
@@ -166,6 +229,8 @@ const HOSTS: [(&str, &str); 13] = [
     ("api.z.ai", "zai"),
     ("api.cerebras.ai", "cerebras"),
     ("api.anthropic.com", "anthropic"),
+    ("api.deepinfra.com", "deepinfra"),
+    ("integrate.api.nvidia.com", "nvidia"),
 ];
 
 /// The facts in one model's catalog entry, as of `today`.
@@ -173,7 +238,16 @@ fn model_facts(model: &Value, today: &str) -> ModelFacts {
     ModelFacts {
         prices: model.get("cost").and_then(|cost| prices(cost, today)),
         window_tokens: model.pointer("/limit/context").and_then(Value::as_u64),
+        reads_pictures: model
+            .pointer("/modalities/input")
+            .and_then(Value::as_array)
+            .map(|kinds| kinds.iter().filter_map(Value::as_str).any(is_picture)),
     }
+}
+
+/// Whether a kind of input is a picture, written as `image` or as a type such as `image/png`.
+fn is_picture(kind: &str) -> bool {
+    kind == "image" || kind.starts_with("image/")
 }
 
 /// The highest text prices a call can be charged under `cost`, as of `today`.
@@ -421,8 +495,8 @@ mod tests {
 
     /// Fills what `profile` leaves out from the built-in catalog, as a session would.
     fn fill_from_built_in(profile: &mut Profile, today: &str) -> Option<ProfileDefaults> {
-        let provider = provider_to_ask(profile)?;
-        fill_from(profile, &built_in(provider), today)
+        let provider = provider_to_ask(profile, Wanted::PricesAndWindow)?;
+        fill_from(profile, &built_in(provider), today, Wanted::PricesAndWindow)
     }
 
     fn deepseek(base_url: &str) -> Profile {
@@ -560,7 +634,7 @@ mod tests {
             ..built_in("anthropic")
         };
 
-        let defaults = fill_from(&mut claude, &list, TODAY).unwrap();
+        let defaults = fill_from(&mut claude, &list, TODAY, Wanted::PricesAndWindow).unwrap();
 
         assert_eq!(defaults.catalog, "models.dev, built into Halter");
         assert_eq!(defaults.catalog_date, BUILT_IN_DATE);
@@ -568,7 +642,7 @@ mod tests {
             defaults.download_failed.as_deref(),
             Some("the server could not be reached")
         );
-        assert_eq!(provider_to_ask(&claude), None);
+        assert_eq!(provider_to_ask(&claude, Wanted::PricesAndWindow), None);
     }
 
     #[test]
@@ -620,7 +694,7 @@ mod tests {
     fn prices_of(cost: &str, today: &str) -> Option<Prices> {
         let mut model = claude();
         model.model.id = "m".to_owned();
-        fill(&mut model, &one_model(cost), today);
+        fill(&mut model, &one_model(cost), today, Wanted::PricesAndWindow);
         model.price_usd_per_million_tokens
     }
 
@@ -736,22 +810,108 @@ mod tests {
     #[test]
     fn a_model_with_no_text_prices_gets_only_its_window() {
         let mut model = claude();
-        assert_eq!(fill(&mut model, &Value::Null, TODAY), Filled::default());
+        assert_eq!(
+            fill(&mut model, &Value::Null, TODAY, Wanted::PicturesToo),
+            Filled::default()
+        );
 
         let audio_only: Value = serde_json::from_str(
             r#"{"claude-opus-5-5": {
             "cost": {"audio": {"input": {"price": 1}}}, "limit": {"context": 5}}}"#,
         )
         .unwrap();
-        let filled = fill(&mut model, &audio_only, TODAY);
+        let filled = fill(&mut model, &audio_only, TODAY, Wanted::PicturesToo);
         assert_eq!(
             filled,
             Filled {
                 prices: false,
-                window_tokens: true
+                window_tokens: true,
+                reads_pictures: false,
             }
         );
         assert_eq!(model.price_usd_per_million_tokens, None);
         assert_eq!(model.model.window_tokens, Some(5));
+    }
+
+    /// Whether the built-in catalog says that `id` at `base_url` reads pictures.
+    fn reads_pictures(id: &str, base_url: &str) -> Option<bool> {
+        let mut profile = profile(&format!(
+            "[model]\nprovider = \"openai-compatible\"\nid = \"{id}\"\nbase_url = \"{base_url}\"\n"
+        ));
+        let provider = provider_to_ask(&profile, Wanted::PicturesToo).unwrap();
+        fill_from(
+            &mut profile,
+            &built_in(provider),
+            TODAY,
+            Wanted::PicturesToo,
+        );
+        profile.model.reads_pictures
+    }
+
+    #[test]
+    fn the_built_in_catalog_knows_which_models_read_pictures() {
+        let deepinfra = "https://api.deepinfra.com/v1/openai";
+        assert_eq!(reads_pictures("Qwen/Qwen4-35B-A3B", deepinfra), Some(true));
+        let nvidia = "https://integrate.api.nvidia.com/v1";
+        assert_eq!(
+            reads_pictures("moonshotai/kimi-k3.1-pro", nvidia),
+            Some(true)
+        );
+        let deepseek = "https://api.deepseek.com";
+        assert_eq!(reads_pictures("deepseek-v4-pro", deepseek), Some(false));
+        assert_eq!(reads_pictures("no-such-model", deepseek), None);
+    }
+
+    #[test]
+    fn whether_a_model_reads_pictures_is_asked_only_where_it_counts_and_nobody_said() {
+        let mut claude = claude();
+        let own = Prices {
+            input: 1.0,
+            output: 2.0,
+            cache_read: 0.1,
+            cache_write: 1.5,
+        };
+        claude.price_usd_per_million_tokens = Some(own);
+        claude.model.window_tokens = Some(200_000);
+        let outside = Wanted::in_a_session(SandboxSetting::Outside);
+        assert_eq!(provider_to_ask(&claude, outside), None);
+        let list = built_in("anthropic");
+        assert_eq!(fill_from(&mut claude, &list, TODAY, outside), None);
+        assert_eq!(claude.model.reads_pictures, None);
+
+        let os = Wanted::in_a_session(SandboxSetting::Os);
+        assert_eq!(provider_to_ask(&claude, os), Some("anthropic"));
+        let defaults = fill_from(&mut claude, &list, TODAY, os).unwrap();
+        assert_eq!(defaults.filled, ["model.reads_pictures"]);
+        assert_eq!(claude.model.reads_pictures, Some(true));
+
+        assert_eq!(fill_pictures_from_built_in(&mut claude, TODAY, os), None);
+        claude.model.reads_pictures = Some(false);
+        assert_eq!(provider_to_ask(&claude, os), None);
+        assert_eq!(fill_from(&mut claude, &list, TODAY, os), None);
+        assert_eq!(claude.model.reads_pictures, Some(false));
+    }
+
+    #[test]
+    fn each_part_of_the_built_in_catalog_says_when_it_was_taken() {
+        assert_eq!(built_in("anthropic").date, "2026-12-16");
+        assert_eq!(built_in("deepinfra").date, "2026-12-23");
+        assert_eq!(built_in("nvidia").date, "2026-12-23");
+    }
+
+    #[test]
+    fn a_picture_is_named_by_its_kind_or_by_its_type() {
+        let reads = |kinds: &str| {
+            let model = serde_json::from_str(kinds).unwrap();
+            model_facts(&model, TODAY).reads_pictures
+        };
+        let input = |kinds: &str| format!(r#"{{"modalities": {{"input": {kinds}}}}}"#);
+        assert_eq!(reads(&input(r#"["text", "image"]"#)), Some(true));
+        assert_eq!(reads(&input(r#"["text", "image/png"]"#)), Some(true));
+        assert_eq!(
+            reads(&input(r#"["text", "video", "application/pdf", "imagery"]"#)),
+            Some(false)
+        );
+        assert_eq!(reads("{}"), None);
     }
 }
