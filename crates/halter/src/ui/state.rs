@@ -26,7 +26,10 @@ use halter_core::retry::MAX_ATTEMPTS;
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
 use halter_core::rewind_targets::rewind_targets;
-use halter_core::session::{Event, recorded_allowed_hosts, recorded_servers_off};
+use halter_core::session::{
+    Event, recorded_allowed_hosts, recorded_servers_off, recorded_tool_words,
+};
+use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
 use halter_core::web_tools::{WHAT_IS_SENT, is_first_web_call};
 use jiff::{SignedDuration, Timestamp};
@@ -304,6 +307,9 @@ pub(crate) enum SettingsAsk {
     TakeBack(String),
     /// Switch this MCP server on or off in the open session, and leave the file as it is.
     SwitchServer(String, bool),
+    /// Give the tool that the model calls by this name another word in the open session, and leave
+    /// the file as it is.
+    SetToolHere(String, ToolWord),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -402,6 +408,8 @@ pub(crate) struct State {
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
+    // The words that the user gave tools of MCP servers on this screen, for the same reason.
+    tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
     replaced_by: Option<ReplacedBy>,
     /// The wait before the send key counts after a rewind.
@@ -566,6 +574,7 @@ impl State {
             start_says: Vec::new(),
             settings_changed: false,
             servers_switched: BTreeMap::new(),
+            tools_given: BTreeMap::new(),
             replaced_by: None,
             after_rewind: None,
             note: None,
@@ -1440,6 +1449,7 @@ impl State {
             settings_page::Asked::Change(shown, change) => SettingsAsk::Change(shown, change),
             settings_page::Asked::TakeBack(host) => SettingsAsk::TakeBack(host),
             settings_page::Asked::SwitchServer(name, on) => SettingsAsk::SwitchServer(name, on),
+            settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -1483,6 +1493,25 @@ impl State {
         self.servers_switched.extend(servers.clone());
         Action::Change(SessionChange {
             servers,
+            ..SessionChange::default()
+        })
+    }
+
+    /// The words that the user gave tools of MCP servers in the open session, by the name the
+    /// model calls each tool by.
+    pub(crate) fn words_given(&self) -> BTreeMap<String, ToolWord> {
+        let mut words = recorded_tool_words(&self.lines);
+        words.extend(self.tools_given.clone());
+        words
+    }
+
+    /// Takes in that the user gave the tool that the model calls by `name` this word, and returns
+    /// what tells the session.
+    pub(crate) fn give_word(&mut self, name: &str, word: ToolWord) -> Action {
+        let tools = BTreeMap::from([(name.to_owned(), word)]);
+        self.tools_given.extend(tools.clone());
+        Action::Change(SessionChange {
+            tools,
             ..SessionChange::default()
         })
     }
@@ -6572,6 +6601,35 @@ mod tests {
             told,
             Action::Change(SessionChange {
                 servers: [("github".to_owned(), true)].into(),
+                ..SessionChange::default()
+            })
+        );
+    }
+    #[test]
+    fn the_words_on_the_tools_are_the_records_with_what_was_given_since() {
+        let given = |tools: Value| serde_json::json!({ "tools": tools });
+        let mut state = opened_again(vec![
+            session_started(),
+            line(
+                1,
+                "00:00.000",
+                "session_changed",
+                given(serde_json::json!({"docs__search": "ask", "github__get_issue": "ask"})),
+            ),
+        ]);
+
+        let told = state.give_word("github__get_issue", ToolWord::Read);
+
+        let words: Vec<_> = state.words_given().into_iter().collect();
+        let expected = [
+            ("docs__search".to_owned(), ToolWord::Ask),
+            ("github__get_issue".to_owned(), ToolWord::Read),
+        ];
+        assert_eq!(words, expected);
+        assert_eq!(
+            told,
+            Action::Change(SessionChange {
+                tools: [("github__get_issue".to_owned(), ToolWord::Read)].into(),
                 ..SessionChange::default()
             })
         );

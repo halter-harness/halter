@@ -18,6 +18,7 @@ use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::network_use::NetworkUse;
 use crate::receipt::{Receipt, RewindKind};
+use crate::tool_word::ToolWord;
 
 /// The version of the record format this build writes.
 ///
@@ -85,6 +86,10 @@ pub struct SessionChange {
     /// keeps the tools of one that is off, and each call to them is refused.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, bool>,
+    /// The word that the user gave tools of MCP servers, by the name the model calls them by.
+    /// It holds in this process: a resume goes by the policy file again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, ToolWord>,
 }
 
 /// What a line of the record says happened.

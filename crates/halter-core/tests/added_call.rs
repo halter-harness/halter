@@ -802,7 +802,8 @@ async fn a_tool_that_is_off_is_refused_and_never_called() {
 
     let (status, text) = &results(&lines)[0];
     assert_eq!(*status, ToolStatus::RefusedByBoundary);
-    assert!(text.contains("is not set up now"), "{text}");
+    let reason = format!("the user switched the tool {ISSUE} off");
+    assert!(text.contains(&reason), "{text}");
     assert_eq!(started(&lines), 0);
     assert_eq!(runner.calls(), []);
 }

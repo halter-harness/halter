@@ -1,7 +1,7 @@
 //! The page of Halter's settings: one list of rows on each of its sheets, what the chosen row
 //! does, and the second screen that asks before the agent gets more freedom.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -9,6 +9,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::tool_word::ToolWord;
 use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
@@ -30,11 +31,14 @@ use crate::ui::theme::{Theme, ThemeName, marks};
 
 mod allowed_hosts;
 mod servers;
+mod tool_permission;
 
 pub(crate) use allowed_hosts::taken_back;
 pub(crate) use servers::switched_here;
 #[cfg(test)]
 pub(crate) use servers::tests as server_examples;
+use tool_permission::SetTool;
+pub(crate) use tool_permission::set_here;
 
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
@@ -59,7 +63,10 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
         PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
-        PolicyChange::Search(_) | PolicyChange::Tool { .. } => None,
+        PolicyChange::Tool { server, tool, word } => {
+            return tool_permission::saved_tool(server, tool, *word, in_force);
+        }
+        PolicyChange::Search(_) => None,
     };
     match flag {
         None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
@@ -120,6 +127,8 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
+    /// The user's word on each of its servers' tools, by the name the model calls it by.
+    pub(crate) tools: BTreeMap<String, ToolWord>,
     /// What is around the session's commands.
     pub(crate) sandbox: SandboxSetting,
     /// Who answers a call that needs a decision.
@@ -171,6 +180,9 @@ pub(crate) enum Asked {
     /// To switch this MCP server on or off in the open session alone, since the policy file has
     /// it that way already.
     SwitchServer(String, bool),
+    /// To give the tool that the model calls by this name another word in the open session alone,
+    /// since the policy file has it that way already.
+    SetToolHere(String, ToolWord),
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -221,6 +233,8 @@ enum Sheet {
     Servers,
     /// One of them.
     Server(String),
+    /// The permission of a server's tool, by the names of both.
+    Tool(String, String),
     /// The hosts that commands may reach.
     Hosts,
     /// The text field for one more, with what is typed so far.
@@ -244,6 +258,8 @@ enum Sheet {
 enum Question {
     /// Whether commands in this project may always reach this host.
     AllowHost(String),
+    /// Whether a tool may run without a question.
+    Unasked(SetTool),
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -298,6 +314,8 @@ enum OnReturn {
     Change(PolicyChange),
     /// To switch an MCP server on or off in the open session alone.
     SwitchServer(String, bool),
+    /// To give a tool another word in the open session alone, by the name the model calls it by.
+    SetToolHere(String, ToolWord),
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
@@ -306,13 +324,15 @@ enum OnReturn {
 }
 
 impl Question {
-    fn title(&self) -> &'static str {
-        match self {
+    fn title(&self) -> String {
+        let title = match self {
+            Question::Unasked(set) => return set.title(),
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
             Question::UnreadableRuns => "Let commands run that Halter can't read?",
-        }
+        };
+        title.to_owned()
     }
 
     fn words(&self, policy: &Policy, in_force: &InForce) -> String {
@@ -321,6 +341,7 @@ impl Question {
                 "Commands in {} can then send data to {host} without asking.",
                 in_force.project
             ),
+            Question::Unasked(set) => set.words(policy),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),
@@ -350,8 +371,10 @@ impl Question {
         }
     }
 
-    fn yes(&self) -> (&'static str, PolicyChange) {
-        match self {
+    /// What `y` does, in words and then for the page.
+    fn yes(&self) -> (String, OnReturn) {
+        let (words, change) = match self {
+            Question::Unasked(set) => return (set.yes(), set.to_do()),
             Question::AllowHost(host) => (
                 "allow it for this project",
                 PolicyChange::Host {
@@ -366,7 +389,8 @@ impl Question {
             Question::UnreadableRuns => {
                 ("let them run", PolicyChange::WhenAsked(WhenAsked::Refuse))
             }
-        }
+        };
+        (words.to_owned(), OnReturn::Change(change))
     }
 
     /// What Esc does.
@@ -374,7 +398,9 @@ impl Question {
         match self {
             Question::AllowHost(_) => "go back",
             Question::CheckpointsOff => "keep them on",
-            Question::ReviewerAnswers | Question::UnreadableRuns => "keep it as it is",
+            Question::Unasked(_) | Question::ReviewerAnswers | Question::UnreadableRuns => {
+                "keep it as it is"
+            }
         }
     }
 }
@@ -414,6 +440,12 @@ impl SettingsPage {
         let servers = &self.file.servers;
         let is_gone = |open: &OpenSheet| match &open.sheet {
             Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
+            Sheet::Tool(name, tool) => {
+                let tools = servers.iter().filter(|server| server.name == *name);
+                tools
+                    .flat_map(|server| &server.tools)
+                    .all(|listed| listed.name != *tool)
+            }
             _ => false,
         };
         if let Some(place) = self.open.iter().position(is_gone) {
@@ -492,8 +524,8 @@ impl SettingsPage {
         };
         match &self.sheet().sheet {
             Sheet::Question(question) => {
-                let change = question.yes().1;
-                return self.answer(change, code, policy);
+                let then = question.yes().1;
+                return self.answer(then, code, policy, look);
             }
             Sheet::AddHost(typed) => {
                 let typed = typed.clone();
@@ -503,6 +535,7 @@ impl SettingsPage {
             Sheet::Settings
             | Sheet::Servers
             | Sheet::Server(_)
+            | Sheet::Tool(..)
             | Sheet::Hosts
             | Sheet::Checkpoints
             | Sheet::KeepDays
@@ -590,12 +623,13 @@ impl SettingsPage {
             }
             Some(OnReturn::Change(change)) => Asked::Change(Box::new(policy), change),
             Some(OnReturn::SwitchServer(name, on)) => Asked::SwitchServer(name, on),
+            Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::Look(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
     }
 
-    fn answer(&mut self, change: PolicyChange, code: KeyCode, policy: Policy) -> Asked {
+    fn answer(&mut self, then: OnReturn, code: KeyCode, policy: Policy, look: Appearance) -> Asked {
         if !matches!(code, KeyCode::Char('y' | 'Y')) {
             return Asked::Nothing;
         }
@@ -607,7 +641,7 @@ impl SettingsPage {
         if matches!(self.sheet().sheet, Sheet::AddHost(_)) {
             self.open.pop();
         }
-        Asked::Change(Box::new(policy), change)
+        self.enter(Some(then), policy, look)
     }
 
     /// What Esc does on the sheet in sight.
@@ -671,7 +705,7 @@ impl SettingsPage {
         };
         let sheet = self.sheet();
         if let Sheet::Question(question) = &sheet.sheet {
-            let mut lines = vec![title(question.title()), Line::default()];
+            let mut lines = vec![title(&question.title()), Line::default()];
             lines.extend(paragraph(
                 &question.words(policy, &self.in_force),
                 room,
@@ -878,6 +912,8 @@ impl Sheet {
     fn title(&self) -> String {
         let title = match self {
             Sheet::Server(name) => return format!("MCP server {name}"),
+            Sheet::Tool(_, tool) => return format!("Permission for {tool}"),
+            Sheet::Question(question) => return question.title(),
             Sheet::Settings => "Settings",
             Sheet::Servers => "MCP servers",
             Sheet::Hosts => "Allowed hosts",
@@ -889,7 +925,6 @@ impl Sheet {
             Sheet::Look("/theme") => "Theme",
             Sheet::Look("/spacing") => "Spacing",
             Sheet::Look(_) => "View",
-            Sheet::Question(question) => question.title(),
         };
         title.to_owned()
     }
@@ -944,6 +979,12 @@ fn tables(
                 || vec![no_rows()],
                 |server| servers::server_tables(server, servers, in_force),
             )
+        }
+        Sheet::Tool(name, tool) => {
+            let server = servers.iter().find(|server| server.name == *name);
+            vec![server.map_or_else(no_rows, |server| {
+                tool_permission::choices(server, tool, servers, in_force)
+            })]
         }
         Sheet::Hosts => {
             let add = Table {
@@ -1458,6 +1499,7 @@ pub(crate) mod tests {
             servers: Vec::new(),
             first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
+            tools: BTreeMap::new(),
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,

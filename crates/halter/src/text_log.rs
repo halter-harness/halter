@@ -13,6 +13,8 @@ use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::mcp_pages::word;
+
 /// The text for one recorded line, ending in a newline, or none for a line with nothing to show.
 pub(crate) fn render(line: &Line) -> Option<String> {
     let text = match &line.entry {
@@ -122,7 +124,12 @@ fn session_changed(change: &SessionChange) -> String {
         let switched = if *is_on { "on" } else { "off" };
         format!("MCP server {server} switched {switched}\n")
     });
-    now.into_iter().chain(back).chain(servers).collect()
+    let tools = change.tools.iter().map(|(tool, given)| {
+        let given = word(*given);
+        format!("MCP tool {tool} set to {given}\n")
+    });
+    let all = now.into_iter().chain(back).chain(servers).chain(tools);
+    all.collect()
 }
 
 fn rewound(target: u64, receipt: &Receipt) -> String {
@@ -445,6 +452,7 @@ mod tests {
     use halter_core::event::CalledServer;
     use halter_core::model::ModelFailure;
     use halter_core::receipt::FilesUntouched;
+    use halter_core::tool_word::ToolWord;
     use jiff::Timestamp;
 
     use super::*;
@@ -630,6 +638,22 @@ mod tests {
         assert_eq!(
             session_changed(&change),
             "MCP server docs switched on\nMCP server github switched off\n"
+        );
+    }
+
+    #[test]
+    fn a_tool_that_got_another_permission_is_named_with_the_files_word_for_it() {
+        let change = SessionChange {
+            tools: [
+                ("docs__search".to_owned(), ToolWord::Read),
+                ("github__create_issue".to_owned(), ToolWord::Off),
+            ]
+            .into(),
+            ..SessionChange::default()
+        };
+        assert_eq!(
+            session_changed(&change),
+            "MCP tool docs__search set to read\nMCP tool github__create_issue set to off\n"
         );
     }
 

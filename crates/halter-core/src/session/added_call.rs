@@ -6,11 +6,11 @@ use tokio::sync::oneshot;
 
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
-    only_when_sent, recorded_servers_off, until_done,
+    only_when_sent, recorded_servers_off, recorded_tool_words, until_done,
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, REFUSED_HOLDS_A_CREDENTIAL,
-    REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off,
+    REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off, tool_switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
@@ -42,7 +42,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let findings = tool_findings(tool.word, &name, &input, &self.log.lines);
+        let findings = tool_findings(self.word_on(&tool), &name, &input, &self.log.lines);
         if !allowed
             && !findings.is_empty()
             && let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
@@ -95,13 +95,24 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
-    /// The status and the text of the result of a call to `tool` while its server is switched off,
-    /// or none while it is on.
+    /// The user's word on `tool` as it is now.
+    fn word_on(&self, tool: &AddedTool) -> ToolWord {
+        let given = recorded_tool_words(&self.log.lines);
+        given.get(&tool.spec.name).copied().unwrap_or(tool.word)
+    }
+
+    /// The status and the text of the result of a call to `tool` while the user has it or its
+    /// server switched off, or none while both are on.
     fn refused_as_off(&self, tool: &AddedTool) -> Option<(ToolStatus, String)> {
-        let server = &tool.server.as_ref()?.name;
-        recorded_servers_off(&self.log.lines)
-            .contains(server)
-            .then(|| (ToolStatus::RefusedByBoundary, switched_off(server)))
+        let servers_off = recorded_servers_off(&self.log.lines);
+        let server = tool.server.as_ref().map(|server| &server.name);
+        let server_off = server.filter(|server| servers_off.contains(*server));
+        let tool_off =
+            || (self.word_on(tool) == ToolWord::Off).then(|| tool_switched_off(&tool.spec.name));
+        let text = server_off
+            .map(|server| switched_off(server))
+            .or_else(tool_off)?;
+        Some((ToolStatus::RefusedByBoundary, text))
     }
 
     /// Ends the programs of the servers that are switched off. The first call to one that is on
@@ -234,9 +245,6 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         if let Some(refusal) = self.refused_as_off(tool) {
             return Err(refusal);
-        }
-        if tool.word == ToolWord::Off {
-            return refused(REFUSED_NOT_SET_UP);
         }
         match tool.web.and_then(|web| web.refusal(input, &self.log.lines)) {
             Some(refusal) => Err(refusal),

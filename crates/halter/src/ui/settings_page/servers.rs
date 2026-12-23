@@ -2,10 +2,10 @@
 
 use halter_core::policy::PolicyChange;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_core::tool_word::ToolWord;
 
+use super::tool_permission::tool_row;
 use super::{InForce, OnReturn, Row, Sheet, Table};
-use crate::listed_servers::{ListedServer, ListedTool, ServerProblem, past_a_limit};
+use crate::listed_servers::{ListedServer, ServerProblem, past_a_limit};
 use crate::mcp_pages::tokens;
 
 /// The row that opens the list.
@@ -130,7 +130,9 @@ pub(super) fn server_tables(
         let tools = server.tools.iter();
         tables.push(Table {
             headings: vec!["Tool", "Permission", "Definition"],
-            rows: tools.map(|tool| tool_row(&server.name, tool)).collect(),
+            rows: tools
+                .map(|tool| tool_row(&server.name, tool, in_force))
+                .collect(),
         });
     }
     tables
@@ -233,40 +235,6 @@ fn new_sessions_only(name: &str, in_force: &InForce) -> String {
     }
 }
 
-fn tool_row(server: &str, tool: &ListedTool) -> Row {
-    let review = format!("Look at it with `halter mcp review {server}`.");
-    let (definition, about) = match &tool.definition {
-        Some(definition) => (
-            format!("{} tokens", tokens(definition.bytes)),
-            format!("{server} says of it: \"{}\"", definition.description),
-        ),
-        None => (
-            "Not reviewed yet".to_owned(),
-            format!("You have not approved it, so the model doesn't get it. {review}"),
-        ),
-    };
-    let edit = format!("To change its permission, edit tools under [mcp.{server}] in policy.toml.");
-    Row {
-        name: tool.name.clone(),
-        value: permission(tool.word).to_owned(),
-        more: vec![definition],
-        about: vec![about, edit],
-        does: String::new(),
-        then: OnReturn::Nothing,
-        removes: None,
-    }
-}
-
-/// What the page calls a tool's permission.
-fn permission(word: ToolWord) -> &'static str {
-    match word {
-        ToolWord::Read => "Always allow",
-        ToolWord::Ask => "Ask",
-        ToolWord::Free => "Auto",
-        ToolWord::Off => "Off",
-    }
-}
-
 /// What the page says once the policy file has the server `name` on or off, and the open session
 /// goes by `in_force`.
 pub(super) fn saved_server(name: &str, on: bool, in_force: &InForce) -> String {
@@ -290,12 +258,13 @@ pub(crate) fn switched_here(name: &str, on: bool) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use halter_core::tool_word::ToolWord;
     use ratatui::crossterm::event::KeyCode;
 
     use super::super::tests::{file, in_force, press, press_all, text};
     use super::super::{Asked, PolicyFile, SettingsPage};
     use super::*;
-    use crate::listed_servers::Definition;
+    use crate::listed_servers::{Definition, ListedTool};
 
     const RETURN: KeyCode = KeyCode::Enter;
 
@@ -355,6 +324,7 @@ pub(crate) mod tests {
             servers: ["github", "docs"].map(str::to_owned).to_vec(),
             first_servers: ["github", "docs", "crm"].map(str::to_owned).to_vec(),
             servers_off: ["docs".to_owned()].into(),
+            tools: [("github__get_issue".to_owned(), ToolWord::Read)].into(),
             ..in_force()
         }
     }
@@ -367,7 +337,7 @@ pub(crate) mod tests {
     }
 
     /// The sheet of `server` in a session as `in_force` says.
-    fn on(server: ListedServer, in_force: InForce) -> SettingsPage {
+    pub(in super::super) fn on(server: ListedServer, in_force: InForce) -> SettingsPage {
         let mut page = SettingsPage::new(with(vec![server]), in_force);
         press_all(&mut page, &[RETURN, RETURN]);
         page
@@ -525,13 +495,16 @@ pub(crate) mod tests {
         assert_eq!(row("create_issue"), "create_issue Ask Not reviewed yet");
         assert_eq!(row("get_issue"), "get_issue Always allow 212 tokens");
         assert!(shown.contains("You have not approved it"), "{shown}");
+        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        assert_eq!(text(&page), shown, "there is nothing to choose yet");
         press(&mut page, KeyCode::Down);
         let shown = text(&page);
         assert!(
             shown.contains("github says of it: \"Get one issue.\""),
             "{shown}"
         );
-        assert_eq!(press(&mut page, RETURN), Asked::Nothing);
+        press(&mut page, RETURN);
+        assert!(text(&page).contains("Permission for get_issue"));
     }
 
     #[test]

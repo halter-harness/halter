@@ -12,7 +12,7 @@ use std::time::Duration;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::notes::NoteAnswer;
-use halter_core::policy::{ChangeOutcome, PolicyChange};
+use halter_core::policy::{ChangeOutcome, PolicyChange, offered_tool_name};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
@@ -41,7 +41,7 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
 use crate::ui::settings_page::{
-    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, switched_here, taken_back,
+    BrokenFile, CHANGED_MEANWHILE, InForce, PolicyFile, saved, set_here, switched_here, taken_back,
 };
 use crate::ui::state::{Action, Focus, NotesAsk, ScreenAction, SettingsAsk, State};
 use crate::ui::terminal::{self, Mouse, Screen};
@@ -417,6 +417,13 @@ fn do_with_settings(
                     changed = Some(state.switch_server(name, *on));
                     in_force = in_force_now(state, facts, handover);
                 }
+                if let PolicyChange::Tool { server, tool, word } = &change
+                    && let name = offered_tool_name(server, tool)
+                    && in_force.tools.contains_key(&name)
+                {
+                    changed = Some(state.give_word(&name, *word));
+                    in_force = in_force_now(state, facts, handover);
+                }
                 said = Some(saved(&change, &new, &in_force));
                 state.settings_changed = true;
                 policy = Some(new);
@@ -442,6 +449,11 @@ fn do_with_settings(
             changed = Some(state.switch_server(&name, on));
             in_force = in_force_now(state, facts, handover);
             said = Some(switched_here(&name, on));
+        }
+        SettingsAsk::SetToolHere(name, word) => {
+            changed = Some(state.give_word(&name, word));
+            in_force = in_force_now(state, facts, handover);
+            said = Some(set_here(&name, word));
         }
         SettingsAsk::OpenFile(line) => {
             said = opened(screen, handover, &settings.file, line)?;
@@ -471,6 +483,7 @@ fn do_with_settings(
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.tools.extend(state.words_given());
     if let Some(hosts) = &handover.public_hosts {
         in_force.policy_hosts.extend(hosts.as_written());
         in_force.host_rule = Some(hosts.rule());

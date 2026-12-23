@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      Set get_issue to Auto?
+
+      The model can then call
+      get_issue without asking you,
+      until the session has read a
+      web page or an MCP tool result.
+      y set it to Auto
+
+   esc keep it as it is  cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

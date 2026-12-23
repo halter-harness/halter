@@ -130,30 +130,82 @@ async fn a_tool_marked_ask_runs_once_the_person_allows_it() {
     assert_eq!(runner.calls().len(), 1);
 }
 
+/// Gives GitHub's made-up tool `word` in the open session.
+fn give(word: ToolWord) -> Command {
+    Command::Change(SessionChange {
+        tools: [(ISSUE.to_owned(), word)].into(),
+        ..SessionChange::default()
+    })
+}
+
 #[tokio::test]
-async fn a_yes_to_a_call_counts_for_nothing_once_its_server_is_switched_off() {
-    let scratch = Scratch::new();
-    let runner = StandIn::answering([]);
-    let setup = asking(&scratch, ToolWord::Ask, WhenAsked::Ask, &runner);
-    let model = model(vec![vec![issue("call_1")]]);
-    let mut handle = start(setup, "read issue 413".to_owned(), model, None).unwrap();
-    question(&mut handle).await;
+async fn a_yes_to_a_call_counts_for_nothing_once_its_server_or_its_tool_is_switched_off() {
+    for (switch, reason) in [
+        (switch_github(false), "switched the MCP server github off"),
+        (
+            give(ToolWord::Off),
+            "switched the tool github__get_issue off",
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([]);
+        let setup = asking(&scratch, ToolWord::Ask, WhenAsked::Ask, &runner);
+        let model = model(vec![vec![issue("call_1")]]);
+        let mut handle = start(setup, "read issue 413".to_owned(), model, None).unwrap();
+        question(&mut handle).await;
 
-    let allow = Command::Decide {
-        call_id: "call_1".to_owned(),
-        decision: Decision::Allowed,
-    };
-    handle.commands.send(switch_github(false)).await.unwrap();
-    handle.commands.send(allow).await.unwrap();
-    let (_, lines) = end(handle).await;
+        let allow = Command::Decide {
+            call_id: "call_1".to_owned(),
+            decision: Decision::Allowed,
+        };
+        handle.commands.send(switch).await.unwrap();
+        handle.commands.send(allow).await.unwrap();
+        let (_, lines) = end(handle).await;
 
-    assert_eq!(steps(&lines), ["Allowed by Person", "RefusedByBoundary"]);
-    assert!(
-        results(&lines)[0]
-            .1
-            .contains("switched the MCP server github off")
-    );
-    assert_eq!(runner.calls(), []);
+        assert_eq!(steps(&lines), ["Allowed by Person", "RefusedByBoundary"]);
+        let text = &results(&lines)[0].1;
+        assert!(text.contains(reason), "{text}");
+        assert_eq!(runner.calls(), []);
+    }
+}
+
+#[tokio::test]
+async fn a_word_given_in_the_open_session_counts_from_the_next_call_until_a_resume() {
+    let ran = ["started", "Completed"];
+    let asked = ["asked", "Refused by RefuseSetting", "RefusedByBoundary"];
+    for (at_first, given, expected) in [
+        (ToolWord::Ask, ToolWord::Read, &ran[..]),
+        (ToolWord::Ask, ToolWord::Free, &ran),
+        (ToolWord::Read, ToolWord::Ask, &asked),
+        (ToolWord::Read, ToolWord::Off, &["RefusedByBoundary"]),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([text("open"), text("open")]);
+        let setup = asking(&scratch, at_first, WhenAsked::Refuse, &runner);
+        let first = model(vec![vec![issue("call_1")]]);
+        let handle = start(setup, "read issue 413".to_owned(), first.clone(), None).unwrap();
+        handle.commands.send(give(given)).await.unwrap();
+        let (_, lines) = end(handle).await;
+
+        assert_eq!(steps(&lines), expected, "{at_first:?} {given:?}");
+        // The tool stays as it is, so the provider's cache still holds it.
+        for request in first.requests() {
+            assert!(request.tools.iter().any(|tool| tool.name == ISSUE));
+        }
+
+        // The resume reads the policy file again, which has the first word here.
+        let setup = scratch.resume_setup(vec![marked(at_first, &runner)]);
+        let again = Some("again".to_owned());
+        let next = model(vec![vec![issue("call_2")]]);
+        let handle = resume(scratch.stopped(), setup, again, next, None).unwrap();
+        let (_, lines) = end(handle).await;
+        let as_at_first = if at_first == ToolWord::Ask {
+            &asked[..]
+        } else {
+            &ran
+        };
+        assert_eq!(steps(&lines), as_at_first, "{at_first:?} {given:?}");
+    }
 }
 
 #[tokio::test]

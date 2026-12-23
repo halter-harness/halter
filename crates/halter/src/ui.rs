@@ -49,7 +49,7 @@ mod terminal;
 mod theme;
 mod tool_question;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::AsFd;
@@ -77,6 +77,7 @@ use halter_core::session::{Command, OpenSessionHandle, SessionError, open as ope
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, last_prompt, sessions_of};
 use halter_core::skills::SKILLS_FOLDER;
+use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -557,6 +558,7 @@ fn in_force(
         servers: servers_of(tools),
         first_servers: servers_of(tools),
         servers_off: BTreeSet::new(),
+        tools: words_on(tools),
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
@@ -566,6 +568,14 @@ fn in_force(
         },
         keep_days: policy.checkpoints.keep_days,
     }
+}
+
+/// The user's word on each of `tools` that is an MCP server's.
+fn words_on(tools: &[AddedTool]) -> BTreeMap<String, ToolWord> {
+    let of_servers = tools.iter().filter(|tool| tool.server.is_some());
+    of_servers
+        .map(|tool| (tool.spec.name.clone(), tool.word))
+        .collect()
 }
 
 /// The MCP servers that `tools` belong to.

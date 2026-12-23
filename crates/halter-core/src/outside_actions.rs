@@ -1,5 +1,6 @@
 //! What a session's commands may have changed that no rewind takes back, from its record.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::approval::{Decision, Question};
@@ -55,6 +56,8 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
         .and_then(|manifest| manifest.extensions.as_ref())
         .map_or(&[][..], |extensions| &extensions.servers);
     let mut servers = first_servers;
+    // What the user changed about them since the process of the last resume began.
+    let mut changed: BTreeMap<&str, ToolWord> = BTreeMap::new();
     let mut asked = None;
     let mut allowed = None;
     // Calls run one at a time, so a command that a line has started ends before the next one.
@@ -69,6 +72,11 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
             } => {
                 boundary = own.as_deref().or(first);
                 servers = own_servers.as_deref().unwrap_or(first_servers);
+                changed.clear();
+            }
+            Entry::SessionChanged(change) => {
+                let tools = change.tools.iter();
+                changed.extend(tools.map(|(name, word)| (name.as_str(), *word)));
             }
             Entry::ApprovalRequested {
                 call_id, question, ..
@@ -106,8 +114,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     let action = started(line.seq, command, grants, allowed_when_asked);
                     running = Some((call_id, action));
                 }
+                let word = changed.get(name.as_str()).copied();
                 if let Some(server) = server
-                    && word_on(servers, name) != Some(ToolWord::Read)
+                    && word.or_else(|| word_on(servers, name)) != Some(ToolWord::Read)
                 {
                     calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
@@ -459,7 +468,9 @@ mod tests {
     }
 
     #[test]
-    fn a_call_counts_with_the_word_of_the_process_that_made_it() {
+    fn a_call_counts_with_the_word_that_held_when_it_was_made() {
+        let given =
+            |word: &str| json!({"type": "session_changed", "tools": {"github__get_issue": word}});
         let mut stricter = resumed(None);
         stricter["servers"] = github(&[("get_issue", "ask")]);
         let mut lines = record(vec![
@@ -468,6 +479,13 @@ mod tests {
             called("c2", "get_issue", "completed"),
             resumed(None),
             called("c3", "get_issue", "completed"),
+            given("free"),
+            called("c4", "get_issue", "completed"),
+            given("read"),
+            called("c5", "get_issue", "completed"),
+            given("ask"),
+            resumed(None),
+            called("c6", "get_issue", "completed"),
         ]);
         let mut first = first_line();
         first["extensions"] = json!({"servers": github(&[("get_issue", "read")])});
@@ -477,7 +495,10 @@ mod tests {
 
         assert_eq!(
             reach.outside_calls,
-            [outside_call(4, "get_issue", CallOutcome::Done)]
+            [
+                outside_call(4, "get_issue", CallOutcome::Done),
+                outside_call(10, "get_issue", CallOutcome::Done),
+            ]
         );
     }
 

@@ -1450,6 +1450,7 @@ mod tests {
     use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
+    use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
     use serde_json::json;
 
@@ -3114,6 +3115,43 @@ mod tests {
                 _,
                 PolicyChange::Server { ref name, on: false }
             ))) if name == "github"
+        ));
+    }
+
+    #[test]
+    fn a_tools_permissions_are_listed_and_a_freer_one_asks_first() {
+        use crate::ui::settings_page::server_examples::{here, server, with};
+
+        let mut state = finished();
+        let mut github = server("github", true);
+        github.tools[1].word = ToolWord::Ask;
+        let mut in_force = here();
+        let name = "github__get_issue".to_owned();
+        in_force.tools = [(name, ToolWord::Ask)].into();
+        state.show_settings(with(vec![github]), in_force, None);
+        press(&mut state, &[ENTER, ENTER, DOWN, DOWN, ENTER, DOWN]);
+        for (name, columns, rows) in [
+            ("settings-tool", 100, 30),
+            ("settings-tool-80", 80, 24),
+            ("settings-tool-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        press(&mut state, &[ENTER]);
+        for (name, columns, rows) in [
+            ("settings-tool-question-40", 40, 12),
+            ("settings-tool-question", 100, 30),
+        ] {
+            assert_fixture(name, &drawn(&mut state, columns, rows, "00:50.000"));
+        }
+        let yes = KeyEvent::from(KeyCode::Char('y'));
+        state.take_key_at(yes, at("00:55.000"));
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::Settings(SettingsAsk::Change(
+                _,
+                PolicyChange::Tool { ref tool, word: ToolWord::Free, .. }
+            ))) if tool == "get_issue"
         ));
     }
 
