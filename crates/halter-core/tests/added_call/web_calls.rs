@@ -176,6 +176,48 @@ async fn an_address_that_nobody_gave_is_refused_where_no_person_answers_at_once(
 }
 
 #[tokio::test]
+async fn an_editor_is_asked_about_an_address_only_when_a_person_answers_there() {
+    let name = "Example Editor 1.2".to_owned();
+    for (person, asks) in [
+        (PersonAt::Editor(name.clone()), true),
+        (PersonAt::PerhapsEditor(name), false),
+    ] {
+        let scratch = Scratch::new();
+        let runner = StandIn::answering([]);
+        let setup = SessionSetup {
+            when_asked: WhenAsked::Ask,
+            person: person.clone(),
+            ..scratch.setup(web_tools(&runner))
+        };
+        let model = model(vec![vec![fetch("call_1", "https://linked.example/")]]);
+        let mut handle = open(setup, model, None).unwrap();
+        let message = Command::Message("read it".to_owned());
+        handle.commands.send(message).await.unwrap();
+
+        let asked = within_3_seconds(async {
+            loop {
+                match handle.events.recv().await {
+                    Some(Event::Recorded(line)) => match line.entry {
+                        Entry::ApprovalRequested { .. } => return true,
+                        Entry::PromptEnded { .. } => return false,
+                        _ => {}
+                    },
+                    Some(_) => {}
+                    None => panic!("the session ended before its prompt"),
+                }
+            }
+        })
+        .await;
+        handle.commands.send(Command::Close).await.unwrap();
+        within_3_seconds(async { while handle.events.recv().await.is_some() {} }).await;
+        handle.finish().await.unwrap();
+
+        assert_eq!(asked, asks, "{person:?}");
+        assert_eq!(runner.calls(), []);
+    }
+}
+
+#[tokio::test]
 async fn the_first_search_asks_whether_it_is_on_and_the_answer_holds_for_the_session() {
     for (decision, after, later) in [
         (

@@ -42,6 +42,7 @@ use halter_core::model::{
     Usage,
 };
 use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
@@ -49,7 +50,7 @@ use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
-use halter_core::session::{Command, Event, SessionHandle, SessionSetup, start};
+use halter_core::session::{Command, Event, SessionHandle, SessionSetup, open, start};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::sha256::sha256_hex;
 use halter_core::tool::ToolSpec;
@@ -174,7 +175,7 @@ impl Scratch {
             extensions: None,
             added_tools,
             hooks: Vec::new(),
-            asks_about_hosts: true,
+            person: PersonAt::Terminal,
         }
     }
 
@@ -1069,7 +1070,7 @@ async fn with_a_container_as_the_boundary_nothing_that_is_set_up_is_offered() {
     let setup = SessionSetup {
         extensions: Some(everything),
         added_tools: vec![issue_tool(&runner)],
-        asks_about_hosts: true,
+        person: PersonAt::Terminal,
         ..outside(&scratch)
     };
 
