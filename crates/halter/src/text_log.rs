@@ -59,8 +59,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             decision,
             decided_by,
             waited_ms,
+            editor,
             ..
-        } => approval_decided(*decision, *decided_by, *waited_ms),
+        } => approval_decided(*decision, *decided_by, editor.as_deref(), *waited_ms),
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
         // The call's result says that a hook refused the call or failed after it.
         Entry::HookFinished { .. } => return None,
@@ -339,9 +340,15 @@ fn approval_reviewed(model: &str, answer: ReviewAnswer, quotes: &[String], took_
     )
 }
 
-fn approval_decided(decision: Decision, decided_by: DecidedBy, waited_ms: u64) -> String {
+fn approval_decided(
+    decision: Decision,
+    decided_by: DecidedBy,
+    editor: Option<&str>,
+    waited_ms: u64,
+) -> String {
+    let through = editor.map_or_else(String::new, |name| format!(" {}", shown(name)));
     format!(
-        "  {} by {} after {:.1} s\n",
+        "  {} by {}{through} after {:.1} s\n",
         wire_name(&decision),
         wire_name(&decided_by).replace('_', " "),
         seconds(waited_ms)
@@ -705,12 +712,12 @@ mod tests {
     #[test]
     fn a_decision_says_who_made_it_and_how_long_it_took() {
         assert_eq!(
-            approval_decided(Decision::Refused, DecidedBy::RefuseSetting, 0),
+            approval_decided(Decision::Refused, DecidedBy::RefuseSetting, None, 0),
             "  refused by refuse setting after 0.0 s\n"
         );
         assert_eq!(
-            approval_decided(Decision::Allowed, DecidedBy::Person, 3_250),
-            "  allowed by person after 3.2 s\n"
+            approval_decided(Decision::Allowed, DecidedBy::Editor, Some("Zed 1.2"), 3_250),
+            "  allowed by editor Zed 1.2 after 3.2 s\n"
         );
     }
 

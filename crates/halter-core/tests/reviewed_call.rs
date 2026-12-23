@@ -24,6 +24,7 @@ use halter_core::model::{
     Block, DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
@@ -164,7 +165,7 @@ fn setup(
         extensions: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
-        asks_about_hosts: true,
+        person: PersonAt::Terminal,
     }
 }
 
@@ -796,6 +797,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
         skills: None,
+        person: PersonAt::Terminal,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

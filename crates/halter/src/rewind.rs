@@ -9,6 +9,7 @@ use halter_core::event::{Entry, Line};
 use halter_core::grant::Grants;
 use halter_core::limits::Limits;
 use halter_core::manifest::Manifest;
+use halter_core::person_at::PersonAt;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::record::{lock_session, read_lines};
 use halter_core::resume::{ResumeSetup, StoppedSession, preview_rewind, rewind as rewind_session};
@@ -136,6 +137,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
         os_sandbox,
         checkpoints,
         skills: None,
+        person: PersonAt::Nowhere,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

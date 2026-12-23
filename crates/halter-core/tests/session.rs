@@ -21,6 +21,7 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
     ProviderContent, StopReason, Usage,
 };
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::profile::{ContextSettings, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -130,7 +131,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         extensions: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
-        asks_about_hosts: true,
+        person: PersonAt::Terminal,
     }
 }
 

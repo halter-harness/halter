@@ -8,6 +8,7 @@ use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, SearchSettings};
 use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::reviewer::Fallback;
@@ -37,22 +38,26 @@ pub(crate) struct WebTools {
 /// Whether the user can be asked, while the session runs, if the web search is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AskingAboutSearch {
-    /// A person at the terminal answers questions as they come.
+    /// A person at the terminal or in an editor answers questions as they come.
     Possible,
     /// Nobody does, so a search that was not chosen stays off.
     NotPossible,
 }
 
 impl AskingAboutSearch {
-    /// Whether it is possible in a session whose questions `when_asked` answers, with `fallback`
-    /// for those that the reviewer model leaves open.
-    pub(crate) fn in_a_session(when_asked: WhenAsked, fallback: Option<Fallback>) -> Self {
-        let person = match when_asked {
+    /// Whether it is possible in a session with a `person` there and whose questions `when_asked`
+    /// answers, with `fallback` for those that the reviewer model leaves open.
+    pub(crate) fn in_a_session(
+        person: &PersonAt,
+        when_asked: WhenAsked,
+        fallback: Option<Fallback>,
+    ) -> Self {
+        let asks = match when_asked {
             WhenAsked::Ask => true,
             WhenAsked::Review => fallback == Some(Fallback::Person),
             WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow => false,
         };
-        if person {
+        if asks && person.is_certain() {
             AskingAboutSearch::Possible
         } else {
             AskingAboutSearch::NotPossible
@@ -258,8 +263,11 @@ mod tests {
                 AskingAboutSearch::NotPossible,
             ),
         ] {
-            let asking = AskingAboutSearch::in_a_session(when_asked, fallback);
-            assert_eq!(asking, expected, "{when_asked:?}, {fallback:?}");
+            let there = AskingAboutSearch::in_a_session(&PersonAt::Terminal, when_asked, fallback);
+            assert_eq!(there, expected, "{when_asked:?}, {fallback:?}");
+            let perhaps = PersonAt::PerhapsEditor("Zed".to_owned());
+            let unsure = AskingAboutSearch::in_a_session(&perhaps, when_asked, fallback);
+            assert_eq!(unsure, AskingAboutSearch::NotPossible);
         }
     }
 }

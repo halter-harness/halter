@@ -157,6 +157,7 @@ fn the_boundary_record_holds_a_host_question_and_a_reviewed_command_question() {
             decision: Decision::Allowed,
             decided_by: DecidedBy::Person,
             waited_ms: 7_380,
+            editor: None,
             ..
         }
     ));

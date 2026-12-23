@@ -10,12 +10,12 @@ repository.workspace = true
 agent-client-protocol.workspace = true
 futures-util = { workspace = true, features = ["sink", "std"] }
 halter-core = { path = "../halter-core" }
+jiff.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync"] }
 
 [dev-dependencies]
-jiff.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util", "time"] }
 
 [lints]
