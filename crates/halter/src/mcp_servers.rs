@@ -28,7 +28,7 @@ use crate::sandboxed_server::SandboxedServer;
 const MOST_TOOLS: usize = 20;
 
 /// The most bytes that one tool's name, description and input may take in each request.
-const MOST_TOOL_BYTES: usize = 4 * 1024;
+pub(crate) const MOST_TOOL_BYTES: usize = 4 * 1024;
 
 /// The most bytes that the tools of all servers may take together.
 const MOST_BYTES: usize = 16 * 1024;
@@ -46,7 +46,7 @@ pub(crate) struct Servers {
 
 /// Why a server of the project is not used.
 #[derive(Debug, PartialEq, Eq)]
-enum LeftOut {
+pub(crate) enum LeftOut {
     /// The user has not said yes to it.
     NotApproved,
     /// Its settings are not those the user said yes to.
@@ -110,7 +110,7 @@ pub(crate) fn servers_for_a_new_session(
         }
         servers.notices.push(left_out(server, why));
     }
-    check_sizes(&servers.tools).map_err(Outcome::CannotRun)?;
+    check_sizes(&sizes(&servers.tools)).map_err(Outcome::CannotRun)?;
     servers.notices.extend(unmasked(policy, &servers.offered));
     Ok(servers)
 }
@@ -196,15 +196,13 @@ fn as_at_start(
 /// A sentence for each credential of the servers `used` that is too short to look for in what
 /// they answer.
 fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
-    let is_short =
-        |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
     let mut notices = Vec::new();
     for server in used {
         let settings = policy.extensions.servers.get(&server.name);
         let Some(ServerPlace::Local(local)) = settings.map(|settings| &settings.place) else {
             continue;
         };
-        for name in local.credentials.iter().filter(is_short) {
+        for name in short_credentials(local) {
             notices.push(format!(
                 "The value of {name}, which the MCP server {} gets, is shorter than \
                  {SHORTEST_MASKED} characters, so it is not masked in output.",
@@ -213,6 +211,13 @@ fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
         }
     }
     notices
+}
+
+/// The credentials of a server whose values are too short to look for in what it writes.
+pub(crate) fn short_credentials(server: &LocalServer) -> impl Iterator<Item = &String> {
+    let is_short =
+        |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
+    server.credentials.iter().filter(is_short)
 }
 
 /// No servers, because what the user approved can't be read, for this reason.
@@ -272,18 +277,18 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
 }
 
 /// Whether the policy lists tools of a server and switches off each of them.
-fn is_switched_off(settings: &ServerSettings) -> bool {
+pub(crate) fn is_switched_off(settings: &ServerSettings) -> bool {
     !settings.tools.is_empty() && switched_on(settings).next().is_none()
 }
 
 /// The tools of a server that the policy lists and does not switch off.
-fn switched_on(settings: &ServerSettings) -> impl Iterator<Item = (&String, &ToolWord)> {
+pub(crate) fn switched_on(settings: &ServerSettings) -> impl Iterator<Item = (&String, &ToolWord)> {
     let tools = settings.tools.iter();
     tools.filter(|(_, word)| **word != ToolWord::Off)
 }
 
-/// A server that may be started, or why it may not.
-fn usable<'a>(
+/// A server that may be started, or why it may not. Its files are not looked at.
+pub(crate) fn usable<'a>(
     settings: &'a ServerSettings,
     approved: Option<&'a ApprovedServer>,
 ) -> Result<(&'a LocalServer, &'a ApprovedServer), LeftOut> {
@@ -326,28 +331,31 @@ pub(crate) fn credential_problem(name: &str, value: &OsStr) -> Option<Credential
 }
 
 fn left_out(server: &str, why: &LeftOut) -> String {
+    format!("The MCP server {server} is off: {}", reason(server, why))
+}
+
+/// Why `server` is left out, in words that follow a colon.
+pub(crate) fn reason(server: &str, why: &LeftOut) -> String {
     let review = format!("Look at it with `halter mcp review {server}`.");
     match why {
         LeftOut::NotApproved => {
-            format!("The MCP server {server} is off: you have not approved it. {review}")
+            format!("you have not approved it. {review}")
         }
         LeftOut::Changed(change) => {
-            format!("The MCP server {server} is off: {change} since you approved it. {review}")
+            format!("{change} since you approved it. {review}")
         }
-        LeftOut::Hosted => format!(
-            "The MCP server {server} is off: this version of Halter does not use servers on \
-             other machines yet."
-        ),
+        LeftOut::Hosted => {
+            "this version of Halter does not use servers on other machines yet.".to_owned()
+        }
         LeftOut::NoTools => format!(
-            "The MCP server {server} is off: the policy file lists none of its tools. Add the ones \
-             you want to its tools there. `halter mcp review {server}` shows what it has."
+            "the policy file lists none of its tools. Add the ones you want to its tools there. \
+             `halter mcp review {server}` shows what it has."
         ),
-        LeftOut::NoToolApproved => format!(
-            "The MCP server {server} is off: you have not approved any of the tools that the \
-             policy lists. {review}"
-        ),
+        LeftOut::NoToolApproved => {
+            format!("you have not approved any of the tools that the policy lists. {review}")
+        }
         LeftOut::Credential(problem) => {
-            format!("The MCP server {server} is off: {problem}.")
+            format!("{problem}.")
         }
     }
 }
@@ -420,23 +428,26 @@ impl Servers {
 }
 
 /// The bytes a tool takes in each request, without the few its provider's format adds.
-fn size(spec: &ToolSpec) -> usize {
-    spec.name.len() + spec.description.len() + spec.input_schema.to_string().len()
+pub(crate) fn size(name: &str, description: &str, input_schema: &serde_json::Value) -> usize {
+    name.len() + description.len() + input_schema.to_string().len()
+}
+
+/// The size of each tool, with the name the model calls it by.
+fn sizes(tools: &[AddedTool]) -> Vec<(&str, usize)> {
+    let of = |spec: &ToolSpec| size(&spec.name, &spec.description, &spec.input_schema);
+    let tools = tools.iter().map(|tool| &tool.spec);
+    tools.map(|spec| (spec.name.as_str(), of(spec))).collect()
 }
 
 /// Fails with the sizes when the tools take more of every request than the limits allow.
-fn check_sizes(tools: &[AddedTool]) -> Result<(), String> {
-    if tools.len() > MOST_TOOLS {
+pub(crate) fn check_sizes(sizes: &[(&str, usize)]) -> Result<(), String> {
+    if sizes.len() > MOST_TOOLS {
         return Err(format!(
             "the MCP servers of this project offer {} tools and a session takes {MOST_TOOLS}: \
              list fewer under tools in the policy",
-            tools.len()
+            sizes.len()
         ));
     }
-    let sizes: Vec<(&str, usize)> = tools
-        .iter()
-        .map(|tool| (tool.spec.name.as_str(), size(&tool.spec)))
-        .collect();
     let all: usize = sizes.iter().map(|(_, size)| size).sum();
     if all <= MOST_BYTES && sizes.iter().all(|(_, size)| *size <= MOST_TOOL_BYTES) {
         return Ok(());
@@ -713,7 +724,7 @@ mod tests {
         servers.add("tracker", &settings, &approved, Box::new(NeverStarted));
         let tool = |size: &usize| {
             let mut tool = servers.tools[0].clone();
-            let more = size - super::size(&tool.spec);
+            let more = size - super::sizes(std::slice::from_ref(&tool))[0].1;
             tool.spec.description.push_str(&"x".repeat(more));
             tool
         };
@@ -722,13 +733,16 @@ mod tests {
 
     #[test]
     fn tools_past_a_limit_stop_the_start_with_their_sizes() {
-        assert_eq!(check_sizes(&tools_of(&[200; MOST_TOOLS])), Ok(()));
-        assert_eq!(check_sizes(&tools_of(&[MOST_TOOL_BYTES; 4])), Ok(()));
-        let too_many = check_sizes(&tools_of(&[200; MOST_TOOLS + 1])).unwrap_err();
+        assert_eq!(check_sizes(&sizes(&tools_of(&[200; MOST_TOOLS]))), Ok(()));
+        assert_eq!(
+            check_sizes(&sizes(&tools_of(&[MOST_TOOL_BYTES; 4]))),
+            Ok(())
+        );
+        let too_many = check_sizes(&sizes(&tools_of(&[200; MOST_TOOLS + 1]))).unwrap_err();
         assert!(too_many.contains("offer 21 tools"), "{too_many}");
-        let one = check_sizes(&tools_of(&[200, MOST_TOOL_BYTES + 1])).unwrap_err();
+        let one = check_sizes(&sizes(&tools_of(&[200, MOST_TOOL_BYTES + 1]))).unwrap_err();
         assert!(one.contains("tracker__change_it 4097"), "{one}");
-        let all = check_sizes(&tools_of(&[MOST_BYTES / 5 + 1; 5])).unwrap_err();
+        let all = check_sizes(&sizes(&tools_of(&[MOST_BYTES / 5 + 1; 5]))).unwrap_err();
         assert!(all.contains("16385 bytes"), "{all}");
     }
 }

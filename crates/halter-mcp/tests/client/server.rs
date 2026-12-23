@@ -17,6 +17,8 @@ pub(crate) enum Speaks {
     Old,
     /// The same, saying nothing to an unknown request.
     OldAndSilent,
+    /// The same, ending at an unknown request.
+    OldAndBrittle,
     /// The version of July 2026, though it is opened in the old way.
     NewOpenedAsOld,
     /// Neither, so it refuses both openings.
@@ -123,7 +125,12 @@ impl Server {
                     self.reply(&message, discovered(&["2026-07-28"])).await;
                     true
                 }
-                "initialize" if matches!(self.speaks, Speaks::Old | Speaks::OldAndSilent) => {
+                "initialize"
+                    if matches!(
+                        self.speaks,
+                        Speaks::Old | Speaks::OldAndSilent | Speaks::OldAndBrittle
+                    ) =>
+                {
                     self.reply(&message, initialized("2025-06-18")).await;
                     true
                 }
@@ -137,6 +144,9 @@ impl Server {
                 }
                 _ => false,
             };
+            if !known && self.speaks == Speaks::OldAndBrittle {
+                return;
+            }
             if !known && self.speaks != Speaks::OldAndSilent {
                 self.refuse(&message, "Method not found").await;
             }

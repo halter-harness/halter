@@ -431,6 +431,44 @@ mod tests {
     }
 
     #[test]
+    fn the_users_own_skill_behind_a_projects_one_is_named_only_when_it_was_approved() {
+        let scratch = Scratch::new("behind");
+        scratch.skill("project", "pdf", "The project's.");
+        scratch.skill("home", "pdf", "The user's own.");
+        let found = scratch.found();
+        let mut pins = yes_to_all(&found);
+
+        let (chosen, notices) = choose(&found, &pins, |_| None);
+        assert_eq!(chosen[0].description, "The project's.");
+        assert_eq!(
+            notices,
+            ["Halter leaves out your own skill pdf, because this project has one named pdf."]
+        );
+
+        let own = found.skills.iter().find(|one| one.from == SkillPlace::Home);
+        pins.skills.remove(&own.unwrap().approval_name());
+        let (_, notices) = choose(&found, &pins, |_| None);
+        assert_eq!(notices, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_place_that_can_not_be_looked_in_is_named_with_the_reason() {
+        let scratch = Scratch::new("unreadable");
+        std::fs::create_dir_all(scratch.0.join("project/.agents")).unwrap();
+        std::fs::write(scratch.0.join("project/.agents/skills"), "A file.").unwrap();
+
+        let (_, notices) = choose(&scratch.found(), &Pins::default(), |_| None);
+
+        let place = scratch.0.join("project/.agents/skills");
+        let start = format!(
+            "Halter leaves out the skills in {}, because ",
+            place.display()
+        );
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].starts_with(&start), "{notices:?}");
+    }
+
+    #[test]
     fn what_a_skill_calls_itself_cannot_write_to_the_terminal() {
         let scratch = Scratch::new("terminal");
         scratch.skill("project", "form\u{1b}[2J\ns\u{202e}", "Any.");

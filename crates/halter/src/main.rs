@@ -16,6 +16,10 @@ mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
 mod inherited_files;
+mod mcp;
+mod mcp_list;
+mod mcp_pages;
+mod mcp_review;
 mod mcp_servers;
 mod meter;
 mod meter_line;
@@ -38,6 +42,7 @@ mod proxy_bridge;
 mod receipt_text;
 mod restore_entry;
 mod resume;
+mod review_place;
 mod review_verdicts;
 mod reviewer_choice;
 mod rewind;
@@ -57,6 +62,7 @@ mod skills_setup;
 mod snapshot_entry;
 mod start_warnings;
 mod text_log;
+mod typed_answer;
 mod ui;
 mod web_search_setup;
 mod when_asked_choice;
@@ -182,6 +188,8 @@ enum Command {
     /// List your notes about a project: the ones that wait for your yes and the kept ones, which
     /// new sessions in it are sent.
     Notes(NotesArgs),
+    /// List the MCP servers in your policy file, and look at one before you approve it.
+    Mcp(McpArgs),
     /// List the skills a project's sessions can get, and read and approve new ones.
     Skills(SkillsArgs),
     /// Print the gate's verdict on each command read from standard input, one JSON string per
@@ -288,6 +296,23 @@ struct NotesArgs {
     /// The project's folder.
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
+}
+
+/// What `halter mcp` takes: nothing to list the servers, or a server to look at.
+#[derive(Args)]
+struct McpArgs {
+    #[command(subcommand)]
+    command: Option<McpCommand>,
+}
+
+#[derive(Subcommand)]
+enum McpCommand {
+    /// Show a server's files, settings and tools, and approve it. Sessions use a server only as
+    /// you approved it, and it needs a new yes after any change.
+    Review {
+        /// The server's name in the policy file, as in `[mcp.NAME]`.
+        name: String,
+    },
 }
 
 /// What `halter skills` takes.
@@ -503,6 +528,10 @@ fn main() -> ExitCode {
             Some(Command::Acp(args)) => acp::acp(args),
             Some(Command::Meter(args)) => meter::meter(args),
             Some(Command::Notes(args)) => notes::notes(&args.workspace),
+            Some(Command::Mcp(McpArgs { command: None })) => mcp::mcp(),
+            Some(Command::Mcp(McpArgs {
+                command: Some(McpCommand::Review { name }),
+            })) => mcp::mcp_review(&name),
             Some(Command::Skills(args)) => match args.command {
                 None => skills_list::list_skills(&args.workspace),
                 Some(SkillsCommand::Review { name }) => {
