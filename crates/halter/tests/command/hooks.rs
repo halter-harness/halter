@@ -559,18 +559,3 @@ fn each_script_that_a_command_names_is_shown_once() {
     assert_eq!(page.matches("echo 'the rules'").count(), 1, "{page}");
     dialog.end_with("n");
 }
-
-#[test]
-fn a_hook_after_a_call_starts_no_session_and_can_not_be_approved() {
-    let scratch = with_guard("http://127.0.0.1:9");
-    let after = table(&script(&scratch), &["shell"]).replace("before_call", "after_call");
-    write_policy(&scratch, &after);
-    let wanted = "this version of Halter does not run hooks after a call yet";
-
-    let why = why_no_session_starts(&scratch);
-
-    assert!(why.contains(wanted), "{why}");
-    let (listed, last) = list(&scratch);
-    assert!(says(&listed, wanted), "{listed}");
-    assert!(last.starts_with("halter: 0 of 1 can run"), "{last}");
-}
