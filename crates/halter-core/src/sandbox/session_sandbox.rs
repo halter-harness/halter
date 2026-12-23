@@ -556,6 +556,21 @@ mod tests {
     }
 
     #[test]
+    fn a_server_finds_no_program_in_a_folder_that_commands_may_write() {
+        let program = SandboxProgram::Seatbelt {
+            entry: PathBuf::from("/usr/bin/halter"),
+        };
+        let access = WorkspaceAccess::Writable;
+        let policy = Policy::default();
+        let sandbox = SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap();
+        let path = OsStr::new("/no-such-root/work/bin:/usr/bin:/no-such-root/tools");
+        assert_eq!(
+            sandbox.server_search_path(path),
+            "/usr/bin:/no-such-root/tools"
+        );
+    }
+
+    #[test]
     fn the_store_and_its_git_must_lie_where_no_command_can_write() {
         let paths = paths();
         let program = SandboxProgram::Seatbelt {
