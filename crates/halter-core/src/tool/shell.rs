@@ -109,7 +109,7 @@ const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt
 /// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
 /// the time of a spawn, and one rule for both is simpler to trust. In the bubblewrap sandbox
 /// the lock also covers working out bubblewrap's arguments, which name the pipes' numbers.
-static STARTING: Mutex<()> = Mutex::new(());
+pub(crate) static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

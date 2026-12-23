@@ -1,0 +1,88 @@
+//! The sandbox of the process that decodes a stranger's file: no files but the system's
+//! libraries, no network, and no process beside it.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, PipeReader, Write};
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::Path;
+
+use command_fds::CommandFdExt;
+use tokio::process::Command;
+
+use crate::file_reader::READER_MODE;
+use crate::sandbox::bubblewrap::{ENTRY_INSIDE, isolation, shown_folder};
+use crate::sandbox::process_filter::process_filter;
+use crate::sandbox::seatbelt::SANDBOX_EXEC;
+
+/// Where Linux systems keep their libraries. Only an administrator changes them, and nothing in
+/// them is private. The halter binary cannot start without the few it is linked to.
+const LIBRARY_FOLDERS: [&str; 5] = ["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/nix/store"];
+
+/// The profile on macOS. The binary may start and load the system's libraries. It may start no
+/// process, since nothing allows a fork.
+const SEATBELT_PROFILE: &str = r#"(version 1)
+(deny default)
+(allow process-exec (literal (param "ENTRY")))
+(allow file-read*
+  (literal (param "ENTRY"))
+  (literal "/")
+  (subpath "/usr/lib")
+  (subpath "/System/Library")
+  (subpath "/System/Volumes/Preboot/Cryptexes")
+  (literal "/dev/null")
+  (literal "/dev/urandom"))
+(allow sysctl-read)
+"#;
+
+/// The command that starts the reader mode of the halter binary at `entry` in a bubblewrap
+/// sandbox. The file system inside holds the binary and the system's libraries, to read only.
+/// Fails when the pipe with the filter for processes cannot be made.
+pub(crate) fn in_bubblewrap(program: &Path, entry: &Path) -> io::Result<Command> {
+    let filter = filter_pipe()?;
+    let mut arguments = isolation(nix::unistd::geteuid().is_root());
+    let folders = LIBRARY_FOLDERS.iter().map(Path::new);
+    arguments.extend(
+        folders
+            .filter(|folder| fs::symlink_metadata(folder).is_ok())
+            .flat_map(shown_folder),
+    );
+    arguments.extend(["--ro-bind".into(), entry.into(), ENTRY_INSIDE.into()]);
+    arguments.extend(["--remount-ro", "/", "--chdir", "/"].map(OsString::from));
+    if let Some(filter) = &filter {
+        arguments.extend(["--seccomp".into(), filter.as_raw_fd().to_string().into()]);
+    }
+    arguments.extend(["--", ENTRY_INSIDE, READER_MODE].map(OsString::from));
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .preserved_fds(filter.map(OwnedFd::from).into_iter().collect());
+    Ok(command)
+}
+
+/// A pipe that holds the filter for bubblewrap to read, or none where Halter has no filter for
+/// the processor.
+fn filter_pipe() -> io::Result<Option<PipeReader>> {
+    let Some(filter) = process_filter() else {
+        return Ok(None);
+    };
+    let (reader, mut writer) = io::pipe()?;
+    // Far less than a pipe holds, so this never waits for a reader.
+    writer.write_all(&filter)?;
+    Ok(Some(reader))
+}
+
+/// The command that starts the reader mode of the halter binary at `entry` under a Seatbelt
+/// profile.
+pub(crate) fn under_seatbelt(entry: &Path) -> Command {
+    let mut parameter = OsString::from("-DENTRY=");
+    parameter.push(entry);
+    let mut command = Command::new(SANDBOX_EXEC);
+    command
+        .args(["-p", SEATBELT_PROFILE])
+        .arg(parameter)
+        .arg(entry)
+        .arg(READER_MODE)
+        .current_dir("/");
+    command
+}

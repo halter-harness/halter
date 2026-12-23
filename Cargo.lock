@@ -1046,6 +1046,7 @@ dependencies = [
  "halter-core",
  "halter-mcp",
  "halter-models",
+ "halter-reader",
  "jiff 1.1.1",
  "nix",
  "ratatui",
@@ -1088,6 +1089,13 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "halter-reader"
+version = "0.0.1"
+dependencies = [
+ "halter-core",
 ]
 
 [[package]]

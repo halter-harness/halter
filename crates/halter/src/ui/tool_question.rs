@@ -239,6 +239,18 @@ mod tests {
     }
 
     #[test]
+    fn a_name_as_long_as_the_column_stands_beside_its_value_and_a_longer_one_above() {
+        let question = asked(&json!({"exactly_sixteen_": "one", "a": "two"}), &[]);
+        assert_eq!(
+            question.command,
+            format!("exactly_sixteen_   one\na{}two", " ".repeat(18))
+        );
+
+        let question = asked(&json!({"seventeen_letters": "one"}), &[]);
+        assert_eq!(question.command, "seventeen_letters\n   one");
+    }
+
+    #[test]
     fn a_question_says_where_the_arguments_go() {
         let to = |host: Option<&str>| {
             let host = host.map(str::to_owned);

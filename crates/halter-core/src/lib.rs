@@ -27,6 +27,7 @@ pub mod event;
 pub mod extension_install;
 pub mod extensions;
 mod file_lock;
+pub mod file_reader;
 mod finish_check;
 pub mod gate;
 pub mod gate_environment;
