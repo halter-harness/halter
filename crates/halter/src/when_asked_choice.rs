@@ -83,6 +83,32 @@ pub(crate) fn when_asked_setting(
     })
 }
 
+/// Fails for an editor's session outside Halter's sandbox when neither `flag` nor `policy` says
+/// how a question is answered. The refuse setting runs a command the gate can't read, since a
+/// sandbox or the user's own choice stands behind it, and here there would be neither.
+pub(crate) fn check_unread_commands_have_an_answer(
+    flag: Option<WhenAskedChoice>,
+    policy: &Policy,
+    answering: Answering,
+    sandbox: SandboxSetting,
+) -> Result<(), Outcome> {
+    let nobody_chose = flag.is_none()
+        && matches!(
+            policy.when_asked,
+            None | Some(WhenAsked::Ask | WhenAsked::Wait)
+        );
+    let in_an_editor = answering == Answering::InAnEditor;
+    if in_an_editor && nobody_chose && sandbox == SandboxSetting::Outside {
+        return Err(Outcome::CannotRun(
+            "with the sandbox outside, halter acp can't ask about a command it can't read \
+             before it runs; give --when-asked review,refuse to have a reviewer decide, or \
+             refuse or allow, which both run it"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// What the `allow` setting gives up, said before the session starts, or none for any other
 /// setting.
 pub(crate) fn allow_warning(
@@ -195,6 +221,25 @@ mod tests {
             when_asked_setting(None, &allow, Answering::InAnEditor).ok(),
             Some(WhenAsked::Allow)
         );
+    }
+
+    #[test]
+    fn an_editors_session_with_no_sandbox_needs_a_choice_about_unread_commands() {
+        let check = check_unread_commands_have_an_answer;
+        let outside = SandboxSetting::Outside;
+        for written in [None, Some(WhenAsked::Ask), Some(WhenAsked::Wait)] {
+            let policy = policy(written);
+            assert!(check(None, &policy, Answering::InAnEditor, outside).is_err());
+            assert!(check(None, &policy, Answering::InAnEditor, SandboxSetting::Os).is_ok());
+            assert!(check(None, &policy, Answering::AtTheTerminal, outside).is_ok());
+            assert!(check(None, &policy, Answering::Later, outside).is_ok());
+            let flag = Some(WhenAskedChoice::Refuse);
+            assert!(check(flag, &policy, Answering::InAnEditor, outside).is_ok());
+        }
+        for written in [WhenAsked::Refuse, WhenAsked::Allow, WhenAsked::Review] {
+            let policy = policy(Some(written));
+            assert!(check(None, &policy, Answering::InAnEditor, outside).is_ok());
+        }
     }
 
     #[test]

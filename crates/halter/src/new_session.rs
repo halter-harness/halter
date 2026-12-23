@@ -24,7 +24,9 @@ use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::sandbox_setting;
-use crate::when_asked_choice::{Answering, WhenAskedChoice, when_asked_setting};
+use crate::when_asked_choice::{
+    Answering, WhenAskedChoice, check_unread_commands_have_an_answer, when_asked_setting,
+};
 use crate::{NewSessionArgs, build_info};
 
 /// A new session with everything it needs to start.
@@ -63,6 +65,7 @@ pub(crate) fn ready_to_start(
     clear_left_stand_ins(&workspace);
     let policy = check_policy(&workspace)?;
     let sandbox = sandbox_setting(args.sandbox, &policy)?;
+    check_unread_commands_have_an_answer(when_asked, &policy, answering, sandbox)?;
     let who_answers = when_asked_setting(when_asked, &policy, answering)?;
     let reviewer = reviewer(
         who_answers,

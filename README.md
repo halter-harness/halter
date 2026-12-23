@@ -76,7 +76,7 @@ It uses `~/.halter/profile.toml` and your policy, and takes the flags of `halter
 
 The editor shows the replies, each command and edit with its output, and what Halter has to say, such as why it takes no checkpoints. Text files you attach are sent with the prompt, and what they say never counts as something you asked for. Pictures are refused. Halter reads and writes files itself, inside its sandbox, and never through the editor. MCP servers the editor offers are named and not used, since you have not approved them.
 
-Nothing is asked in the editor yet. A command that would stop for a decision is refused, and so is a host you have not allowed, unless `when_asked` in your policy or `--when-asked` says `review` or `allow`. The model is told, and goes on without it.
+Nothing is asked in the editor yet. A command that would stop for a decision is refused, and so is a host you have not allowed, unless `when_asked` in your policy or `--when-asked` says `review` or `allow`. The model is told, and goes on without it. With `--sandbox outside`, a conversation starts only when one of the two says `review`, `refuse` or `allow`: the last two run a command Halter can't read before it runs, so that has to be your choice.
 
 ## Checkpoints
 

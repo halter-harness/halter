@@ -211,6 +211,20 @@ fn a_session_that_cannot_start_tells_the_editor_why_and_the_connection_stays() {
 }
 
 #[test]
+fn an_editor_opens_no_session_without_a_sandbox_until_the_user_says_who_answers() {
+    let scratch = Scratch::new("http://127.0.0.1:9");
+    let mut editor = Editor::start(&scratch, &["--sandbox", "outside"]);
+
+    let opened = editor.open(&scratch);
+    let problem = opened["error"]["message"].as_str().unwrap();
+    assert!(problem.contains("--when-asked review,refuse"), "{opened}");
+    assert!(!scratch.sessions().exists(), "{opened}");
+
+    let (status, errors) = editor.wait();
+    assert_eq!(status.code(), Some(0), "{errors}");
+}
+
+#[test]
 fn what_a_session_starts_with_is_told_to_the_editor_as_notices() {
     let server = ModelServer::start(vec![text("Hello.")]);
     let scratch = Scratch::new(&server.base_url);
