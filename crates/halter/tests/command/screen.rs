@@ -2124,10 +2124,12 @@ fn a_tools_permission_set_on_the_page_counts_from_the_next_call_in_the_open_sess
 }
 
 #[test]
-fn a_server_is_switched_off_in_the_open_session_though_the_policy_file_can_not_be_changed() {
+fn a_server_or_a_tool_is_off_in_the_open_session_though_the_policy_file_can_not_be_changed() {
     let server = ModelServer::start(vec![
         tool_call("c1", "tracker__look", &json!({})),
-        text("It is off."),
+        text("The tool is off."),
+        tool_call("c2", "tracker__look", &json!({})),
+        text("The server is off."),
     ]);
     let scratch = Scratch::on_disk(&server.base_url);
     // Halter changes no file whose lines end in two ways, since it could not keep them.
@@ -2140,18 +2142,36 @@ fn a_server_is_switched_off_in_the_open_session_though_the_policy_file_can_not_b
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
     halter.written.wait_for("Type what you want done");
 
-    switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
+    open_look(&mut halter);
+    halter.press("\u{1b}[B");
+    halter.written.wait_for_a_row("set look to Off");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Off in this session only");
+    close_from_a_tool(&mut halter);
     halter.press("look\r");
-    halter.written.wait_for("It is off.");
+    halter.written.wait_for("The tool is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
+    switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
+    halter.press("look again\r");
+    halter
+        .written
+        .wait_until("the second answer in the record", || {
+            scratch.record().matches("prompt_ended").count() == 2
+        });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(fs::read_to_string(&policy).unwrap(), before);
     let requests = server.requests();
-    let read = results(&requests[1].body);
-    let refused = "the user switched the MCP server tracker off";
-    assert!(read[0].contains(refused), "{}", read[0]);
+    let read = results(&requests[3].body);
+    for (result, off) in read
+        .iter()
+        .zip(["tool tracker__look", "MCP server tracker"])
+    {
+        let refused = format!("the user switched the {off} off");
+        assert!(result.contains(&refused), "{result}");
+    }
+    assert_eq!(read.len(), 2);
 }
 
 #[test]

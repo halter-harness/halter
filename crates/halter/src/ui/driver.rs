@@ -17,6 +17,7 @@ use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
+use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -519,6 +520,15 @@ fn off_here_all_the_same(
     match change {
         PolicyChange::Server { name, on: false } if in_force.servers.contains(name) => {
             Some(state.switch_server(name, false))
+        }
+        PolicyChange::Tool {
+            server,
+            tool,
+            word: ToolWord::Off,
+        } => {
+            let name = offered_tool_name(server, tool);
+            let is_here = in_force.tools.contains_key(&name);
+            is_here.then(|| state.give_word(&name, ToolWord::Off))
         }
         PolicyChange::Server { .. }
         | PolicyChange::WhenAsked(_)
