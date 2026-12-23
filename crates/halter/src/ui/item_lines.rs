@@ -542,7 +542,7 @@ pub(crate) fn pieces(word: &str, width: usize) -> Vec<String> {
 /// The most columns text takes on any screen. Some terminals join characters, such as those of a
 /// Khmer or an Arabic pair, and others draw each one in columns of its own, which must not push
 /// a row past its end.
-fn most_columns(text: &str) -> usize {
+pub(crate) fn most_columns(text: &str) -> usize {
     let one_by_one = text.chars().map(|character| {
         let mut bytes = [0; 4];
         display_width(character.encode_utf8(&mut bytes))

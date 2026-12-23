@@ -194,16 +194,12 @@ const HOSTS_IN_THE_POLICY: &str = "To allow them in every session of this projec
 /// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
 /// also gives the lines that allow them in every session, since the answer covers only this one.
 fn hosts_question(call_id: &str, hosts: &[String], project: &Path) -> GateQuestion {
-    // The library quotes each value, so a quote in a name can't end it.
-    let folder = toml::Value::from(with_unseen_written_out(&project.to_string_lossy()));
+    let folder = toml_text(&project.to_string_lossy());
     let shown_hosts: Vec<String> = hosts
         .iter()
         .map(|host| with_unseen_written_out(host))
         .collect();
-    let listed: Vec<String> = shown_hosts
-        .iter()
-        .map(|host| toml::Value::from(host.as_str()).to_string())
-        .collect();
+    let listed: Vec<String> = hosts.iter().map(|host| toml_text(host)).collect();
     GateQuestion {
         call_id: call_id.to_owned(),
         asking: Asking::Hosts,
@@ -221,6 +217,26 @@ fn hosts_question(call_id: &str, hosts: &[String], project: &Path) -> GateQuesti
         seen_all: false,
         scrolls: false,
     }
+}
+
+/// `text` as a TOML string that shows every character it holds and still stands for `text`, so a
+/// folder with a special space in its name is found once the line is in the policy file.
+fn toml_text(text: &str) -> String {
+    let mut quoted = String::from('"');
+    for character in text.chars() {
+        let alone = character.to_string();
+        if with_unseen_written_out(&alone) != alone || matches!(character, '\n' | '\t') {
+            // Writing to a String cannot fail.
+            let _ = write!(quoted, "\\U{:08x}", u32::from(character));
+        } else {
+            if matches!(character, '"' | '\\') {
+                quoted.push('\\');
+            }
+            quoted.push(character);
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// The bytes of `files`, read from `workspace`, for the pager: each file under a line that
@@ -427,6 +443,22 @@ mod tests {
         let command = asked("terraform destroy", None);
         assert_eq!(command.allow_key(), KeyHint::new("y", RUN_IT));
         assert_eq!(command.other_keys(), [KeyHint::new("n", DONT_RUN_IT)]);
+    }
+
+    #[test]
+    fn the_policy_line_for_hosts_shows_every_character_and_still_names_the_folder() {
+        let hosts = Question::Hosts {
+            hosts: vec!["pypi.org".to_owned()],
+        };
+        let path = "/Users/dev/Mon\u{a0}projet/\u{202e}a\\\"\n\u{e0041}";
+        let question = GateQuestion::new("call_1", &hosts, "curl", Path::new(path), None);
+
+        let line = &question.script_files[1];
+        assert_eq!(with_unseen_written_out(line), *line);
+        assert!(line.contains("Mon\\U000000a0projet"), "{line}");
+        assert_eq!(line.lines().count(), 1);
+        let policy: toml::Table = question.script_files.join("\n").parse().unwrap();
+        assert_eq!(policy["project"][0]["path"].as_str(), Some(path));
     }
 
     #[test]
