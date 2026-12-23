@@ -612,6 +612,10 @@ fn a_typed_host_comes_back_in_its_one_form_or_with_what_is_wrong() {
         ("https://pypi.org", Err(HostProblem::NotAHost)),
         ("pypi.org:0", Err(HostProblem::NotAHost)),
         ("*.pypi.org", Err(HostProblem::EveryNameUnder)),
+        ("%2A.pypi.org", Err(HostProblem::NotAHost)),
+        ("%2A.pypi.org:8443", Err(HostProblem::NotAHost)),
+        ("\u{ff0a}.pypi.org", Err(HostProblem::NotAHost)),
+        ("*\u{3002}pypi.org", Err(HostProblem::NotAHost)),
         ("192.168.1.4", Err(HostProblem::PrivateAddress)),
         ("127.0.0.1:8080", Err(HostProblem::PrivateAddress)),
         ("uploads.example", Err(HostProblem::Refused)),
@@ -622,6 +626,9 @@ fn a_typed_host_comes_back_in_its_one_form_or_with_what_is_wrong() {
     ] {
         let read = read.map(str::to_owned);
         assert_eq!(rule.read_new_host(text), read, "{text:?}");
+        if let Ok(host) = read {
+            assert_eq!(rule.read_new_host(&host), Ok(host.clone()), "read again");
+        }
     }
 }
 

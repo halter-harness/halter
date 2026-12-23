@@ -359,6 +359,15 @@ impl HostEntry {
             },
             None => Pattern::Exact(read_host(host)?),
         };
+        // A star that was written in another form, such as `%2A`, reads as a star only once the
+        // host is parsed, and read again it would mean every name under a domain.
+        let name = match &pattern {
+            Pattern::Exact(TargetHost::Name(name)) | Pattern::Under(name) => name.as_str(),
+            Pattern::Exact(TargetHost::Address(_)) => "",
+        };
+        if name.contains('*') {
+            return None;
+        }
         let reach = match pattern {
             Pattern::Exact(_) => Reach::PrivateNetwork,
             Pattern::Under(_) => Reach::Public,
