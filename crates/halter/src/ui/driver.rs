@@ -679,23 +679,56 @@ mod tests {
     use super::*;
     use crate::ui::settings_page::tests::in_force;
 
-    #[test]
-    fn a_server_that_the_session_does_not_have_is_not_switched_off_in_it() {
-        let mut session = in_force();
-        session.servers = vec!["github".to_owned()];
-        let change = |name: &str, on| PolicyChange::Server {
+    fn server(name: &str, on: bool) -> PolicyChange {
+        PolicyChange::Server {
             name: name.to_owned(),
             on,
-        };
-        for (change, is_switched) in [
-            (change("github", false), true),
-            (change("github", true), false),
-            (change("wiki", false), false),
+        }
+    }
+
+    fn tool(tool: &str, word: ToolWord) -> PolicyChange {
+        PolicyChange::Tool {
+            server: "github".to_owned(),
+            tool: tool.to_owned(),
+            word,
+        }
+    }
+
+    #[test]
+    fn only_what_the_session_has_is_switched_in_it() {
+        let mut session = in_force();
+        session.servers = vec!["github".to_owned()];
+        session.servers_off = ["docs".to_owned()].into();
+        session.tools = [("github__get_issue".to_owned(), ToolWord::Read)].into();
+        let mut with_the_search = session.clone();
+        with_the_search.tools = words_for_the_search(true);
+        for (change, session, is_switched) in [
+            (server("github", false), &session, true),
+            (server("docs", true), &session, true),
+            (server("wiki", false), &session, false),
+            (tool("get_issue", ToolWord::Off), &session, true),
+            (tool("create_issue", ToolWord::Off), &session, false),
+            (PolicyChange::Search(false), &with_the_search, true),
+            (PolicyChange::Search(false), &session, false),
+            (PolicyChange::Checkpoints(false), &session, false),
         ] {
-            let mut state = State::new();
-            let switched = off_here_all_the_same(&change, &mut state, &session);
+            let switched = switch_here(&change, &mut State::new(), session);
             assert_eq!(switched.is_some(), is_switched, "{change:?}");
-            assert_eq!(state.servers_off().contains("github"), is_switched);
+        }
+    }
+
+    #[test]
+    fn only_a_change_that_keeps_something_from_the_model_turns_off() {
+        for (change, is_off) in [
+            (server("github", false), true),
+            (server("github", true), false),
+            (tool("get_issue", ToolWord::Off), true),
+            (tool("get_issue", ToolWord::Ask), false),
+            (PolicyChange::Search(false), true),
+            (PolicyChange::Search(true), false),
+            (PolicyChange::Checkpoints(false), false),
+        ] {
+            assert_eq!(turns_off(&change), is_off, "{change:?}");
         }
     }
 
