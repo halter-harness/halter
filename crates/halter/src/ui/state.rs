@@ -12,7 +12,6 @@ use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{CalledServer, EndReason, Entry, Guard, Line, ToolStatus, Totals};
-use halter_core::extensions::{HookEnding, HookTime};
 use halter_core::hook::failure_after_a_call;
 use halter_core::manifest::Manifest;
 use halter_core::meter::{MeterRow, meter_rows};
@@ -999,20 +998,15 @@ impl State {
                 let place = rewind_receipt::place(record, *target);
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
-            Entry::HookFinished {
-                when,
-                command,
-                ending,
-                ..
-            } => self.hook_ended(*when, command, ending),
+            Entry::HookFinished { .. } => self.hook_ended(&line.entry),
             Entry::ApprovalReviewed { .. } | Entry::RewindStarted { .. } => {}
         }
     }
 
     /// Says that a hook after a call failed, since the step of an edit does not show the text of its
     /// result.
-    fn hook_ended(&mut self, when: HookTime, command: &[String], ending: &HookEnding) {
-        if let Some(words) = failure_after_a_call(when, command, ending) {
+    fn hook_ended(&mut self, entry: &Entry) {
+        if let Some(words) = failure_after_a_call(entry) {
             self.notice(crate::text_log::shown(&words));
         }
     }

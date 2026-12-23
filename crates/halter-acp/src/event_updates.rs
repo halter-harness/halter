@@ -152,12 +152,7 @@ impl EventUpdates {
                 let update = finished(&self.shown_id(&call_id), status, &output, edit);
                 vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
             }
-            Entry::HookFinished {
-                when,
-                command,
-                ending,
-                ..
-            } => failure_after_a_call(when, &command, &ending)
+            entry @ Entry::HookFinished { .. } => failure_after_a_call(&entry)
                 .map(Told::Notice)
                 .into_iter()
                 .collect(),

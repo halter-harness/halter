@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::added_tool::StopCall;
-use crate::event::EndReason;
+use crate::event::{EndReason, Entry};
 use crate::extensions::{HookEnding, HookTime, SetHook};
 
 /// The most of a hook's output that is added to a call's result.
@@ -154,26 +154,31 @@ fn start_of_output(run: &HookRun) -> String {
     output
 }
 
-/// What a person is told of a hook that failed after a call, or nothing when the hook ended well, ran
-/// before the call or was stopped by the person. The result of a call tells the model alone.
+/// What a person is told when `entry` says that a hook failed after a call, since the result of the
+/// call tells the model alone. Nothing for a hook that ended well or was stopped by the person, for
+/// one before a call and for every other entry.
 #[must_use]
-pub fn failure_after_a_call(
-    when: HookTime,
-    command: &[String],
-    ending: &HookEnding,
-) -> Option<String> {
-    match (when, ending) {
-        (HookTime::BeforeCall, _) | (_, HookEnding::Exited { code: 0 } | HookEnding::Cancelled) => {
-            None
-        }
-        (HookTime::AfterCall, ending) => {
-            let program = command.first().map_or("", String::as_str);
-            Some(format!(
-                "The hook {program} failed after this call: it {ending}. What it does to files \
-                 may be missing or half done. The model was told, and the work goes on."
-            ))
-        }
+pub fn failure_after_a_call(entry: &Entry) -> Option<String> {
+    let Entry::HookFinished {
+        when: HookTime::AfterCall,
+        command,
+        ending,
+        ..
+    } = entry
+    else {
+        return None;
+    };
+    if matches!(
+        ending,
+        HookEnding::Exited { code: 0 } | HookEnding::Cancelled
+    ) {
+        return None;
     }
+    let program = command.first().map_or("", String::as_str);
+    Some(format!(
+        "The hook {program} failed after this call: it {ending}. What it does to files may be \
+         missing or half done. The model was told, and the work goes on."
+    ))
 }
 
 /// What the result of a call says of `hook`, which the prompt ended before.
