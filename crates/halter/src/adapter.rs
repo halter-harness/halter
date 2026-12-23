@@ -1,10 +1,13 @@
-//! The model adapter a profile names, set up with the key from the variable the profile names.
+//! The model adapter a profile names, set up with its key.
 
+use halter_core::key_store::KeyStore;
 use halter_core::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
 };
 use halter_core::profile::ModelSettings;
 use halter_models::{AnthropicModel, OpenaiCompatibleModel, OpenaiResponsesModel};
+
+use crate::stored_keys::key_for;
 
 /// One of the model adapters, picked by the profile's provider.
 #[derive(Debug)]
@@ -15,16 +18,11 @@ pub(crate) enum Adapter {
 }
 
 impl Adapter {
-    /// Sets up the adapter for `model`, reading its key from the environment.
+    /// Sets up the adapter for `model` with its key from the environment, or else from `stored`.
     ///
     /// No message quotes the key, so a mistake cannot print it.
-    pub(crate) fn new(model: &ModelSettings) -> Result<Adapter, String> {
-        let key = match &model.api_key_env {
-            Some(name) => Some(std::env::var(name).map_err(|_| {
-                format!("the profile's key variable {name} is not set, or not valid UTF-8")
-            })?),
-            None => None,
-        };
+    pub(crate) fn new(model: &ModelSettings, stored: Option<&KeyStore>) -> Result<Adapter, String> {
+        let key = key_for(model, stored)?;
         let base_url = model.base_url.as_deref();
         let setup = match model.provider {
             Provider::Anthropic => {

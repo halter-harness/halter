@@ -194,9 +194,10 @@ fn a_missing_key_variable_is_refused_before_any_session_is_made() {
     let output = output(command);
 
     assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        last_error_line(&output),
-        "halter: the profile's key variable EXAMPLE_API_KEY is not set, or not valid UTF-8"
+    let line = last_error_line(&output);
+    assert!(
+        line.starts_with("halter: the profile's key variable EXAMPLE_API_KEY is not set, and "),
+        "{line}"
     );
     assert!(!scratch.sessions().exists());
 }
