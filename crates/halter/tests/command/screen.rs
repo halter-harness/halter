@@ -13,6 +13,8 @@ use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::{keep, notes_file, propose, user_texts};
 use crate::scratch::{Scratch, finish, output};
+use crate::skills::{LIST, PDF, put_pdf};
+use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry};
 use halter_core::notes::Note;
@@ -260,6 +262,14 @@ impl OnTerminal {
     /// Starts halter with `flags`, this folder's sessions folder and the environment variables
     /// in `env` added.
     fn start_with_env(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+        let sessions = scratch.sessions();
+        let mut args = vec!["--session-dir", sessions.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        OnTerminal::run(scratch, &args, env)
+    }
+
+    /// Runs halter with `args` and the environment variables in `env` added.
+    fn run(scratch: &Scratch, args: &[&str], env: &[(&str, &str)]) -> OnTerminal {
         let size = Winsize {
             ws_row: 38,
             ws_col: 100,
@@ -269,10 +279,7 @@ impl OnTerminal {
         let pty = openpty(&size, None).unwrap();
         // Halter must not get a copy of the other end, or closing it would close nothing.
         fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
-        let sessions = scratch.sessions();
-        let mut args = vec!["--session-dir", sessions.to_str().unwrap()];
-        args.extend_from_slice(flags);
-        let mut command = scratch.halter(&args);
+        let mut command = scratch.halter(args);
         let child = command
             .env("TERM", "xterm-256color")
             // Every colour, as most terminals announce. With the terminal's own colours a blank
@@ -1649,6 +1656,78 @@ fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
     halter.press("/new\r");
     // The list has no session without a prompt, so its own command is named.
     halter.written.wait_for_a_row("and halter --resume");
+}
+
+#[test]
+fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
+    let server = ModelServer::start(vec![text("Filled in."), text("Done.")]);
+    let scratch = Scratch::new(&server.base_url);
+    put_pdf(&scratch, "workspace");
+    let workspace = scratch.workspace();
+    let review = [
+        "skills",
+        "review",
+        "--workspace",
+        workspace.to_str().unwrap(),
+    ];
+
+    let mut halter = OnTerminal::run(&scratch, &review, &[]);
+    halter.written.wait_for("Type a letter and press return: ");
+    let (ended, written) = halter.end_with(Last::Keys("y\r"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert!(
+        written.contains("  | Run scripts/fill.py.\r\n"),
+        "{written}"
+    );
+    assert!(written.contains("1 approved, 0 left out."), "{written}");
+
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/pd");
+    halter.written.wait_for("skill: Fills in PDF forms.");
+    halter.press("\t");
+    halter.press("fill in form.pdf\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let printed = printed_after_the_screen(&written);
+    assert!(printed.contains("/pdf fill in form.pdf"), "{printed}");
+    assert!(!printed.contains("scripts/fill.py"), "{printed}");
+    let sent = user_texts(&server.requests()[0].body);
+    let called = with_skill("/pdf fill in form.pdf", "pdf", PDF);
+    assert_eq!(sent, [format!("{LIST}{called}")]);
+    let Entry::PromptStarted { text, .. } = &scratch.lines()[1].entry else {
+        panic!("the prompt's line follows the manifest");
+    };
+    assert_eq!(*text, called);
+
+    // A session opened again reads its own copy, whatever became of the project's skill.
+    fs::remove_dir_all(scratch.workspace().join(".agents")).unwrap();
+    let session = scratch.session_id();
+    let profile = scratch.path().join("home/.halter/profile.toml");
+    fs::copy(scratch.path().join("profile.toml"), profile).unwrap();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &session]);
+    halter.written.wait_for("Filled in.");
+    halter.press("/pdf again\r");
+    halter
+        .written
+        .wait_until("the second request", || server.requests().len() == 2);
+    halter.written.wait_for("Done.");
+    halter.written.wait_until("the second prompt's end", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    halter.written.wait_for(PROMPT_END_MARK);
+    // One that takes its place looks at the project again.
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+    halter.press("/pdf again\r");
+    halter.written.wait_for_a_row("/pdf is not a command.");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    halter.end_with(Last::Keys("\u{4}"));
+    let sent = user_texts(&server.requests()[1].body);
+    assert_eq!(sent.last(), Some(&with_skill("/pdf again", "pdf", PDF)));
 }
 
 #[test]

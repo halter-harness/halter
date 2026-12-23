@@ -424,8 +424,11 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     put(buffer, area, status_row, &status);
 }
 
-/// The columns a command list row gives its label.
+/// The fewest columns a command list row gives its label.
 const LABEL_WIDTH: usize = 12;
+
+/// The empty columns between a label and what it does.
+const LABEL_GAP: usize = 2;
 
 /// Draws the command list above the writing area, when the text being written has choices,
 /// and says the row the list starts at, or `writing_top` when nothing is listed. The list
@@ -450,6 +453,7 @@ fn draw_command_list(
     let margin = u16::try_from(MARGIN).unwrap_or(0);
     let panel = Rect::new(margin, top, width.saturating_sub(2 * margin), rows);
     let theme = &look.theme;
+    let label_width = label_width(&choices, usize::from(width));
     buffer.set_style(panel, Style::new().bg(theme.writing_fill));
     for (row, (index, choice)) in
         (top + pad..).zip(choices.iter().enumerate().skip(first).take(shown))
@@ -464,14 +468,28 @@ fn draw_command_list(
             Rect::new(panel.x, row, panel.width, 1),
             Style::new().bg(fill),
         );
-        let line = choice_line(choice, picked, usize::from(width), theme);
+        let line = choice_line(choice, label_width, picked, usize::from(width), theme);
         buffer.set_line(margin, row, &line, panel.width);
     }
     top
 }
 
-/// One row of the command list: its label, and what it does cut to fit.
-fn choice_line(choice: &Choice, picked: bool, width: usize, theme: &Theme) -> Line<'static> {
+/// The columns the labels of `choices` get in a window of `width` columns: enough for the longest,
+/// up to half the window.
+fn label_width(choices: &[Choice], width: usize) -> usize {
+    let longest = choices.iter().map(|choice| choice.label.len()).max();
+    let wanted = longest.unwrap_or_default() + LABEL_GAP;
+    wanted.min(width / 2).max(LABEL_WIDTH)
+}
+
+/// One row of the command list: its label in `label_width` columns, and what it does cut to fit.
+fn choice_line(
+    choice: &Choice,
+    label_width: usize,
+    picked: bool,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
     let label = Style::new().fg(theme.text);
     let (label, about) = if picked {
         (
@@ -481,11 +499,12 @@ fn choice_line(choice: &Choice, picked: bool, width: usize, theme: &Theme) -> Li
     } else {
         (label, Style::new().fg(theme.quiet))
     };
-    let room = width.saturating_sub(TEXT_START + LABEL_WIDTH + 2 * MARGIN);
+    let room = width.saturating_sub(TEXT_START + label_width + 2 * MARGIN);
+    let shown = cut(&choice.label, label_width - LABEL_GAP);
     Line::from(vec![
         Span::raw(" ".repeat(TEXT_START - MARGIN)),
-        Span::styled(format!("{:<LABEL_WIDTH$}", choice.label), label),
-        Span::styled(cut(choice.about, room.max(1)), about),
+        Span::styled(format!("{shown:<label_width$}"), label),
+        Span::styled(cut(&choice.about, room.max(1)), about),
     ])
 }
 
@@ -1332,6 +1351,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::skill_commands::SkillCommand;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
@@ -2692,6 +2712,29 @@ mod tests {
         assert!(
             screen.contains("↑ ↓ choose   return run   esc close"),
             "{screen}"
+        );
+    }
+
+    #[test]
+    fn the_name_of_a_skill_is_whole_in_a_wide_window_and_cut_in_a_narrow_one() {
+        let mut state = finished();
+        let name = "fill-in-the-forms-of-the-shop";
+        state.skills = vec![SkillCommand::new(name, "Fills in forms.", "Any.")];
+        typed(&mut state, "/fill");
+
+        let wide = text(&drawn(&mut state, 100, 38, "00:50.000"));
+        let narrow = text(&drawn(&mut state, 40, 38, "00:50.000"));
+
+        let row = |screen: &str| {
+            let mut rows = screen.lines().map(str::trim);
+            let row = rows.find(|row| row.starts_with("/fill-in"));
+            row.map(str::to_owned)
+        };
+        let whole = format!("/{name}  skill: Fills in forms.");
+        assert_eq!(row(&wide), Some(whole));
+        assert_eq!(
+            row(&narrow).as_deref(),
+            Some("/fill-in-the-form…  skill: …")
         );
     }
 

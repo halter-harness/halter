@@ -10,6 +10,7 @@ use halter_core::boundary::Boundary;
 use halter_core::call_gate::findings_text;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool::script_read::read_as_shown;
+use halter_core::unseen_characters::with_unseen_written_out;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::text_log::shown;
@@ -123,8 +124,8 @@ impl GateQuestion {
         GateQuestion {
             call_id: call_id.to_owned(),
             asking: Asking::Command,
-            command: shown_in_order(command),
-            finding: format!("It {}.", shown_in_order(&findings_text(findings))),
+            command: with_unseen_written_out(command),
+            finding: format!("It {}.", with_unseen_written_out(&findings_text(findings))),
             reach: reach(boundary),
             script_files: code_lines(
                 script_files,
@@ -184,14 +185,17 @@ pub(crate) fn settled(shown_at: Option<Timestamp>, wait: SignedDuration, now: Ti
         .is_some_and(|from| now >= from)
 }
 
-/// What the hosts question says above the policy line. A host listed there leads only to public
-/// addresses, as one allowed for the session does.
+/// Where the hosts can be allowed for good. A host added there leads only to public addresses, as
+/// one allowed for the session does.
 const HOSTS_IN_EVERY_SESSION: &str = "To allow them in every session of this project, add them \
     under Allowed hosts in /settings.";
 
 /// The question about `hosts`, which the proxy refused while the command of `call_id` ran.
 fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
-    let shown_hosts: Vec<String> = hosts.iter().map(|host| shown_in_order(host)).collect();
+    let shown_hosts: Vec<String> = hosts
+        .iter()
+        .map(|host| with_unseen_written_out(host))
+        .collect();
     GateQuestion {
         call_id: call_id.to_owned(),
         asking: Asking::Hosts,
@@ -218,13 +222,13 @@ pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
         let _ = writeln!(
             text,
             "── {}, {} bytes, SHA-256 {} ──",
-            shown_in_order(&file.path),
+            with_unseen_written_out(&file.path),
             file.size,
             file.sha256
         );
         match read_as_shown(workspace, file) {
             Some(bytes) => {
-                text.push_str(&shown_in_order(&String::from_utf8_lossy(&bytes)));
+                text.push_str(&with_unseen_written_out(&String::from_utf8_lossy(&bytes)));
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
@@ -273,38 +277,6 @@ fn reach(boundary: Option<&Boundary>) -> String {
     }
 }
 
-/// Whether `c` is invisible or changes the order text is drawn in: the format characters
-/// a terminal draws as nothing, and the line and paragraph separators.
-fn hides_or_reorders(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{61c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
-    )
-}
-
-/// `text` as `shown` gives it, with the characters that hide text or change its order also
-/// escaped, so the command read is the command that runs.
-pub(crate) fn shown_in_order(text: &str) -> String {
-    shown(text)
-        .chars()
-        .map(|c| {
-            if hides_or_reorders(c) {
-                format!("\\u{{{:x}}}", u32::from(c))
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
 /// The lines about the code a command runs.
 fn code_lines(
     files: &[ScriptFile],
@@ -325,7 +297,7 @@ fn code_lines(
     if !changed_beside.is_empty() {
         let mut beside: Vec<String> = changed_beside
             .iter()
-            .map(|path| shown_in_order(path))
+            .map(|path| with_unseen_written_out(path))
             .collect();
         if more_beside > 0 {
             beside.push(format!("{more_beside} more"));
@@ -349,7 +321,7 @@ fn script_file_line(file: &ScriptFile) -> String {
     };
     format!(
         "It runs {} ({}{changed}).",
-        shown_in_order(&file.path),
+        with_unseen_written_out(&file.path),
         size(file.size)
     )
 }
@@ -581,8 +553,8 @@ mod tests {
         );
         // Neighbours of the escaped ranges are ordinary text and stay as they are.
         assert_eq!(
-            asked("a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e0080}", None).command,
-            "a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e0080}"
+            asked("a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e1000}", None).command,
+            "a\u{2010}b\u{2070}\u{2027}\u{fffc}\u{e1000}"
         );
     }
 

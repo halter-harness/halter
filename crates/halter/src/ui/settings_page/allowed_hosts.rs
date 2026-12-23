@@ -4,9 +4,9 @@ use halter_core::host_rule::{HostProblem, HostReach, HostRule};
 use halter_core::policy::{Policy, PolicyChange};
 use halter_core::sandbox::session_sandbox::commands_host_rule;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::unseen_characters::with_unseen_written_out;
 
 use super::{InForce, OnReturn, Question, Row, Sheet};
-use crate::ui::gate_question::shown_in_order;
 
 /// A host that commands may reach, and where that holds.
 #[derive(Debug, PartialEq, Eq)]
@@ -233,7 +233,7 @@ fn refused(host: &str) -> String {
 /// project's list, in a sentence.
 pub(super) fn new_host(text: &str, policy: &Policy) -> Result<String, String> {
     let rule = new_sessions_rule(policy);
-    let shown = shown_in_order(text);
+    let shown = with_unseen_written_out(text);
     let host = rule.read_new_host(text).map_err(|problem| match problem {
         HostProblem::NotAHost => {
             "That is not a host. Leave out https:// and everything after the name or the port."

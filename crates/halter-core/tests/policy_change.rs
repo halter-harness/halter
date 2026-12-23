@@ -578,6 +578,28 @@ async fn a_host_is_allowed_and_taken_away_in_this_projects_table_alone() {
 }
 
 #[tokio::test]
+async fn a_host_is_kept_for_a_project_whatever_its_folder_is_called() {
+    let scratch = Scratch::with("");
+    let folder = scratch
+        .home()
+        .join("Mon\u{a0}projet \u{202e}a\\\"\n[network]");
+    fs::create_dir(&folder).unwrap();
+    let outcome = change_policy(
+        &scratch.file(),
+        &folder,
+        Some(&scratch.home()),
+        &scratch.read_in(&folder),
+        &host("pypi.org", true),
+        &clock(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, ChangeOutcome::Written(scratch.read_in(&folder)));
+    assert_eq!(scratch.read_in(&folder).own_public_hosts, ["pypi.org"]);
+    assert!(scratch.read().reachable_hosts().is_empty());
+}
+
+#[tokio::test]
 async fn a_host_that_no_new_session_could_use_leaves_the_file_as_it_is() {
     let before = "when_asked = \"ask\"\n";
     for bad in ["10.0.0.7", "https://pypi.org", ""] {
