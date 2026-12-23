@@ -1,0 +1,294 @@
+//! The list of added servers and used models, read and changed through its file.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the helpers belong to the tests, where a panic is a failed test"
+)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use halter_core::clock::ManualClock;
+use halter_core::model::{Effort, Provider};
+use halter_core::model_list::{AddedServer, ModelList, ModelListError, UsedModel};
+use halter_core::server_url::{ServerUrl, ServerUrlError};
+use jiff::Timestamp;
+
+/// A home folder of the test's own, removed when dropped.
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Home {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-model-list-test-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        // Left over only if an earlier run was killed; a missing folder is fine.
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Home(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        // What is left in the system's temporary folder does no harm.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clock() -> ManualClock {
+    ManualClock::new(Timestamp::UNIX_EPOCH)
+}
+
+fn server(url: &str, name: &str) -> AddedServer {
+    AddedServer {
+        base_url: ServerUrl::parse(url).unwrap(),
+        name: name.to_owned(),
+        provider: Provider::OpenaiCompatible,
+        api_key_env: None,
+    }
+}
+
+fn model(id: &str, base_url: Option<&str>, second: i64) -> UsedModel {
+    UsedModel {
+        id: id.to_owned(),
+        provider: Provider::OpenaiCompatible,
+        base_url: base_url.map(str::to_owned),
+        api_key_env: Some("EXAMPLE_API_KEY".to_owned()),
+        effort: Some(Effort::High),
+        last_used: Timestamp::from_second(second).unwrap(),
+    }
+}
+
+async fn add(home: &Path, url: &str, name: &str) {
+    ModelList::add_server(home, server(url, name), &clock())
+        .await
+        .unwrap();
+}
+
+async fn note(home: &Path, model: UsedModel) {
+    ModelList::note_use(home, model, &clock()).await.unwrap();
+}
+
+#[tokio::test]
+async fn servers_and_models_are_there_at_the_next_read() {
+    let folder = Home::new();
+    let home = folder.path().join("halter");
+    assert_eq!(ModelList::read(&home).unwrap(), ModelList::default());
+
+    add(&home, "http://localhost:11434/v1", "Ollama").await;
+    note(&home, model("example-large", None, 60)).await;
+    add(&home, "https://models.example.com/v1", "Our server").await;
+
+    let list = ModelList::read(&home).unwrap();
+    assert_eq!(
+        list.servers,
+        [
+            server("http://localhost:11434/v1", "Ollama"),
+            server("https://models.example.com/v1", "Our server"),
+        ]
+    );
+    assert_eq!(list.used, [model("example-large", None, 60)]);
+    let rights = fs::metadata(home.join("models.toml"))
+        .unwrap()
+        .permissions();
+    assert_eq!(rights.mode() & 0o777, 0o600);
+}
+
+#[tokio::test]
+async fn a_server_added_again_takes_the_place_of_the_old_one() {
+    let home = Home::new();
+    add(home.path(), "http://localhost:8000/v1", "First").await;
+    add(home.path(), "http://localhost:8080/v1", "Other").await;
+    add(home.path(), "http://LOCALHOST:8000/v1/", "Second").await;
+
+    let list = ModelList::read(home.path()).unwrap();
+    let names: Vec<&str> = list.servers.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Second", "Other"]);
+}
+
+#[tokio::test]
+async fn the_last_used_model_comes_first_and_only_once() {
+    let home = Home::new();
+    let here = Some("http://localhost:8000/v1");
+    note(home.path(), model("small", None, 1)).await;
+    note(home.path(), model("small", here, 2)).await;
+    let elsewhere = Some("http://localhost:9000/v1");
+    note(home.path(), model("small", elsewhere, 2)).await;
+    note(home.path(), model("large", None, 3)).await;
+    note(home.path(), model("small", None, 4)).await;
+    note(
+        home.path(),
+        model("small", Some("http://LOCALHOST:8000/v1/"), 5),
+    )
+    .await;
+    let here = Some("http://LOCALHOST:8000/v1/");
+
+    // The same id at another endpoint is another model.
+    assert_eq!(
+        ModelList::read(home.path()).unwrap().used,
+        [
+            model("small", here, 5),
+            model("small", None, 4),
+            model("large", None, 3),
+            model("small", elsewhere, 2),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_file_this_build_cannot_read_is_never_written_over() {
+    let home = Home::new();
+    let path = home.path().join("models.toml");
+    for text in [
+        "version = 2\n",
+        "version = 1\nadded_later = true\n",
+        "version = 1\n[[servers]]\nbase_url = \"http://models.example.com\"\nname = \"Plain\"\nprovider = \"openai-compatible\"\n",
+        "not a list",
+    ] {
+        fs::write(&path, text).unwrap();
+        let read = ModelList::read(home.path());
+        assert!(
+            matches!(read, Err(ModelListError::NotValid { .. })),
+            "{text}"
+        );
+        let added = ModelList::add_server(
+            home.path(),
+            server("http://localhost:8000/v1", "Example"),
+            &clock(),
+        )
+        .await;
+        assert!(
+            matches!(added, Err(ModelListError::NotValid { .. })),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn a_key_in_the_place_of_its_variable_is_neither_written_nor_read() {
+    let home = Home::new();
+    let pasted = "sk-made-Up-key";
+    let as_server = AddedServer {
+        api_key_env: Some(pasted.to_owned()),
+        ..server("http://localhost:8000/v1", "Example")
+    };
+    let as_model = UsedModel {
+        api_key_env: Some(pasted.to_owned()),
+        ..model("small", None, 1)
+    };
+    for refused in [
+        ModelList::add_server(home.path(), as_server, &clock()).await,
+        ModelList::note_use(home.path(), as_model, &clock()).await,
+    ] {
+        let error = refused.unwrap_err();
+        assert!(matches!(error, ModelListError::BadKeyVariable));
+        assert!(!error.to_string().contains(pasted));
+    }
+    let path = home.path().join("models.toml");
+    assert!(!path.exists());
+
+    let text = format!(
+        "version = 1\n[[servers]]\nbase_url = \"http://localhost:8000\"\nname = \"Example\"\nprovider = \"openai-compatible\"\napi_key_env = \"{pasted}\"\n"
+    );
+    fs::write(&path, text).unwrap();
+    let read = ModelList::read(home.path());
+    assert!(matches!(read, Err(ModelListError::BadKeyVariable)));
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_not_an_empty_list() {
+    let home = Home::new();
+    fs::create_dir(home.path().join("models.toml")).unwrap();
+    let read = ModelList::read(home.path());
+    assert!(matches!(read, Err(ModelListError::Unreadable { .. })));
+}
+
+/// The pause between two tries for the lock.
+const BETWEEN_TRIES: Duration = Duration::from_millis(20);
+
+/// The list's lock, held as another Halter would hold it.
+fn held_lock(home: &Path) -> fs::File {
+    let lock = fs::File::create(home.join("models.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+#[tokio::test]
+async fn a_change_waits_for_the_change_of_another_halter() {
+    let home = Home::new();
+    let lock = held_lock(home.path());
+    let clock = clock();
+    let let_go = async {
+        clock.advance_through_sleep(BETWEEN_TRIES).await;
+        lock.unlock().unwrap();
+    };
+    let (noted, ()) = tokio::join!(
+        ModelList::note_use(home.path(), model("small", None, 1), &clock),
+        let_go
+    );
+    noted.unwrap();
+    assert_eq!(ModelList::read(home.path()).unwrap().used.len(), 1);
+}
+
+#[tokio::test]
+async fn a_change_gives_up_on_a_halter_that_never_ends_its_own() {
+    let home = Home::new();
+    let _lock = held_lock(home.path());
+    let clock = clock();
+    let passing_time = async {
+        loop {
+            clock.advance_through_sleep(BETWEEN_TRIES).await;
+        }
+    };
+    let noted = tokio::select! {
+        noted = ModelList::note_use(home.path(), model("small", None, 1), &clock) => noted,
+        () = passing_time => unreachable!("the loop has no end"),
+    };
+    assert!(matches!(noted, Err(ModelListError::InUse(_))));
+    assert_eq!(ModelList::read(home.path()).unwrap(), ModelList::default());
+}
+
+#[test]
+fn an_added_server_uses_https_unless_it_runs_on_this_machine() {
+    for good in [
+        "https://models.example.com/v1",
+        "http://localhost:11434/v1",
+        "http://127.0.0.1:8000",
+        "http://[::1]:8000/v1",
+    ] {
+        assert_eq!(ServerUrl::parse(good).unwrap().as_str(), good);
+    }
+    for (bad, why) in [
+        ("http://models.example.com/v1", ServerUrlError::NotEncrypted),
+        ("http://192.168.1.20:8000/v1", ServerUrlError::NotEncrypted),
+        ("http://localhost.example.com", ServerUrlError::NotEncrypted),
+        ("ftp://localhost/v1", ServerUrlError::NotAnAddress),
+        ("localhost:8000", ServerUrlError::NotAnAddress),
+        ("", ServerUrlError::NotAnAddress),
+        ("https://name@models.example.com", ServerUrlError::HoldsMore),
+        (
+            "https://:word@models.example.com",
+            ServerUrlError::HoldsMore,
+        ),
+        (
+            "https://models.example.com/v1?key=a",
+            ServerUrlError::HoldsMore,
+        ),
+        ("https://models.example.com/v1#a", ServerUrlError::HoldsMore),
+    ] {
+        assert_eq!(ServerUrl::parse(bad), Err(why), "{bad}");
+    }
+}
