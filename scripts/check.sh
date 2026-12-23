@@ -50,7 +50,8 @@ step "Python: format, lint, tests"
   uv sync --locked --quiet
   uv run ruff format --check .
   uv run ruff check .
-  uv run pytest -q -n auto
+  # Handing out one test at a time keeps the slow files, which come last, from landing on one worker.
+  uv run pytest -q -n auto --maxschedchunk=1
 )
 
 step "Experiments: plans and results"

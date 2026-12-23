@@ -45,6 +45,26 @@ impl RunningProxy {
     ///
     /// Fails when no port can be had or the thread or its runtime cannot start.
     pub fn on_port(rule: HostRule) -> io::Result<(RunningProxy, u16)> {
+        RunningProxy::listening_on_port(rule, None)
+    }
+
+    /// As `on_port`, for the one server that is given `password`. A client that does not send it
+    /// reaches no host. Every program of every user on the machine can connect to the port.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `on_port` does.
+    pub fn on_port_with_password(
+        rule: HostRule,
+        password: ProxyPassword,
+    ) -> io::Result<(RunningProxy, u16)> {
+        RunningProxy::listening_on_port(rule, Some(password))
+    }
+
+    fn listening_on_port(
+        rule: HostRule,
+        password: Option<ProxyPassword>,
+    ) -> io::Result<(RunningProxy, u16)> {
         let listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let port = listener.local_addr()?.port();
         listener.set_nonblocking(true)?;
@@ -54,13 +74,16 @@ impl RunningProxy {
             tokio::net::TcpListener::from_std(listener)?
         };
         let log = Arc::new(NetworkLog::default());
-        let proxy = Proxy::new(
+        let mut proxy = Proxy::new(
             rule,
             SystemClock,
             system_lookup,
             MOST_CONNECTIONS,
             Arc::clone(&log),
         );
+        if let Some(password) = password {
+            proxy = proxy.asking_for(password);
+        }
         let rule = proxy.rule();
         let (stop, thread) = serve_on_thread(runtime, proxy, listener)?;
         let proxy = RunningProxy {
