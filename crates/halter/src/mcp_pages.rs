@@ -5,11 +5,11 @@
 use halter_core::pins::PinnedTool;
 use halter_core::policy::ServerWorkspace;
 use halter_core::tool_word::ToolWord;
+use halter_core::unseen_characters::with_unseen_written_out;
 use similar::{ChangeTag, TextDiff};
 
 use crate::mcp_servers::MOST_TOOL_BYTES;
 use crate::meter_line::grouped;
-use crate::ui::gate_question::shown_in_order;
 use crate::ui::item_lines::{display_width, wrap};
 use crate::ui::step_lines::cut;
 
@@ -377,7 +377,7 @@ fn first_line(text: &str) -> String {
 /// since a terminal gives it more columns than a line is counted to have, and the rest of the line
 /// would then start at the left edge, where Halter's own words are.
 fn safe(text: &str) -> String {
-    shown_in_order(text).replace('\t', "    ")
+    with_unseen_written_out(text).replace('\t', "    ")
 }
 
 /// All that the model reads of a tool but its name.
@@ -856,7 +856,7 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
     #[test]
     fn no_part_of_a_changed_line_can_pass_for_a_line_with_another_mark() {
         let far = " ".repeat(120);
-        for forged in ["- Removed.", "\u{a0}\u{a0}The same."] {
+        for forged in ["- Removed.", "\u{3000}The same."] {
             let mut changed = row("get_issue", ToolWord::Read, &format!("New.{far}{forged}"));
             changed.before = Some(tool("Old."));
             let text = tools_page(vec![changed]).full_text(60);

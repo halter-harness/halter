@@ -60,7 +60,7 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s` twice. The model, the sandbox and the workspace stay the session's own.
 
-`/new` in the terminal UI starts a new session without leaving Halter, with the flags Halter was started with and your profile and policy files read again. The session before it closes once the new one has started and keeps its record. A cost cap counts from zero again, and your files stay as they are.
+`/new` in the terminal UI starts a new session without leaving Halter, with the flags Halter was started with and your profile and policy files read again. The session before it closes once the new one has started and keeps its record. A cost cap counts from zero again, and your files stay as they are. `/resume` lists the project's earlier sessions over the one you are in and opens the one you pick in its place, as `halter --resume` would. Started with `--read-only` or `--sandbox os`, Halter opens no session there that goes beyond the flag.
 
 ## In an editor
 
@@ -125,6 +125,27 @@ A yes covers the exact files, settings and tools you were shown. Halter checks t
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
 `read` runs a tool without a question, so give it only to a tool that changes nothing and sends nothing to a place the model picks. `ask` is for all others, and is what a tool gets when you list only its name. `free` runs a tool until the session has read text from outside, such as a server's answer, and asks after that. Halter can't ask about a server's tool yet, so it refuses the calls to `ask` and `free` tools and tells the model why. `off` keeps a tool from the model.
+
+## Skills
+
+A skill is a folder with instructions for one kind of task, such as filling in a PDF form. Its `SKILL.md` starts with a name and a description, and scripts can sit beside it. The [format](https://agentskills.io/specification) is shared by many agents, so a skill written for another one works here unchanged. Halter looks in two places: `.agents/skills/` in the project, and `~/.agents/skills/` for the ones you want in every project.
+
+A skill tells the model what to do, and one can come with any repository you clone, so Halter uses none before you approve it:
+
+```sh
+halter skills          # every skill, and whether it is on
+halter skills review   # read each new or changed skill, then approve it or leave it out
+```
+
+A long skill is shown one screen at a time. Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
+
+A new session tells the model the name and the description of each skill that is on, at most 20 of them and 8 KB. The model reads the rest when a task matches. To make sure a skill is used, type `/` and its name in the terminal UI, then what you want done:
+
+```
+/pdf fill in application.pdf with my details from details.txt
+```
+
+A session works from a copy made when it starts, so a change to a skill never reaches one that is open. A skill can't grant anything: its scripts run as ordinary commands, in the sandbox and with the same questions. A session with `--sandbox outside` gets no skills.
 
 ## The boundary
 
