@@ -1,5 +1,6 @@
 //! Runs a call to a tool beyond the shell and the edit tool.
 
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -7,11 +8,12 @@ use tokio::sync::oneshot;
 use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
-    only_when_sent, recorded_servers_off, until_done,
+    only_when_sent, recorded_servers_off, recorded_tool_words, until_done,
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
     REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off,
+    tool_switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
@@ -83,16 +85,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         };
         // Only the user's own yes sends something to the web. The yes of a setting before a resume
         // doesn't.
-        let (findings, allowed) = match tool.own {
-            Some(OwnTool::Web(web)) => (
-                web.findings(tool.word, &input, &self.log.lines),
-                allowed && the_user_answered_last(&self.log.lines),
-            ),
-            Some(OwnTool::ProposeNote) | None => (
-                tool_findings(tool.word, &name, &input, &self.log.lines),
-                allowed,
-            ),
-        };
+        let is_for_the_web = matches!(tool.own, Some(OwnTool::Web(_)));
+        let mut allowed = allowed && (!is_for_the_web || the_user_answered_last(&self.log.lines));
+        let findings = self.findings_of(&tool, &input);
         // A person can judge one address, and a setting that answers every question can't. A no
         // to a question about the search as well would not say what it is a no to.
         let can_ask = self.a_person_is_there() && findings.len() == 1;
@@ -105,25 +100,26 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
         }
-        if !allowed && !findings.is_empty() {
-            if let Answer::Refused(ends) = self.ask_about(&call_id, &tool, &input, findings).await?
+        let can_write = tool.writes_workspace || self.has_hook_after(&name);
+        let before = loop {
+            if let ControlFlow::Break(ends) =
+                self.ask_once(&call_id, &tool, &input, &mut allowed).await?
             {
                 return Ok(ends);
             }
-            // What a hook looks at may have changed while the question was open.
-            let hooks = self.run_hooks_before(&call_id, &name, &input).await?;
-            if let HookVerdict::Over(ends) = hooks {
-                return Ok(ends);
+            if !can_write {
+                break None;
             }
-        }
-        let can_write = tool.writes_workspace || self.has_hook_after(&name);
-        let mut before = None;
-        if can_write {
-            before = match self.checkpoint_before(&call_id).await? {
+            let before = match self.checkpoint_before(&call_id).await? {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
-        }
+            // The user can mark the tool as one to ask about while the snapshot is taken. The
+            // files may change while that question is open, so a yes to it needs a new snapshot.
+            if allowed || self.findings_of(&tool, &input).is_empty() {
+                break before;
+            }
+        };
         // The user can switch the server off while the question is open or the snapshot is taken.
         if let Some((status, text)) = self.refused_as_off(&tool) {
             self.write(finished(call_id, status, text)).await?;
@@ -169,13 +165,60 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         Ok(ends)
     }
 
-    /// The status and the text of the result of a call to `tool` while its server is switched off,
-    /// or none while it is on.
+    /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which
+    /// `allowed` says and keeps. A yes runs the user's hooks before the call again. Breaks with
+    /// how the prompt goes on when the call was refused.
+    async fn ask_once(
+        &mut self,
+        call_id: &str,
+        tool: &AddedTool,
+        input: &serde_json::Value,
+        allowed: &mut bool,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        let findings = self.findings_of(tool, input);
+        if !*allowed && !findings.is_empty() {
+            match self.ask_about(call_id, tool, input, findings).await? {
+                Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
+                Answer::Allowed(_) => *allowed = true,
+            }
+            // What a hook looks at may have changed while the question was open.
+            if let HookVerdict::Over(ends) = self
+                .run_hooks_before(call_id, &tool.spec.name, input)
+                .await?
+            {
+                return Ok(ControlFlow::Break(ends));
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// What a call to `tool` with `input` needs an answer for as things are now.
+    fn findings_of(&self, tool: &AddedTool, input: &serde_json::Value) -> Vec<Finding> {
+        let (word, lines) = (self.word_on(tool), &self.log.lines);
+        match tool.own {
+            Some(OwnTool::Web(web)) => web.findings(word, input, lines),
+            Some(OwnTool::ProposeNote) | None => tool_findings(word, &tool.spec.name, input, lines),
+        }
+    }
+
+    /// The user's word on `tool` as it is now.
+    fn word_on(&self, tool: &AddedTool) -> ToolWord {
+        let given = recorded_tool_words(&self.log.lines);
+        given.get(&tool.spec.name).copied().unwrap_or(tool.word)
+    }
+
+    /// The status and the text of the result of a call to `tool` while the user has it or its
+    /// server switched off, or none while both are on.
     fn refused_as_off(&self, tool: &AddedTool) -> Option<(ToolStatus, String)> {
-        let server = &tool.server.as_ref()?.name;
-        recorded_servers_off(&self.log.lines)
-            .contains(server)
-            .then(|| (ToolStatus::RefusedByBoundary, switched_off(server)))
+        let off = recorded_servers_off(&self.log.lines);
+        let text = match &tool.server {
+            Some(server) if off.contains(&server.name) => switched_off(&server.name),
+            Some(_) | None if self.word_on(tool) == ToolWord::Off => {
+                tool_switched_off(&tool.spec.name)
+            }
+            Some(_) | None => return None,
+        };
+        Some((ToolStatus::RefusedByBoundary, text))
     }
 
     /// Ends the programs of the servers that are switched off. The first call to one that is on
@@ -313,11 +356,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if let Some(refusal) = self.refused_as_off(tool) {
             return Err(refusal);
         }
-        if tool.word == ToolWord::Off {
-            return refused(REFUSED_NOT_SET_UP);
-        }
         let refusal = match tool.own {
-            Some(OwnTool::Web(web)) => web.refusal(tool.word, input, &self.log.lines),
+            Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
             None => None,
         };

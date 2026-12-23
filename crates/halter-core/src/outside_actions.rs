@@ -1,5 +1,6 @@
 //! What a session's commands may have changed that no rewind takes back, from its record.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::approval::{Decision, Question};
@@ -54,7 +55,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let first_servers = manifest
         .and_then(|manifest| manifest.extensions.as_ref())
         .map_or(&[][..], |extensions| &extensions.servers);
-    let mut servers = first_servers;
+    let mut words = Words::of(first_servers);
     let mut asked = None;
     let mut allowed = None;
     // Calls run one at a time, so a command that a line has started ends before the next one.
@@ -68,8 +69,9 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 ..
             } => {
                 boundary = own.as_deref().or(first);
-                servers = own_servers.as_deref().unwrap_or(first_servers);
+                words = Words::of(own_servers.as_deref().unwrap_or(first_servers));
             }
+            Entry::SessionChanged(change) => words.change(&change.tools),
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => {
@@ -107,7 +109,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     running = Some((call_id, action));
                 }
                 if let Some(server) = server
-                    && word_on(servers, name) != Some(ToolWord::Read)
+                    && words.on(name) != Some(ToolWord::Read)
                 {
                     calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
@@ -186,10 +188,26 @@ fn finished(
     action
 }
 
-/// The user's word on the tool the model calls by `name`, as `servers` has it.
-fn word_on(servers: &[OfferedServer], name: &str) -> Option<ToolWord> {
-    let mut tools = servers.iter().flat_map(|server| &server.tools);
-    tools.find(|tool| tool.name == name).map(|tool| tool.word)
+/// The user's words on the tools of the servers that one process of the session had.
+struct Words<'a>(BTreeMap<&'a str, ToolWord>);
+
+impl<'a> Words<'a> {
+    /// The words the process began with.
+    fn of(servers: &'a [OfferedServer]) -> Words<'a> {
+        let tools = servers.iter().flat_map(|server| &server.tools);
+        Words(tools.map(|tool| (tool.name.as_str(), tool.word)).collect())
+    }
+
+    /// Takes in the words the user gave `tools` since.
+    fn change(&mut self, tools: &'a BTreeMap<String, ToolWord>) {
+        let given = tools.iter().map(|(name, word)| (name.as_str(), *word));
+        self.0.extend(given);
+    }
+
+    /// The word on the tool the model calls by `name`.
+    fn on(&self, name: &str) -> Option<ToolWord> {
+        self.0.get(name).copied()
+    }
 }
 
 /// What came of a call that ended with `status`, or none when it was never sent.
@@ -463,7 +481,9 @@ mod tests {
     }
 
     #[test]
-    fn a_call_counts_with_the_word_of_the_process_that_made_it() {
+    fn a_call_counts_with_the_word_that_held_when_it_was_made() {
+        let given =
+            |word: &str| json!({"type": "session_changed", "tools": {"github__get_issue": word}});
         let mut stricter = resumed(None);
         stricter["servers"] = github(&[("get_issue", "ask")]);
         let mut lines = record(vec![
@@ -472,6 +492,13 @@ mod tests {
             called("c2", "get_issue", "completed"),
             resumed(None),
             called("c3", "get_issue", "completed"),
+            given("free"),
+            called("c4", "get_issue", "completed"),
+            given("read"),
+            called("c5", "get_issue", "completed"),
+            given("ask"),
+            resumed(None),
+            called("c6", "get_issue", "completed"),
         ]);
         let mut first = first_line();
         first["extensions"] = json!({"servers": github(&[("get_issue", "read")])});
@@ -481,7 +508,10 @@ mod tests {
 
         assert_eq!(
             reach.outside_calls,
-            [outside_call(4, "get_issue", CallOutcome::Done)]
+            [
+                outside_call(4, "get_issue", CallOutcome::Done),
+                outside_call(10, "get_issue", CallOutcome::Done),
+            ]
         );
     }
 

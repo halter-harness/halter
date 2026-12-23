@@ -3901,6 +3901,13 @@
           "additionalProperties": {
             "type": "boolean"
           }
+        },
+        "tools": {
+          "description": "The word that the user gave tools of MCP servers, by the name the model calls them by.\nIt holds in this process: a resume goes by the policy file again.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/ToolWord"
+          }
         }
       }
     },

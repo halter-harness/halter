@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Permission for get_issue
+
+      Permission     What happens on a call                             policy.toml
+      Ask            Halter asks you before each call.                  ask
+   ❯  Auto           Runs until untrusted content is read, then asks.   free
+      Always allow   Runs without asking. Use it for read-only tools.   read
+      Off            The model can't use this tool.                     off
+
+
+      Untrusted content is a web page or an MCP tool result. It can carry a prompt injection, so
+      Auto goes back to asking once the model has read some.
+
+      It counts from the next call in this session, and in new sessions of every project that
+      uses github.
+
+
+
+
+
+
+
+      ↑ ↓      choose a row
+      return   set get_issue to Auto
+      e        open policy.toml in your editor
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

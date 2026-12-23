@@ -82,6 +82,7 @@ use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::script_read::ReadScript;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
+use crate::tool_word::ToolWord;
 use crate::totals::{cost_usd, prompt_and_session_totals};
 use crate::when_asked::WhenAsked;
 use crate::workspace_loss::workspace_losses;
@@ -917,6 +918,21 @@ pub fn recorded_servers_off(lines: &[Line]) -> BTreeSet<String> {
         }
     }
     servers_off
+}
+
+/// The words that the person gave tools of MCP servers in the session of `lines` since it was
+/// last opened, by the name the model calls each tool by. A rewind changes nothing about them.
+pub fn recorded_tool_words(lines: &[Line]) -> BTreeMap<String, ToolWord> {
+    let mut words = BTreeMap::new();
+    for line in lines {
+        match &line.entry {
+            // The process that opened it goes by the words of the policy file as it was then.
+            Entry::SessionResumed { .. } => words.clear(),
+            Entry::SessionChanged(change) => words.extend(change.tools.clone()),
+            _ => {}
+        }
+    }
+    words
 }
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts

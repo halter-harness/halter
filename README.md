@@ -134,6 +134,8 @@ A yes covers the exact files, settings and tools you were shown. Halter checks t
 
 In the terminal UI, `/settings` lists them too, with what each tool adds to every request. Return on a server's status switches it off or on for the project, under `mcp_off` in the policy file, and in the open session at once where that started with it. Off costs nothing: Halter ends the server's program once a call that is already running is done, and refuses every later call to its tools, which stay in the prompt so the cache still hits. A resumed session remembers what you switched.
 
+Return on one of its tools sets the word on it, which the page calls its permission: Ask is `ask`, Auto is `free`, Always allow is `read` and Off is `off`. It counts from the next call in the open session, and in new sessions of every project that uses the server. The page asks first when a tool could then run without a question.
+
 Each server runs in a sandbox of its own that shows it the files you approved and hides the rest of your home folder. `npx`, `uvx` and `docker run` are refused, since they fetch or run code that a yes can't cover: install the server at a fixed version and point `command` at the installed file. Install it outside your projects, where no command can change it.
 
 A server that someone else runs has an address in place of a command:

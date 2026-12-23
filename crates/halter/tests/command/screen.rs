@@ -21,6 +21,7 @@ use halter_core::called_skill::with_skill;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::event::{EndReason, Entry, SessionChange};
 use halter_core::notes::{Note, Writer};
+use halter_core::tool_word::ToolWord;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::pty::{Winsize, openpty};
@@ -2057,11 +2058,111 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
     assert_eq!(switched, [to(false), to(true)]);
 }
 
+/// Opens the permissions of the tracker's `look` on the settings page.
+fn open_look(halter: &mut OnTerminal) {
+    halter.press("/settings\r");
+    for (waited_for, key) in [
+        ("MCP servers", "\r"),
+        ("Tool definitions", "\r"),
+        ("turn tracker off", "\u{1b}[B\u{1b}[B\u{1b}[B"),
+        ("change the permission of look", "\r"),
+        ("Permission for look", ""),
+    ] {
+        halter.written.wait_for_a_row(waited_for);
+        halter.press(key);
+    }
+}
+
+/// Closes the settings page from the permissions of a tool.
+fn close_from_a_tool(halter: &mut OnTerminal) {
+    for shows in [
+        "Definition",
+        "Tool definitions",
+        "Approvals",
+        "Type what you want done",
+    ] {
+        halter.press("\u{1b}");
+        halter.written.wait_for_a_row(shows);
+    }
+}
+
 #[test]
-fn a_server_is_switched_off_in_the_open_session_though_the_policy_file_can_not_be_changed() {
+fn a_tools_permission_set_on_the_page_counts_from_the_next_call_in_the_open_session() {
     let server = ModelServer::start(vec![
         tool_call("c1", "tracker__look", &json!({})),
         text("It is off."),
+        tool_call("c2", "tracker__look", &json!({})),
+        text("It answered."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_up(&scratch, "");
+    approve(&scratch, &ALL_TOOLS);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    let before = fs::read_to_string(&policy).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
+    halter.written.wait_for("Type what you want done");
+
+    let down = "\u{1b}[B";
+    open_look(&mut halter);
+    halter.press(down);
+    halter.written.wait_for_a_row("set look to Off");
+    halter.press("\r");
+    halter.written.wait_for_a_row("look is set to Off in this");
+    close_from_a_tool(&mut halter);
+    let with_it_off = fs::read_to_string(&policy).unwrap();
+    halter.press("look\r");
+    halter.written.wait_for_a_row("It is off.");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let up = "\u{1b}[A";
+    open_look(&mut halter);
+    halter.press(up);
+    halter.written.wait_for_a_row("set look to Always allow");
+    halter.press("\r");
+    halter.written.wait_for_a_row("without asking you");
+    // A yes counts only once the question has been in sight for a moment.
+    halter.press_until("y", || fs::read_to_string(&policy).unwrap() == before);
+    let said = "look is set to Always allow in this";
+    halter.written.wait_for_a_row(said);
+    close_from_a_tool(&mut halter);
+    halter.press("look again\r");
+    halter
+        .written
+        .wait_until("the second answer in the record", || {
+            scratch.record().matches("prompt_ended").count() == 2
+        });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let look = |word: &str| format!("look = \"{word}\"");
+    assert_eq!(with_it_off, before.replace(&look("read"), &look("off")));
+    assert_eq!(fs::read_to_string(&policy).unwrap(), before);
+    let requests = server.requests();
+    let read = results(&requests[3].body);
+    let refused = "the user switched the tool tracker__look off";
+    assert!(read[0].contains(refused), "{}", read[0]);
+    let answered = "The MCP server tracker answered:";
+    assert!(read[1].starts_with(answered), "{}", read[1]);
+    let given: Vec<_> = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::SessionChanged(change) => Some(change.tools),
+            _ => None,
+        })
+        .collect();
+    let to = |word| BTreeMap::from([("tracker__look".to_owned(), word)]);
+    assert_eq!(given, [to(ToolWord::Off), to(ToolWord::Read)]);
+}
+
+#[test]
+fn a_server_or_a_tool_is_off_in_the_open_session_though_the_policy_file_can_not_be_changed() {
+    let server = ModelServer::start(vec![
+        tool_call("c1", "tracker__look", &json!({})),
+        text("The tool is off."),
+        tool_call("c2", "tracker__look", &json!({})),
+        text("The server is off."),
     ]);
     let scratch = Scratch::on_disk(&server.base_url);
     // Halter changes no file whose lines end in two ways, since it could not keep them.
@@ -2074,18 +2175,36 @@ fn a_server_is_switched_off_in_the_open_session_though_the_policy_file_can_not_b
     let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[(TOKEN_NAME, TOKEN)]);
     halter.written.wait_for("Type what you want done");
 
-    switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
+    open_look(&mut halter);
+    halter.press("\u{1b}[B");
+    halter.written.wait_for_a_row("set look to Off");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Off in this session only");
+    close_from_a_tool(&mut halter);
     halter.press("look\r");
-    halter.written.wait_for_a_row("It is off.");
+    halter.written.wait_for_a_row("The tool is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
+    switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
+    halter.press("look again\r");
+    halter
+        .written
+        .wait_until("the second answer in the record", || {
+            scratch.record().matches("prompt_ended").count() == 2
+        });
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(fs::read_to_string(&policy).unwrap(), before);
     let requests = server.requests();
-    let read = results(&requests[1].body);
-    let refused = "the user switched the MCP server tracker off";
-    assert!(read[0].contains(refused), "{}", read[0]);
+    let read = results(&requests[3].body);
+    for (result, off) in read
+        .iter()
+        .zip(["tool tracker__look", "MCP server tracker"])
+    {
+        let refused = format!("the user switched the {off} off");
+        assert!(result.contains(&refused), "{result}");
+    }
+    assert_eq!(read.len(), 2);
 }
 
 #[test]
