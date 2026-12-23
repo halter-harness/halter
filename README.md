@@ -109,7 +109,7 @@ halter skills          # every skill, and whether it is on
 halter skills review   # read each new or changed skill, then approve it or leave it out
 ```
 
-Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
+A long skill is shown one screen at a time. Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
 
 A new session tells the model the name and the description of each skill that is on, at most 20 of them and 8 KB. The model reads the rest when a task matches. To make sure a skill is used, type `/` and its name in the terminal UI, then what you want done:
 
