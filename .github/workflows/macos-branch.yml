@@ -1,9 +1,16 @@
 name: macOS on a branch
 
 # A button on the Actions page that runs the macOS check on any branch, so a change to how
-# commands run on macOS is proved before it merges when no Mac of the right chip is at hand.
+# commands run on macOS is proved before it merges when no Mac of the right chip is at hand. The
+# sandbox can behave differently on the two chips, so the button asks which one.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macos-latest is Apple silicon, macos-15-intel is Intel
+        type: choice
+        options: [macos-latest, macos-15-intel]
+        default: macos-latest
 
 permissions:
   contents: read
@@ -12,7 +19,7 @@ jobs:
   macos:
     # The same steps as the macOS job in ci.yml, which runs after a merge. Change both together.
     name: check on macOS
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

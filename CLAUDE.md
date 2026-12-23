@@ -27,7 +27,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 
 ## Before you open a pull request
 
-1. Run `scripts/check.sh`. Keep the last lines of its output. Nothing on GitHub checks a pull request, so this run is what lets it merge: when the code changes or `main` is merged in, run it again on the new commit and report that commit.
+1. Run `scripts/check.sh`. Keep the last lines of its output. This run is what lets the change merge, since GitHub checks only pull requests from forks. So merge the latest `main` in first, report the commit that passed, and run it again when the code changes or `main` moves. Never run a fork's code here.
 2. Run `scripts/mutants.sh`. For each missed break, add or sharpen a test, or write down why it cannot matter.
 3. If the task came with a design, go through it line by line. Each requirement has code and a test, or the report says what was left out and why.
 4. Run `/code-review high`, which reviews the change with fresh eyes. The review follows `REVIEW.md`. Fix each Important finding. Fix or answer the rest.
@@ -48,7 +48,7 @@ An open-source agent harness: a Rust core in one binary, with Python at the edge
 - A change that claims to make Halter score higher, cost less or behave better needs an experiment whose plan merged first.
 - Never switch off a lint, skip a test or loosen a check to get a pass. If a check seems wrong, say so in the report.
 - `.github/workflows/ci.yml` runs on `main` after a merge and holds no pull request up. A failure there is fixed the same day. Nothing new goes into it or into `scripts/check.sh` without the owner's go-ahead.
-- A change to how commands run, to the sandbox or to a test that uses processes, sockets or the terminal also passes `scripts/check.sh` on a Mac before it merges. A sandbox change needs both Apple silicon and Intel. Use the owner's Mac when it is connected, and the button in `macos-branch.yml` for the rest.
+- A change to how commands run, to the sandbox or to a test that uses processes, sockets or the terminal also passes `scripts/check.sh` on a Mac before it merges. A sandbox change needs both Apple silicon and Intel. Use the owner's Mac when it is connected, and the button in `macos-branch.yml`, which offers both chips, for the rest.
 
 ## Review rules
 

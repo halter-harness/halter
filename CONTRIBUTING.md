@@ -8,7 +8,7 @@ There is no CLA and no sign-off. A contribution is accepted under the Apache Lic
 
 ## Before you open a pull request
 
-Run every check. GitHub runs them again only after a merge:
+Run the same checks GitHub runs on your pull request:
 
 ```sh
 scripts/check.sh

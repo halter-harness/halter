@@ -1,17 +1,25 @@
 name: CI
 
-# A change passes scripts/check.sh where it was written, before it merges. These runs come after the
-# merge and catch what depends on the machine. A failure here is fixed the same day.
+# A change made in this repository passes scripts/check.sh where it was written, before it merges.
+# The runs on main come after the merge and catch what depends on the machine. A pull request from
+# a fork is checked here before it merges, so that nobody runs a stranger's code on their own machine.
 on:
+  pull_request:
   push:
     branches: [main]
 
 permissions:
   contents: read
 
+# A newer push to a pull request replaces the run for the older one. Runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   check:
     name: check
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,9 +48,11 @@ jobs:
           CARGO_INCREMENTAL: "0"
 
   macos:
-    # Halter starts and stops processes, which differs between Linux and macOS. The
+    # Halter starts and stops processes, which differs between Linux and macOS. GitHub runs few
+    # macOS jobs at once, so this runs after a merge and never holds a pull request up. The
     # button in macos-branch.yml runs the same steps on a branch; change both together.
     name: check on macOS
+    if: github.event_name == 'push'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:

@@ -15,8 +15,17 @@ step() {
 if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
   mkdir -p target/tmp
   chmod 1777 target/tmp
+  as_nobody="setpriv --reuid=65534 --regid=65534 --clear-groups"
+  if ! $as_nobody test -w "$PWD/target/tmp"; then
+    printf 'the tests run as a user with no rights, who cannot reach %s: clone Halter outside /root\n' "$PWD" >&2
+    exit 1
+  fi
+
+  step "Rust: sandbox tests as root (the sandbox is set up another way for root)"
+  cargo test -p halter-harness --locked --test sandbox
+
   machine="$(uname -m | tr '[:lower:]' '[:upper:]')"
-  export "CARGO_TARGET_${machine}_UNKNOWN_LINUX_GNU_RUNNER=setpriv --reuid=65534 --regid=65534 --clear-groups"
+  export "CARGO_TARGET_${machine}_UNKNOWN_LINUX_GNU_RUNNER=$as_nobody"
 fi
 
 step "Rust: format"
