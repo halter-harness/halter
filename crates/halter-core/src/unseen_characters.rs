@@ -50,7 +50,7 @@ fn has_coloured_form(character: char) -> bool {
 /// Whether a screen shows nothing for `character`, wherever it stands: a control character, one
 /// that sets the reading direction, one with no width that could carry a hidden text, or a space
 /// that looks like the ordinary one.
-fn is_unseen(character: char) -> bool {
+pub fn is_unseen(character: char) -> bool {
     character.is_control()
         || (character.is_whitespace() && !matches!(character, ' ' | '\u{3000}'))
         || matches!(

@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use halter_core::file_reader::request::{
-    FileKind, PictureFormat, ReaderReply, ReaderRequest, UnreadFormat,
+    FileKind, PdfText, PictureFormat, PixelSize, ReaderReply, ReaderRequest, UnreadFormat,
+    Unreadable, UnseenWords, WrittenPicture,
 };
-use halter_core::file_reader::{FileReader, READER_MODE, ReadFailure, ReaderCheckError};
+use halter_core::file_reader::{Answer, FileReader, READER_MODE, ReadFailure, ReaderCheckError};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
@@ -50,7 +51,8 @@ fn scripted(scratch: &Scratch, script: &str) -> FileReader {
 }
 
 async fn identify(reader: &FileReader, file: &[u8]) -> Result<ReaderReply, ReadFailure> {
-    within_3_seconds(reader.read(&ReaderRequest::Identify, file, &clock())).await
+    let answer = within_3_seconds(reader.read(&ReaderRequest::Identify, file, &clock())).await;
+    answer.map(|answer| answer.reply)
 }
 
 fn identified(kind: FileKind) -> ReaderReply {
@@ -259,18 +261,14 @@ async fn an_answer_counts_when_the_reader_left_most_of_the_file_unread() {
 
 #[tokio::test]
 async fn an_answer_over_16_mebibytes_is_not_taken() {
+    // The line's end counts too.
+    const MOST_SPACES: usize = 16 * 1024 * 1024 - ANSWER.len() - 1;
     let scratch = Scratch::new();
     for (spaces, answer) in [
-        (
-            16 * 1024 * 1024 - ANSWER.len(),
-            Ok(identified(FileKind::Pdf)),
-        ),
-        (
-            16 * 1024 * 1024 - ANSWER.len() + 1,
-            Err(ReadFailure::TooLong),
-        ),
+        (MOST_SPACES, Ok(identified(FileKind::Pdf))),
+        (MOST_SPACES + 1, Err(ReadFailure::TooLong)),
     ] {
-        let script = format!("printf '%s%{spaces}s' '{ANSWER}' ''");
+        let script = format!("printf '%s%{spaces}s\n' '{ANSWER}' ''");
         assert_eq!(identify(&scripted(&scratch, &script), b"").await, answer);
     }
 }
@@ -334,4 +332,143 @@ fn a_reader_that_is_asked_nonsense_does_not_blame_its_memory() {
     assert_eq!(ended.status.code(), Some(1));
     let words = String::from_utf8(ended.stderr).unwrap();
     assert!(words.contains("expected value"), "{words}");
+}
+
+/// A picture of one red pixel.
+const RED_PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\
+    \x90wS\xde\0\0\0\x0cIDATx\x9cc\xf8\xcf\xc0\0\0\x03\x01\x01\0\xc9\xfe\x92\xef\0\0\0\0IEND\
+    \xaeB`\x82";
+
+#[tokio::test]
+async fn a_picture_comes_back_written_again_or_with_the_reason_it_did_not() {
+    let request = ReaderRequest::Picture { region: None };
+    for reader in [sandboxed(), FileReader::outside(halter())] {
+        let answer = within_3_seconds(reader.read(&request, RED_PIXEL, &clock())).await;
+        let answer = answer.unwrap();
+        let size = PixelSize {
+            width: 1,
+            height: 1,
+        };
+        let picture = WrittenPicture {
+            format: PictureFormat::Png,
+            size,
+            original: size,
+            is_flawed: false,
+        };
+        assert_eq!(answer.reply, ReaderReply::Picture { picture });
+        assert!(PictureFormat::Png.starts(&answer.contents));
+
+        let answer = within_3_seconds(reader.read(&request, b"words", &clock())).await;
+        let kind = FileKind::Text;
+        let reason = Unreadable::NotAPicture { kind };
+        assert_eq!(
+            answer,
+            Ok(Answer {
+                reply: ReaderReply::Unreadable { reason },
+                contents: Vec::new()
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn what_a_broken_reader_calls_a_picture_is_not_taken_for_one() {
+    let scratch = Scratch::new();
+    let size = r#"{"width":1,"height":1}"#;
+    for (format, bytes, is_taken) in [
+        ("png", r"\211PNG\r\n\032\n", true),
+        ("jpeg", r"\377\330\377", true),
+        ("png", r"\377\330\377", false),
+        ("gif", "GIF89a", false),
+        ("png", "", false),
+    ] {
+        let picture =
+            format!(r#"{{"format":"{format}","size":{size},"original":{size},"is_flawed":false}}"#);
+        let reply = format!(r#"{{"reply":"picture","picture":{picture}}}"#);
+        let script = format!("echo '{reply}'; printf '{bytes}'");
+        let read = identify(&scripted(&scratch, &script), b"").await;
+        assert_eq!(read.is_ok(), is_taken, "{format} {bytes}: {read:?}");
+    }
+    let reader = scripted(&scratch, &format!("echo '{ANSWER}'; echo more"));
+    let read = identify(&reader, b"").await;
+    assert!(matches!(read, Err(ReadFailure::NoAnswer(_))), "{read:?}");
+}
+
+/// A PDF with a page that says "Total due" and, where nobody sees it, "secret".
+const PDF: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Count 1 /Kids [3 0 R] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources
+<< /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >> endobj
+4 0 obj << /Length 74 >>
+stream
+BT /F 12 Tf 10 70 Td (Total due) Tj 3 Tr 0 -20 Td (secret) Tj ET
+endstream
+endobj
+trailer << /Root 1 0 R >>
+%%EOF
+";
+
+#[tokio::test]
+async fn a_pdf_comes_back_as_text_with_its_hidden_words_marked_or_as_a_picture() {
+    let text = PdfText {
+        pages: 1,
+        cut_at_page: None,
+        pages_to_open: Vec::new(),
+        unseen: vec![UnseenWords { page: 1, words: 1 }],
+        no_shape: Vec::new(),
+        unchecked_from: None,
+    };
+    for reader in [sandboxed(), FileReader::outside(halter())] {
+        let answer = within_3_seconds(reader.read_pdf_text(PDF, &clock())).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.reply, ReaderReply::PdfText { text: text.clone() });
+        assert_eq!(
+            String::from_utf8(answer.contents).unwrap(),
+            "=== page 1 ===\nTotal due\n[not visible: secret]\n"
+        );
+
+        let request = ReaderRequest::PdfPage {
+            page: 1,
+            region: None,
+        };
+        let answer = within_3_seconds(reader.read(&request, PDF, &clock())).await;
+        let answer = answer.unwrap();
+        assert!(
+            matches!(answer.reply, ReaderReply::Picture { .. }),
+            "{answer:?}"
+        );
+        assert!(PictureFormat::Png.starts(&answer.contents));
+    }
+}
+
+#[tokio::test]
+async fn text_that_cannot_be_checked_is_read_without_the_check() {
+    let scratch = Scratch::new();
+    let text = r#"{"pages":1,"cut_at_page":null,"pages_to_open":[],"unseen":[],"no_shape":[],"unchecked_from":1}"#;
+    let reply = format!(r#"{{"reply":"pdf_text","text":{text}}}"#);
+    // The first line that a reader gets is the request.
+    let reader = |ending: &str| {
+        let script = format!(
+            "read -r request; case \"$request\" in *unchecked*) echo '{reply}'; printf words;; \
+             *) {ending};; esac"
+        );
+        scripted(&scratch, &script)
+    };
+    for ending in [
+        "exit 1",
+        "kill -9 $$",
+        "echo memory allocation of >&2; exit 1",
+    ] {
+        let answer = within_3_seconds(reader(ending).read_pdf_text(PDF, &clock())).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.contents, b"words", "{ending}");
+        let ReaderReply::PdfText { text } = answer.reply else {
+            panic!("{:?}", answer.reply);
+        };
+        assert_eq!(text.unchecked_from, Some(1), "{ending}");
+    }
+    let too_long = reader("printf '%17000000s' ''");
+    let answer = within_3_seconds(too_long.read_pdf_text(PDF, &clock())).await;
+    assert_eq!(answer, Err(ReadFailure::TooLong));
 }

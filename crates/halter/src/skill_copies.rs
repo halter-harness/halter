@@ -170,4 +170,23 @@ mod tests {
 
         fs::remove_dir_all(&scratch).unwrap();
     }
+
+    #[test]
+    fn a_copy_that_stays_in_reach_is_a_failure_and_one_that_is_not_there_is_none() {
+        let scratch = std::env::temp_dir().join(format!("halter-stays-{}", std::process::id()));
+        let copies = Copies::in_session(&scratch);
+        copies.close_all_but(&[]).unwrap();
+
+        // Something of the same name is in the way.
+        for folder in [SKILLS_FOLDER, CLOSED_FOLDER] {
+            fs::create_dir_all(scratch.join(folder).join("pdf/scripts")).unwrap();
+        }
+        copies.close("pdf").unwrap_err();
+        assert!(copies.in_reach().join("pdf").exists());
+
+        fs::remove_dir_all(copies.in_reach()).unwrap();
+        fs::write(copies.in_reach(), "").unwrap();
+        copies.close_all_but(&[]).unwrap_err();
+        fs::remove_dir_all(&scratch).unwrap();
+    }
 }

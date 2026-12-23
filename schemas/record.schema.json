@@ -2941,6 +2941,10 @@
           "description": "The API format the model is reached through.",
           "$ref": "#/$defs/Provider"
         },
+        "reads_pictures": {
+          "description": "Whether the model reads pictures, or none when that is not known. A model that may not is\nsent none.",
+          "type": "boolean"
+        },
         "window_tokens": {
           "description": "The size of the model's context window in tokens, or none when the profile doesn't say.",
           "type": "integer",

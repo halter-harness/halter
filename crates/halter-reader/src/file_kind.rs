@@ -25,17 +25,14 @@ pub fn file_kind(file: &[u8]) -> FileKind {
 }
 
 fn picture_format(file: &[u8]) -> Option<PictureFormat> {
-    if file.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(PictureFormat::Png)
-    } else if file.starts_with(b"\xff\xd8\xff") {
-        Some(PictureFormat::Jpeg)
-    } else if file.starts_with(b"GIF87a") || file.starts_with(b"GIF89a") {
-        Some(PictureFormat::Gif)
-    } else if file.starts_with(b"RIFF") && file.get(8..12) == Some(b"WEBP") {
-        Some(PictureFormat::WebP)
-    } else {
-        None
-    }
+    [
+        PictureFormat::Png,
+        PictureFormat::Jpeg,
+        PictureFormat::Gif,
+        PictureFormat::WebP,
+    ]
+    .into_iter()
+    .find(|format| format.starts(file))
 }
 
 /// Some programs write a byte order mark or an empty line before a PDF's first line.
