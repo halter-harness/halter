@@ -656,12 +656,12 @@ mod tests {
         );
         // One inside it only disappears from the program's view.
         let rules = FileRules {
-            writable: vec!["/usr/made-up".into()],
+            writable: vec!["/usr/lib/made-up".into()],
             ..scratch.rules()
         };
         let files = scratch
             .files_under(&rules, "install/serve", &[], ServerWorkspace::None)
             .unwrap();
-        assert!(files.rules.hidden.contains(&PathBuf::from("/usr/made-up")));
+        assert!(files.rules.hidden.contains(&PathBuf::from("/usr/lib/made-up")));
     }
 }
