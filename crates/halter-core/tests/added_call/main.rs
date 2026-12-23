@@ -6,6 +6,7 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+mod hooks_after;
 mod hooks_before;
 mod note_proposals;
 mod tool_questions;
@@ -248,6 +249,8 @@ struct StandIn {
     calls: Mutex<Vec<(String, Value, Duration)>>,
     /// Whether a call answers only once it is asked to stop.
     waits_for_the_stop: bool,
+    /// The clock, and how far each call moves it.
+    takes: Option<(ManualClock, Duration)>,
     /// Told when a call has begun.
     begun: Notify,
     /// How many calls it had got at each time it was told to rest.
@@ -291,6 +294,9 @@ impl RunTool for StandIn {
             let call = (name.to_owned(), input.clone(), limit);
             self.calls.lock().unwrap().push(call);
             self.begun.notify_one();
+            if let Some((clock, takes)) = &self.takes {
+                clock.advance(*takes);
+            }
             if self.waits_for_the_stop {
                 stop.await;
             }

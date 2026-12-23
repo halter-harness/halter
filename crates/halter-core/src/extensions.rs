@@ -3,6 +3,8 @@
 //! These are plain records of what the user set up and approved. The list is fixed when the
 //! session starts, so the start of every request stays the same.
 
+use std::fmt;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +116,19 @@ pub enum HookEnding {
         /// Why not, such as a file that is missing or no longer as the user approved it.
         reason: String,
     },
+}
+
+/// Follows the word "it", and ends without a full stop.
+impl fmt::Display for HookEnding {
+    fn fmt(&self, words: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HookEnding::Exited { code } => write!(words, "ended with exit status {code}"),
+            HookEnding::Signalled { signal } => write!(words, "was ended by signal {signal}"),
+            HookEnding::TimedOut => write!(words, "ran out of time"),
+            HookEnding::Cancelled => write!(words, "was stopped"),
+            HookEnding::NotStarted { reason } => write!(words, "could not run: {reason}"),
+        }
+    }
 }
 
 /// A skill the user approved.
