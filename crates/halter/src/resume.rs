@@ -23,6 +23,7 @@ use halter_core::reviewer::Reviewer;
 use crate::adapter::Adapter;
 use crate::additions::{Addition, given};
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::closed_session::tidy_closed_session;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -170,10 +171,22 @@ pub(crate) struct AskedOfAResume<'a> {
 ///
 /// Everything that can be refused is refused before the record is opened when it can be, since
 /// opening cuts a torn last line and a resume refused after that leaves no line that says so.
+/// A refused resume leaves no temporary folder behind either, unless a prompt that was cut off
+/// may need it.
 pub(crate) fn get_ready(
     sessions_dir: &Path,
     asked: AskedOfAResume,
 ) -> Result<ReadyToResume, Outcome> {
+    let session_id = asked.session_id;
+    let ready = open_and_check(sessions_dir, asked);
+    if ready.is_err() {
+        tidy_closed_session(sessions_dir, session_id);
+    }
+    ready
+}
+
+/// Opens the session and checks all it needs, as [`get_ready`] says.
+fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToResume, Outcome> {
     let AskedOfAResume {
         session_id,
         granted,

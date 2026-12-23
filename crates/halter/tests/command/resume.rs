@@ -211,6 +211,7 @@ fn a_resume_set_to_review_with_no_reviewer_stops_before_the_record_is_touched() 
     let line = last_error_line(&second);
     assert!(line.contains("needs a reviewer"), "{line}");
     assert_eq!(fs::read(&record).unwrap(), before);
+    assert_eq!(scratch.temporary_folders(), Vec::<String>::new());
 }
 
 /// The boundary each `session_resumed` line of the only session records.

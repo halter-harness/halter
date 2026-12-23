@@ -213,11 +213,21 @@ impl Opening {
         }
     }
 
-    /// Leaves the session unstarted, with nothing of it behind.
-    fn give_up(self) {
-        // This holds what the session runs in, and its lock.
-        drop(self.start);
-        self.shown.tidy();
+    /// Leaves the session without showing it, and no folder of it behind.
+    async fn give_up(self) {
+        match &self.begins.before {
+            Before::Nothing => {
+                // This holds what the session runs in.
+                drop(self.start);
+                self.shown.tidy();
+            }
+            // A torn last line was cut off its record, and only a session that starts records that.
+            Before::Earlier(_) | Before::Same(_) => {
+                if let Ok(started) = self.start() {
+                    started.close().await;
+                }
+            }
+        }
     }
 }
 
@@ -1355,7 +1365,7 @@ async fn run_both(
                 None => break,
             },
             action = actions.recv() => {
-                if let Some(task) = in_place_of(&shown, args, action.as_ref()) {
+                if !leaving && let Some(task) = in_place_of(&shown, args, action.as_ref()) {
                     getting_ready = Some(task);
                     continue;
                 }
@@ -1478,7 +1488,7 @@ async fn leave(
     if let Some(task) = getting_ready
         && let Ok(Ok(Ready::Another(opening))) = task.await
     {
-        opening.give_up();
+        opening.give_up().await;
     }
     printed
 }

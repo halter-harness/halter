@@ -27,7 +27,9 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::model_catalog::Wanted;
 use crate::note_proposals::note_proposals;
-use crate::os_sandbox::{SandboxPlaces, checked_sandbox, clear_left_stand_ins, workspace_access};
+use crate::os_sandbox::{
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
+};
 use crate::policy_file::check_policy;
 use crate::price_list;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings};
@@ -54,8 +56,35 @@ pub(crate) struct ReadyToStart {
 ///
 /// `when_asked` is the `--when-asked` flag, and `person` where a person can answer. This
 /// reads files, starts programs to check the sandbox and may download a price list, so it can
-/// take seconds, and it can't be called inside an async runtime's own thread.
+/// take seconds, and it can't be called inside an async runtime's own thread. A session that can't
+/// start leaves no folder behind.
 pub(crate) fn ready_to_start(
+    args: &NewSessionArgs,
+    workspace: &Path,
+    when_asked: Option<WhenAskedChoice>,
+    person: PersonAt,
+) -> Result<ReadyToStart, Outcome> {
+    // A version 7 id starts with the time, so session folders list in the order they began.
+    let session_id = Uuid::now_v7().to_string();
+    let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
+    let ready = ready_as(
+        &session_id,
+        sessions_dir.clone(),
+        args,
+        workspace,
+        when_asked,
+        person,
+    );
+    if ready.is_err() {
+        remove_session_temp(&sessions_dir, &session_id);
+    }
+    ready
+}
+
+/// Gets the new session `session_id` ready, whose folder will be in `sessions_dir`.
+fn ready_as(
+    session_id: &str,
+    sessions_dir: PathBuf,
     args: &NewSessionArgs,
     workspace: &Path,
     when_asked: Option<WhenAskedChoice>,
@@ -84,14 +113,11 @@ pub(crate) fn ready_to_start(
         &utc_day(now),
         |provider| price_list::newest_in_home(provider, now),
     )?;
-    // A version 7 id starts with the time, so session folders list in the order they began.
-    let session_id = Uuid::now_v7().to_string();
-    let sessions_dir = sessions_dir(args.session_dir.clone()).map_err(Outcome::CannotRun)?;
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let places = SandboxPlaces {
         workspace: &workspace,
         sessions_dir: &sessions_dir,
-        session_id: &session_id,
+        session_id,
         profile: &profile_file,
         workspace_access: workspace_access(args.read_only),
         may_have_skills: skills.any_approved(),
@@ -103,7 +129,7 @@ pub(crate) fn ready_to_start(
         &policy,
         &workspace,
         os_sandbox.as_ref(),
-        &session_id,
+        session_id,
         AskingAboutSearch::in_a_session(&person, who_answers, fallback),
         &person,
     )?;
@@ -126,7 +152,7 @@ pub(crate) fn ready_to_start(
         &skills,
         os_sandbox.as_ref(),
         &sessions_dir,
-        &session_id,
+        session_id,
     );
     notices.extend(about_extensions);
     notices.extend(added.notices.iter().cloned());
@@ -136,7 +162,7 @@ pub(crate) fn ready_to_start(
         workspace,
         sessions_dir,
         halter: build_info(),
-        session_id,
+        session_id: session_id.to_owned(),
         clock: SystemClock,
         profile_defaults,
         sandbox,
