@@ -279,6 +279,8 @@ The model has a tool, `view`, that shows it a picture (PNG, JPEG, GIF or WebP) o
 
 In the terminal UI, type `@` in a message to send a file with it. A list of the project's files opens and narrows as you type, `return` adds the chosen one, and a path that starts with `~/`, `/` or `../` leads anywhere else. Files that `.gitignore` leaves out and names that start with a dot aren't in the list, but you can type them. Under the message box Halter says what will be sent of each file before you send it. A picture goes along itself, a PDF as its text, and any other file as its path alone, since the model can read it there. A file that is hidden from commands is never opened.
 
+A file that you drop on the terminal goes with the message in the same way. Halter takes a paste for files only when it is nothing but full paths and each leads to a file on this machine, so text you copied never sends one. Ctrl+V adds the picture on the clipboard, or on a Mac the file you copied in the Finder. On Linux it needs `wl-paste` or `xclip`. Over SSH neither can reach your own computer, so copy the file to the remote machine first. Ctrl+S opens the newest picture in your viewer as the model got it, and a click on a step opens that one.
+
 The tool opens what a command could open and nothing more. A separate process with no files, no network and no other programs decodes the file, so a file made to break a decoder gets nowhere.
 
 A picture is sent only when the model reads pictures. Halter takes that from the [models.dev](https://models.dev) list. For a model that isn't there, say it in the profile, under `[model]`:

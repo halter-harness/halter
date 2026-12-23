@@ -75,7 +75,9 @@ use crate::ui::settings_page::{
     search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
     skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
-use crate::ui::state::{Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State};
+use crate::ui::state::{
+    Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
+};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings};
 use crate::web_search_setup::search_problem;
@@ -140,6 +142,22 @@ pub(crate) enum News {
         /// The files.
         files: Vec<ListedFile>,
     },
+    /// The paths that were pasted lead to the files with these names, or not all of them to files.
+    DroppedFound {
+        /// The number of the arrival that asked for them.
+        arrival: u64,
+        /// The names, if they are all there.
+        names: Option<Vec<String>>,
+    },
+    /// What was on the clipboard was taken, or there was no picture.
+    PictureTaken {
+        /// The number of the arrival that asked for it.
+        arrival: u64,
+        /// What it was, or what the user is told.
+        taken: Result<Taken, String>,
+    },
+    /// A picture was opened in the user's viewer, or the user is told this.
+    PictureOpened(Result<(), String>),
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -185,6 +203,14 @@ pub(crate) fn run_screen(
                         News::FilesListed { folder, files } => {
                             state.files_listed(folder.as_deref(), files);
                         }
+                        News::DroppedFound { arrival, names } => {
+                            state.dropped_found(arrival, names);
+                        }
+                        News::PictureTaken { arrival, taken } => {
+                            state.picture_taken(arrival, taken);
+                        }
+                        News::PictureOpened(Ok(())) => {}
+                        News::PictureOpened(Err(why)) => state.picture_not_opened(why),
                     }
                     changed = true;
                     do_screen_action(screen, state, facts, handover, clock, actions)?;
@@ -193,6 +219,7 @@ pub(crate) fn run_screen(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
+        changed |= state.time_passed(clock.now());
         if let Some(action) = state.due() {
             changed = true;
             // As for a key, below.
@@ -256,6 +283,7 @@ fn do_screen_action(
             let everything = Layout {
                 view: View::Full,
                 spacing: Spacing::Roomy,
+                picture_hint: None,
             };
             let conversation = conversation_lines(
                 &state.items,

@@ -297,7 +297,7 @@ impl OnTerminal {
     }
 
     /// Runs halter with `args` and the environment variables in `env` added.
-    fn run(scratch: &Scratch, args: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+    pub(crate) fn run(scratch: &Scratch, args: &[&str], env: &[(&str, &str)]) -> OnTerminal {
         let size = Winsize {
             ws_row: 38,
             ws_col: 100,

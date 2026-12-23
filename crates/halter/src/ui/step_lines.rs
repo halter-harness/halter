@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 
 use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
-use crate::ui::layout::View;
+use crate::ui::layout::{PictureHint, View};
 use crate::ui::rewind_receipt::{self, Tense};
 use crate::ui::state::{SentFile, StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
@@ -261,6 +261,29 @@ pub(crate) fn rewound_lines(
         }
     }
     header(marks::REWOUND, rows, theme)
+}
+
+/// How the picture of the step above is opened.
+pub(crate) fn picture_hint_rows(
+    hint: PictureHint,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let key = hint.key;
+    let words = if hint.clicks {
+        format!("Click it or press {key} to open it in your viewer")
+    } else {
+        format!("Press {key} to open it in your viewer")
+    };
+    wrap(&words, text_width(width))
+        .into_iter()
+        .map(|words| {
+            rail_spans(
+                vec![Span::styled(words, Style::new().fg(theme.faint))],
+                theme,
+            )
+        })
+        .collect()
 }
 
 /// The command's text, bold, wrapped to the space beside the rail.
@@ -830,6 +853,7 @@ mod tests {
             duration_ms: Some(800),
             output: output.to_owned(),
             passed: status == ToolStatus::Completed && exit_code == Some(0),
+            picture: None,
         }
     }
 
@@ -1002,6 +1026,7 @@ mod tests {
         let file = SentFile {
             name: format!("{}/a.png", "deep/".repeat(30)),
             sent: "sent at 1385x866".to_owned(),
+            picture: None,
         };
 
         let rows = sent_rows(&[file], 100);

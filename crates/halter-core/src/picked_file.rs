@@ -36,8 +36,8 @@ pub struct FilePicker<C> {
 pub struct PickedFile {
     /// The file, as the user named it.
     pub(crate) name: String,
-    /// Where it is, with links followed.
-    pub(crate) place: PathBuf,
+    /// Where it is, with links followed, or none for a picture from the clipboard.
+    pub(crate) place: Option<PathBuf>,
     /// Its bytes.
     pub(crate) bytes: Vec<u8>,
     /// What the model is to see of it.
@@ -78,7 +78,7 @@ impl PickedFile {
     ) -> PickedFile {
         PickedFile {
             name: name.to_owned(),
-            place: place.to_path_buf(),
+            place: Some(place.to_path_buf()),
             bytes: shown.clone(),
             made: Made::Picture {
                 picture,
@@ -91,7 +91,7 @@ impl PickedFile {
     pub fn pdf(name: &str, place: &Path, bytes: Vec<u8>, text: PdfText, words: &str) -> PickedFile {
         PickedFile {
             name: name.to_owned(),
-            place: place.to_path_buf(),
+            place: Some(place.to_path_buf()),
             bytes,
             made: Made::Text {
                 text,
@@ -105,9 +105,9 @@ impl PickedFile {
         &self.name
     }
 
-    /// Where it is, with links followed.
-    pub fn place(&self) -> &Path {
-        &self.place
+    /// Where it is, with links followed, or none for a picture from the clipboard.
+    pub fn place(&self) -> Option<&Path> {
+        self.place.as_deref()
     }
 
     /// How many bytes it has.
@@ -162,6 +162,25 @@ impl<C: Clock> FilePicker<C> {
         let rules = self.rules.clone();
         let read = self.in_time(move || read_shown(&path, rules.as_ref()));
         let (place, bytes) = read.await??;
+        self.decoded(name, Some(place), bytes).await
+    }
+
+    /// Decodes a picture that is in no file, as one from the clipboard with the bytes `bytes`, which
+    /// goes by `name` in the message. Dropping the future stops the decoding.
+    pub async fn pick_from_memory(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<PickedFile, NotPicked> {
+        self.decoded(name, None, bytes).await
+    }
+
+    async fn decoded(
+        &self,
+        name: &str,
+        place: Option<PathBuf>,
+        bytes: Vec<u8>,
+    ) -> Result<PickedFile, NotPicked> {
         let decoded = self.decoder.decode(None, None, &bytes, &self.clock).await;
         let made = decoded.map_err(|problem| self.not_picked(&problem))?;
         Ok(PickedFile {
