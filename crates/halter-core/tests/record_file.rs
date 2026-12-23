@@ -339,6 +339,28 @@ fn a_session_an_older_build_started_takes_nothing_its_format_has_no_place_for() 
     assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
 }
 
+// The user's hooks run in a session of any age, so their lines must fit in its record.
+#[test]
+fn a_session_an_older_build_started_takes_the_line_of_a_hook() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    name_version(&scratch, 2);
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let hook: Line = include_str!("fixtures/extension_record.jsonl")
+        .lines()
+        .nth(17)
+        .map(|text| serde_json::from_str(text).unwrap())
+        .unwrap();
+    assert!(matches!(hook.entry, Entry::HookFinished { .. }));
+
+    let line = reopened.record.append(hook.ts, hook.entry.clone()).unwrap();
+    drop(reopened);
+
+    let again = Record::open(scratch.sessions(), SESSION).unwrap();
+    assert_eq!(again.lines.last(), Some(&line));
+    assert_eq!(line.entry, hook.entry);
+}
+
 #[test]
 fn a_late_close_alone_has_no_place_in_an_older_format() {
     let scratch = Scratch::new();

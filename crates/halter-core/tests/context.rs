@@ -71,6 +71,8 @@ fn finished(call_id: &str, status: ToolStatus, output: &str) -> Entry {
         network: None,
         workspace_after: None,
         closed_late: false,
+        outside_text: false,
+        addresses: Vec::new(),
     }
 }
 
@@ -458,6 +460,7 @@ fn started(call_id: &str) -> Entry {
         before_sha256: None,
         after_sha256: None,
         workspace_before: None,
+        server: None,
     }
 }
 

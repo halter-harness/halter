@@ -772,7 +772,7 @@ fn a_host_the_proxy_refused_is_on_the_result_line_and_named_to_the_model() {
         .lines()
         .into_iter()
         .filter_map(|line| match line.entry {
-            Entry::ToolCallFinished { network, .. } => Some(network),
+            Entry::ToolCallFinished { network, .. } => Some(network.map(|used| *used)),
             _ => None,
         })
         .collect();

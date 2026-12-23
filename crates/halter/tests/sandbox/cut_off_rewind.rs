@@ -72,6 +72,7 @@ fn stop_during_the_command(scratch: &Scratch, before: String) {
         before_sha256: None,
         after_sha256: None,
         workspace_before: Some(before),
+        server: None,
     };
     let at = "2027-01-12T09:00:56Z".parse().expect("the time is valid");
     record

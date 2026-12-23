@@ -827,6 +827,7 @@ mod tests {
                 before_sha256: None,
                 after_sha256: None,
                 workspace_before: None,
+                server: None,
             },
             Entry::UserMessage {
                 prompt: 1,

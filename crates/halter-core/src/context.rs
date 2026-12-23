@@ -213,6 +213,7 @@ impl Messages {
             | Entry::ModelCallStopped { .. }
             | Entry::ToolCallStarted { .. }
             | Entry::CheckpointFailed { .. }
+            | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
             | Entry::SessionResumed { .. }

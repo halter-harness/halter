@@ -12,11 +12,12 @@ RECORD = FIXTURES / "record.jsonl"
 BOUNDARY_RECORD = FIXTURES / "boundary_record.jsonl"
 GUARD_RECORD = FIXTURES / "guard_record.jsonl"
 REWOUND_RECORD = FIXTURES / "rewound_record.jsonl"
+EXTENSION_RECORD = FIXTURES / "extension_record.jsonl"
 
 
 def all_lines() -> list[dict]:
     """Return the lines of every fixture in the current format."""
-    records = (RECORD, BOUNDARY_RECORD, GUARD_RECORD, REWOUND_RECORD)
+    records = (RECORD, BOUNDARY_RECORD, GUARD_RECORD, REWOUND_RECORD, EXTENSION_RECORD)
     return [line for record in records for line in record_lines(record)]
 
 

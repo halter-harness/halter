@@ -8,9 +8,11 @@ use halter_core::approval::{
 };
 use halter_core::boundary::Rule;
 use halter_core::event::{EndReason, ToolStatus};
+use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::{Block, Effort, ModelFailure, Provider, StopReason};
 use halter_core::network_use::HostRefusal;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -535,5 +537,77 @@ fn decisions_and_who_decided_have_their_written_names() {
             | DecidedBy::Cancel => {}
         }
         assert_eq!(written(&decided_by), json!(name));
+    }
+}
+
+#[test]
+fn what_an_extension_is_and_how_a_hook_ended_have_their_written_names() {
+    for (word, name) in [
+        (ToolWord::Read, "read"),
+        (ToolWord::Ask, "ask"),
+        (ToolWord::Free, "free"),
+    ] {
+        match word {
+            ToolWord::Read | ToolWord::Ask | ToolWord::Free => {}
+        }
+        assert_eq!(written(&word), json!(name));
+        // The policy file is read with the same names.
+        assert_eq!(
+            serde_json::from_value::<ToolWord>(json!(name)).unwrap(),
+            word
+        );
+    }
+    for (when, name) in [
+        (HookTime::BeforeCall, "before_call"),
+        (HookTime::AfterCall, "after_call"),
+    ] {
+        match when {
+            HookTime::BeforeCall | HookTime::AfterCall => {}
+        }
+        assert_eq!(written(&when), json!(name));
+    }
+    for (place, name) in [
+        (SkillPlace::Workspace, "workspace"),
+        (SkillPlace::Home, "home"),
+    ] {
+        match place {
+            SkillPlace::Workspace | SkillPlace::Home => {}
+        }
+        assert_eq!(written(&place), json!(name));
+    }
+    match SearchService::Parallel {
+        SearchService::Parallel => {}
+    }
+    assert_eq!(written(&SearchService::Parallel), json!("parallel"));
+    for (ending, expected) in [
+        (
+            HookEnding::Exited { code: 2 },
+            json!({"kind": "exited", "code": 2}),
+        ),
+        (
+            HookEnding::Signalled { signal: 11 },
+            json!({"kind": "signalled", "signal": 11}),
+        ),
+        (HookEnding::TimedOut, json!({"kind": "timed_out"})),
+        (HookEnding::Cancelled, json!({"kind": "cancelled"})),
+        (
+            HookEnding::NotStarted {
+                reason: "the file is missing".to_owned(),
+            },
+            json!({"kind": "not_started", "reason": "the file is missing"}),
+        ),
+    ] {
+        match &ending {
+            HookEnding::Exited { .. }
+            | HookEnding::Signalled { .. }
+            | HookEnding::TimedOut
+            | HookEnding::Cancelled
+            | HookEnding::NotStarted { .. } => {}
+        }
+        assert_eq!(written(&ending), expected);
+        assert_eq!(
+            serde_json::from_value::<HookEnding>(expected).unwrap(),
+            ending
+        );
     }
 }

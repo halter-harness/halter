@@ -510,6 +510,10 @@
           "description": "The tool.",
           "type": "string"
         },
+        "server": {
+          "description": "The MCP server the call goes to, or none for one of Halter's own tools.",
+          "$ref": "#/$defs/CalledServer"
+        },
         "type": {
           "type": "string",
           "const": "tool_call_started"
@@ -530,6 +534,13 @@
       "description": "A tool call ended. Every tool call in a complete reply gets exactly one of these.",
       "type": "object",
       "properties": {
+        "addresses": {
+          "description": "Every address a web search returned, in its order. The output may be cut short or\ncleared, and this list stays whole.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "bytes_left_out": {
           "description": "How many bytes of output were cut from the middle to keep it short.",
           "type": "integer",
@@ -562,7 +573,7 @@
           "format": "int32"
         },
         "network": {
-          "description": "The hosts the call's command reached and was refused through the proxy, or none\nwhen the session has no proxy, the call ran no command or the command asked for\nno host.",
+          "description": "The hosts the call's command or its MCP server reached and was refused through its\nproxy, or none when there is no proxy, the call ran neither or it asked for no host.",
           "$ref": "#/$defs/NetworkUse"
         },
         "output": {
@@ -572,6 +583,10 @@
         "output_file": {
           "description": "Where the whole output was saved, as a path inside the session folder, or none when\nit was short or could not be saved.",
           "type": "string"
+        },
+        "outside_text": {
+          "description": "Whether the output is outside text: it came from the web tools or an MCP server, so\nanyone may have written it.",
+          "type": "boolean"
         },
         "status": {
           "description": "How the call ended.",
@@ -592,6 +607,49 @@
         "status",
         "output",
         "bytes_left_out"
+      ]
+    },
+    {
+      "description": "One of the user's hooks ran for a call, or should have and could not start. One before\nthe call has its line before the call's `tool_call_started`, and one after the call has\nits line just before the call's result.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call in the reply.",
+          "type": "string"
+        },
+        "command": {
+          "description": "The hook's program and its arguments.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "duration_ms": {
+          "description": "How long it ran, or 0 when it never started.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "ending": {
+          "description": "How it ended.",
+          "$ref": "#/$defs/HookEnding"
+        },
+        "type": {
+          "type": "string",
+          "const": "hook_finished"
+        },
+        "when": {
+          "description": "When the hook runs.",
+          "$ref": "#/$defs/HookTime"
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "when",
+        "command",
+        "ending",
+        "duration_ms"
       ]
     },
     {
@@ -1282,6 +1340,24 @@
         "dirty"
       ]
     },
+    "CalledServer": {
+      "description": "The MCP server a call goes to.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name the user gave the server in the policy file.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The server's own name for the tool.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "tool"
+      ]
+    },
     "CheckpointFailure": {
       "description": "Why a snapshot of the workspace could not be taken, or the store not be read.",
       "oneOf": [
@@ -1756,6 +1832,44 @@
         "granted"
       ]
     },
+    "Extensions": {
+      "description": "The extensions of one session. Each list is left out of the line when it is empty.",
+      "type": "object",
+      "properties": {
+        "hooks": {
+          "description": "The scripts that run before and after calls, in the order they run.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SetHook"
+          }
+        },
+        "notes": {
+          "description": "The notes sent with the first message, in the order they are sent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SentNote"
+          }
+        },
+        "search": {
+          "description": "The search service that answers the web tools, or none when they are not offered.",
+          "$ref": "#/$defs/SearchService"
+        },
+        "servers": {
+          "description": "The MCP servers whose tools the model is offered.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OfferedServer"
+          }
+        },
+        "skills": {
+          "description": "The skills the user approved, as they were copied when the session started.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OfferedSkill"
+          }
+        }
+      }
+    },
     "FilesUntouched": {
       "description": "Why a rewind that takes back files touched none.",
       "oneOf": [
@@ -2014,6 +2128,108 @@
         }
       }
     },
+    "HookEnding": {
+      "description": "How a hook ended.",
+      "oneOf": [
+        {
+          "description": "It exited with this status.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "description": "The exit status.",
+              "type": "integer",
+              "format": "int32"
+            },
+            "kind": {
+              "type": "string",
+              "const": "exited"
+            }
+          },
+          "required": [
+            "kind",
+            "code"
+          ]
+        },
+        {
+          "description": "A signal that Halter did not send stopped it.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "signalled"
+            },
+            "signal": {
+              "description": "The signal's number.",
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "required": [
+            "kind",
+            "signal"
+          ]
+        },
+        {
+          "description": "It ran past its time limit and was stopped.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "timed_out"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The prompt was cancelled while it ran, and it was stopped.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "It never ran.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "not_started"
+            },
+            "reason": {
+              "description": "Why not, such as a file that is missing or no longer as the user approved it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ]
+        }
+      ]
+    },
+    "HookTime": {
+      "description": "When a hook runs.",
+      "oneOf": [
+        {
+          "description": "Before a call. The call runs only when the hook ends with exit status 0.",
+          "type": "string",
+          "const": "before_call"
+        },
+        {
+          "description": "After a call has run.",
+          "type": "string",
+          "const": "after_call"
+        }
+      ]
+    },
     "HostRefusal": {
       "description": "Why the proxy refused a host.",
       "oneOf": [
@@ -2219,6 +2435,10 @@
         "checkpoints": {
           "description": "Whether the process that started the session takes checkpoints of the workspace, or none\nwhen it did not say, as in a session from before Halter had them.",
           "$ref": "#/$defs/Checkpoints"
+        },
+        "extensions": {
+          "description": "What the session has beyond the two built-in tools, or none when nothing is set up.",
+          "$ref": "#/$defs/Extensions"
         },
         "halter": {
           "description": "The build that started the session.",
@@ -2692,6 +2912,83 @@
         "unreadable_files",
         "nested_repositories",
         "outside_folders"
+      ]
+    },
+    "OfferedServer": {
+      "description": "An MCP server and the tools it offers in the session.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name the user gave it in the policy file.",
+          "type": "string"
+        },
+        "pin_sha256": {
+          "description": "The SHA-256 of everything the user approved about it, in lowercase hex: its files, its\nsettings and its tools' texts.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "Its tools that the model is offered. Line 0's `tools` holds their texts.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OfferedTool"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "pin_sha256",
+        "tools"
+      ]
+    },
+    "OfferedSkill": {
+      "description": "A skill the user approved.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What its author says it is for.",
+          "type": "string"
+        },
+        "from": {
+          "description": "Where it was found.",
+          "$ref": "#/$defs/SkillPlace"
+        },
+        "name": {
+          "description": "Its name, which is also its folder's name.",
+          "type": "string"
+        },
+        "pin_sha256": {
+          "description": "The SHA-256 of its whole folder, in lowercase hex.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "from",
+        "pin_sha256"
+      ]
+    },
+    "OfferedTool": {
+      "description": "One tool of a server.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name the model calls it by, such as `github__get_issue`.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The server's own name for it, such as `get_issue`.",
+          "type": "string"
+        },
+        "word": {
+          "description": "The user's word on it.",
+          "$ref": "#/$defs/ToolWord"
+        }
+      },
+      "required": [
+        "name",
+        "tool",
+        "word"
       ]
     },
     "OutsideAction": {
@@ -3331,6 +3628,83 @@
         "changed_in_session"
       ]
     },
+    "SearchService": {
+      "description": "A service that answers `web_search` and `web_fetch`.",
+      "oneOf": [
+        {
+          "description": "Parallel's public search server.",
+          "type": "string",
+          "const": "parallel"
+        }
+      ]
+    },
+    "SentNote": {
+      "description": "A note about the project, as the model was sent it.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "description": "The day it was written, as `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The note, one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "text"
+      ]
+    },
+    "SetHook": {
+      "description": "A script the user set to run around calls.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The program and its arguments.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pin_sha256": {
+          "description": "The SHA-256 of everything the user approved about it, in lowercase hex.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "The names of the tools whose calls it runs for.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "when": {
+          "description": "When it runs.",
+          "$ref": "#/$defs/HookTime"
+        }
+      },
+      "required": [
+        "when",
+        "tools",
+        "command",
+        "pin_sha256"
+      ]
+    },
+    "SkillPlace": {
+      "description": "Where a skill was found.",
+      "oneOf": [
+        {
+          "description": "`.agents/skills/` in the workspace.",
+          "type": "string",
+          "const": "workspace"
+        },
+        {
+          "description": "`~/.agents/skills/`, the user's own.",
+          "type": "string",
+          "const": "home"
+        }
+      ]
+    },
     "StopReason": {
       "description": "Why the model stopped writing.",
       "oneOf": [
@@ -3425,6 +3799,26 @@
           "description": "The boundary refused the call before it ran, so nothing ran.",
           "type": "string",
           "const": "refused"
+        }
+      ]
+    },
+    "ToolWord": {
+      "description": "What the user says about a server's tool. It is always the user's word, never the server's.",
+      "oneOf": [
+        {
+          "description": "Every call runs. The tool changes nothing and can't send data to a place its caller picks.",
+          "type": "string",
+          "const": "read"
+        },
+        {
+          "description": "Every call stops for a decision first.",
+          "type": "string",
+          "const": "ask"
+        },
+        {
+          "description": "A call runs until the session has read outside text. From then on it stops for a decision.",
+          "type": "string",
+          "const": "free"
         }
       ]
     },

@@ -469,6 +469,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
         | Entry::ApprovalDecided { .. }
+        | Entry::HookFinished { .. }
         | Entry::ContextCleared { .. }
         | Entry::PromptEnded { .. } => false,
     };

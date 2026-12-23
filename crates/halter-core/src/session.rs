@@ -2117,9 +2117,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             bytes_left_out: run.bytes_left_out,
             output: run.output,
             output_file: run.output_file,
-            network: run.network,
+            network: run.network.map(Box::new),
             workspace_after: after.snapshot,
             closed_late: false,
+            outside_text: false,
+            addresses: Vec::new(),
         })
         .await?;
         Ok(ends)
@@ -2795,6 +2797,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::CheckpointFailed { .. }
+            | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
@@ -3189,6 +3192,7 @@ fn started(
         before_sha256,
         after_sha256,
         workspace_before,
+        server: None,
     }
 }
 
@@ -3205,6 +3209,8 @@ fn edit_finished(call_id: String, made: EditMade, workspace_after: Option<String
         network: None,
         workspace_after,
         closed_late: false,
+        outside_text: false,
+        addresses: Vec::new(),
     }
 }
 
@@ -3221,6 +3227,8 @@ pub(crate) fn finished(call_id: String, status: ToolStatus, output: String) -> E
         network: None,
         workspace_after: None,
         closed_late: false,
+        outside_text: false,
+        addresses: Vec::new(),
     }
 }
 

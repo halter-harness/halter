@@ -52,6 +52,7 @@ fn begin(record: &mut Record, second: i64, before: &str) {
         before_sha256: None,
         after_sha256: None,
         workspace_before: Some(before.to_owned()),
+        server: None,
     };
     let written = record.append(at(second), started);
     written.expect("the scratch folder is writable");
@@ -69,6 +70,8 @@ fn end(record: &mut Record, second: i64, after: &str) {
         network: None,
         workspace_after: Some(after.to_owned()),
         closed_late: false,
+        outside_text: false,
+        addresses: Vec::new(),
     };
     let written = record.append(at(second), finished);
     written.expect("the scratch folder is writable");

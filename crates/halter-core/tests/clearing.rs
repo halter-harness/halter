@@ -94,6 +94,8 @@ impl Record {
             network: None,
             workspace_after: None,
             closed_late: false,
+            outside_text: false,
+            addresses: Vec::new(),
         })
     }
 

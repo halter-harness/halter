@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
+use crate::extensions::{HookEnding, HookTime};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
@@ -230,6 +231,11 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String")]
         workspace_before: Option<String>,
+        /// The MCP server the call goes to, or none for one of Halter's own tools.
+        // Left out of the line when absent, so a call to Halter's tools writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "CalledServer")]
+        server: Option<CalledServer>,
     },
     /// A tool call ended. Every tool call in a complete reply gets exactly one of these.
     ToolCallFinished {
@@ -254,14 +260,14 @@ pub enum Entry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "String")]
         output_file: Option<String>,
-        /// The hosts the call's command reached and was refused through the proxy, or none
-        /// when the session has no proxy, the call ran no command or the command asked for
-        /// no host.
+        /// The hosts the call's command or its MCP server reached and was refused through its
+        /// proxy, or none when there is no proxy, the call ran neither or it asked for no host.
         // Left out of the line when absent, so a result without it reads and writes the same
         // bytes as before the field existed, and the schema has no null for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "NetworkUse")]
-        network: Option<NetworkUse>,
+        // Boxed because few calls have one, and it would make every line larger.
+        network: Option<Box<NetworkUse>>,
         /// The snapshot of the workspace taken just after the call, or none when there is none.
         // Left out of the line when absent, so a call without one writes the line as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +278,31 @@ pub enum Entry {
         // Left out of the line when false, so any other call writes the line as before.
         #[serde(default, skip_serializing_if = "is_false")]
         closed_late: bool,
+        /// Whether the output is outside text: it came from the web tools or an MCP server, so
+        /// anyone may have written it.
+        // Left out of the line when false, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "is_false")]
+        outside_text: bool,
+        /// Every address a web search returned, in its order. The output may be cut short or
+        /// cleared, and this list stays whole.
+        // Left out of the line when empty, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        addresses: Vec<String>,
+    },
+    /// One of the user's hooks ran for a call, or should have and could not start. One before
+    /// the call has its line before the call's `tool_call_started`, and one after the call has
+    /// its line just before the call's result.
+    HookFinished {
+        /// The id of the tool call in the reply.
+        call_id: String,
+        /// When the hook runs.
+        when: HookTime,
+        /// The hook's program and its arguments.
+        command: Vec<String>,
+        /// How it ended.
+        ending: HookEnding,
+        /// How long it ran, or 0 when it never started.
+        duration_ms: u64,
     },
     /// A snapshot of the workspace could not be taken. The work goes on without it.
     CheckpointFailed {
@@ -357,6 +388,15 @@ pub enum Entry {
         /// What the whole session has used so far.
         session_totals: Totals,
     },
+}
+
+/// The MCP server a call goes to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CalledServer {
+    /// The name the user gave the server in the policy file.
+    pub name: String,
+    /// The server's own name for the tool.
+    pub tool: String,
 }
 
 /// How a tool call ended.
