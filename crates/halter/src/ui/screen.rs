@@ -3594,6 +3594,16 @@ mod tests {
             let name = format!("model-switch{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
+        // The lowest window that has room for all of the words.
+        let whole = text(&drawn(&mut state, 100, ROOM_FOR_SENTENCES.1, "00:55.000"));
+        let short = text(&drawn(
+            &mut state,
+            100,
+            ROOM_FOR_SENTENCES.1 - 1,
+            "00:55.000",
+        ));
+        assert!(whole.contains("Later requests"), "{whole}");
+        assert!(!short.contains("Later requests"), "{short}");
         // The second choice is in sight in a small window once it is the chosen one.
         state.take_key(KeyEvent::from(KeyCode::Down));
         let second = drawn(&mut state, 40, 12, "00:55.000");
