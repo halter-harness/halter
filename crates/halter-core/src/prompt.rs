@@ -121,7 +121,9 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
-    use crate::viewed::{FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, READS_NO_PICTURES};
+    use crate::viewed::{
+        FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
+    };
     use crate::web_tools::{
         REFUSED_ADDRESS, REFUSED_PROMPT_LIMIT, REFUSED_SEARCH_KEPT_OFF, REFUSED_SESSION_LIMIT,
         WebTool,
@@ -250,6 +252,8 @@ mod tests {
                 "Line for a region of a file that changed",
                 FILE_CHANGED_LINE,
             ),
+            ("Line under a picture that came with a message", REGION_LINE),
+            ("Line above a PDF that came with a message", PAGE_LINE),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()))
         .to_vec()

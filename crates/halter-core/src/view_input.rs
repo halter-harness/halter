@@ -26,6 +26,15 @@ pub(crate) struct ViewInput {
 }
 
 impl ViewInput {
+    /// Asks for all of the file at `path`.
+    pub(crate) fn whole(path: &str) -> ViewInput {
+        ViewInput {
+            path: path.to_owned(),
+            page: None,
+            region: None,
+        }
+    }
+
     /// What `input` asks for, or what is wrong with it.
     pub(crate) fn read(input: &Value) -> Result<ViewInput, String> {
         ViewInput::deserialize(input).map_err(|error| error.to_string())

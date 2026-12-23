@@ -1,5 +1,6 @@
 //! The tool that shows the model a picture or a PDF, with the real sandbox and the real decoders:
-//! what a session shows, and that a path leads no further than it would for a command.
+//! what a session shows, and that a path leads no further than it would for a command. A file that the
+//! user picks for a message is held to the same.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 
 use halter_core::event::{Entry, ToolStatus};
 use halter_core::model::{Block, Message, StopReason};
+use halter_core::picked_file::{FilePicker, NotPicked, Picked};
 use halter_core::policy::Policy;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Event, start};
@@ -156,4 +158,41 @@ async fn a_picture_that_the_session_saved_is_shown_in_the_sandbox() {
     let inputs = [json!({"path": "red.png"}), json!({"path": name})];
     let again = view(&scratch, true, &inputs).await;
     assert_eq!(again[1].2, 1, "{again:?}");
+}
+
+#[tokio::test]
+async fn a_file_picked_for_a_message_may_lie_anywhere_but_in_a_hidden_place() {
+    let scratch = Scratch::new();
+    let hidden = scratch.0.join("home/.ssh/hidden.png");
+    let record = scratch.sessions().join("another-session/hidden.png");
+    for hidden in [&hidden, &record] {
+        fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+        fs::write(hidden, RED_PIXEL).unwrap();
+    }
+    let work = scratch.0.join("work");
+    symlink(&hidden, work.join("link.png")).unwrap();
+    let elsewhere = scratch.0.join("home/bill.pdf");
+    fs::write(&elsewhere, PDF).unwrap();
+    let setup = scratch.setup(Policy::default());
+    let sandbox = setup.os_sandbox.as_ref().unwrap();
+    let session_folder = scratch.sessions().join(SESSION);
+    let files = FilePicker::sandboxed(sandbox, &session_folder, clock());
+
+    within_3_seconds(async {
+        // The reader is tried out on this folder first, and nothing could get at one that is missing.
+        let early = files.pick(elsewhere.to_str().unwrap()).await;
+        assert!(matches!(early, Err(NotPicked::NotRead(_))), "{early:?}");
+        fs::create_dir_all(&session_folder).unwrap();
+        let picked = files.pick(elsewhere.to_str().unwrap()).await.unwrap();
+        assert!(matches!(picked.what(), Picked::Pdf(_)), "{picked:?}");
+        for (name, place) in [
+            (hidden.to_str().unwrap(), &hidden),
+            ("link.png", &hidden),
+            (record.to_str().unwrap(), &record),
+        ] {
+            let place = fs::canonicalize(place).unwrap();
+            assert_eq!(files.pick(name).await, Err(NotPicked::Hidden(place)));
+        }
+    })
+    .await;
 }

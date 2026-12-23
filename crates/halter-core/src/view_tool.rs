@@ -10,15 +10,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::OnceCell;
 
 use crate::added_tool::{
     AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer,
 };
 use crate::clock::Clock;
-use crate::file_reader::request::{FileKind, ReaderReply, ReaderRequest, UnreadFormat, Unreadable};
-use crate::file_reader::{Answer, FileReader, ReadFailure};
-use crate::grant::Mask;
+use crate::file_decoder::{FileDecoder, NotDecoded};
+use crate::file_reader::ReadFailure;
+use crate::file_reader::request::{FileKind, UnreadFormat, Unreadable};
 use crate::manifest::Manifest;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::sha256::sha256_hex;
@@ -27,16 +26,12 @@ use crate::tool::file_read::FileRequest;
 use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::Shell;
 use crate::tool_word::ToolWord;
-use crate::unseen_characters::with_unseen_written_out;
 pub use crate::view_input::VIEW;
 use crate::view_input::{ViewInput, tool_spec};
 use crate::viewed::{Made, Viewed};
 
 /// How long one call may take. The two processes that decode a file have 20 seconds each.
 const CALL_LIMIT: Duration = Duration::from_secs(60);
-
-/// The longest reason a decoder gives that the model is shown, in characters.
-const LONGEST_REASON: usize = 300;
 
 /// What the model is told of the tool.
 pub fn spec() -> ToolSpec {
@@ -73,20 +68,14 @@ pub fn view_tool<C: Clock + Debug + 'static>(
 ) -> AddedTool {
     let outputs = OutputFolder::new(session_folder, OutputLimits::DEFAULT);
     let workspace = workspace.to_path_buf();
-    let (files, reader, checked, mask) = match place {
+    let (files, decoder) = match place {
         ViewPlace::Sandbox(sandbox) => (
             sandbox.file_shell(workspace.clone(), outputs),
-            sandbox.file_reader().clone(),
-            OnceCell::new(),
-            sandbox.mask().clone(),
+            FileDecoder::sandboxed(sandbox, session_folder),
         ),
         ViewPlace::Outside(entry) => (
             Shell::new(workspace.clone(), Vec::new(), outputs),
-            FileReader::outside(entry.to_path_buf()),
-            // There is no sandbox to check.
-            OnceCell::new_with(Some(())),
-            // Nor is a credential granted.
-            Mask::default(),
+            FileDecoder::outside(entry, session_folder),
         ),
     };
     AddedTool {
@@ -98,11 +87,8 @@ pub fn view_tool<C: Clock + Debug + 'static>(
         limit: CALL_LIMIT,
         runner: Arc::new(FileViewer {
             files,
-            reader,
-            checked,
-            mask,
+            decoder,
             workspace,
-            session_folder: session_folder.to_path_buf(),
             clock,
         }),
     }
@@ -112,13 +98,8 @@ pub fn view_tool<C: Clock + Debug + 'static>(
 #[derive(Debug)]
 struct FileViewer<C> {
     files: Shell,
-    reader: FileReader,
-    /// Set once the reader's sandbox was seen to hold.
-    checked: OnceCell<()>,
-    /// Hides the credentials the session was granted.
-    mask: Mask,
+    decoder: FileDecoder,
     workspace: PathBuf,
-    session_folder: PathBuf,
     clock: C,
 }
 
@@ -255,94 +236,43 @@ impl<C: Clock> FileViewer<C> {
     }
 
     async fn made_of(&self, asked: &ViewInput, file: &[u8]) -> Result<Made, NotShown> {
-        let checked = self
-            .checked
-            .get_or_try_init(|| self.reader.check(&self.session_folder, &self.clock));
-        if let Err(problem) = checked.await {
-            return Err(NotShown::Because(format!(
-                "it was not opened, since {problem}"
-            )));
-        }
-        let region = asked.region;
-        let request = match asked.page {
-            Some(page) => ReaderRequest::PdfPage { page, region },
-            None => ReaderRequest::Picture { region },
-        };
-        let read = self.reader.read(&request, file, &self.clock).await;
-        let is_whole_pdf = matches!(
-            &read,
-            Ok(Answer {
-                reply: ReaderReply::Unreadable {
-                    reason: Unreadable::NotAPicture {
-                        kind: FileKind::Pdf
-                    }
-                },
-                ..
-            })
-        );
-        let read = match (is_whole_pdf, region) {
-            (true, Some(_)) => {
-                return Err(NotShown::Because(
-                    "a region of a PDF needs page as well".to_owned(),
-                ));
-            }
-            (true, None) => self.reader.read_pdf_text(file, &self.clock).await,
-            (false, _) => read,
-        };
-        self.made_from(read.map_err(|failure| self.not_read(&failure))?)
+        let decoded = self
+            .decoder
+            .decode(asked.page, asked.region, file, &self.clock);
+        decoded.await.map_err(|problem| self.not_shown(&problem))
     }
 
-    /// What the reader's `answer` holds, or why it holds nothing to show.
-    fn made_from(&self, answer: Answer) -> Result<Made, NotShown> {
-        match answer.reply {
-            ReaderReply::Picture { picture } => Ok(Made::Picture {
-                picture,
-                bytes: answer.contents,
-            }),
-            ReaderReply::PdfText { text } => match String::from_utf8(answer.contents) {
-                Ok(words) => Ok(Made::Text { text, words }),
-                Err(error) => Err(NotShown::Because(error.to_string())),
-            },
-            ReaderReply::Unreadable { reason } => Err(self.unreadable(&reason)),
-            ReaderReply::Identified { .. } | ReaderReply::GotOut { .. } => Err(NotShown::Because(
-                "the process that reads files answered another question".to_owned(),
-            )),
-        }
-    }
-
-    fn not_read(&self, failure: &ReadFailure) -> NotShown {
-        match failure {
-            ReadFailure::NoAnswer(_) => NotShown::AsRead(cleaned(&self.mask, &failure.to_string())),
-            ReadFailure::TimedOut
-            | ReadFailure::OutOfMemory
-            | ReadFailure::MemoryNotSeen
-            | ReadFailure::TooLong
-            | ReadFailure::NotStarted(_) => {
-                NotShown::Because(cleaned(&self.mask, &failure.to_string()))
+    fn not_shown(&self, problem: &NotDecoded) -> NotShown {
+        let as_written = || self.decoder.cleaned(&problem.to_string());
+        match problem {
+            NotDecoded::NotRead(ReadFailure::NoAnswer(_))
+            | NotDecoded::Unreadable(Unreadable::Damaged { .. } | Unreadable::Unsupported { .. }) => {
+                NotShown::AsRead(as_written())
             }
-        }
-    }
-
-    fn unreadable(&self, reason: &Unreadable) -> NotShown {
-        match reason {
-            Unreadable::NotAPicture { kind } => {
-                NotShown::Because(what_to_do_with(*kind).to_owned())
-            }
-            Unreadable::NotAPdf { kind } => NotShown::Because(match kind {
-                FileKind::Picture { .. } => {
-                    "this is a picture, which has no pages. Leave page out".to_owned()
-                }
-                FileKind::Pdf | FileKind::Text | FileKind::Unread { .. } | FileKind::Unknown => {
-                    what_to_do_with(*kind).to_owned()
-                }
-            }),
-            Unreadable::Damaged { .. } | Unreadable::Unsupported { .. } => {
-                NotShown::AsRead(cleaned(&self.mask, &reason.to_string()))
-            }
-            Unreadable::TooLarge { .. }
-            | Unreadable::Locked
-            | Unreadable::NoSuchPage { .. }
-            | Unreadable::EmptyRegion { .. } => NotShown::Because(reason.to_string()),
+            NotDecoded::Unreadable(Unreadable::NotAPdf {
+                kind: FileKind::Picture { .. },
+            }) => NotShown::Because(
+                "this is a picture, which has no pages. Leave page out".to_owned(),
+            ),
+            NotDecoded::Unreadable(
+                Unreadable::NotAPicture { kind } | Unreadable::NotAPdf { kind },
+            ) => NotShown::Because(what_to_do_with(*kind).to_owned()),
+            NotDecoded::Unreadable(
+                Unreadable::TooLarge { .. }
+                | Unreadable::Locked
+                | Unreadable::NoSuchPage { .. }
+                | Unreadable::EmptyRegion { .. },
+            )
+            | NotDecoded::NotRead(
+                ReadFailure::TimedOut
+                | ReadFailure::OutOfMemory
+                | ReadFailure::MemoryNotSeen
+                | ReadFailure::TooLong
+                | ReadFailure::NotStarted(_),
+            )
+            | NotDecoded::NotChecked(_)
+            | NotDecoded::RegionOfNoPage
+            | NotDecoded::AnotherAnswer => NotShown::Because(as_written()),
         }
     }
 }
@@ -373,36 +303,5 @@ fn what_to_do_with(kind: FileKind) -> &'static str {
         UnreadFormat::Gzip => "this is a file packed with gzip. Unpack it with the shell",
         UnreadFormat::Program => "this is a program",
         UnreadFormat::Sqlite => "this is a SQLite database. Open it with the shell",
-    }
-}
-
-/// `reason` in one line of what a screen shows, cut when it is long. A file can have written it.
-fn cleaned(mask: &Mask, reason: &str) -> String {
-    // Masked before the cut, which could leave part of a value that nothing finds.
-    let masked = mask.text(reason);
-    let line = masked.split_whitespace().collect::<Vec<_>>().join(" ");
-    let shown: String = with_unseen_written_out(&line)
-        .chars()
-        .take(LONGEST_REASON)
-        .collect();
-    shown.trim_end_matches('.').to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::grant::mask_for;
-
-    #[test]
-    fn a_credential_at_the_cut_of_a_long_reason_leaves_nothing_of_itself() {
-        let token = "made-up-token-0123456789";
-        let mask = mask_for(
-            &["CI_TOKEN".to_owned()],
-            &[("CI_TOKEN".into(), token.into())],
-        );
-        let start = "x".repeat(LONGEST_REASON - 10);
-        let reason = cleaned(&mask, &format!("{start}{token} and more"));
-        assert_eq!(reason.chars().count(), LONGEST_REASON);
-        assert!(!reason.contains("made-up"), "{reason}");
     }
 }

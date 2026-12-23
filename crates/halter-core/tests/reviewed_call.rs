@@ -545,7 +545,7 @@ async fn the_review_holds_the_users_words_the_command_and_the_facts_and_none_of_
     assert_eq!(request.system, REVIEWER_INSTRUCTIONS);
     assert_eq!(request.tools, []);
     assert_eq!(request.max_output_tokens, 16);
-    let [halter_core::model::Message::User { text }] = request.messages.as_slice() else {
+    let [halter_core::model::Message::User { text, .. }] = request.messages.as_slice() else {
         panic!("the review is one user message: {:?}", request.messages);
     };
     let workspace = scratch.0.join("workspace");
@@ -586,7 +586,7 @@ async fn review_of_a_script(send_files: bool) -> String {
     let [request] = requests.as_slice() else {
         panic!("one review: {requests:?}");
     };
-    let [halter_core::model::Message::User { text }] = request.messages.as_slice() else {
+    let [halter_core::model::Message::User { text, .. }] = request.messages.as_slice() else {
         panic!("the review is one user message: {:?}", request.messages);
     };
     text.clone()
@@ -638,7 +638,7 @@ async fn the_third_denial_in_a_row_sends_later_questions_to_the_fallback() {
     );
     // The third review is told the two commands it denied before.
     let third = &reviewing.requests()[2];
-    let halter_core::model::Message::User { text } = &third.messages[0] else {
+    let halter_core::model::Message::User { text, .. } = &third.messages[0] else {
         panic!("the review is a user message");
     };
     assert!(
@@ -1160,7 +1160,7 @@ fn dbx_drop() -> Finding {
 
 fn request_text(script: &ScriptedModel) -> (String, String) {
     let requests = script.requests();
-    let halter_core::model::Message::User { text } = &requests[0].messages[0] else {
+    let halter_core::model::Message::User { text, .. } = &requests[0].messages[0] else {
         panic!("the review is one user message");
     };
     (requests[0].system.clone(), text.clone())

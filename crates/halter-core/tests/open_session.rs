@@ -320,6 +320,7 @@ fn is_user_message(entry: &Entry) -> bool {
 fn user(text: &str) -> Message {
     Message::User {
         text: text.to_owned(),
+        pictures: Vec::new(),
     }
 }
 

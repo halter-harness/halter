@@ -40,6 +40,7 @@ fn request(messages: Vec<Message>) -> ModelRequest {
 fn ask(text: &str) -> Message {
     Message::User {
         text: text.to_owned(),
+        pictures: Vec::new(),
     }
 }
 
