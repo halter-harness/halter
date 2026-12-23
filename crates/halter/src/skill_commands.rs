@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
+use halter_acp::CallableSkill;
 use halter_core::called_skill::with_skill;
-use halter_core::extensions::OfferedSkill;
+use halter_core::extensions::{Extensions, OfferedSkill};
 use halter_core::grant::GrantedValues;
 use halter_core::skills::Skill;
 
@@ -35,10 +36,24 @@ impl SkillCommand {
         }
     }
 
+    /// The skill as an editor lists it.
+    pub(crate) fn for_an_editor(self) -> CallableSkill {
+        CallableSkill {
+            name: self.name,
+            description: self.description,
+            instructions: self.instructions,
+        }
+    }
+
     /// The message for the `words` with which the user called the skill.
     pub(crate) fn message(&self, words: &str) -> String {
         with_skill(words, &self.name, &self.instructions)
     }
+}
+
+/// The skills a session offers the model, from what its line 0 says of its `extensions`.
+pub(crate) fn offered_skills(extensions: Option<&Extensions>) -> Vec<OfferedSkill> {
+    extensions.map_or_else(Vec::new, |extensions| extensions.skills.clone())
 }
 
 /// The commands for the skills that a session `offered`, read from its `copy` of them, and a

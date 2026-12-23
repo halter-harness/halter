@@ -462,6 +462,10 @@
           "description": "The answer.",
           "$ref": "#/$defs/Decision"
         },
+        "editor": {
+          "description": "The editor the answer came through, as it names itself.",
+          "type": "string"
+        },
         "type": {
           "type": "string",
           "const": "approval_decided"
@@ -1743,6 +1747,11 @@
           "description": "A person, at the terminal.",
           "type": "string",
           "const": "person"
+        },
+        {
+          "description": "An editor that runs Halter, for the person who uses it.",
+          "type": "string",
+          "const": "editor"
         },
         {
           "description": "The reviewer model. Its review line comes just before.",

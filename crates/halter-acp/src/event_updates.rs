@@ -1,16 +1,21 @@
 //! What the editor is told of each thing a session does.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{ContentChunk, MessageId, SessionUpdate, StopReason};
+use halter_core::approval::{DecidedBy, Decision, Question};
+use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::hook::failure_after_a_call;
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::session::Event;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
+use halter_core::when_asked::WhenAsked;
 use serde_json::Value;
 
+use crate::question::AskedQuestion;
 use crate::tool_call_view::{asked, finished, output_so_far, started};
 
 /// The most bytes of a running command's output the editor is shown. Each update carries all of
@@ -24,6 +29,13 @@ pub(crate) enum Told {
     Update(Box<SessionUpdate>),
     /// Something Halter itself has to say, in a sentence.
     Notice(String),
+    /// A question the session waits on, for the editor's user.
+    Question(Box<AskedQuestion>),
+    /// The last question has its answer, from the editor or from elsewhere.
+    Decided {
+        /// The answer the user gave in the editor, or none when it came from elsewhere.
+        in_the_editor: Option<Decision>,
+    },
 }
 
 impl Told {
@@ -48,6 +60,12 @@ pub(crate) struct EventUpdates {
     running: Option<RunningCall>,
     /// Whether a web tool was called, which its first call tells the user something of.
     used_the_web: bool,
+    /// What the session's commands can reach, and who answers its questions.
+    boundary: Option<Box<Boundary>>,
+    /// The hosts of the question that waits for an answer, if it is about hosts.
+    hosts_asked: Vec<String>,
+    /// What each call of the last reply was made with, by the id the model gave it.
+    called_with: HashMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -72,6 +90,9 @@ impl EventUpdates {
             streamed: String::new(),
             running: None,
             used_the_web: false,
+            boundary: None,
+            hosts_asked: Vec::new(),
+            called_with: HashMap::new(),
         }
     }
 
@@ -152,22 +173,36 @@ impl EventUpdates {
                 let update = finished(&self.shown_id(&call_id), status, &output, edit);
                 vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
             }
+            Entry::SessionStarted(manifest) => {
+                self.boundary = manifest.boundary.map(Box::new);
+                Vec::new()
+            }
+            Entry::ApprovalRequested {
+                call_id, question, ..
+            } => {
+                if let Question::Hosts { hosts } = &question {
+                    self.hosts_asked.clone_from(hosts);
+                }
+                self.question(call_id, question).into_iter().collect()
+            }
+            Entry::ApprovalDecided {
+                decision,
+                decided_by,
+                ..
+            } => vec![self.decided(decision, decided_by)],
             entry @ Entry::HookFinished { .. } => failure_after_a_call(&entry)
                 .map(Told::Notice)
                 .into_iter()
                 .collect(),
-            // The rest is what the editor sent, what shows in a call's own result, or a checkpoint
-            // the user stopped with their prompt.
+            // The rest is what the editor sent, what shows in a call's own result, what only the
+            // terminal's settings change, or a checkpoint the user stopped with their prompt.
             Entry::CheckpointFailed {
                 failure: CheckpointFailure::Stopped,
                 ..
             }
-            | Entry::SessionStarted(_)
             | Entry::UserMessage { .. }
             | Entry::GuardMessage { .. }
-            | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
-            | Entry::ApprovalDecided { .. }
             | Entry::SessionChanged(_)
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
@@ -191,6 +226,7 @@ impl EventUpdates {
         };
         let mut words = String::new();
         let mut calls = Vec::new();
+        self.called_with.clear();
         for block in blocks {
             let call = match block {
                 Block::Text { text } => {
@@ -198,6 +234,9 @@ impl EventUpdates {
                     continue;
                 }
                 Block::ToolCall { id, name, input } => {
+                    let command = input["command"].as_str().filter(|_| name == "shell");
+                    let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
+                    self.called_with.insert(id.clone(), called_with);
                     asked(&self.shown_id(&id), &name, &input, &self.workspace)
                 }
                 Block::MalformedToolCall {
@@ -218,6 +257,35 @@ impl EventUpdates {
         let rest = words.strip_prefix(&shown).unwrap_or(&words);
         let rest = (!rest.is_empty()).then(|| self.message(rest.to_owned()));
         rest.into_iter().chain(calls).collect()
+    }
+
+    /// Takes in the answer to the last question.
+    fn decided(&mut self, decision: Decision, decided_by: DecidedBy) -> Told {
+        // Commands reach an allowed host from here on, so later questions say so.
+        let hosts = std::mem::take(&mut self.hosts_asked);
+        if decision == Decision::Allowed
+            && let Some(boundary) = &mut self.boundary
+        {
+            boundary.allowed_hosts.extend(hosts);
+        }
+        Told::Decided {
+            in_the_editor: (decided_by == DecidedBy::Editor).then_some(decision),
+        }
+    }
+
+    /// The question about `call_id`, when the user of the editor answers it. A setting or the
+    /// reviewer model answers the others by itself.
+    fn question(&self, call_id: String, question: Question) -> Option<Told> {
+        let boundary = self.boundary.as_ref()?;
+        (boundary.when_asked == Some(WhenAsked::Ask)).then(|| {
+            Told::Question(Box::new(AskedQuestion {
+                shown_id: self.shown_id(&call_id),
+                called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
+                call_id,
+                question,
+                boundary: Some(boundary.clone()),
+            }))
+        })
     }
 
     /// The id the editor knows a call of this turn by. A model may give a call of a later
@@ -422,7 +490,9 @@ mod tests {
             told.into_iter()
                 .map(|told| match told {
                     Told::Notice(text) => text,
-                    Told::Update(update) => panic!("{update:?}"),
+                    other @ (Told::Update(_) | Told::Question(_) | Told::Decided { .. }) => {
+                        panic!("{other:?}")
+                    }
                 })
                 .collect::<Vec<_>>()
         };
@@ -581,5 +651,52 @@ mod tests {
         assert_eq!(shown[0], full);
         let kept = format!("{}bcd", "a".repeat(8189));
         assert_eq!(shown[1], format!("[some output is left out here]\n{kept}"));
+    }
+
+    #[test]
+    fn a_host_the_user_allowed_is_named_in_what_later_questions_say_commands_reach() {
+        for (decision, reached) in [
+            (Decision::Allowed, vec!["metrics.example.org".to_owned()]),
+            (Decision::Refused, Vec::new()),
+        ] {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"));
+            let boundary = json!({
+                "sandbox": "os", "when_asked": "ask", "sandbox_tool": null, "writable": [],
+                "protected": [], "hidden": [], "allowed_hosts": [], "loopback": false, "rules": [],
+                "policy_files": [],
+                "environment": {"passed": [], "held_back": [], "granted": []},
+            });
+            updates.boundary = Some(serde_json::from_value(boundary).unwrap());
+            let asks = |call_id: &str, question| {
+                recorded(Entry::ApprovalRequested {
+                    call_id: call_id.to_owned(),
+                    input_sha256: String::new(),
+                    question,
+                })
+            };
+            let hosts = vec!["metrics.example.org".to_owned()];
+            updates.of(asks("call_1", Question::Hosts { hosts }));
+            updates.of(recorded(Entry::ApprovalDecided {
+                call_id: "call_1".to_owned(),
+                decision,
+                decided_by: DecidedBy::Editor,
+                editor: None,
+                waited_ms: 0,
+            }));
+
+            let question = Question::Command {
+                findings: Vec::new(),
+                script_files: Vec::new(),
+                changed_beside: Vec::new(),
+                more_changed_beside: 0,
+                runs_unshown_code: false,
+            };
+            let told = updates.of(asks("call_2", question));
+            let [Told::Question(asked)] = told.as_slice() else {
+                panic!("the editor is asked: {told:?}");
+            };
+            let boundary = asked.boundary.as_ref().unwrap();
+            assert_eq!(boundary.allowed_hosts, reached, "{decision:?}");
+        }
     }
 }

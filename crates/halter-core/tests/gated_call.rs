@@ -17,6 +17,7 @@ use halter_core::gate_environment::GateEnvironment;
 use halter_core::limits::Limits;
 use halter_core::manifest::BuildInfo;
 use halter_core::model::{Block, ModelFailure, ModelReply, Provider, ProviderContent, StopReason};
+use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume};
@@ -123,7 +124,7 @@ fn setup(
         extensions: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
-        asks_about_hosts: true,
+        person: PersonAt::Terminal,
     }
 }
 

@@ -8,6 +8,7 @@ mod closed_session;
 mod credential_warning;
 mod drive;
 mod edit_entry;
+mod editor_questions;
 mod environment_names;
 mod exit;
 mod extensions_setup;
@@ -179,10 +180,15 @@ struct NewSessionArgs {
 struct AcpArgs {
     #[command(flatten)]
     session: NewSessionArgs,
-    /// Who answers when the gate stops a command: refuse, allow, review or review,refuse
-    /// [default: the policy file's `when_asked`, where ask and wait mean refuse]
+    /// Who answers when the gate stops a command: ask, refuse, allow, review or review,refuse.
+    /// With ask, the editor asks you [default: the policy file's `when_asked`, else ask]
     #[arg(long, value_enum, value_name = "WHO")]
     when_asked: Option<WhenAskedChoice>,
+    /// Say that a person answers in this editor. Halter then also asks there whether to allow a
+    /// new host, turn on web search or open an address nobody gave. Without it these are refused,
+    /// since an editor can be set to say yes to everything
+    #[arg(long)]
+    person_answers: bool,
 }
 
 #[derive(Subcommand)]

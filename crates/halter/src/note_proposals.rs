@@ -10,6 +10,7 @@ use halter_core::added_tool::{
 };
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::notes::Proposal;
+use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
@@ -17,7 +18,6 @@ use serde_json::Value;
 
 use crate::notes_setup::granted_values;
 use crate::project_notes::ProjectNotes;
-use crate::when_asked_choice::Answering;
 
 /// How long one proposal may take, which is far more than a line in a file needs.
 const CALL_LIMIT: Duration = Duration::from_secs(10);
@@ -33,11 +33,11 @@ pub(crate) fn note_proposals(
     workspace: &Path,
     sandbox: Option<&SessionSandbox>,
     session_id: &str,
-    answering: Answering,
+    person: &PersonAt,
 ) -> Option<AddedTool> {
-    let is_read_there = match answering {
-        Answering::AtTheTerminal => true,
-        Answering::Later | Answering::InAnEditor => false,
+    let is_read_there = match person {
+        PersonAt::Terminal => true,
+        PersonAt::Nowhere | PersonAt::Editor(_) | PersonAt::PerhapsEditor(_) => false,
     };
     if !is_read_there || !policy.extensions.notes.propose || sandbox.is_none() {
         return None;

@@ -229,6 +229,8 @@ pub enum Decision {
 pub enum DecidedBy {
     /// A person, at the terminal.
     Person,
+    /// An editor that runs Halter, for the person who uses it.
+    Editor,
     /// The reviewer model. Its review line comes just before.
     Reviewer,
     /// The session's refuse setting.
