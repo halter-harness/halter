@@ -18,10 +18,21 @@ impl InForce {
     }
 
     /// Whether the session can be given `addition`. One that has read text from outside proposes no
-    /// notes.
+    /// notes, and one that began with a version of a server gets no other version of it.
     pub(crate) fn can_get(&self, addition: &Addition) -> bool {
-        let is_kept_from_it = self.has_outside_text && *addition == Addition::ProposedNotes;
+        let is_kept_from_it = match addition {
+            Addition::WebSearch => false,
+            Addition::ProposedNotes => self.has_outside_text,
+            Addition::Server(name) => {
+                self.approved_anew.contains(name) && self.began_with(name) && !self.has(addition)
+            }
+        };
         self.can_be_given_tools() && !is_kept_from_it
+    }
+
+    /// Whether the server `name` is in the session's first prompt.
+    pub(super) fn began_with(&self, name: &str) -> bool {
+        self.first_servers.iter().any(|server| server == name)
     }
 
     /// Whether the session was set up with `addition`, also while the user has it off.

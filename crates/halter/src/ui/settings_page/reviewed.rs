@@ -56,7 +56,7 @@ pub(crate) enum Reviewed {
 
 impl Reviewed {
     /// Its name as the page shows it.
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Reviewed::Skill(skill) => skills::shown_name(&skill.found.name),
             Reviewed::Hook { hook, .. } => hooks::name(&hook.settings.command),
@@ -97,15 +97,5 @@ impl Reviewed {
             Reviewed::Skill(skill) => skill.approve(clock),
             Reviewed::Hook { hook, .. } => hook.approve(workspace, clock),
         }
-    }
-
-    /// What the page says once the user approved it, with what it says of turning it on.
-    pub(crate) fn approved(&self, then: &str) -> String {
-        format!("{} is approved. {then}", self.name())
-    }
-
-    /// What the page says when the yes could not be kept for the reason `why`.
-    pub(crate) fn not_approved(&self, why: &str) -> String {
-        format!("Your yes to {} was not kept: {why}.", self.name())
     }
 }
