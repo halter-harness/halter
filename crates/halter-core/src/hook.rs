@@ -48,6 +48,11 @@ const CUT_OFF: &str = "The user's hook {hook}, which runs after this call, may n
 pub struct Hook {
     /// What the record says of it.
     pub set: SetHook,
+    /// The SHA-256 of the settings that the user approved, which stays the same when one of its
+    /// files changes.
+    pub settings_sha256: String,
+    /// Whether it runs. The user can switch it in the open session, and that counts from then on.
+    pub is_on: bool,
     /// How long the script may take. The end of the prompt's time stops it earlier.
     pub limit: Duration,
     /// What runs it.

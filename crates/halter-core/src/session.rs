@@ -39,7 +39,7 @@ use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
 use crate::event::{EndReason, Entry, Guard, Line, SessionChange, ToolStatus};
-use crate::extensions::Extensions;
+use crate::extensions::{Extensions, SetHook};
 use crate::finish_check::{self, FINISH_CHECK_TEXT};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
@@ -930,6 +930,21 @@ pub fn recorded_tool_words(lines: &[Line]) -> BTreeMap<String, ToolWord> {
         }
     }
     words
+}
+
+/// Whether the person switched `hook` on or off in the session of `lines` since it was last
+/// opened, or none when they did neither. A rewind changes nothing about it.
+pub fn recorded_hook_switch(lines: &[Line], hook: &SetHook) -> Option<bool> {
+    let since_opened = lines
+        .iter()
+        .rev()
+        .take_while(|line| !matches!(line.entry, Entry::SessionResumed { .. }));
+    let mut switched = since_opened.filter_map(|line| match &line.entry {
+        Entry::SessionChanged(change) => Some(change.hooks.iter().rev()),
+        _ => None,
+    });
+    let last = switched.find_map(|mut hooks| hooks.find(|switched| switched.hook == *hook))?;
+    Some(last.on)
 }
 
 /// The hosts the person allowed for the session in `lines`: those of each question about hosts

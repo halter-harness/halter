@@ -1882,7 +1882,7 @@
       "type": "object",
       "properties": {
         "hooks": {
-          "description": "The scripts that run before and after calls, in the order they run.",
+          "description": "The scripts that run before and after calls, in the order they run, without those that\nwere switched off when the session started.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/SetHook"
@@ -3861,6 +3861,13 @@
       "description": "What the user changed in an open session. Each part holds until a later change gives it again,\nwhatever a rewind takes back.",
       "type": "object",
       "properties": {
+        "hooks": {
+          "description": "The hooks that the user switched on or off. It holds in this process: a resume goes by the\npolicy file again.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SwitchedHook"
+          }
+        },
         "hosts_taken_back": {
           "description": "The hosts that the user allowed for the session and took back. A later yes to one allows\nit again.",
           "type": "array",
@@ -3968,6 +3975,24 @@
           "type": "string",
           "const": "refused"
         }
+      ]
+    },
+    "SwitchedHook": {
+      "description": "A hook that the user switched on or off in an open session.",
+      "type": "object",
+      "properties": {
+        "hook": {
+          "description": "The hook.",
+          "$ref": "#/$defs/SetHook"
+        },
+        "on": {
+          "description": "Whether it runs from the next call on.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hook",
+        "on"
       ]
     },
     "ToolSpec": {

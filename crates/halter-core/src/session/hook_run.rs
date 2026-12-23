@@ -5,7 +5,9 @@ use std::path::Path;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
-use super::{Session, SessionError, Watched, millis, only_when_sent, until_done};
+use super::{
+    Session, SessionError, Watched, millis, only_when_sent, recorded_hook_switch, until_done,
+};
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::extensions::{HookEnding, HookTime};
@@ -23,12 +25,14 @@ struct CallLine<'a> {
 }
 
 impl<C: Clock, M: ModelClient> Session<C, M> {
-    /// The hooks that run at this time of a call to the tool `name`, in order.
+    /// The hooks that run at this time of a call to the tool `name`, in order, without those that
+    /// are switched off now.
     pub(super) fn hooks_of(&self, when: HookTime, name: &str) -> Vec<Hook> {
         self.hooks
             .iter()
             .filter(|hook| hook.set.when == when)
             .filter(|hook| hook.set.tools.iter().any(|tool| tool == name))
+            .filter(|hook| recorded_hook_switch(&self.log.lines, &hook.set).unwrap_or(hook.is_on))
             .cloned()
             .collect()
     }

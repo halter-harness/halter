@@ -116,6 +116,14 @@ fn tool(tool: &str, word: ToolWord) -> PolicyChange {
     }
 }
 
+/// The first hook that counts in the workspace, switched on or off.
+fn first_hook(scratch: &Scratch, on: bool) -> PolicyChange {
+    PolicyChange::Hook {
+        hook: scratch.read().extensions.hooks[0].pinned(),
+        on,
+    }
+}
+
 /// Makes `change` in a file that holds `before`, and checks that it then holds `after` and that a
 /// new session would read the policy that was given back.
 async fn assert_change(before: &str, change: PolicyChange, after: &str) {
@@ -227,6 +235,84 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
     ] {
         assert_change(before, change, after).await;
     }
+}
+
+/// Switches the first hook of a file that holds `before` off and then on, and checks what it holds
+/// after each.
+async fn assert_hook_switches(before: &str, off: &str, on: &str) {
+    let scratch = Scratch::with(before);
+    for (is_on, after) in [(false, off), (true, on)] {
+        let change = first_hook(&scratch, is_on);
+        let outcome = scratch.change(&change).await;
+        let outcome = outcome.unwrap_or_else(|error| panic!("{error}, in:\n{before}"));
+        assert_eq!(scratch.text(), after);
+        assert_eq!(outcome, ChangeOutcome::Written(scratch.read()));
+        let again = scratch.change(&change).await.unwrap();
+        assert_eq!(again, ChangeOutcome::NotWritten(scratch.read()));
+    }
+}
+
+const GUARD: &str = r#"when = "before_call"
+tools = ["shell"]
+command = ["~/hooks/guard.sh"]   # mine
+"#;
+
+#[tokio::test]
+async fn a_hook_is_switched_in_its_own_table_in_every_layout() {
+    let other = GUARD.replace("guard.sh", "other.sh");
+    let file = |enabled: &str| {
+        format!("# all\n[[hooks]]\n{GUARD}{enabled}\n# next\n[[hooks]]\n{other}\n[files]\n")
+    };
+    let (off, on) = (file("enabled = false\n"), file("enabled = true\n"));
+    assert_hook_switches(&file(""), &off, &on).await;
+    let limit = |enabled: &str| file(&format!("timeout_s = 5\nenabled   =   {enabled} # slow\n"));
+    assert_hook_switches(&limit("true"), &limit("false"), &limit("true")).await;
+
+    let line = |enabled: &str| {
+        format!(
+            "hooks = [\n  {{ when = \"after_call\", tools = [\"edit\"], command = [\"/opt/format.sh\"]{enabled} }}, # tidy\n]\n"
+        )
+    };
+    let (off, on) = (line(", enabled = false"), line(", enabled = true"));
+    assert_hook_switches(&line(""), &off, &on).await;
+
+    let mine = |enabled: &str| {
+        format!("[[project]]\npath = \"~/work\"\n\n[[project.hooks]]\n{GUARD}{enabled}\n[files]\n")
+    };
+    let (off, on) = (mine("enabled = false\n"), mine("enabled = true\n"));
+    assert_hook_switches(&mine(""), &off, &on).await;
+}
+
+#[tokio::test]
+async fn a_hook_is_switched_in_each_table_that_counts_here_and_in_no_other() {
+    let here = |path: &str, enabled: &str| {
+        format!("[[project]]\npath = \"{path}\"\n[[project.hooks]]\n{GUARD}{enabled}\n")
+    };
+    let file = |all: &str, shop: &str| {
+        format!(
+            "[[hooks]]\n{GUARD}{all}\n{}{}{}",
+            here("~/work/shop", shop),
+            here("~/work/blog", ""),
+            here("~/work/gone", ""),
+        )
+    };
+    let off = file("enabled = false\n", "enabled = false\n");
+    let on = file("enabled = true\n", "enabled = true\n");
+    assert_hook_switches(&file("", ""), &off, &on).await;
+    // One of two that say the same is on, so the hook is on, and only the other one is switched.
+    let half = file("enabled = false\n", "");
+    assert_hook_switches(&half, &off, &on).await;
+}
+
+#[tokio::test]
+async fn a_hook_that_is_no_longer_in_the_file_is_not_switched() {
+    let scratch = Scratch::with(&format!("[[hooks]]\n{GUARD}"));
+    let (shown, change) = (scratch.read(), first_hook(&scratch, false));
+    let theirs = format!("[[hooks]]\n{}", GUARD.replace("guard.sh", "other.sh"));
+    fs::write(scratch.file(), &theirs).unwrap();
+    let outcome = scratch.change_shown(&shown, &change).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::NotWritten(scratch.read()));
+    assert_eq!(scratch.text(), theirs);
 }
 
 #[tokio::test]
@@ -468,14 +554,28 @@ async fn a_layout_that_would_lose_something_is_left_for_the_user_to_change() {
         (&projects, server("docs", false)),
         (words, tool("get", ToolWord::Read)),
     ] {
-        let scratch = Scratch::with(text);
-        let outcome = scratch.change(&change).await;
-        assert!(
-            matches!(outcome, Err(ChangeError::Layout { .. })),
-            "{outcome:?}"
-        );
-        assert_eq!(scratch.text(), text);
+        assert_left_alone(&Scratch::with(text), &change).await;
     }
+
+    let hook = "{ when = \"before_call\", tools = [\"shell\"], command = [\"/opt/guard.sh\"]";
+    for text in [
+        format!("project = [{{ path = \"~/work/shop\", hooks = [{hook} }}] }}]\n"),
+        format!("hooks = [{hook},\n  timeout_s = 5 # slow\n}}]\n"),
+    ] {
+        let scratch = Scratch::with(&text);
+        assert_left_alone(&scratch, &first_hook(&scratch, false)).await;
+    }
+}
+
+/// Checks that `change` is one the layout of the file has no place for, and that the file stays.
+async fn assert_left_alone(scratch: &Scratch, change: &PolicyChange) {
+    let text = scratch.text();
+    let outcome = scratch.change(change).await;
+    assert!(
+        matches!(outcome, Err(ChangeError::Layout { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(scratch.text(), text);
 }
 
 #[tokio::test]

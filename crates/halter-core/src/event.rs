@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::approval::{DecidedBy, Decision, Question, ReviewAnswer};
 use crate::boundary::Boundary;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
-use crate::extensions::{HookEnding, HookTime, OfferedServer};
+use crate::extensions::{HookEnding, HookTime, OfferedServer, SetHook};
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
@@ -90,6 +90,19 @@ pub struct SessionChange {
     /// It holds in this process: a resume goes by the policy file again.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tools: BTreeMap<String, ToolWord>,
+    /// The hooks that the user switched on or off. It holds in this process: a resume goes by the
+    /// policy file again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<SwitchedHook>,
+}
+
+/// A hook that the user switched on or off in an open session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwitchedHook {
+    /// The hook.
+    pub hook: SetHook,
+    /// Whether it runs from the next call on.
+    pub on: bool,
 }
 
 /// What a line of the record says happened.

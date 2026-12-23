@@ -146,7 +146,9 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         }
         let mut ends = (asked_to_stop && !answered).then_some(EndReason::Cancelled);
         let mut answer = self.keep(answer, asked_to_stop, seq);
-        if ends.is_none() && answer.was_sent {
+        // A hook that was switched on while the call ran waits for the next one, since the files
+        // it could change are in no snapshot of this call.
+        if ends.is_none() && answer.was_sent && can_write {
             let result = &mut answer.kept.text;
             ends = self
                 .run_hooks_after(&call_id, &name, &input, answer.status, result)

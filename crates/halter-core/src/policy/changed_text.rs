@@ -1,14 +1,17 @@
 //! Writes one changed setting into the text of a policy file, with the rest left as it was.
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::de::IntoDeserializer;
+use serde::{Deserialize, Serialize};
 use toml_edit::ser::ValueSerializer;
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
+use crate::policy::extension_settings::{HookTable, hook_settings};
 use crate::policy::setting_change::PolicyChange;
-use crate::policy::{PolicyError, expand, name_list};
+use crate::policy::{PolicyError, applied_folder, expand, name_list};
 use crate::tool_word::ToolWord;
 
 /// The project a server is switched in or a host is allowed in.
@@ -72,6 +75,7 @@ fn edited(
             host,
             allowed: false,
         } => without_name(text, project, "public_hosts", host),
+        PolicyChange::Hook { hook, on } => with_hook(text, project, hook, *on),
         PolicyChange::Tool { server, tool, word } => with_tool_word(text, server, tool, *word),
     })
 }
@@ -170,37 +174,96 @@ fn with_tool_word(text: &str, server: &str, tool: &str, word: ToolWord) -> Optio
     Some(document.to_string())
 }
 
+/// `text` with a hook switched in each table that sets it up for this project: those for every
+/// project, and those of the project's folder and the folders above it.
+fn with_hook(
+    text: &str,
+    project: ProjectFolder<'_>,
+    hook: &BTreeMap<String, serde_json::Value>,
+    on: bool,
+) -> Option<String> {
+    let mut document = document(text)?;
+    let is_it = |table: InlineTable| {
+        let table = HookTable::deserialize(Value::from(table).into_deserializer());
+        let settings = table.map(|table| hook_settings(table, project.home));
+        settings.is_ok_and(|settings| settings.is_ok_and(|settings| settings.pinned() == *hook))
+    };
+    if let Some(hooks) = document.get_mut("hooks") {
+        switch_hook(hooks, is_it, on)?;
+    }
+    for table in project_tables(&mut document, |path| project.is_in(path)) {
+        if let Some(hooks) = table.get_mut("hooks") {
+            switch_hook(hooks, is_it, on)?;
+        }
+    }
+    Some(document.to_string())
+}
+
+/// Switches the hooks of a list that `is_it` picks. One that has no `enabled` is on.
+fn switch_hook(hooks: &mut Item, is_it: impl Fn(InlineTable) -> bool, on: bool) -> Option<()> {
+    if let Some(tables) = hooks.as_array_of_tables_mut() {
+        for table in tables.iter_mut() {
+            if is_it(table.clone().into_inline_table()) && !(on && table.get("enabled").is_none()) {
+                set_in_table(table, "enabled", on.into());
+            }
+        }
+        return Some(());
+    }
+    for value in hooks.as_array_mut()?.iter_mut() {
+        let table = value.as_inline_table_mut()?;
+        if is_it(table.clone()) && !(on && table.get("enabled").is_none()) {
+            set_in_braces(table, "enabled", on.into())?;
+        }
+    }
+    Some(())
+}
+
 /// Sets a key of a table. The space and the comments around the old value stay. None when `item`
 /// is no table, or when the key is new to one in braces over several lines, where a comment about
 /// the last value would end up behind the new one.
-fn set(item: &mut Item, key: &str, mut value: Value) -> Option<()> {
-    if let Some(old) = item
-        .as_table_like_mut()?
-        .get_mut(key)
-        .and_then(Item::as_value_mut)
-    {
-        value.decor_mut().clone_from(old.decor());
-        *old = value;
+fn set(item: &mut Item, key: &str, value: Value) -> Option<()> {
+    if let Some(table) = item.as_inline_table_mut() {
+        return set_in_braces(table, key, value);
+    }
+    set_in_table(item.as_table_mut()?, key, value);
+    Some(())
+}
+
+fn set_in_table(table: &mut Table, key: &str, value: Value) {
+    match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => replace(old, value),
+        None => {
+            table.insert(key, Item::Value(value));
+        }
+    }
+}
+
+fn set_in_braces(table: &mut InlineTable, key: &str, mut value: Value) -> Option<()> {
+    if let Some(old) = table.get_mut(key) {
+        replace(old, value);
         return Some(());
     }
-    if item
-        .as_inline_table()
-        .is_some_and(|table| table.to_string().contains('\n'))
-    {
+    // The space around the table is no part of what is in the braces.
+    let mut inside = table.clone();
+    inside.decor_mut().clear();
+    if inside.to_string().contains('\n') {
         return None;
     }
     // The space before the closing brace belongs after the new value.
-    if let Some((_, last)) = item
-        .as_inline_table_mut()
-        .and_then(|table| table.iter_mut().last())
-    {
+    if let Some((_, last)) = table.iter_mut().last() {
         let end = last.decor().suffix().cloned().unwrap_or_default();
         value.decor_mut().set_prefix(" ");
         value.decor_mut().set_suffix(end);
         last.decor_mut().set_suffix("");
     }
-    item.as_table_like_mut()?.insert(key, Item::Value(value));
+    table.insert(key, value);
     Some(())
+}
+
+/// Puts `new` in the place of `old`, with the space and the comments around that.
+fn replace(old: &mut Value, mut new: Value) {
+    new.decor_mut().clone_from(old.decor());
+    *old = new;
 }
 
 /// `text` with whole lines after its last one, set off by a blank line.
@@ -218,6 +281,14 @@ fn own_tables<'a>(
     document: &'a mut DocumentMut,
     project: ProjectFolder<'a>,
 ) -> impl Iterator<Item = &'a mut Table> {
+    project_tables(document, move |path| project.is_at(path))
+}
+
+/// The `[[project]]` tables whose `path` is one that `wanted` picks.
+fn project_tables<'a>(
+    document: &'a mut DocumentMut,
+    wanted: impl Fn(&str) -> bool + 'a,
+) -> impl Iterator<Item = &'a mut Table> {
     document
         .get_mut("project")
         .and_then(Item::as_array_of_tables_mut)
@@ -227,15 +298,25 @@ fn own_tables<'a>(
             table
                 .get("path")
                 .and_then(Item::as_str)
-                .is_some_and(|path| project.is_at(path))
+                .is_some_and(&wanted)
         })
 }
 
 impl ProjectFolder<'_> {
     /// Whether a table's `path` names this project's own folder.
     fn is_at(self, path: &str) -> bool {
-        expand(path, self.home)
-            .is_ok_and(|path| fs::canonicalize(path).is_ok_and(|path| path == self.workspace))
+        self.folder(path)
+            .is_some_and(|folder| folder == self.workspace)
+    }
+
+    /// Whether a table's `path` names this project's folder or one above it.
+    fn is_in(self, path: &str) -> bool {
+        self.folder(path).is_some()
+    }
+
+    /// The folder that a table's `path` names, where the project lies in it.
+    fn folder(self, path: &str) -> Option<PathBuf> {
+        applied_folder(&expand(path, self.home).ok()?, self.workspace)
     }
 
     /// The project's folder as a person would write it, or none when its name is not text.
