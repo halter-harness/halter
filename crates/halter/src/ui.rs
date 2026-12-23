@@ -221,7 +221,8 @@ impl Opening {
                 drop(self.start);
                 self.shown.tidy();
             }
-            // A torn last line was cut off its record, and only a session that starts records that.
+            // Only a session that starts records the torn last line that was cut off. It also ends a
+            // rewind that was cut off, and runs nothing of the prompt's.
             Before::Earlier(_) | Before::Same(_) => {
                 if let Ok(started) = self.start() {
                     started.close().await;
