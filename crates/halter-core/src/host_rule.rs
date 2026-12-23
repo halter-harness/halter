@@ -16,6 +16,8 @@ pub struct HostRule {
     public: Vec<(String, HostEntry)>,
     /// The hosts the user allowed while the session ran.
     allowed_in_session: Vec<(String, HostEntry)>,
+    /// The hosts that the user took back since they last allowed them.
+    taken_back: Vec<String>,
     refused: Vec<HostEntry>,
 }
 
@@ -100,6 +102,7 @@ impl HostRule {
             allowed: read_entries(allowed_hosts, "allowed_hosts")?,
             public: Vec::new(),
             allowed_in_session: Vec::new(),
+            taken_back: Vec::new(),
             refused: read_entries(refused_hosts, "refused_hosts")?,
         })
     }
@@ -140,6 +143,7 @@ impl HostRule {
         if !self.allowed_in_session.iter().any(known) {
             self.allowed_in_session.push((host.to_owned(), entry));
         }
+        self.taken_back.retain(|text| text != host);
         Ok(())
     }
 
@@ -149,14 +153,24 @@ impl HostRule {
         texts.cloned().collect()
     }
 
-    /// Takes back `host`, written as `hosts_allowed_in_session` gives it.
-    pub(crate) fn take_back(&mut self, host: &str) {
+    /// Takes back `host`, written as `hosts_allowed_in_session` gives it, until `allow` adds it
+    /// again.
+    pub fn take_back(&mut self, host: &str) {
         self.allowed_in_session.retain(|(text, _)| text != host);
+        self.taken_back.push(host.to_owned());
     }
 
-    /// Takes back every host that `allow` added.
-    pub fn forget_allowed(&mut self) {
+    /// Takes back every host that `allow` added but the ones in `recorded`, and adds those that
+    /// are missing. One that `take_back` took back stays so, since the record may not have that
+    /// yet.
+    pub fn allow_only(&mut self, recorded: &[String]) {
         self.allowed_in_session.clear();
+        for host in recorded {
+            if !self.taken_back.contains(host) {
+                // What the rule doesn't take stays refused, as it was when the user said yes.
+                let _ = self.allow(host);
+            }
+        }
     }
 
     /// Makes what the public hosts say of `host` the same as `written` says, a policy's

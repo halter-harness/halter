@@ -296,7 +296,7 @@ pub(crate) fn taken_back(host: &str, in_force: &InForce) -> String {
             format!("This session can't reach {host} without asking any more.")
         }
         HostReach::Whole | HostReach::SomePorts => {
-            format!("The settings this session started with still let it reach {host}.")
+            format!("Another entry still lets this session reach {host}.")
         }
     }
 }
@@ -425,7 +425,7 @@ public_hosts = ["docs.example"]
         );
         assert_eq!(
             taken_back("old.example", &here),
-            "The settings this session started with still let it reach old.example."
+            "Another entry still lets this session reach old.example."
         );
     }
 

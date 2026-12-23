@@ -481,50 +481,58 @@ async fn a_host_taken_back_is_asked_about_again_and_no_resume_allows_it() {
 #[tokio::test]
 async fn a_host_taken_back_while_a_rewind_runs_stays_taken_back() {
     within_3_seconds(async {
-        let scratch = Scratch::new();
-        let port = port();
-        let host = format!("localhost:{port}");
-        let model = ScriptedModel::new(vec![
-            fetch("call_1", port),
-            done(),
-            done(),
-            fetch("call_2", port),
-            done(),
-        ]);
-        let (mut session, public_hosts, _) = reviewed(&scratch, model);
-        send(&session, Command::Message("fetch the page".to_owned())).await;
-        decide_hosts(&mut session, Decision::Allowed).await;
-        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
-        let target = scratch.lines().last().expect("the prompt has lines").seq;
-        send(&session, Command::Message("go on".to_owned())).await;
-        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
-
-        // The host goes at once, and the session hears of it only once the rewind is done.
-        public_hosts.take_back(&host);
-        let to = RewindTo {
-            target,
-            kind: RewindKind::Conversation,
-            include_interrupted: false,
-        };
-        send(&session, Command::Rewind(to)).await;
-        let taken_back = Command::RecordHosts {
-            public_hosts: None,
-            taken_back: vec![host],
-        };
-        send(&session, taken_back).await;
-        send(&session, Command::Message("fetch it again".to_owned())).await;
-        decide_hosts(&mut session, Decision::Refused).await;
-        assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
-        send(&session, Command::Close).await;
-        session.finish().await.expect("the session ends cleanly");
-
-        let lines = scratch.lines();
-        let rewinds = lines
-            .iter()
-            .filter(|line| matches!(line.entry, Entry::Rewound { .. }));
-        assert_eq!(rewinds.count(), 1);
+        let again = Command::Message("fetch it again".to_owned());
+        rewind_after_a_host_was_taken_back(|taken_back| [taken_back, again.clone()]).await;
+        rewind_after_a_host_was_taken_back(|taken_back| [again.clone(), taken_back]).await;
     })
     .await;
+}
+
+/// Takes a host back at once, while the session hears of it only after a rewind, in the commands
+/// that `later` makes of it. The next command that wants the host has to ask.
+async fn rewind_after_a_host_was_taken_back(later: impl FnOnce(Command) -> [Command; 2]) {
+    let scratch = Scratch::new();
+    let port = port();
+    let host = format!("localhost:{port}");
+    let model = ScriptedModel::new(vec![
+        fetch("call_1", port),
+        done(),
+        done(),
+        fetch("call_2", port),
+        done(),
+    ]);
+    let (mut session, public_hosts, _) = reviewed(&scratch, model);
+    send(&session, Command::Message("fetch the page".to_owned())).await;
+    decide_hosts(&mut session, Decision::Allowed).await;
+    assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+    let target = scratch.lines().last().expect("the prompt has lines").seq;
+    send(&session, Command::Message("go on".to_owned())).await;
+    assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+
+    public_hosts.take_back(&host);
+    let rewind = Command::Rewind(RewindTo {
+        target,
+        kind: RewindKind::Conversation,
+        include_interrupted: false,
+    });
+    send(&session, rewind).await;
+    let taken_back = Command::RecordHosts {
+        public_hosts: None,
+        taken_back: vec![host],
+    };
+    for command in later(taken_back) {
+        send(&session, command).await;
+    }
+    decide_hosts(&mut session, Decision::Refused).await;
+    assert_eq!(prompt_end(&mut session.events).await, EndReason::Completed);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+
+    let lines = scratch.lines();
+    let rewinds = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::Rewound { .. }));
+    assert_eq!(rewinds.count(), 1);
 }
 
 /// The `public_hosts` in each line about changed hosts, with the kind of line it follows.

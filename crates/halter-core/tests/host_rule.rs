@@ -476,13 +476,34 @@ async fn forgetting_the_hosts_allowed_later_keeps_those_the_lists_allow() {
     let mut rule = rule(&["listed.example"], &[]);
     rule.allow("listed.example").unwrap();
     rule.allow("files.example").unwrap();
-    rule.forget_allowed();
+    rule.allow_only(&[]);
 
     let (listed, _) = check(&rule, &connect("listed.example:443"), &[PUBLIC]).await;
     let (later, _) = check(&rule, &connect("files.example:443"), &[PUBLIC]).await;
 
     assert_eq!(listed, Ok(vec![SocketAddr::new(address(PUBLIC), 443)]));
     assert_eq!(later, Err(HostRefusal::NotAllowed));
+}
+
+#[test]
+fn a_host_taken_back_is_not_let_through_again_by_an_older_record() {
+    let mut rule = rule(&[], &[]);
+    let reached = |rule: &HostRule| {
+        ["back.example", "kept.example", "left.example"]
+            .map(|host| rule.reach_of(host) == HostReach::Whole)
+    };
+    rule.allow("back.example").unwrap();
+    rule.allow("left.example").unwrap();
+    rule.take_back("back.example");
+    let recorded = ["back.example".to_owned(), "kept.example".to_owned()];
+
+    rule.allow_only(&recorded);
+    assert_eq!(reached(&rule), [false, true, false]);
+
+    // Only another yes brings it back.
+    rule.allow("back.example").unwrap();
+    rule.allow_only(&recorded);
+    assert_eq!(reached(&rule), [true, true, false]);
 }
 
 #[tokio::test]

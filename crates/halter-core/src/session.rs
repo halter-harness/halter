@@ -1107,7 +1107,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 WhileIdle::Preview(to) => self.preview_rewind(to).await?,
                 WhileIdle::Differences(to) => self.tell_differences(to).await,
                 WhileIdle::Changes => self.tell_changes().await?,
-                WhileIdle::Changed(entry) => self.setting_changed(entry).await?,
+                WhileIdle::Changed(entry) => self.write(entry).await?,
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
             }
         }
@@ -1182,7 +1182,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 Some(WithCutOff::Preview(to)) => self.preview_rewind(to).await?,
                 Some(WithCutOff::Differences(to)) => self.tell_differences(to).await,
                 Some(WithCutOff::Changes) => self.tell_changes().await?,
-                Some(WithCutOff::Changed(entry)) => self.setting_changed(entry).await?,
+                Some(WithCutOff::Changed(entry)) => self.write(entry).await?,
                 // The prompt stays as it is for a rewind that can't be done.
                 Some(WithCutOff::Choice(Choice::Rewind(to))) if !self.is_target(to).await => {}
                 Some(WithCutOff::Choice(choice)) => return Ok(Some(choice)),
@@ -2277,26 +2277,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             .collect()
     }
 
-    /// Writes the line of a setting that the person changed while no prompt ran. A rewind that
-    /// ended after the change let commands reach the hosts again that the record then had, so the
-    /// ones taken back are taken back once more.
-    async fn setting_changed(&mut self, entry: Entry) -> Result<(), SessionError> {
-        if let Entry::SessionChanged {
-            hosts_taken_back, ..
-        } = &entry
-        {
-            for host in hosts_taken_back {
-                self.shell.take_back_host(host);
-            }
-        }
-        self.write(entry).await
-    }
-
-    /// Lets commands reach again each host the person allowed earlier in the session, as the
-    /// record shows. A refuse rule of the policy read now still wins over it.
+    /// Lets commands reach the hosts the person allowed for the session, as the record shows, and
+    /// none they allowed in a part of the conversation the session has left: the next command
+    /// that wants such a host asks again. A refuse rule of the policy read now still wins.
     fn allow_recorded_hosts(&self) {
-        let hosts = recorded_allowed_hosts(&self.log.lines);
-        self.allow_hosts(hosts);
+        self.shell
+            .allow_only_hosts(&recorded_allowed_hosts(&self.log.lines));
     }
 
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
