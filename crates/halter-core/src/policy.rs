@@ -449,6 +449,7 @@ fn source(path: &Path, text: &str) -> PolicySource {
 fn too_large(path: &Path) -> PolicyError {
     PolicyError::NotValid {
         path: path.to_owned(),
+        line: None,
         problem: "it is larger than 1 MiB".to_owned(),
     }
 }
