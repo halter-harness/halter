@@ -420,7 +420,12 @@ async fn a_dropped_call_is_cancelled_and_the_server_can_still_be_asked() {
 }
 
 async fn until_seen(seen: &Seen, method: &str) {
+    let start = std::time::Instant::now();
     while !seen.methods().iter().any(|name| name == method) {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "no {method} arrived"
+        );
         tokio::task::yield_now().await;
     }
 }
