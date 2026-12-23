@@ -58,6 +58,7 @@ use crate::model::{
 };
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
+use crate::picture_clearing::pictures_to_clear;
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Profile};
 use crate::project_instructions;
@@ -1629,6 +1630,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let reply = loop {
             // Messages that came between steps go into this request rather than the next one.
             self.write_arrived().await?;
+            self.clear_pictures_if_due().await?;
             self.clear_if_due().await?;
             let request = self.next_request().await?;
             self.write(Entry::TurnStarted {
@@ -1695,6 +1697,18 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             }
             self.write(Entry::PicturesMissing { files }).await?;
         }
+    }
+
+    /// Writes a `pictures_cleared` line when the next request would hold too many pictures.
+    async fn clear_pictures_if_due(&mut self) -> Result<(), SessionError> {
+        let Some(batch) = pictures_to_clear(&self.log.lines) else {
+            return Ok(());
+        };
+        self.write(Entry::PicturesCleared {
+            through_seq: batch.through_seq,
+            pictures: batch.pictures,
+        })
+        .await
     }
 
     /// Writes a `context_cleared` line when the profile clears old output and a batch is due.
@@ -3134,6 +3148,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }

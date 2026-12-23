@@ -109,7 +109,7 @@ impl RepliesNow {
         let Some(now) = profile_now(lines) else {
             return replies;
         };
-        replies.leaves_pictures_out = last_change(lines).is_some_and(leaves_pictures_out);
+        replies.leaves_pictures_out = leaves_pictures_out_now(lines);
         let mut is_other = false;
         let mut left_out = false;
         for line in lines {
@@ -136,6 +136,11 @@ impl RepliesNow {
         }
         replies
     }
+}
+
+/// Whether the next request of the record `lines` leaves out every picture so far.
+pub(crate) fn leaves_pictures_out_now(lines: &[Line]) -> bool {
+    last_change(lines).is_some_and(leaves_pictures_out)
 }
 
 /// Whether requests leave out the pictures so far after `change`: its model isn't known to read

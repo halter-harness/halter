@@ -278,6 +278,10 @@ pub(crate) const CLEARED_SAVED_LINE: &str = "[Old tool output cleared to save co
 /// The line in place of a cleared result of a tool beyond the two with no saved output.
 pub(crate) const CLEARED_NOT_SAVED_LINE: &str = "[Old tool output cleared to save context.]";
 
+/// The line in place of a picture that was cleared. `{file}` stands for the name of its saved copy.
+pub(crate) const CLEARED_PICTURE_LINE: &str = "[Old picture cleared to save context. View \
+    $HALTER_OUTPUTS/{file} if you need it.]";
+
 /// The line in place of a picture whose saved copy is gone or changed.
 pub(crate) const MISSING_PICTURE_LINE: &str = "[The saved copy of this picture is gone or was \
     changed, so it can't be shown. Open the file again if you need it.]";
