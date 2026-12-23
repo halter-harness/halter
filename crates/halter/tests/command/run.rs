@@ -346,9 +346,15 @@ fn the_sandbox_flag_replaces_the_policys_setting_and_says_which_settings_go_unap
                 sha256: sha256_hex(policy_text.as_bytes()),
             }],
             environment: EnvironmentNames {
-                passed: ["GIT_TERMINAL_PROMPT", "HALTER_OUTPUTS", "HOME", "PATH"]
-                    .map(str::to_owned)
-                    .to_vec(),
+                passed: [
+                    "GIT_TERMINAL_PROMPT",
+                    "HALTER_MODEL_PORTS",
+                    "HALTER_OUTPUTS",
+                    "HOME",
+                    "PATH",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
                 held_back: vec!["EXAMPLE_API_KEY".to_owned()],
                 granted: Vec::new(),
             },
