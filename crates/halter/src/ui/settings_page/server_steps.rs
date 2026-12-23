@@ -478,6 +478,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_column_counts_as_shown_from_20_columns_on() {
+        let page = second_step(two_tools(), &LOOK_ALONE, here());
+        let counts = |width| page.lines(LOOK, width, &DARK).has_a_yes_in(1_000);
+        let least = (20..100).find(|&width| counts(width)).unwrap();
+        let shown = page.lines(LOOK, least, &DARK).lines;
+        let headings = shown.iter().map(ToString::to_string);
+        let mut headings = headings.filter(|line| line.contains("Description"));
+        let start = headings.next().unwrap().find("Description").unwrap();
+        assert_eq!(least - start, 20 + crate::ui::item_lines::MARGIN);
+    }
+
+    #[test]
+    fn a_yes_to_the_second_step_needs_its_tools_and_all_below_them_in_sight() {
+        let page = second_step(two_tools(), &LOOK_ALONE, here());
+        let lines = page.lines(LOOK, 80, &DARK);
+        let is_heading = |line: &Line<'_>| line.to_string().contains("Description");
+        let heading = lines.lines.iter().position(is_heading).unwrap();
+        let needed = lines.lines.len() - heading;
+        assert!(lines.has_a_yes_in(needed));
+        assert!(!lines.has_a_yes_in(needed - 1));
+    }
+
+    #[test]
+    fn e_opens_the_policy_file_from_each_step() {
+        let mut first = on_the_list(&LOOK_ALONE, here());
+        first.show_server(read_server());
+        for mut page in [first, second_step(two_tools(), &LOOK_ALONE, here())] {
+            assert_eq!(press(&mut page, KeyCode::Char('e')), Asked::OpenFile(None));
+        }
+    }
+
+    #[test]
+    fn the_wait_for_a_server_is_over_once_the_page_takes_in_the_file_again() {
+        let mut page = on_the_list(&LOOK_ALONE, here());
+        page.show_starting("tracker");
+        assert!(!text(&page).contains("Tool definitions"));
+        page.file_is(with(vec![tracker(&LOOK_ALONE)]), here(), None, LOOK);
+        assert!(text(&page).contains("Tool definitions"));
+    }
+
+    #[test]
     fn what_was_said_of_a_changed_permission_leaves_what_a_yes_means_in_sight() {
         let mut page = second_step(two_tools(), &LOOK_ALONE, here());
         let said = Some("Saved to policy.toml.".to_owned());
