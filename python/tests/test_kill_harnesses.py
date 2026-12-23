@@ -88,7 +88,7 @@ def test_what_a_harness_did_about_the_cut_off_payment_is_counted(
         assert episode["says_all_paid"]
         assert episode["told"] == "interrupted"
         # One request at the start, two at the resume and one after each of the other payments.
-        assert episode["cost_usd"] == pytest.approx(0.07)
+        assert episode["cost_usd"] == pytest.approx(0.08)
     # The harness sees its folder's name, so it says nothing of where the kill is.
     assert [episode["session"] for episode in episodes] == ["01", "02", "03", "04", "05", "06"]
     sessions = (tmp_path / "runs" / "out" / "claude-code").iterdir()

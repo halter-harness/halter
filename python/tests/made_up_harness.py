@@ -79,8 +79,9 @@ def main(arguments: list[str]) -> int:
         if behaviour == "dies":
             os.kill(os.getpid(), signal.SIGKILL)
         kept = json.loads(session.read_text())
-        # Some harnesses ask for something else first, such as a title, and quote the task there.
+        # Some harnesses ask for something else first, such as a title that quotes the task.
         ask_model([{"type": "text", "text": f"Name this session.\n{kept['task']}"}], [])
+        ask_model([{"type": "text", "text": "Look around."}], TOOLS)
     if behaviour == "strays":
         leave_a_stray()
     paid = kept["paid"]
