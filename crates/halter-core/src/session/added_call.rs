@@ -85,6 +85,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         workspace_after: Option<String>,
     ) -> Entry {
         let (status, text) = ended_as(answer.ending, asked_to_stop);
+        let mut network = answer.network;
+        if let Some(network) = &mut network {
+            self.mask.network(network);
+        }
         let kept = self.shell.keep_answer(&text, seq);
         Entry::ToolCallFinished {
             call_id,
@@ -94,7 +98,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             duration_ms: Some(millis(lasted)),
             bytes_left_out: kept.bytes_left_out,
             output_file: kept.output_file,
-            network: answer.network.map(Box::new),
+            network: network.map(Box::new),
             workspace_after,
             closed_late: false,
             outside_text: answer.outside_text,

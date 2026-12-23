@@ -7,25 +7,21 @@ use crate::grant::Mask;
 use crate::rewind::masked_failure;
 
 /// The line with every credential that `mask` knows hidden in what it tells of a command's work:
-/// a result, the addresses a search returned, the hosts that were reached and refused, the files a
-/// question shows, the failure of a snapshot and why a hook could not start. Each can hold a value that a command printed or put
+/// a result, the addresses a search returned, the files a question shows, the failure of a
+/// snapshot and why a hook could not start. Each can hold a value that a command printed or put
 /// in a file's name.
 ///
-/// What the model or the user wrote stays as it was written, a hook's command included. A question's script files are only
-/// ones with no credential in their paths, since others are refused before it is asked. The
-/// receipt of a rewind is masked where it is made, since a preview shows one with no line.
+/// What the model or the user wrote stays as it was written, a hook's command included. A
+/// question's script files are only ones with no credential in their paths, since others are
+/// refused before it is asked. The receipt of a rewind is masked where it is made, since a preview
+/// shows one with no line. So are a result's hosts, since a second pass would write the names that
+/// stand in for the values in lower case.
 pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
     match &mut entry {
         Entry::ToolCallFinished {
-            output,
-            addresses,
-            network,
-            ..
+            output, addresses, ..
         } => {
             *output = mask.text(output);
-            if let Some(network) = network {
-                mask.network(network);
-            }
             for address in addresses {
                 *address = mask.text(address);
             }
@@ -72,7 +68,6 @@ mod tests {
     use crate::event::ToolStatus;
     use crate::extensions::HookTime;
     use crate::grant::mask_for;
-    use crate::network_use::{HostRefusal, NetworkUse, RefusedHost};
     use crate::session::finished;
 
     fn deploy_token_mask() -> Mask {
@@ -103,33 +98,6 @@ mod tests {
                 "https://example.org/?q=[DEPLOY_TOKEN]"
             ]
         );
-    }
-
-    #[test]
-    fn a_credential_is_hidden_in_the_hosts_a_call_reached_and_was_refused() {
-        let mask = deploy_token_mask();
-        let mut line = finished("call_1".to_owned(), ToolStatus::Completed, String::new());
-        if let Entry::ToolCallFinished { network, .. } = &mut line {
-            *network = Some(Box::new(NetworkUse {
-                reached: vec!["made-up-token.example.org".to_owned()],
-                refused: vec![RefusedHost {
-                    host: "a.made-up-token.example.net".to_owned(),
-                    reason: HostRefusal::NotAllowed,
-                }],
-                left_out: 0,
-            }));
-        }
-
-        let Entry::ToolCallFinished {
-            network: Some(network),
-            ..
-        } = masked_line(line, &mask)
-        else {
-            panic!("the line still has its hosts");
-        };
-
-        assert_eq!(network.reached, ["[DEPLOY_TOKEN].example.org"]);
-        assert_eq!(network.refused[0].host, "a.[DEPLOY_TOKEN].example.net");
     }
 
     #[test]

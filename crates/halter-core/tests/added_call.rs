@@ -32,7 +32,7 @@ use halter_core::model::{
     Block, Message, ModelFailure, ModelReply, Provider, ProviderContent, StopReason, ToolResult,
     Usage,
 };
-use halter_core::network_use::NetworkUse;
+use halter_core::network_use::{HostRefusal, NetworkUse, RefusedHost};
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
 use halter_core::resume::{ResumeSetup, StoppedSession, resume};
@@ -530,6 +530,14 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
     let long = format!("{TOKEN}{}{TOKEN}{}", "a".repeat(10_000), "b".repeat(10_000));
     let runner = StandIn::answering([ToolAnswer {
         addresses: vec![format!("https://example.org/?key={TOKEN}")],
+        network: Some(NetworkUse {
+            reached: vec![format!("{TOKEN}.example.org")],
+            refused: vec![RefusedHost {
+                host: format!("a.{TOKEN}.example.net"),
+                reason: HostRefusal::NotAllowed,
+            }],
+            left_out: 0,
+        }),
         ..text(&long)
     }]);
 
@@ -544,6 +552,7 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
         bytes_left_out,
         output_file: Some(file),
         addresses,
+        network: Some(network),
         ..
     }) = lines
         .iter()
@@ -566,6 +575,8 @@ async fn a_long_answer_is_cut_in_the_middle_and_a_credential_in_it_is_hidden() {
     );
     assert_eq!(scratch.saved(file), whole);
     assert_eq!(*addresses, ["https://example.org/?key=[CI_TOKEN]"]);
+    assert_eq!(network.reached, ["[CI_TOKEN].example.org"]);
+    assert_eq!(network.refused[0].host, "a.[CI_TOKEN].example.net");
 }
 
 #[tokio::test]
