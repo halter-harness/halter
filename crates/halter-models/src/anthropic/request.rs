@@ -86,6 +86,7 @@ fn messages(messages: &[Message]) -> Vec<Value> {
             Message::Assistant {
                 blocks,
                 provider_content,
+                ..
             } => match provider_content.provider {
                 // Sent back exactly as it arrived, thinking blocks and their signatures included,
                 // because the API refuses a history whose reasoning was changed.
@@ -214,6 +215,7 @@ mod tests {
             is_error: false,
             cleared,
             cleared_line: None,
+            pictures: Vec::new(),
         };
         let asked = request(vec![
             user_text("go"),
@@ -317,6 +319,7 @@ mod tests {
                 provider: Provider::Anthropic,
                 message: stored.clone(),
             },
+            earlier_changed: false,
         };
         let written = body("m", &request(vec![user_text("hi"), reply]));
         assert_eq!(written["messages"][1], stored);
@@ -345,6 +348,7 @@ mod tests {
                 provider: Provider::OpenaiCompatible,
                 message: json!({"role": "assistant", "reasoning_content": "hidden"}),
             },
+            earlier_changed: false,
         };
         let written = body("m", &request(vec![user_text("hi"), reply]));
         assert_eq!(
@@ -367,6 +371,7 @@ mod tests {
                     is_error: false,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 },
                 ToolResult {
                     call_id: "call_2".to_owned(),
@@ -374,6 +379,7 @@ mod tests {
                     is_error: true,
                     cleared: false,
                     cleared_line: None,
+                    pictures: Vec::new(),
                 },
             ],
         };

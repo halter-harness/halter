@@ -17,8 +17,8 @@ use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
 
-/// Where the API is when the profile names no base URL.
-const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+/// Where OpenAI's own API is, for a model with no base URL.
+pub const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
 /// A model behind any server that speaks OpenAI's Responses format, such as OpenAI's own API or
 /// DeepSeek's Responses endpoint.
@@ -50,7 +50,7 @@ impl OpenaiResponsesModel {
         let authorization = api_key.map(bearer).transpose()?;
         Ok(Self {
             client: http_client()?,
-            url: endpoint(base_url.unwrap_or(DEFAULT_BASE_URL), "responses")?,
+            url: endpoint(base_url.unwrap_or(OPENAI_BASE_URL), "responses")?,
             model: model.to_owned(),
             authorization,
             // A server that takes no key gets none, so an empty one hides nothing.

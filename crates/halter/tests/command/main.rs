@@ -43,5 +43,6 @@ mod screen;
 mod server_review_here;
 mod skills;
 mod skills_here;
+mod stored_keys;
 mod web_search;
 mod when_asked;

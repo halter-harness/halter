@@ -98,7 +98,9 @@ mod tests {
     };
     use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
-    use crate::model::{CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE};
+    use crate::model::{
+        CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE,
+    };
     use crate::notes::proposal::{REFUSED_PROPOSAL_AFTER_OUTSIDE_TEXT, REFUSED_PROPOSAL_LIMIT};
     use crate::notes::{NOTES_CLOSE, NOTES_OPEN, Proposal};
     use crate::project_instructions::{
@@ -172,6 +174,10 @@ mod tests {
                 INSTRUCTIONS_CUT_NOTE.as_bytes().to_vec(),
             ),
             ("Line for cleared output", CLEARED_LINE.as_bytes().to_vec()),
+            (
+                "Line for a missing picture",
+                MISSING_PICTURE_LINE.as_bytes().to_vec(),
+            ),
             ("Sandbox paragraph", SANDBOX_TEXT.as_bytes().to_vec()),
             (
                 "Sandbox line on macOS",

@@ -743,6 +743,15 @@ def test_a_call_to_a_server_names_it_and_results_say_they_are_outside_text():
     ]
 
 
+def test_a_result_names_the_pictures_the_model_was_shown():
+    lines = read_record(RECORD.with_name("picture_record.jsonl"))
+    document = trace_from_record(lines)
+    Trajectory.model_validate(document)
+    [shown] = results_by_call(document)["call_1"]["pictures"]
+    assert (shown["file"], shown["sha256"]) == ("outputs/4-1.jpg", "b" * 64)
+    assert "pictures" not in results_by_call(trace())["call_1"]
+
+
 def test_a_hook_goes_on_the_call_it_ran_for():
     document = trace_from_record(read_record(EXTENDED))
     [before] = call_of(document, "call_4")["extra"]["hooks"]

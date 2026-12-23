@@ -11,7 +11,8 @@ use nix::unistd::{AccessFlags, access};
 use serde::{Deserialize, Serialize};
 
 use crate::approval::ScriptFile;
-use crate::sha256::{sha256_hex, sha256_hex_read};
+use crate::sha256::sha256_hex_read;
+use crate::unchanged_file::read_unchanged;
 
 /// The script files to read, with what every read needs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,18 +208,7 @@ fn read_one(
 /// This reads in the calling process, outside any sandbox. Bytes that match the hash are the
 /// bytes the sandboxed read saw, so a link swapped in to a file the sandbox hides gives none.
 pub fn read_as_shown(workspace: &Path, file: &ScriptFile) -> Option<Vec<u8>> {
-    let opened = File::options()
-        .read(true)
-        .custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits())
-        .open(workspace.join(&file.path))
-        .ok()?;
-    let details = opened.metadata().ok()?;
-    if !details.is_file() || details.len() != file.size {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    opened.take(file.size + 1).read_to_end(&mut bytes).ok()?;
-    (sha256_hex(&bytes) == file.sha256).then_some(bytes)
+    read_unchanged(&workspace.join(&file.path), file.size, &file.sha256)
 }
 
 /// Whether a command could write the file at `path`: inside one of `writable`, or with no

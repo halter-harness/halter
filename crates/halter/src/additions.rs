@@ -21,6 +21,7 @@ use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
 use crate::os_sandbox::remove_session_temp;
 use crate::resume::{prepare, who_answers};
+use crate::sandbox_choice::setting_of;
 use crate::session_hooks::hooks_for_a_session;
 use crate::ui::settings_page::InForce;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session};
@@ -82,7 +83,13 @@ pub(crate) fn check(
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;
         let person = &PersonAt::Terminal;
-        who_answers(when_asked, &policy, person, SystemClock.now())?;
+        who_answers(
+            when_asked,
+            &policy,
+            setting_of(sandbox),
+            person,
+            SystemClock.now(),
+        )?;
         added(additions, &policy, sandbox, &manifest, &lines, person).map(|_| ())
     });
     remove_session_temp(sessions_dir, &trial.session_id);

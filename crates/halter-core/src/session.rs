@@ -51,6 +51,7 @@ use crate::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
 };
 use crate::person_at::PersonAt;
+use crate::picture::load_pictures;
 use crate::policy::Policy;
 use crate::profile::{ContextSettings, Prices, Profile};
 use crate::project_instructions;
@@ -1567,7 +1568,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             // Messages that came between steps go into this request rather than the next one.
             self.write_arrived().await?;
             self.clear_if_due().await?;
-            let request = build_request(&self.log.lines)?;
+            let request = self.next_request().await?;
             self.write(Entry::TurnStarted {
                 turn,
                 request_sha256: request_sha256(&request),
@@ -1619,6 +1620,19 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             })
             .collect();
         self.run_calls(calls).await
+    }
+
+    /// The next request, with the bytes of its pictures. When saved copies are gone or changed it
+    /// writes a `pictures_missing` line first, so that the request has a line in their place.
+    async fn next_request(&mut self) -> Result<ModelRequest, SessionError> {
+        loop {
+            let mut request = build_request(&self.log.lines)?;
+            let files = load_pictures(self.log.record.folder(), &mut request);
+            if files.is_empty() {
+                return Ok(request);
+            }
+            self.write(Entry::PicturesMissing { files }).await?;
+        }
     }
 
     /// Writes a `context_cleared` line when the profile clears old output and a batch is due.
@@ -2381,6 +2395,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             closed_late: false,
             outside_text: false,
             addresses: Vec::new(),
+            pictures: Vec::new(),
         })
         .await?;
         Ok(ends)
@@ -3061,6 +3076,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -3588,6 +3604,7 @@ fn edit_finished(call_id: String, made: EditMade, workspace_after: Option<String
         closed_late: false,
         outside_text: false,
         addresses: Vec::new(),
+        pictures: Vec::new(),
     }
 }
 
@@ -3606,6 +3623,7 @@ pub(crate) fn finished(call_id: String, status: ToolStatus, output: String) -> E
         closed_late: false,
         outside_text: false,
         addresses: Vec::new(),
+        pictures: Vec::new(),
     }
 }
 

@@ -121,6 +121,7 @@ async fn converse<M: ModelClient>(model: &M) -> Result<(), ModelFailure> {
                 is_error: false,
                 cleared: false,
                 cleared_line: None,
+                pictures: Vec::new(),
             }),
             Block::Text { .. } => None,
         })
@@ -132,6 +133,7 @@ async fn converse<M: ModelClient>(model: &M) -> Result<(), ModelFailure> {
     request.messages.push(Message::Assistant {
         blocks: first.blocks,
         provider_content: first.provider_content,
+        earlier_changed: false,
     });
     request.messages.push(Message::ToolResults { results });
     ask(model, &request, 2).await?;

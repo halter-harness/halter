@@ -11,6 +11,8 @@ repository = "https://github.com/halter-harness/halter"
 [workspace.dependencies]
 # The protocol's own library. It changes often, so a new version is read before it is taken.
 agent-client-protocol = { version = "=5.9.0", default-features = false }
+# Reaches the macOS Keychain through the system's own calls, so an entry belongs to Halter.
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 base64 = "0.23"
 brush-parser = "0.5"
 clap = { version = "4.6", features = ["derive", "string"] }
@@ -26,6 +28,8 @@ httparse = "1.10"
 # Decodes and writes pictures, with only the formats Halter reads.
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
+# The errors of the Keychain library.
+keyring-core = "1.1"
 nix = { version = "0.32", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 ratatui-textarea = { version = "0.9", default-features = false, features = ["crossterm"] }

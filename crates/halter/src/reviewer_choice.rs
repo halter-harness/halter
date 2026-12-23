@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use halter_core::key_store::KeyStore;
 use halter_core::manifest::ProfileDefaults;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -38,13 +39,14 @@ pub(crate) fn fallback(flag: Option<WhenAskedChoice>, person: &PersonAt) -> Fall
 
 /// The reviewer for a session set to `when_asked`, or none for any setting but `review`. Reads
 /// the profile the policy's `[review]` table names, fills its prices from `list_for` as of
-/// `today`, and sets up its adapter with its own key. Fails when the policy names no reviewer,
+/// `today`, and sets up its adapter with its own key, from the environment or else from `stored`. Fails when the policy names no reviewer,
 /// or its profile or key can't be read, so the session doesn't start.
 pub(crate) fn reviewer(
     when_asked: WhenAsked,
     policy: &Policy,
     fallback: Fallback,
     today: &str,
+    stored: Option<&KeyStore>,
     list_for: impl FnOnce(&'static str) -> ProviderList,
 ) -> Result<Option<Reviewer<Adapter>>, Outcome> {
     match when_asked {
@@ -59,7 +61,7 @@ pub(crate) fn reviewer(
         ));
     };
     let (profile, _) = read_profile(&review.profile, today, list_for)?;
-    let model = Adapter::new(&profile.model)
+    let model = Adapter::new(&profile.model, stored)
         .map_err(|error| Outcome::CannotRun(format!("the reviewer: {error}")))?;
     Ok(Some(Reviewer {
         model,
@@ -177,6 +179,7 @@ mod tests {
             policy,
             Fallback::Wait,
             "2026-12-17",
+            None,
             model_catalog::built_in,
         )
     }
