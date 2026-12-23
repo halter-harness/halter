@@ -568,6 +568,7 @@ async fn an_added_tool_is_offered_and_its_answer_is_recorded_and_saved_whole() {
             closed_late: false,
             outside_text: true,
             addresses: vec!["https://example.org/413".to_owned()],
+            pictures: Vec::new(),
         }
     );
     assert_eq!(scratch.saved(&file), "Uploader retries forever on 413");

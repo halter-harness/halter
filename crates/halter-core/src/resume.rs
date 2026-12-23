@@ -713,6 +713,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::UserMessage { .. }
                     | Entry::GuardMessage { .. }
                     | Entry::ContextCleared { .. }
+                    | Entry::PicturesMissing { .. }
                     | Entry::CheckpointFailed { .. }
                     | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
@@ -895,6 +896,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_clear: bool) 
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
+        | Entry::PicturesMissing { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -1229,6 +1231,7 @@ mod tests {
             closed_late: false,
             outside_text: false,
             addresses: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 

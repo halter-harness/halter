@@ -12,8 +12,16 @@ use serde_json::json;
 
 const RECORD: &str = include_str!("fixtures/record.jsonl");
 
+/// A session that looked at a picture and at a part of it, and whose copy of the first went
+/// missing.
+const PICTURE_RECORD: &str = include_str!("fixtures/picture_record.jsonl");
+
 fn fixture() -> Vec<Line> {
-    RECORD
+    lines_of(RECORD)
+}
+
+fn lines_of(record: &str) -> Vec<Line> {
+    record
         .lines()
         .map(|text| serde_json::from_str(text).expect("the fixture's lines are valid"))
         .collect()
@@ -74,6 +82,7 @@ fn finished(call_id: &str, status: ToolStatus, output: &str) -> Entry {
         closed_late: false,
         outside_text: false,
         addresses: Vec::new(),
+        pictures: Vec::new(),
     }
 }
 
@@ -97,6 +106,7 @@ fn result(call_id: &str, output: &str, is_error: bool) -> ToolResult {
         is_error,
         cleared: false,
         cleared_line: None,
+        pictures: Vec::new(),
     }
 }
 
@@ -112,27 +122,33 @@ fn assistant_of(entry: &Entry) -> Message {
     Message::Assistant {
         blocks: blocks.clone(),
         provider_content: provider_content.as_ref().clone(),
+        earlier_changed: false,
     }
 }
 
 #[test]
 fn every_recorded_request_is_rebuilt_with_the_same_hash() {
-    let lines = fixture();
-    let mut turns = 0;
+    for (record, turns) in [(RECORD, 4), (PICTURE_RECORD, 3)] {
+        assert_eq!(turns_rebuilt(&lines_of(record)), turns);
+    }
+}
 
+/// Rebuilds the request of each turn and compares its hash. Returns how many there were.
+fn turns_rebuilt(lines: &[Line]) -> usize {
+    let mut turns = 0;
     for (index, line) in lines.iter().enumerate() {
         if let Entry::TurnStarted {
             request_sha256: recorded,
             ..
         } = &line.entry
         {
-            let rebuilt = build_request(&lines[..index]).unwrap();
+            let rebuilt =
+                build_request(&lines[..index]).expect("the lines before a turn make a request");
             assert_eq!(&request_sha256(&rebuilt), recorded, "line {index}");
             turns += 1;
         }
     }
-
-    assert_eq!(turns, 4);
+    turns
 }
 
 #[test]
@@ -852,7 +868,8 @@ fn a_guard_message_reaches_the_model_as_a_user_message_after_the_reply_it_follow
             ..
         } = &line.entry
         {
-            let rebuilt = build_request(&lines[..index]).unwrap();
+            let rebuilt =
+                build_request(&lines[..index]).expect("the lines before a turn make a request");
             assert_eq!(&request_sha256(&rebuilt), recorded, "line {index}");
         }
     }
@@ -878,7 +895,8 @@ fn every_request_of_a_rewound_session_is_rebuilt_with_the_same_hash() {
             ..
         } = &line.entry
         {
-            let rebuilt = build_request(&lines[..index]).unwrap();
+            let rebuilt =
+                build_request(&lines[..index]).expect("the lines before a turn make a request");
             assert_eq!(&request_sha256(&rebuilt), recorded, "line {index}");
             turns += 1;
         }
@@ -1028,4 +1046,81 @@ fn a_cleared_result_for_a_tool_there_never_was_reads_as_a_commands_does() {
     push(&mut lines, cleared(through));
 
     assert_eq!(shown_once_cleared(&lines), [CLEARED_LINE]);
+}
+
+/// The results of the picture record's request once `count` of its lines are there.
+fn results_with_pictures(count: usize) -> Vec<ToolResult> {
+    build_request(&lines_of(PICTURE_RECORD)[..count])
+        .expect("the lines make a request")
+        .messages
+        .into_iter()
+        .filter_map(|message| match message {
+            Message::ToolResults { results } => Some(results),
+            Message::User { .. } | Message::Assistant { .. } => None,
+        })
+        .flatten()
+        .collect()
+}
+
+fn files_of(result: &ToolResult) -> Vec<&str> {
+    let pictures = result.pictures.iter();
+    pictures
+        .map(|picture| picture.saved.file.as_str())
+        .collect()
+}
+
+#[test]
+fn a_picture_goes_with_its_result_until_its_copy_is_missing() {
+    let before = results_with_pictures(10);
+    assert_eq!(files_of(&before[0]), ["outputs/4-1.jpg"]);
+    assert_eq!(files_of(&before[1]), ["outputs/8-1.png"]);
+
+    let after = results_with_pictures(11);
+    assert_eq!(files_of(&after[0]), Vec::<&str>::new());
+    assert_eq!(
+        after[0].output,
+        "shots/checkout.png: picture, 2880x1800, shown to you at 1385x866.\n\
+         [The saved copy of this picture is gone or was changed, so it can't be shown. Open the \
+         file again if you need it.]"
+    );
+    assert_eq!(after[1], before[1]);
+}
+
+#[test]
+fn a_reply_between_a_picture_and_the_line_that_it_is_missing_is_marked() {
+    let marks = |count: usize| -> Vec<bool> {
+        let request = build_request(&lines_of(PICTURE_RECORD)[..count]).unwrap();
+        let messages = request.messages.into_iter();
+        messages
+            .filter_map(|message| match message {
+                Message::Assistant {
+                    earlier_changed, ..
+                } => Some(earlier_changed),
+                Message::User { .. } | Message::ToolResults { .. } => None,
+            })
+            .collect()
+    };
+    assert_eq!(marks(10), [false, false]);
+    // The first reply asked for the picture, and the third was given without it.
+    assert_eq!(marks(14), [false, true, false]);
+}
+
+#[test]
+fn a_request_has_another_hash_when_a_picture_has_other_bytes() {
+    let mut lines = lines_of(PICTURE_RECORD);
+    lines.truncate(6);
+    let hash = request_sha256(&build_request(&lines).unwrap());
+    let Entry::ToolCallFinished { pictures, .. } = &mut lines[5].entry else {
+        panic!("the last line is the result");
+    };
+    pictures[0].sha256 = "d".repeat(64);
+    assert_ne!(request_sha256(&build_request(&lines).unwrap()), hash);
+}
+
+#[test]
+fn a_cleared_result_shows_no_picture() {
+    let mut result = results_with_pictures(10).remove(0);
+    assert_eq!(result.shown_pictures(), result.pictures);
+    result.cleared = true;
+    assert_eq!(result.shown_pictures(), []);
 }

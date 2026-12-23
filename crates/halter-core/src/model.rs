@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::picture::Picture;
 use crate::tool::ToolSpec;
 
 /// The API format a model is reached through.
@@ -246,6 +247,11 @@ pub enum Message {
         /// The reply as the provider sent it. The adapter for that provider sends this back
         /// instead of `blocks`.
         provider_content: ProviderContent,
+        /// Whether something before this reply has changed since the model gave it, so that its
+        /// reasoning is about what is no longer there. A provider can refuse such reasoning, so it
+        /// is not sent back.
+        #[serde(skip_serializing_if = "is_false")]
+        earlier_changed: bool,
     },
     /// The results of the tool calls in the reply before.
     ToolResults {
@@ -267,6 +273,10 @@ pub(crate) const CLEARED_SAVED_LINE: &str = "[Old tool output cleared to save co
 /// The line in place of a cleared result of a tool beyond the two with no saved output.
 pub(crate) const CLEARED_NOT_SAVED_LINE: &str = "[Old tool output cleared to save context.]";
 
+/// The line in place of a picture whose saved copy is gone or changed.
+pub(crate) const MISSING_PICTURE_LINE: &str = "[The saved copy of this picture is gone or was \
+    changed, so it can't be shown. Open the file again if you need it.]";
+
 /// What one tool call gave back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ToolResult {
@@ -286,6 +296,10 @@ pub struct ToolResult {
     /// call again may repeat what it did, so the line says where the output was saved instead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleared_line: Option<String>,
+    /// The pictures that go with the output, in their order.
+    // Left out of the JSON when there are none, so a request without one keeps its hash.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
 }
 
 impl ToolResult {
@@ -297,6 +311,12 @@ impl ToolResult {
         } else {
             &self.output
         }
+    }
+
+    /// The pictures such an adapter shows the model with that text: none once the output is
+    /// cleared.
+    pub fn shown_pictures(&self) -> &[Picture] {
+        if self.cleared { &[] } else { &self.pictures }
     }
 }
 

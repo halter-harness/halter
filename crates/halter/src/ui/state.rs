@@ -1040,6 +1040,7 @@ impl State {
                 ..
             } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
             Entry::ContextCleared { results, .. } => self.notice(cleared_words(*results)),
+            Entry::PicturesMissing { files } => self.notice(missing_pictures_words(files.len())),
             Entry::CheckpointFailed { failure, .. } => {
                 self.notice(failed_checkpoint_words(failure));
             }
@@ -2795,6 +2796,16 @@ fn cleared_words(results: u32) -> String {
     format!("Cleared {results} old tool {noun} to free up context.")
 }
 
+/// What is said when the saved copies of `count` pictures are gone or changed.
+fn missing_pictures_words(count: usize) -> String {
+    let copies = if count == 1 {
+        "copy of a picture is gone or was"
+    } else {
+        "copies of some pictures are gone or were"
+    };
+    format!("The saved {copies} changed. The model gets a line that says so instead.")
+}
+
 /// What a failed model call notice says: why, and what happens next.
 fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
     let why = failure.to_string();
@@ -4174,6 +4185,33 @@ mod tests {
         assert_eq!(
             live_of(&state),
             ["compil\n… 50000 bytes skipped\ned with 3 errors\n"]
+        );
+    }
+
+    #[test]
+    fn pictures_whose_copies_are_missing_are_told_of() {
+        let mut state = working();
+        let mut said_of = |files: serde_json::Value| {
+            state.take_event(line(
+                4,
+                "00:02.000",
+                "pictures_missing",
+                serde_json::json!({"files": files}),
+            ));
+            match state.items.last() {
+                Some(Item::Notice { text }) => text.clone(),
+                other => panic!("no notice: {other:?}"),
+            }
+        };
+        assert_eq!(
+            said_of(serde_json::json!(["outputs/4-1.png"])),
+            "The saved copy of a picture is gone or was changed. The model gets a line that says so \
+             instead."
+        );
+        assert_eq!(
+            said_of(serde_json::json!(["outputs/4-1.png", "outputs/6-1.png"])),
+            "The saved copies of some pictures are gone or were changed. The model gets a line that \
+             says so instead."
         );
     }
 

@@ -164,6 +164,7 @@ async fn the_reply_goes_back_unchanged_with_the_tool_results() {
         Message::Assistant {
             blocks: first.blocks,
             provider_content: first.provider_content,
+            earlier_changed: false,
         },
         Message::ToolResults {
             results: vec![ToolResult {
@@ -172,6 +173,7 @@ async fn the_reply_goes_back_unchanged_with_the_tool_results() {
                 is_error: false,
                 cleared: false,
                 cleared_line: None,
+                pictures: Vec::new(),
             }],
         },
     ]);
@@ -385,6 +387,7 @@ fn after_one_clear() -> ModelRequest {
         is_error: false,
         cleared,
         cleared_line: None,
+        pictures: Vec::new(),
     };
     let reply = |id: &str| Message::Assistant {
         blocks: vec![call(id)],
@@ -394,6 +397,7 @@ fn after_one_clear() -> ModelRequest {
                 {"type": "tool_use", "id": id, "name": "shell", "input": {"command": "make test"}},
             ]}),
         },
+        earlier_changed: false,
     };
     request(vec![
         ask("Run the tests twice."),

@@ -271,6 +271,21 @@ fn a_cold_call_after_a_clear_is_named_for_it_and_the_call_after_is_not() {
 }
 
 #[test]
+fn a_cold_call_after_a_picture_went_missing_is_no_fault_of_the_cache() {
+    let mut record = Record::new(None);
+    record.turn(1);
+    record.reply(1, Some(usage(100, 9_000, 900, 50)), None);
+    record.push(Entry::PicturesMissing {
+        files: vec!["outputs/4-1.png".to_owned()],
+    });
+    record.turn(2);
+    record.reply(2, Some(usage(6_000, 1_000, 0, 50)), None);
+
+    let rows = record.rows();
+    assert_eq!(rows[1].cold.map(|cold| cold.after_clear), Some(true));
+}
+
+#[test]
 fn a_shorter_conversation_after_a_rewind_is_no_cold_call() {
     for (rewound, is_cold) in [
         (RewindKind::Conversation, false),

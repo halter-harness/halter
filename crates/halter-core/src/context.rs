@@ -4,15 +4,18 @@
 //! In a record with no branches, each request only adds to the end of the one before it, which
 //! keeps a provider's reasoning blocks valid and its prompt cache warm.
 
+use std::collections::HashMap;
+
 use crate::active_path::active_path;
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::model::{
-    Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, Message, ModelRequest, StopReason,
-    ToolResult,
+    Block, CLEARED_NOT_SAVED_LINE, CLEARED_SAVED_LINE, MISSING_PICTURE_LINE, Message, ModelRequest,
+    StopReason, ToolResult,
 };
 use crate::more_tools::{offered_tools, system_prompt_now};
 use crate::notes;
+use crate::picture::{Picture, PictureBytes, SavedPicture};
 use crate::project_instructions::ProjectInstructions;
 use crate::sha256::sha256_hex;
 use crate::skills;
@@ -79,6 +82,9 @@ pub enum ContextError {
 ///   beyond the shell and the edit tool names the saved output. A clear changes the
 ///   request once, at its first cleared result, and each later request only adds to the end
 ///   again.
+/// - A result's pictures go with it, without their bytes. One that a `pictures_missing` line on
+///   the path names is left out, and the result's text ends with a line in its place. The replies
+///   between the result and that line are marked, since what came before them has changed.
 pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let path = active_path(lines);
     let Some((first, rest)) = path.split_first() else {
@@ -94,6 +100,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
     let mut messages = Messages {
         opening: opening(manifest),
         cleared_through: cleared_through(rest),
+        missing_pictures: missing_pictures(rest),
         offered: &tools,
         ..Messages::default()
     };
@@ -150,6 +157,20 @@ fn cleared_through(path: &[&Line]) -> Option<u64> {
         .max()
 }
 
+/// The saved pictures that a `pictures_missing` line on the path names, each with that line's
+/// number.
+fn missing_pictures<'a>(path: &[&'a Line]) -> HashMap<&'a str, u64> {
+    path.iter()
+        .filter_map(|line| {
+            let Entry::PicturesMissing { files } = &line.entry else {
+                return None;
+            };
+            Some(files.iter().map(|file| (file.as_str(), line.seq)))
+        })
+        .flatten()
+        .collect()
+}
+
 /// The messages built so far, with the calls of the last reply still waiting for results.
 #[derive(Default)]
 struct Messages<'a> {
@@ -164,6 +185,11 @@ struct Messages<'a> {
     opening: String,
     /// The newest result line whose output is cleared.
     cleared_through: Option<u64>,
+    /// The saved pictures that are gone or changed, each with the line that says so.
+    missing_pictures: HashMap<&'a str, u64>,
+    /// The newest line that changed a message which is built already. The replies before that line
+    /// were given when the message was as it had been.
+    changed_by: Option<u64>,
     /// The tools the model is offered.
     offered: &'a [ToolSpec],
 }
@@ -225,6 +251,7 @@ impl Messages<'_> {
                     self.done.push(Message::Assistant {
                         blocks: blocks.clone(),
                         provider_content: provider_content.as_ref().clone(),
+                        earlier_changed: self.changed_by.is_some_and(|by| line.seq < by),
                     });
                 }
                 if self.open.is_empty() {
@@ -236,8 +263,26 @@ impl Messages<'_> {
                 status,
                 output,
                 output_file,
+                pictures,
                 ..
-            } => self.answer(line.seq, call_id, *status, output, output_file.as_deref())?,
+            } => {
+                let (output, pictures) = self.with_lines_for_missing(output, pictures);
+                let cleared = self
+                    .cleared_through
+                    .is_some_and(|through| line.seq <= through);
+                self.answer(
+                    line.seq,
+                    ToolResult {
+                        call_id: call_id.clone(),
+                        output,
+                        is_error: *status != ToolStatus::Completed,
+                        cleared,
+                        cleared_line: None,
+                        pictures,
+                    },
+                    output_file.as_deref(),
+                )?;
+            }
             Entry::SessionStarted(_)
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
@@ -247,6 +292,7 @@ impl Messages<'_> {
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
+            | Entry::PicturesMissing { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -256,31 +302,49 @@ impl Messages<'_> {
         Ok(())
     }
 
+    /// The output of a result with a line for each of its pictures that is missing, and the
+    /// pictures that are not.
+    fn with_lines_for_missing(
+        &mut self,
+        output: &str,
+        pictures: &[SavedPicture],
+    ) -> (String, Vec<Picture>) {
+        let mut output = output.to_owned();
+        let mut there = Vec::new();
+        for saved in pictures {
+            if let Some(&by) = self.missing_pictures.get(saved.file.as_str()) {
+                self.changed_by = self.changed_by.max(Some(by));
+                output.push('\n');
+                output.push_str(MISSING_PICTURE_LINE);
+            } else {
+                there.push(Picture {
+                    saved: saved.clone(),
+                    bytes: PictureBytes::default(),
+                });
+            }
+        }
+        (output, there)
+    }
+
+    /// Gives an open call the `result` that line `seq` holds, whose whole output is in
+    /// `output_file`.
     fn answer(
         &mut self,
         seq: u64,
-        call_id: &str,
-        status: ToolStatus,
-        output: &str,
+        mut result: ToolResult,
         output_file: Option<&str>,
     ) -> Result<(), ContextError> {
-        let stray = || ContextError::StrayResult {
-            seq,
-            call_id: call_id.to_owned(),
-        };
         let call = self
             .open
             .iter_mut()
-            .find(|call| call.id == call_id && call.result.is_none())
-            .ok_or_else(stray)?;
-        let cleared = self.cleared_through.is_some_and(|through| seq <= through);
-        call.result = Some(ToolResult {
-            call_id: call_id.to_owned(),
-            output: output.to_owned(),
-            is_error: status != ToolStatus::Completed,
-            cleared,
-            cleared_line: (cleared && call.to_added_tool).then(|| cleared_line(output_file)),
-        });
+            .find(|call| call.id == result.call_id && call.result.is_none())
+            .ok_or_else(|| ContextError::StrayResult {
+                seq,
+                call_id: result.call_id.clone(),
+            })?;
+        result.cleared_line =
+            (result.cleared && call.to_added_tool).then(|| cleared_line(output_file));
+        call.result = Some(result);
         if self.open.iter().all(|call| call.result.is_some()) {
             self.close_reply()?;
             self.end_turn();

@@ -18,6 +18,7 @@ use crate::manifest::{BuildInfo, Manifest};
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::more_tools::MoreTools;
 use crate::network_use::NetworkUse;
+use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
 use crate::tool_word::ToolWord;
 
@@ -347,6 +348,10 @@ pub enum Entry {
         // Left out of the line when empty, so any other call writes the line as before.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         addresses: Vec<String>,
+        /// The pictures the model is shown with the output, in their order.
+        // Left out of the line when empty, so any other call writes the line as before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<SavedPicture>,
     },
     /// The user changed a setting of the open session.
     SessionChanged(SessionChange),
@@ -413,6 +418,12 @@ pub enum Entry {
         results: u32,
         /// How many bytes of output those results held.
         bytes: u64,
+    },
+    /// Saved copies of pictures are gone or changed. From here on, each request has a line in the
+    /// place of each such picture.
+    PicturesMissing {
+        /// The copies, each by its path inside the session folder.
+        files: Vec<String>,
     },
     /// A new process took over the record.
     SessionResumed {
