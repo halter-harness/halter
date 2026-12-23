@@ -7,6 +7,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::session::Event;
+use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
 use serde_json::Value;
 
 use crate::tool_call_view::{asked, finished, output_so_far, started};
@@ -44,6 +45,8 @@ pub(crate) struct EventUpdates {
     streamed: String,
     /// The call that runs.
     running: Option<RunningCall>,
+    /// Whether a web tool was called, which its first call tells the user something of.
+    used_the_web: bool,
 }
 
 #[derive(Debug)]
@@ -67,6 +70,7 @@ impl EventUpdates {
             attempt: 0,
             streamed: String::new(),
             running: None,
+            used_the_web: false,
         }
     }
 
@@ -123,6 +127,8 @@ impl EventUpdates {
                     .collect()
             }
             Entry::ToolCallStarted { call_id, name, .. } => {
+                let first_web_call = WebTool::named(&name).is_some() && !self.used_the_web;
+                self.used_the_web |= first_web_call;
                 let update = started(&self.shown_id(&call_id));
                 self.running = Some(RunningCall {
                     seq: line.seq,
@@ -131,7 +137,9 @@ impl EventUpdates {
                     output: String::new(),
                     cut: false,
                 });
-                vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
+                let notice = first_web_call.then(|| Told::Notice(WHAT_IS_SENT.to_owned()));
+                let update = Told::update(SessionUpdate::ToolCallUpdate(update));
+                notice.into_iter().chain([update]).collect()
             }
             Entry::ToolCallFinished {
                 call_id,
@@ -465,20 +473,37 @@ mod tests {
         }
     }
 
-    /// What the editor shows of a command's output after each of `pieces`, each with the bytes
-    /// that were dropped before it.
-    fn output_shown(pieces: &[(&str, u64)]) -> Vec<String> {
+    #[test]
+    fn the_first_web_call_of_a_session_comes_with_word_of_where_it_goes() {
         let mut updates = EventUpdates::new(PathBuf::from("/work"));
-        updates.of(recorded(Entry::ToolCallStarted {
+        let mut told_of = |name: &str| {
+            let told = updates.of(call_started(name));
+            told.contains(&Told::Notice(WHAT_IS_SENT.to_owned()))
+        };
+        assert_eq!(
+            ["shell", "web_fetch", "web_search"].map(&mut told_of),
+            [false, true, false]
+        );
+    }
+
+    fn call_started(name: &str) -> Event {
+        recorded(Entry::ToolCallStarted {
             call_id: "call_1".to_owned(),
-            name: "shell".to_owned(),
+            name: name.to_owned(),
             input: Box::new(json!({"command": "ls"})),
             before_sha256: None,
             after_sha256: None,
             workspace_before: None,
             server: None,
             cannot_write_workspace: false,
-        }));
+        })
+    }
+
+    /// What the editor shows of a command's output after each of `pieces`, each with the bytes
+    /// that were dropped before it.
+    fn output_shown(pieces: &[(&str, u64)]) -> Vec<String> {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        updates.of(call_started("shell"));
         let outputs = pieces.iter().map(|&(text, bytes_skipped)| {
             updates.of(Event::ToolOutput {
                 call_seq: 1,

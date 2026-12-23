@@ -12,6 +12,7 @@ futures-util.workspace = true
 halter-core = { path = "../halter-core" }
 reqwest = { workspace = true, features = ["rustls", "http2", "system-proxy", "stream"] }
 rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-streamable-http-client"] }
+serde.workspace = true
 serde_json.workspace = true
 sse-stream.workspace = true
 thiserror.workspace = true
