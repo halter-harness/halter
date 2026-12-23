@@ -875,7 +875,7 @@ impl State {
                 let place = rewind_receipt::place(record, *target);
                 self.rewound(place, *kind, receipt, workspace_after.as_deref());
             }
-            // The call's result says what a hook that stopped it had to say.
+            // The call's result says that a hook refused the call or failed after it.
             Entry::ApprovalReviewed { .. }
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. } => {}

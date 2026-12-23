@@ -141,7 +141,8 @@ impl Grants {
 }
 
 /// The mask for a session that was granted the credentials `names`, with their values from
-/// `current`. It finds a value as it is and in the escaped text a path is shown as.
+/// `current`. It finds a value as it is, in the escaped text a path is shown as, and
+/// percent-encoded as in a URL, with its slashes encoded or left as they are.
 ///
 /// No command gets a value by this, so nothing is refused: a name that is not set is left out.
 pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Mask {
@@ -152,13 +153,33 @@ pub(crate) fn mask_for(names: &[String], current: &[(OsString, OsString)]) -> Ma
             continue;
         }
         let replacement = format!("[{}]", name.display()).into_bytes();
-        let escaped = raw_text::escape(value).into_bytes();
-        if escaped != value {
-            values.push((escaped, replacement.clone()));
+        let mut forms = vec![
+            value.to_vec(),
+            raw_text::escape(value).into_bytes(),
+            percent_encoded(value, b"-._~"),
+            percent_encoded(value, b"-._~/"),
+        ];
+        forms.sort();
+        forms.dedup();
+        for form in forms {
+            values.push((form, replacement.clone()));
         }
-        values.push((value.to_vec(), replacement));
     }
     Mask::new(values)
+}
+
+/// `value` as it stands in a URL: every byte but letters, digits and those in `kept` becomes a
+/// percent sign with two capital hex digits.
+fn percent_encoded(value: &[u8], kept: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(value.len());
+    for &byte in value {
+        if byte.is_ascii_alphanumeric() || kept.contains(&byte) {
+            encoded.push(byte);
+        } else {
+            encoded.extend_from_slice(format!("%{byte:02X}").as_bytes());
+        }
+    }
+    encoded
 }
 
 /// Replaces each granted value in a stream of bytes with the variable's name in brackets.
@@ -373,6 +394,19 @@ mod tests {
         assert_eq!(
             mask.text("1234567/abcdefgh/another-value"),
             "1234567/[CODE]/another-value"
+        );
+    }
+
+    #[test]
+    fn a_value_is_masked_as_it_stands_in_a_url() {
+        let mask = masking_token("ab+cd/ef-gh==\n");
+        assert_eq!(
+            mask.text("https://example.org/?q=ab%2Bcd%2Fef-gh%3D%3D%0A&r=1"),
+            "https://example.org/?q=[CI_TOKEN]&r=1"
+        );
+        assert_eq!(
+            mask.text("https://example.org/ab%2Bcd/ef-gh%3D%3D%0A/x"),
+            "https://example.org/[CI_TOKEN]/x"
         );
     }
 

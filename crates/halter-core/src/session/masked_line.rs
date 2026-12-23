@@ -2,14 +2,16 @@
 
 use crate::approval::Question;
 use crate::event::Entry;
+use crate::extensions::HookEnding;
 use crate::grant::Mask;
 use crate::rewind::masked_failure;
 
 /// The line with every credential that `mask` knows hidden in what it tells of a command's work:
-/// a result, the addresses a search returned, the files a question shows and the failure of a
-/// snapshot. Each can hold a value that a command printed or put in a file's name.
+/// a result, the addresses a search returned, the files a question shows, the failure of a
+/// snapshot and why a hook could not start. Each can hold a value that a command printed or put
+/// in a file's name.
 ///
-/// What the model or the user wrote stays as it was written. A question's script files are only
+/// What the model or the user wrote stays as it was written, a hook's command included. A question's script files are only
 /// ones with no credential in their paths, since others are refused before it is asked. The
 /// receipt of a rewind is masked where it is made, since a preview shows one with no line.
 pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
@@ -23,6 +25,10 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
             }
         }
         Entry::CheckpointFailed { failure, .. } => *failure = masked_failure(failure.clone(), mask),
+        Entry::HookFinished {
+            ending: HookEnding::NotStarted { reason },
+            ..
+        } => *reason = mask.text(reason),
         Entry::ApprovalRequested { question, .. } => match question {
             Question::Command { changed_beside, .. } => {
                 for name in changed_beside {
@@ -58,14 +64,19 @@ mod tests {
 
     use super::*;
     use crate::event::ToolStatus;
+    use crate::extensions::HookTime;
     use crate::grant::mask_for;
     use crate::session::finished;
 
-    #[test]
-    fn a_credential_is_hidden_in_the_addresses_a_search_returned() {
+    fn deploy_token_mask() -> Mask {
         let name = "DEPLOY_TOKEN";
         let value = OsString::from("made-up-token");
-        let mask = mask_for(&[name.to_owned()], &[(OsString::from(name), value)]);
+        mask_for(&[name.to_owned()], &[(OsString::from(name), value)])
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_the_addresses_a_search_returned() {
+        let mask = deploy_token_mask();
         let mut line = finished("call_1".to_owned(), ToolStatus::Completed, String::new());
         if let Entry::ToolCallFinished { addresses, .. } = &mut line {
             *addresses = vec![
@@ -84,6 +95,30 @@ mod tests {
                 "https://example.org/a",
                 "https://example.org/?q=[DEPLOY_TOKEN]"
             ]
+        );
+    }
+
+    #[test]
+    fn a_credential_is_hidden_in_why_a_hook_could_not_start() {
+        let line = Entry::HookFinished {
+            call_id: "call_1".to_owned(),
+            when: HookTime::BeforeCall,
+            command: vec!["/opt/hooks/check.sh".to_owned()],
+            ending: HookEnding::NotStarted {
+                reason: "no file /srv/made-up-token/check.sh".to_owned(),
+            },
+            duration_ms: 0,
+        };
+
+        let Entry::HookFinished { ending, .. } = masked_line(line, &deploy_token_mask()) else {
+            panic!("the line is still a hook's");
+        };
+
+        assert_eq!(
+            ending,
+            HookEnding::NotStarted {
+                reason: "no file /srv/[DEPLOY_TOKEN]/check.sh".to_owned()
+            }
         );
     }
 }
