@@ -78,8 +78,8 @@ pub(crate) struct Handover {
 /// What the screen hears while it runs.
 #[derive(Debug)]
 pub(crate) enum News {
-    /// An event of the session it shows.
-    Session(Event),
+    /// An event of the session it shows. Boxed, since it is far larger than a reason.
+    Session(Box<Event>),
     /// The session the user asked for could not take this one's place, for this reason.
     NotReplaced(String),
 }
@@ -121,7 +121,7 @@ pub(crate) fn run_screen(
             match events.try_recv() {
                 Ok(news) => {
                     match news {
-                        News::Session(event) => state.take_event(event),
+                        News::Session(event) => state.take_event(*event),
                         News::NotReplaced(why) => state.not_replaced(&why),
                     }
                     changed = true;

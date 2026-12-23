@@ -16,6 +16,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::text_log::shown;
 use crate::ui::checkpoint_words::size;
 use crate::ui::key_hints::KeyHint;
+use crate::ui::tool_question::tool_question;
 
 /// How long after a question appears its keys start to count. A `y` typed in the middle of a
 /// word as the question arrives must not approve it.
@@ -62,17 +63,27 @@ pub(crate) enum Asking {
     Command,
     /// Whether the hosts the proxy refused may be reached for the rest of the session.
     Hosts,
+    /// Whether a call to an MCP server's tool may be made once.
+    ToolCall,
 }
 
-/// A command the gate stopped, or hosts the proxy refused, waiting for the person's answer.
+/// A command or a call the gate stopped, or hosts the proxy refused, waiting for the person's
+/// answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GateQuestion {
     /// The call the question is about.
     pub(crate) call_id: String,
     /// What the question asks.
     pub(crate) asking: Asking,
-    /// The command in full, or the hosts one to a line, with control characters escaped.
+    /// The first line, which says what Halter stopped.
+    pub(crate) first_line: String,
+    /// What it is about in a few words, for a line that has no room for all of it.
+    pub(crate) short: String,
+    /// The command in full, the hosts one to a line or a call's arguments, with control characters
+    /// escaped.
     pub(crate) command: String,
+    /// How many columns further in the rows start that a line of `command` wraps to.
+    pub(crate) hanging: usize,
     /// Why it stopped, in plain words with the command's words that matched.
     pub(crate) finding: String,
     /// What the command can reach if it runs.
@@ -97,7 +108,7 @@ pub(crate) struct GateQuestion {
 
 impl GateQuestion {
     /// The question an `approval_requested` line asks about the call of `command`, under the
-    /// session's `boundary`.
+    /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
@@ -120,11 +131,19 @@ impl GateQuestion {
                     runs_unshown_code,
                 ),
                 Question::Hosts { hosts } => return hosts_question(call_id, hosts),
+                Question::ToolCall {
+                    name,
+                    server,
+                    findings,
+                } => return tool_question(call_id, name, server.as_ref(), findings, command),
             };
         GateQuestion {
             call_id: call_id.to_owned(),
             asking: Asking::Command,
+            first_line: STOPPED.to_owned(),
+            short: with_unseen_written_out(command),
             command: with_unseen_written_out(command),
+            hanging: 0,
             finding: format!("It {}.", with_unseen_written_out(&findings_text(findings))),
             reach: reach(boundary),
             script_files: code_lines(
@@ -141,19 +160,11 @@ impl GateQuestion {
         }
     }
 
-    /// The first line, which says what Halter stopped.
-    pub(crate) fn first_line(&self) -> &'static str {
-        match self.asking {
-            Asking::Command => STOPPED,
-            Asking::Hosts => HOSTS_REFUSED,
-        }
-    }
-
     /// The key that allows what the question asks about, which answers once everything the
     /// question shows has been in sight.
     pub(crate) fn allow_key(&self) -> KeyHint {
         match self.asking {
-            Asking::Command => KeyHint::new("y", RUN_IT),
+            Asking::Command | Asking::ToolCall => KeyHint::new("y", RUN_IT),
             Asking::Hosts => KeyHint::new("y", ALLOW_THEM),
         }
     }
@@ -162,7 +173,7 @@ impl GateQuestion {
     /// opens the script files when the command runs any.
     pub(crate) fn other_keys(&self) -> Vec<KeyHint> {
         let mut keys = vec![match self.asking {
-            Asking::Command => KeyHint::new("n", DONT_RUN_IT),
+            Asking::Command | Asking::ToolCall => KeyHint::new("n", DONT_RUN_IT),
             Asking::Hosts => KeyHint::new("n", KEEP_REFUSING_THEM),
         }];
         if !self.files.is_empty() {
@@ -199,7 +210,10 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
     GateQuestion {
         call_id: call_id.to_owned(),
         asking: Asking::Hosts,
+        first_line: HOSTS_REFUSED.to_owned(),
+        short: shown_hosts.join(", "),
         command: shown_hosts.join("\n"),
+        hanging: 0,
         finding: HOSTS_FINDING.to_owned(),
         reach: HOSTS_IN_EVERY_SESSION.to_owned(),
         script_files: Vec::new(),
@@ -385,7 +399,7 @@ mod tests {
         };
         let question = GateQuestion::new("call_1", &hosts, "pip install x", None);
         assert_eq!(question.asking, Asking::Hosts);
-        assert_eq!(question.first_line(), HOSTS_REFUSED);
+        assert_eq!(question.first_line, HOSTS_REFUSED);
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
         assert!(question.reach.contains("/settings"), "{}", question.reach);
         assert_eq!(question.allow_key(), KeyHint::new("y", ALLOW_THEM));

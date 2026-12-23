@@ -4,11 +4,15 @@ use std::path::Path;
 
 use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
-use crate::event::{Entry, Line, ToolStatus};
+use crate::event::{CalledServer, Entry, Line, ToolStatus};
+use crate::extensions::OfferedServer;
 use crate::network_log::HOSTS_KEPT;
-use crate::receipt::OutsideAction;
+use crate::network_use::NetworkUse;
+use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool_call::{Checked, check};
+use crate::tool_findings::never_sent;
+use crate::tool_word::ToolWord;
 
 /// What a session did after one of its lines that reaches further than its workspace's files.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -20,6 +24,8 @@ pub(crate) struct OutsideReach {
     /// The commands that reached a host, held a credential, ran after a question or were cut
     /// off, in the record's order.
     pub(crate) actions: Vec<OutsideAction>,
+    /// The calls to MCP servers that may have changed something, in the record's order.
+    pub(crate) outside_calls: Vec<OutsideCall>,
     /// The folders outside the workspace that the commands could write to, sorted.
     pub(crate) folders: Vec<String>,
     /// Those of `folders` that are Halter's own: the session's temporary folder, which goes when
@@ -45,18 +51,30 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let session = manifest.map_or("", |manifest| &manifest.session_id);
     let first = manifest.and_then(|manifest| manifest.boundary.as_ref());
     let mut boundary = first;
+    let first_servers = manifest
+        .and_then(|manifest| manifest.extensions.as_ref())
+        .map_or(&[][..], |extensions| &extensions.servers);
+    let mut servers = first_servers;
     let mut asked = None;
     let mut allowed = None;
     // Calls run one at a time, so a command that a line has started ends before the next one.
     let mut running: Option<(&str, OutsideAction)> = None;
+    let mut calling: Option<(&str, OutsideCall)> = None;
     for line in lines {
         match &line.entry {
-            Entry::SessionResumed { boundary: own, .. } => boundary = own.as_deref().or(first),
+            Entry::SessionResumed {
+                boundary: own,
+                servers: own_servers,
+                ..
+            } => {
+                boundary = own.as_deref().or(first);
+                servers = own_servers.as_deref().unwrap_or(first_servers);
+            }
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => {
                 asked = match question {
-                    Question::Command { .. } => Some(call_id),
+                    Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
                     Question::Hosts { .. } => None,
                 };
             }
@@ -69,6 +87,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 call_id,
                 name,
                 input,
+                server,
                 ..
             } => {
                 // A later call can have the same id, and its own question.
@@ -84,46 +103,110 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     reach.commands += 1;
                     reach.network_known &= goes_through_the_proxy(boundary);
                     add_folders(&mut reach, boundary, workspace, session);
-                    let action = OutsideAction {
-                        call_seq: line.seq,
-                        command,
-                        hosts: Vec::new(),
-                        requests_unnamed: 0,
-                        credentials: grants,
-                        allowed_when_asked,
-                        cut_off: true,
-                    };
+                    let action = started(line.seq, command, grants, allowed_when_asked);
                     running = Some((call_id, action));
+                }
+                if let Some(server) = server
+                    && word_on(servers, name) != Some(ToolWord::Read)
+                {
+                    calling = Some((call_id, sent(line.seq, server, allowed_when_asked)));
                 }
             }
             Entry::ToolCallFinished {
                 call_id,
                 status,
+                duration_ms,
                 network,
                 ..
             } => {
                 // A call that was allowed can still end before it starts.
                 allowed = None;
-                if let Some((_, mut action)) = running.take_if(|(id, _)| id == call_id) {
-                    action.cut_off = *status == ToolStatus::Unknown;
-                    if let Some(network) = network {
-                        action.hosts.clone_from(&network.reached);
-                        // Requests that were refused are among those left out. With room for
-                        // more hosts, every one of them was.
-                        if network.reached.len() >= HOSTS_KEPT {
-                            action.requests_unnamed = network.left_out;
-                        }
-                    }
+                if let Some((_, call)) = calling.take_if(|(id, _)| id == call_id) {
+                    let named = outcome(*status, *duration_ms)
+                        .map(|outcome| OutsideCall { outcome, ..call });
+                    reach.outside_calls.extend(named);
+                }
+                if let Some((_, action)) = running.take_if(|(id, _)| id == call_id) {
+                    let action = finished(action, *status, network.as_deref());
                     reach.actions.extend(worth_naming(action));
                 }
             }
             _ => {}
         }
     }
-    let unfinished = running.map(|(_, action)| action);
-    reach.actions.extend(unfinished);
+    reach.actions.extend(running.map(|(_, action)| action));
+    reach.outside_calls.extend(calling.map(|(_, call)| call));
     reach.folders.sort();
     reach
+}
+
+/// A command that the line `call_seq` started, with nothing known yet of how it ended.
+fn started(
+    call_seq: u64,
+    command: String,
+    credentials: Vec<String>,
+    allowed_when_asked: bool,
+) -> OutsideAction {
+    OutsideAction {
+        call_seq,
+        command,
+        hosts: Vec::new(),
+        requests_unnamed: 0,
+        credentials,
+        allowed_when_asked,
+        cut_off: true,
+    }
+}
+
+/// A call to `server` that the line `call_seq` started, with nothing known yet of its answer.
+fn sent(call_seq: u64, server: &CalledServer, allowed_when_asked: bool) -> OutsideCall {
+    OutsideCall {
+        call_seq,
+        server: server.clone(),
+        allowed_when_asked,
+        outcome: CallOutcome::NoAnswer,
+    }
+}
+
+/// `action` with what the line that ends its call says.
+fn finished(
+    mut action: OutsideAction,
+    status: ToolStatus,
+    network: Option<&NetworkUse>,
+) -> OutsideAction {
+    action.cut_off = status == ToolStatus::Unknown;
+    if let Some(network) = network {
+        action.hosts.clone_from(&network.reached);
+        // Requests that were refused are among those left out. With room for more hosts, every
+        // one of them was.
+        if network.reached.len() >= HOSTS_KEPT {
+            action.requests_unnamed = network.left_out;
+        }
+    }
+    action
+}
+
+/// The user's word on the tool the model calls by `name`, as `servers` has it.
+fn word_on(servers: &[OfferedServer], name: &str) -> Option<ToolWord> {
+    let mut tools = servers.iter().flat_map(|server| &server.tools);
+    tools.find(|tool| tool.name == name).map(|tool| tool.word)
+}
+
+/// What came of a call that ended with `status`, or none when it was never sent.
+fn outcome(status: ToolStatus, duration_ms: Option<u64>) -> Option<CallOutcome> {
+    if never_sent(status, duration_ms) {
+        return None;
+    }
+    match status {
+        ToolStatus::Completed => Some(CallOutcome::Done),
+        ToolStatus::Failed => Some(CallOutcome::Failed),
+        ToolStatus::Unknown => Some(CallOutcome::NoAnswer),
+        ToolStatus::TimedOut
+        | ToolStatus::Cancelled
+        | ToolStatus::NotRun
+        | ToolStatus::Rejected
+        | ToolStatus::RefusedByBoundary => None,
+    }
 }
 
 /// A session with no boundary in its record had no sandbox.
@@ -172,6 +255,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::event::CalledServer;
 
     /// Line 0 of a session in the sandbox, whose workspace is `/work/project`.
     fn first_line() -> Value {
@@ -300,6 +384,101 @@ mod tests {
         ];
         assert_eq!(reach.own_folders, own);
         assert_eq!(reach.folders, [own[1], own[0], "/var/cache"]);
+    }
+
+    /// A line 0 or a resume's servers: GitHub's tools with the user's word on each.
+    fn github(words: &[(&str, &str)]) -> Value {
+        let tools: Vec<Value> = words
+            .iter()
+            .map(|(tool, word)| json!({"name": format!("github__{tool}"), "tool": tool, "word": word}))
+            .collect();
+        json!([{"name": "github", "pin_sha256": "00", "tools": tools}])
+    }
+
+    fn called(id: &str, tool: &str, status: &str) -> Value {
+        let mut started = started(id, &json!({"number": 413}));
+        started["name"] = json!(format!("github__{tool}"));
+        started["server"] = json!({"name": "github", "tool": tool});
+        json!([started, finished(id, status, &[])])
+    }
+
+    fn outside_call(call_seq: u64, tool: &str, outcome: CallOutcome) -> OutsideCall {
+        let (name, tool) = ("github".to_owned(), tool.to_owned());
+        OutsideCall {
+            call_seq,
+            server: CalledServer { name, tool },
+            allowed_when_asked: false,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn a_call_to_a_server_is_named_unless_it_only_reads_or_was_never_sent() {
+        let words = [
+            ("get_issue", "read"),
+            ("create_issue", "ask"),
+            ("add_comment", "free"),
+        ];
+        let question = json!({"kind": "tool_call", "name": "github__create_issue",
+            "findings": [{"finding": "tool_asks"}]});
+        let mut last = called("c6", "add_comment", "completed");
+        last.as_array_mut().unwrap().pop();
+        let mut not_sent = called("c7", "add_comment", "failed");
+        not_sent[1]["duration_ms"] = Value::Null;
+        let mut lines = record(vec![
+            called("c1", "get_issue", "completed"),
+            decided("c2", &question, "allowed"),
+            called("c2", "create_issue", "completed"),
+            called("c3", "add_comment", "failed"),
+            called("c4", "add_comment", "unknown"),
+            called("c5", "add_comment", "cancelled"),
+            not_sent,
+            last,
+        ]);
+        let mut first = first_line();
+        first["extensions"] = json!({"servers": github(&words)});
+        lines[0] = serde_json::from_value(first).unwrap();
+
+        let reach = outside_reach(&lines, 0, Path::new("/work/project"));
+
+        let allowed = OutsideCall {
+            allowed_when_asked: true,
+            ..outside_call(5, "create_issue", CallOutcome::Done)
+        };
+        assert_eq!(
+            reach.outside_calls,
+            [
+                allowed,
+                outside_call(7, "add_comment", CallOutcome::Failed),
+                outside_call(9, "add_comment", CallOutcome::NoAnswer),
+                outside_call(15, "add_comment", CallOutcome::NoAnswer),
+            ]
+        );
+        assert_eq!((reach.calls, reach.commands), (7, 0));
+        assert_eq!(reach.actions, []);
+    }
+
+    #[test]
+    fn a_call_counts_with_the_word_of_the_process_that_made_it() {
+        let mut stricter = resumed(None);
+        stricter["servers"] = github(&[("get_issue", "ask")]);
+        let mut lines = record(vec![
+            called("c1", "get_issue", "completed"),
+            stricter,
+            called("c2", "get_issue", "completed"),
+            resumed(None),
+            called("c3", "get_issue", "completed"),
+        ]);
+        let mut first = first_line();
+        first["extensions"] = json!({"servers": github(&[("get_issue", "read")])});
+        lines[0] = serde_json::from_value(first).unwrap();
+
+        let reach = outside_reach(&lines, 0, Path::new("/work/project"));
+
+        assert_eq!(
+            reach.outside_calls,
+            [outside_call(4, "get_issue", CallOutcome::Done)]
+        );
     }
 
     #[test]

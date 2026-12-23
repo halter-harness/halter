@@ -4,6 +4,8 @@ It could not finish for this reason: {reason}
 
 These commands ran after that point, and what they did outside the workspace is still done: {outside}
 
+These calls went to MCP servers after that point, and what they did outside the workspace is still done: {outside_calls}
+
 {unwatched_commands} ran after that point with no sandbox, so what was done outside the workspace isn't known.
 
 Look at a file again before you rely on what this conversation says about it.
