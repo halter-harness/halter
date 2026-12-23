@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
 use crate::local_models::{Asks, OnThisMachine};
-use crate::model_choices::{ModelChoice, Picked, is_one_model};
+use crate::model_choices::{ModelChoice, Picked, PickedFor, is_one_model};
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::plain;
 use crate::ui::model_page::{Asked, Drawn};
@@ -16,6 +16,8 @@ pub(super) struct Question {
     profile: Profile,
     runs_on: String,
     here: OnThisMachine,
+    /// Where the model counts after a yes.
+    counts: PickedFor,
     /// Since when it is in sight.
     shown_at: Option<Timestamp>,
     /// Whether the last draw had room for all of it.
@@ -25,7 +27,11 @@ pub(super) struct Question {
 impl Question {
     /// The question that `choice` needs answered first in a session that goes by the profile `now`,
     /// or none when it needs none.
-    pub(super) fn about(choice: &ModelChoice, now: &Profile) -> Option<Question> {
+    pub(super) fn about(
+        choice: &ModelChoice,
+        now: &Profile,
+        counts: PickedFor,
+    ) -> Option<Question> {
         if is_one_model(&choice.profile.model, &now.model) {
             return None;
         }
@@ -34,6 +40,7 @@ impl Question {
             profile: choice.profile.clone(),
             runs_on: choice.runs_on.clone(),
             here,
+            counts,
             shown_at: None,
             whole_in_sight: false,
         })
@@ -60,6 +67,7 @@ impl Question {
         Asked::Use(Box::new(Picked {
             profile: self.profile.clone(),
             agreed,
+            counts: self.counts,
         }))
     }
 

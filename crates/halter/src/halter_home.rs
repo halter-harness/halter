@@ -1,7 +1,7 @@
 //! Halter's home folder, `$HALTER_HOME` or else `~/.halter`, and the files Halter keeps there.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use halter_core::policy::USER_POLICY_FILE;
 
@@ -12,6 +12,42 @@ pub(crate) fn sessions_dir(flag: Option<PathBuf>) -> Result<PathBuf, String> {
         None => Ok(halter_home()
             .map_err(|unset| format!("{unset}, so give --session-dir"))?
             .join("sessions")),
+    }
+}
+
+/// The profile file that this command goes by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProfilePlace {
+    /// The user's own, `profile.toml` in Halter's home folder.
+    Home(PathBuf),
+    /// The one that `--profile` names.
+    Flag(PathBuf),
+}
+
+impl ProfilePlace {
+    /// The place for this command: the flag, else Halter's home folder.
+    pub(crate) fn of(flag: Option<PathBuf>) -> Result<ProfilePlace, String> {
+        let is_given = flag.is_some();
+        let path = profile_path(flag)?;
+        Ok(if is_given {
+            ProfilePlace::Flag(path)
+        } else {
+            ProfilePlace::Home(path)
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            ProfilePlace::Home(path) | ProfilePlace::Flag(path) => path,
+        }
+    }
+
+    /// The file that a change of the model is saved to, or none where `--profile` holds.
+    pub(crate) fn saves_to(&self) -> Option<&Path> {
+        match self {
+            ProfilePlace::Home(path) => Some(path),
+            ProfilePlace::Flag(_) => None,
+        }
     }
 }
 

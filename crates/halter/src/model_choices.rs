@@ -74,6 +74,33 @@ pub(crate) struct ModelChoices {
     pub(crate) providers: Vec<ProviderChoice>,
     /// What Halter looked at to find them.
     pub(crate) looked: Looked,
+    /// The model that new sessions start with.
+    pub(crate) of_new_sessions: OfNewSessions,
+}
+
+/// The model that new sessions start with, as far as it matters to a change of the open one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum OfNewSessions {
+    /// The one in the user's profile file, or none where that can't be read. A change is saved
+    /// there.
+    Saved(Option<ModelSettings>),
+    /// The one that `--profile` names, so that a change holds in the open session only.
+    FromFlag,
+}
+
+impl Default for OfNewSessions {
+    fn default() -> OfNewSessions {
+        OfNewSessions::Saved(None)
+    }
+}
+
+/// Where a model that the user picked counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickedFor {
+    /// In this session and in new ones.
+    NewSessionsToo,
+    /// In this session.
+    ThisSession,
 }
 
 /// The model that the user picked.
@@ -83,6 +110,8 @@ pub(crate) struct Picked {
     pub(crate) profile: Profile,
     /// The server on this machine that the user agreed to for it, to be remembered.
     pub(crate) agreed: Option<AddedServer>,
+    /// Where it counts.
+    pub(crate) counts: PickedFor,
 }
 
 /// A provider with its key and what a catalog says of its models.
@@ -93,6 +122,21 @@ pub(crate) struct WithKey {
 }
 
 impl ModelChoices {
+    /// The same choices where no file of the user's may change: a yes to a server is not
+    /// remembered then, so it is asked for each time.
+    pub(crate) fn with_nothing_saved(mut self) -> ModelChoices {
+        self.of_new_sessions = OfNewSessions::FromFlag;
+        let listed = self.providers.iter_mut().flat_map(|it| &mut it.models);
+        for choice in self.used.iter_mut().chain(listed) {
+            if let Some(here) = &mut choice.on_this_machine
+                && matches!(here.asks, Asks::Once(_))
+            {
+                here.asks = Asks::EachTime;
+            }
+        }
+        self
+    }
+
     /// Every model that Halter can work with, each once: those used before and then those of each provider.
     pub(crate) fn all(&self) -> Vec<&ModelChoice> {
         let listed = self.providers.iter().flat_map(ProviderChoice::usable);
@@ -114,10 +158,11 @@ impl ProviderChoice {
 
 impl ModelChoice {
     /// The choice as the user makes it when there is nothing to ask first.
-    pub(crate) fn picked(&self) -> Picked {
+    pub(crate) fn picked(&self, counts: PickedFor) -> Picked {
         Picked {
             profile: self.profile.clone(),
             agreed: None,
+            counts,
         }
     }
 
@@ -234,6 +279,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         used: lately,
         providers,
         looked: Looked::default(),
+        of_new_sessions: OfNewSessions::default(),
     }
 }
 
@@ -646,7 +692,27 @@ pub(crate) mod tests {
             machine: "this Mac",
             listed: &on_the_lists,
         };
-        model_choices(&sources, TODAY)
+        ModelChoices {
+            of_new_sessions: OfNewSessions::Saved(Some(now.model.clone())),
+            ..model_choices(&sources, TODAY)
+        }
+    }
+
+    #[test]
+    fn a_yes_that_can_not_be_saved_is_asked_for_each_time() {
+        let choices = made_up_choices_with_servers();
+        let asked_once = |choices: &ModelChoices| {
+            let models = choices.providers.iter().flat_map(|it| &it.models);
+            let here = models.filter_map(|model| model.on_this_machine.as_ref());
+            here.filter(|here| matches!(here.asks, Asks::Once(_)))
+                .count()
+        };
+        assert_ne!(asked_once(&choices), 0);
+        let choices = choices.with_nothing_saved();
+        assert_eq!(asked_once(&choices), 0);
+        assert_eq!(choices.of_new_sessions, OfNewSessions::FromFlag);
+        let ollama = choices.providers[2].models[0].on_this_machine.as_ref();
+        assert_eq!(ollama.unwrap().asks, Asks::EachTime);
     }
 
     fn ids_of<'a>(models: &[&'a ModelChoice]) -> Vec<&'a str> {

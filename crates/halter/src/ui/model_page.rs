@@ -14,7 +14,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::model_choices::{
-    KeyPlace, LastUsed, ModelChoice, ModelChoices, Picked, ProviderChoice, is_one_model,
+    KeyPlace, LastUsed, ModelChoice, ModelChoices, OfNewSessions, Picked, PickedFor,
+    ProviderChoice, is_one_model,
 };
 use crate::ui::columns::{Column, Value, laid_out};
 use crate::ui::item_lines::{MARGIN, TEXT_START, pieces, plain, token_count, wrap};
@@ -58,6 +59,8 @@ struct Search {
     found: Vec<usize>,
     /// The place in `found` that the keys act on.
     chosen: usize,
+    /// Whether the user went to the list, where a letter can be a key of its own.
+    in_list: bool,
 }
 
 /// Whose models a list has.
@@ -84,6 +87,8 @@ pub(crate) enum Asked {
     LookAgain,
     /// To agree to a question that was not whole in sight.
     NotInSight,
+    /// To open the profile file.
+    Edit,
 }
 
 /// What typing a model's name after the command comes to.
@@ -128,9 +133,9 @@ impl ModelPage {
             .collect();
         let part: Vec<_> = all.iter().filter(|choice| has(choice, name)).collect();
         if let ([one], _) | (_, [one]) = (&exact[..], &part[..]) {
-            self.question = Question::about(one, &self.now);
+            self.question = Question::about(one, &self.now, self.by_return());
             if self.question.is_none() {
-                return Named::One(Box::new(one.picked()));
+                return Named::One(Box::new(one.picked(self.by_return())));
             }
             return Named::Page(Box::new(self));
         }
@@ -176,14 +181,33 @@ impl ModelPage {
             KeyCode::Right => self.step_effort(1),
             KeyCode::Char('/') => self.search_all(),
             KeyCode::Char('w') => self.looked = Some(looked::Place::default()),
-            KeyCode::Enter if self.on().is_some() => return self.use_chosen(),
+            KeyCode::Char('e') if self.saves() => return Asked::Edit,
+            KeyCode::Char('s') if self.saves() => return self.use_chosen(PickedFor::ThisSession),
+            KeyCode::Enter if self.on().is_some() => {
+                return self.use_chosen(self.by_return());
+            }
             KeyCode::Enter => self.open_provider(),
             _ => {}
         }
         Asked::Nothing
     }
 
+    /// Whether a change can be saved for new sessions.
+    fn saves(&self) -> bool {
+        matches!(self.choices.of_new_sessions, OfNewSessions::Saved(_))
+    }
+
+    /// Where a model that is picked with the return key counts.
+    fn by_return(&self) -> PickedFor {
+        if self.saves() {
+            PickedFor::NewSessionsToo
+        } else {
+            PickedFor::ThisSession
+        }
+    }
+
     fn key_in_search(&mut self, code: KeyCode) -> Asked {
+        let saves = self.saves();
         let Some(search) = &mut self.search else {
             return Asked::Nothing;
         };
@@ -192,33 +216,45 @@ impl ModelPage {
             KeyCode::Esc if search.typed.is_empty() => self.search = None,
             KeyCode::Esc => {
                 search.typed.clear();
+                search.in_list = false;
                 search.look();
             }
-            KeyCode::Up => search.chosen = search.chosen.saturating_sub(1),
-            KeyCode::Down => search.chosen = (search.chosen + 1).min(last),
+            KeyCode::Up | KeyCode::Down => {
+                search.chosen = match code {
+                    KeyCode::Up => search.chosen.saturating_sub(1),
+                    _ => (search.chosen + 1).min(last),
+                };
+                search.in_list = true;
+            }
+            KeyCode::Char('s') if search.in_list && saves => {
+                return self.use_chosen(PickedFor::ThisSession);
+            }
             KeyCode::Left => self.step_effort(-1),
             KeyCode::Right => self.step_effort(1),
             KeyCode::Backspace => {
                 search.typed.pop();
+                search.in_list = false;
                 search.look();
             }
             KeyCode::Char(letter) => {
                 search.typed.push(letter);
+                search.in_list = false;
                 search.look();
             }
-            KeyCode::Enter => return self.use_chosen(),
+            KeyCode::Enter => return self.use_chosen(self.by_return()),
             _ => {}
         }
         Asked::Nothing
     }
 
-    /// Goes on with the model the user is on, or asks first where they have to agree.
-    fn use_chosen(&mut self) -> Asked {
+    /// Goes on with the model the user is on, which `counts` there, or asks first where they have
+    /// to agree.
+    fn use_chosen(&mut self, counts: PickedFor) -> Asked {
         let Some(choice) = self.on().filter(|choice| choice.cannot().is_none()) else {
             return Asked::Nothing;
         };
-        let picked = choice.picked();
-        self.question = Question::about(choice, &self.now);
+        let picked = choice.picked(counts);
+        self.question = Question::about(choice, &self.now, counts);
         if self.question.is_some() {
             return Asked::Nothing;
         }
@@ -303,33 +339,60 @@ impl ModelPage {
         let mut keys = Vec::new();
         let on = self.on();
         if on.is_some_and(|choice| choice.cannot().is_none()) {
-            let uses = if narrow {
-                "use this model"
-            } else {
-                "use this model in this session"
+            let uses = match (self.saves(), narrow) {
+                (true, false) => "use this model, here and in new sessions",
+                (true, true) => "use it",
+                (false, false) => "use this model in this session",
+                (false, true) => "use this model",
             };
             keys.push(KeyHint::new(send, uses));
+            keys.extend(self.key_for_this_session(narrow));
         } else if on.is_none() && self.search.is_none() {
             keys.push(KeyHint::new(send, "see its models"));
         }
         if on.is_some_and(|choice| !choice.efforts.is_empty()) {
             let changes = if narrow {
-                "change the effort"
+                "effort"
             } else {
                 "change the reasoning effort"
             };
             keys.push(KeyHint::new("← →", changes));
         }
         if self.search.is_none() {
-            keys.push(KeyHint::new("/", "search all models"));
-            let looked = if narrow {
-                "what Halter looked at"
+            let (searches, looked) = if narrow {
+                ("search all", "what it found")
             } else {
-                "show what Halter looked at"
+                ("search all models", "show what Halter looked at")
             };
+            keys.push(KeyHint::new("/", searches));
             keys.push(KeyHint::new("w", looked));
+            if self.saves() {
+                let opens = if narrow {
+                    "open profile"
+                } else {
+                    "open profile.toml, where this is saved"
+                };
+                keys.push(KeyHint::new("e", opens));
+            }
         }
         keys
+    }
+
+    /// The key that uses a model in this session alone, or the way to it from a search.
+    fn key_for_this_session(&self, narrow: bool) -> Option<KeyHint> {
+        if !self.saves() {
+            return None;
+        }
+        let typing = self.search.as_ref().is_some_and(|search| !search.in_list);
+        Some(match (typing, narrow) {
+            (false, false) => KeyHint::new("s", "use it in this session only"),
+            (false, true) => KeyHint::new("s", "in this session"),
+            (true, false) => KeyHint::new(
+                "↓",
+                "go to the list, where s uses a model in this session only",
+            ),
+            (true, true) => KeyHint::new("↓", "go to the list"),
+        })
     }
 
     /// What the escape key does.
@@ -382,10 +445,28 @@ impl ModelPage {
         (page.lines, page.chosen, heading)
     }
 
+    /// Which model this session uses and which one new sessions do.
+    fn which_models(&self) -> String {
+        let now = plain(&self.now.model.id);
+        match &self.choices.of_new_sessions {
+            OfNewSessions::Saved(Some(new)) if is_one_model(new, &self.now.model) => {
+                format!("This session uses {now}, and so do new ones.")
+            }
+            OfNewSessions::Saved(Some(new)) => {
+                format!("This session uses {now}. New ones use {}.", plain(&new.id))
+            }
+            OfNewSessions::Saved(None) => format!("This session uses {now}."),
+            OfNewSessions::FromFlag => format!(
+                "This session uses {now}. Halter was started with --profile, so a change holds in \
+                 this session only."
+            ),
+        }
+    }
+
     fn draw_list(&self, now: Timestamp, time_zone: &TimeZone, page: &mut Drawn) {
         let theme = page.theme;
         page.title("Choose a model");
-        let mut says = format!("This session uses {}.", plain(&self.now.model.id));
+        let mut says = self.which_models();
         if self.on().is_some_and(|choice| {
             is_one_model(&choice.profile.model, &self.now.model)
                 && choice.profile.model.effort != self.now.model.effort
@@ -450,6 +531,7 @@ impl Search {
             typed: String::new(),
             found: Vec::new(),
             chosen: 0,
+            in_list: false,
         };
         search.look();
         search
@@ -470,7 +552,7 @@ impl Search {
         let on = self.found.get(self.chosen);
         let on = on.and_then(|index| self.models.get(*index));
         page.title(&self.title);
-        page.written(&self.typed);
+        page.written(&self.typed, (!self.in_list).then_some(cursor()));
         page.gap(1);
         let rows: Vec<Vec<Value>> = self
             .found
@@ -548,6 +630,11 @@ const INPUT: Column = Column {
 };
 const OUTPUT: Column = column("Output", 3);
 const CONTEXT: Column = column("Context", 4);
+
+/// Where the next letter goes.
+fn cursor() -> Span<'static> {
+    Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED))
+}
 
 /// The values of a model: its name, who serves it, its effort, both prices and its context window.
 fn model_row(choice: &ModelChoice, chosen: bool, theme: &Theme) -> Vec<Value> {
@@ -664,16 +751,15 @@ impl Drawn<'_> {
     }
 
     /// The row where the user types what to search for.
-    fn written(&mut self, typed: &str) {
+    fn written(&mut self, typed: &str, cursor: Option<Span<'static>>) {
         let theme = self.theme;
         let mut spans = vec![
             Span::raw(" ".repeat(MARGIN)),
             Span::styled(marks::BAR, Style::new().fg(theme.green)),
             Span::raw(" ".repeat(TEXT_START - MARGIN - 1)),
         ];
-        let cursor = Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED));
         if typed.is_empty() {
-            spans.push(cursor);
+            spans.push(cursor.unwrap_or_else(|| Span::raw(" ")));
             let hint = "Type part of a name";
             spans.push(Span::styled(hint, Style::new().fg(theme.faint)));
         } else {
@@ -681,7 +767,7 @@ impl Drawn<'_> {
             let mut rows = pieces(&plain(typed), self.room() - 1);
             let shown = rows.pop().unwrap_or_default();
             spans.push(Span::styled(shown, Style::new().fg(theme.text)));
-            spans.push(cursor);
+            spans.extend(cursor);
         }
         let line = filled(Line::from(spans), self.width);
         self.lines
@@ -755,7 +841,9 @@ mod tests {
     fn picked(asked: &Asked) -> Option<(&str, Option<Effort>)> {
         match asked {
             Asked::Use(picked) => Some((&picked.profile.model.id, picked.profile.model.effort)),
-            Asked::Nothing | Asked::Close | Asked::LookAgain | Asked::NotInSight => None,
+            Asked::Nothing | Asked::Edit | Asked::Close | Asked::LookAgain | Asked::NotInSight => {
+                None
+            }
         }
     }
 
@@ -864,7 +952,7 @@ mod tests {
         let mut page = page();
         assert!(!shown(&page).contains("prompt cache"));
         press(&mut page, &[Right]);
-        assert!(shown(&page).contains("can empty the prompt cache"));
+        assert!(in_a_row(&page).contains("can empty the prompt cache"));
         press(&mut page, &[Down, Down, Left]);
         assert!(!shown(&page).contains("prompt cache"));
     }
@@ -1057,12 +1145,116 @@ mod tests {
             keys.collect::<Vec<_>>().join(" ")
         };
         let mut page = page();
-        assert_eq!(keys(&page), "return ← → / w");
+        assert_eq!(keys(&page), "return s ← → / w e");
         press(&mut page, &[Down]);
-        assert_eq!(keys(&page), "return / w");
+        assert_eq!(keys(&page), "return s / w e");
         press(&mut page, &[Down, Down]);
-        assert_eq!(keys(&page), "return / w");
+        assert_eq!(keys(&page), "return / w e");
         press(&mut page, &[Char('/')]);
-        assert_eq!(keys(&page), "return ← →");
+        assert_eq!(keys(&page), "return ↓ ← →");
+        press(&mut page, &[Down]);
+        assert_eq!(keys(&page), "return s");
+        let mut page = page_from_a_flag();
+        assert_eq!(keys(&page), "return ← → / w");
+        press(&mut page, &[Char('/'), Down]);
+        assert_eq!(keys(&page), "return");
+    }
+
+    /// The page of a session that was started with `--profile`.
+    fn page_from_a_flag() -> ModelPage {
+        let choices = made_up_choices().with_nothing_saved();
+        ModelPage::new(choices.used[0].profile.clone(), choices)
+    }
+
+    /// Where the picked model counts.
+    fn counts(asked: &Asked) -> Option<PickedFor> {
+        match asked {
+            Asked::Use(picked) => Some(picked.counts),
+            Asked::Nothing | Asked::Edit | Asked::Close | Asked::LookAgain | Asked::NotInSight => {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn return_counts_for_new_sessions_too_and_s_for_this_one_alone() {
+        let (all, this) = (
+            Some(PickedFor::NewSessionsToo),
+            Some(PickedFor::ThisSession),
+        );
+        assert_eq!(counts(&press(&mut page(), &[Down, Enter])), all);
+        assert_eq!(counts(&press(&mut page(), &[Down, Char('s')])), this);
+        let on_a_provider = press(&mut page(), &[Down, Down, Down, Char('s')]);
+        assert_eq!(on_a_provider, Asked::Nothing);
+        let Named::One(picked) = page().named("claude") else {
+            panic!("one model has it");
+        };
+        assert_eq!(Some(picked.counts), all);
+
+        // Nothing is saved where a flag says what new sessions use.
+        assert_eq!(counts(&page_from_a_flag().take_key(Enter)), this);
+        assert_eq!(page_from_a_flag().take_key(Char('s')), Asked::Nothing);
+        assert_eq!(page_from_a_flag().take_key(Char('e')), Asked::Nothing);
+        assert_eq!(page().take_key(Char('e')), Asked::Edit);
+    }
+
+    #[test]
+    fn a_yes_to_a_server_counts_where_the_key_before_it_said() {
+        for (key, wanted) in [
+            (Enter, PickedFor::NewSessionsToo),
+            (Char('s'), PickedFor::ThisSession),
+        ] {
+            let mut page = page_with_servers();
+            press(&mut page, &[Char('/')]);
+            write(&mut page, "ollama");
+            assert_eq!(press(&mut page, &[Down, Up, key]), Asked::Nothing);
+            page.drawn_at("2026-12-22T14:05:00Z".parse().unwrap(), true);
+            assert_eq!(counts(&page.take_key(Char('y'))), Some(wanted));
+        }
+    }
+
+    #[test]
+    fn s_is_a_letter_of_the_search_until_the_user_goes_to_the_list() {
+        let mut page = page();
+        press(&mut page, &[Char('/')]);
+        write(&mut page, "deeps");
+        assert!(shown(&page).contains("3 models match."));
+        let on_the_second = press(&mut page, &[Down, Char('s')]);
+        assert_eq!(counts(&on_the_second), Some(PickedFor::ThisSession));
+        for back in [Backspace, Char('p'), Esc] {
+            press(&mut page, &[Down, back]);
+            assert_eq!(page.take_key(Char('s')), Asked::Nothing, "{back:?}");
+        }
+        // In the list the row of the search has no cursor.
+        let has_cursor = |page: &ModelPage| {
+            let now = "2026-12-22T14:05:00Z".parse().unwrap();
+            let (lines, _, _) = page.lines(now, &TimeZone::UTC, 100, &DARK);
+            let mut spans = lines.iter().flat_map(|line| &line.spans);
+            spans.any(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+        };
+        assert!(has_cursor(&page));
+        press(&mut page, &[Down]);
+        assert!(!has_cursor(&page));
+    }
+
+    #[test]
+    fn the_page_says_which_model_new_sessions_use() {
+        let mut choices = made_up_choices();
+        let page = |choices: &ModelChoices| {
+            in_a_row(&ModelPage::new(
+                choices.used[0].profile.clone(),
+                choices.clone(),
+            ))
+        };
+        let says = "This session uses deepseek-flash, and so do new ones.";
+        assert!(page(&choices).contains(says));
+        let claude = choices.used[2].profile.model.clone();
+        choices.of_new_sessions = OfNewSessions::Saved(Some(claude));
+        let says = "This session uses deepseek-flash. New ones use claude-example-5.";
+        assert!(page(&choices).contains(says));
+        choices.of_new_sessions = OfNewSessions::Saved(None);
+        assert!(!page(&choices).contains("ew ones"));
+        let says = "started with --profile, so a change holds in this session only.";
+        assert!(page(&choices.with_nothing_saved()).contains(says));
     }
 }

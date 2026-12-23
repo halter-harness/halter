@@ -1466,7 +1466,7 @@ mod tests {
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
     use crate::ui::settings_page::tests::{file as policy_file, in_force};
-    use crate::ui::state::{Action, NotesAsk, ScreenAction, SettingsAsk};
+    use crate::ui::state::{Action, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk};
     use crate::ui::theme::{ColourSupport, DARK, LIGHT, ThemeName};
     use halter_core::checkpoint_store::snapshot::SnapshotProgress;
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
@@ -3518,7 +3518,7 @@ mod tests {
         state.take_event(changed_to(6, "00:51.000", &settings));
         typed(&mut state, command);
         state.take_key(KeyEvent::from(KeyCode::Enter));
-        let Some(ScreenAction::Models(name)) = state.screen_action.take() else {
+        let Some(ScreenAction::Models(ModelsAsk::Show(name))) = state.screen_action.take() else {
             panic!("{command} asks for the models");
         };
         state.show_models(choices, name.as_deref());

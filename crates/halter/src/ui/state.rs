@@ -49,7 +49,7 @@ use ratatui_textarea::{CursorMove, DataCursor, TextArea};
 use serde_json::Value;
 
 use crate::additions::Addition;
-use crate::model_choices::{ModelChoices, Picked, is_one_model};
+use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::skill_commands::SkillCommand;
@@ -300,9 +300,8 @@ pub(crate) enum ScreenAction {
     Remember(Setting),
     /// Read or change the user's notes about the project.
     Notes(NotesAsk),
-    /// Find the models that the session can change to, and give them to `show_models` with this,
-    /// what the user typed of a name.
-    Models(Option<String>),
+    /// Find the models that the session can change to, or change where the choice is saved.
+    Models(ModelsAsk),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
     /// Keep this answer to a question in the user's policy file. It holds in the open session
@@ -313,6 +312,18 @@ pub(crate) enum ScreenAction {
     Sessions,
     /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
     Bell,
+}
+
+/// What a key asks of the models that Halter can work with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ModelsAsk {
+    /// Find those that the session can change to, and give them to `show_models` with this, what
+    /// the user typed of a name.
+    Show(Option<String>),
+    /// Make the model that the session uses the one new sessions start with.
+    Keep,
+    /// Open the profile file in the user's editor.
+    Edit,
 }
 
 /// What a key asks of the user's notes about the project.
@@ -1590,7 +1601,10 @@ impl State {
                 self.pick(picked);
             }
             model_page::Asked::LookAgain => {
-                self.screen_action = Some(ScreenAction::Models(None));
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+            }
+            model_page::Asked::Edit => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Edit));
             }
             model_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
@@ -1603,7 +1617,7 @@ impl State {
         let Some(now) = profile_now(&self.lines) else {
             // Asked again once the session's first line is here, moments after the screen is up.
             let name = name.map(str::to_owned);
-            self.screen_action = Some(ScreenAction::Models(name));
+            self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             return;
         };
         let mut page = ModelPage::new(now.clone(), choices);
@@ -1627,7 +1641,14 @@ impl State {
         };
         if profile_now(&self.lines).is_some_and(is_same) {
             self.picked = None;
-            self.note = Some(format!("This session uses {id} already."));
+            match picked.counts {
+                PickedFor::NewSessionsToo => {
+                    self.screen_action = Some(ScreenAction::Models(ModelsAsk::Keep));
+                }
+                PickedFor::ThisSession => {
+                    self.note = Some(format!("This session uses {id} already."));
+                }
+            }
             return;
         }
         self.picked = Some(picked);
@@ -2321,7 +2342,9 @@ impl State {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
-            SlashCommand::Model(name) => self.screen_action = Some(ScreenAction::Models(name)),
+            SlashCommand::Model(name) => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
+            }
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
@@ -6246,7 +6269,7 @@ mod tests {
         typed(&mut state, "/model");
         assert_eq!(state.take_key(enter()), None);
         let asked = state.screen_action.take();
-        assert_eq!(asked, Some(ScreenAction::Models(None)));
+        assert_eq!(asked, Some(ScreenAction::Models(ModelsAsk::Show(None))));
         state.show_models(made_up_choices(), None);
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
@@ -6258,7 +6281,7 @@ mod tests {
         assert_eq!(state.note.as_deref(), Some(note));
         assert_eq!(state.due(), None);
         state.take_event(prompt_ended(3, "00:01.000"));
-        let claude = made_up_choices().used[2].picked();
+        let claude = made_up_choices().used[2].picked(PickedFor::NewSessionsToo);
         assert_eq!(state.due(), Some(Action::ChangeModel(Box::new(claude))));
         assert_eq!(state.due(), None, "it was asked for already");
         assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
@@ -6280,7 +6303,9 @@ mod tests {
         let asked = state.screen_action.take();
         assert_eq!(
             asked,
-            Some(ScreenAction::Models(Some("claude 5".to_owned())))
+            Some(ScreenAction::Models(ModelsAsk::Show(Some(
+                "claude 5".to_owned()
+            ))))
         );
         state.show_models(made_up_choices(), Some("claude 5"));
         assert_eq!(state.page, None);
@@ -6292,7 +6317,9 @@ mod tests {
         let mut state = State::new();
         state.show_models(ModelChoices::default(), Some("claude"));
         assert_eq!(state.page, None);
-        let again = Some(ScreenAction::Models(Some("claude".to_owned())));
+        let again = Some(ScreenAction::Models(ModelsAsk::Show(Some(
+            "claude".to_owned(),
+        ))));
         assert_eq!(state.screen_action, again);
     }
 
@@ -6300,10 +6327,24 @@ mod tests {
     fn the_model_in_use_is_changed_only_for_another_effort() {
         let mut state = on_a_made_up_model(Vec::new());
         state.show_models(made_up_choices(), None);
-        state.take_key(enter());
+        state.take_key(press(KeyCode::Char('s')));
         let note = "This session uses deepseek-flash already.";
         assert_eq!(state.note.as_deref(), Some(note));
         assert_eq!(state.due(), None);
+        assert_eq!(state.screen_action, None);
+
+        // New sessions may use another.
+        state.show_models(made_up_choices(), None);
+        state.take_key(enter());
+        let kept = Some(ScreenAction::Models(ModelsAsk::Keep));
+        assert_eq!(state.screen_action.take(), kept);
+        assert_eq!(state.due(), None);
+
+        state.show_models(made_up_choices(), None);
+        state.take_key(press(KeyCode::Char('e')));
+        let opened = Some(ScreenAction::Models(ModelsAsk::Edit));
+        assert_eq!(state.screen_action.take(), opened);
+        assert!(state.page.is_some(), "the page stays behind the editor");
 
         state.show_models(made_up_choices(), None);
         state.take_key(press(KeyCode::Right));
@@ -6371,7 +6412,10 @@ mod tests {
         state.show_models(made_up_choices_with_servers(), None);
         state.take_key(press(KeyCode::Char('w')));
         state.take_key(press(KeyCode::Char('r')));
-        assert_eq!(state.screen_action.take(), Some(ScreenAction::Models(None)));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Models(ModelsAsk::Show(None)))
+        );
         state.show_models(made_up_choices_with_servers(), None);
         assert!(page(&mut state).shows_looked());
     }
