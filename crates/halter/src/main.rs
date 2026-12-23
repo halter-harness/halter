@@ -40,7 +40,7 @@ mod proxy_bridge;
 mod receipt_text;
 mod restore_entry;
 mod resume;
-mod review_sandbox;
+mod review_place;
 mod review_verdicts;
 mod reviewer_choice;
 mod rewind;
@@ -55,6 +55,7 @@ mod signals;
 mod snapshot_entry;
 mod start_warnings;
 mod text_log;
+mod typed_answer;
 mod ui;
 mod when_asked_choice;
 

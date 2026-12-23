@@ -223,7 +223,7 @@ pub(crate) fn session_sandbox(
 
 /// Runs the start-up checks on a runtime of their own, on this thread, so every sandbox they
 /// start is tied to a thread that waits for it.
-pub(crate) fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
+fn check(sandbox: &SessionSandbox) -> Result<(), Outcome> {
     let checked = wait_here(sandbox.check(&SystemClock)).map_err(Outcome::CannotRun)?;
     checked.map_err(|error| Outcome::CannotRun(error.to_string()))
 }

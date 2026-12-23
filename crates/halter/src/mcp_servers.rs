@@ -196,15 +196,13 @@ fn as_at_start(
 /// A sentence for each credential of the servers `used` that is too short to look for in what
 /// they answer.
 fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
-    let is_short =
-        |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
     let mut notices = Vec::new();
     for server in used {
         let settings = policy.extensions.servers.get(&server.name);
         let Some(ServerPlace::Local(local)) = settings.map(|settings| &settings.place) else {
             continue;
         };
-        for name in local.credentials.iter().filter(is_short) {
+        for name in short_credentials(local) {
             notices.push(format!(
                 "The value of {name}, which the MCP server {} gets, is shorter than \
                  {SHORTEST_MASKED} characters, so it is not masked in output.",
@@ -213,6 +211,13 @@ fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
         }
     }
     notices
+}
+
+/// The credentials of a server whose values are too short to look for in what it writes.
+pub(crate) fn short_credentials(server: &LocalServer) -> impl Iterator<Item = &String> {
+    let is_short =
+        |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
+    server.credentials.iter().filter(is_short)
 }
 
 /// No servers, because what the user approved can't be read, for this reason.

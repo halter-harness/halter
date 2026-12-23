@@ -111,8 +111,8 @@ hooks = [{ when = "after_call", tools = ["edit"], command = ["/opt/hooks/format.
             ("issue-tracker_2".to_owned(), tracker),
         ]),
         project_servers: BTreeSet::from(["github".to_owned(), "issue-tracker_2".to_owned()]),
-        // Another test says which folders these are.
-        server_folders: read.server_folders.clone(),
+        // Another test says what is in these.
+        projects: read.projects.clone(),
         hooks: vec![
             HookSettings {
                 when: HookTime::BeforeCall,
@@ -503,7 +503,7 @@ fn a_project_table_that_does_not_apply_is_still_checked() {
 }
 
 #[test]
-fn the_folders_of_every_project_that_uses_a_server_are_known_wherever_the_workspace_is() {
+fn what_commands_may_write_beside_a_server_is_known_wherever_the_workspace_is() {
     let scratch = Scratch::new();
     scratch.write_user(
         r#"
@@ -512,22 +512,40 @@ mcp = { github = { command = ["/opt/github"] }, wiki = { command = ["/opt/wiki"]
 [[project]]
 path = "~/elsewhere"
 mcp = ["github", "wiki"]
+writable = ["/data/elsewhere"]
+
+[[project]]
+path = "~/elsewhere/deep"
+writable = ["/data/deep"]
+
+[[project]]
+path = "/srv"
+writable = ["/data/srv"]
 
 [[project]]
 path = "/srv/site"
 mcp = ["github"]
 mcp_off = ["wiki"]
+
+[[project]]
+path = "/srv/other"
+writable = ["/data/other"]
 "#,
     );
     let read = scratch.read().unwrap().extensions;
     assert_eq!(read.project_servers, BTreeSet::new());
     let elsewhere = scratch.home().join("elsewhere");
-    let folders = BTreeMap::from([
-        (
-            "github".to_owned(),
-            vec![elsewhere.clone(), PathBuf::from("/srv/site")],
-        ),
-        ("wiki".to_owned(), vec![elsewhere]),
-    ]);
-    assert_eq!(read.server_folders, folders);
+    let of_elsewhere = [Path::new("/data/elsewhere"), Path::new("/data/deep")];
+
+    let projects: Vec<_> = read.projects_with("github").collect();
+    assert_eq!(projects, [&*elsewhere, Path::new("/srv/site")]);
+    let mut written = projects;
+    written.extend(of_elsewhere);
+    written.push(Path::new("/data/srv"));
+    assert_eq!(read.written_beside("github"), written);
+
+    let mut written = vec![&*elsewhere];
+    written.extend(of_elsewhere);
+    assert_eq!(read.written_beside("wiki"), written);
+    assert_eq!(read.written_beside("idle"), Vec::<&Path>::new());
 }

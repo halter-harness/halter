@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::install_files::{install_files, is_node_or_python, programs};
 use crate::mach_program::is_mach_program;
 use crate::pinned_files::{PinError, PinnedEntry, PinnedFiles, pin_install};
+use crate::sandbox::extension_files::system_folders;
 
 /// What checks whether the certificate of a host is to be trusted when a program connects to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +59,34 @@ impl ExtensionInstall {
         self.certificate_check
     }
 
-    /// The files and folders that the install starts from, as the policy file and the program
-    /// name them. All that lies in one of the folders is part of it.
-    pub fn roots(&self) -> &[PathBuf] {
-        &self.roots
+    /// What the program sees besides the system's own folders: the files and folders the install
+    /// starts from, as the policy file and the program name them, and each place outside them that
+    /// a link in them leads to. All that lies in one of the folders is part of the install.
+    pub fn places(&self) -> Vec<&Path> {
+        let mut places: Vec<&Path> = Vec::new();
+        for root in &self.roots {
+            if !places.contains(&root.as_path()) {
+                places.push(root);
+            }
+        }
+        let mut known: Vec<PathBuf> = system_folders().map(Path::to_owned).collect();
+        known.extend(
+            self.roots
+                .iter()
+                .filter_map(|root| root.canonicalize().ok()),
+        );
+        for entry in self.pinned.entries().values() {
+            if let PinnedEntry::Link(target) = entry
+                && Path::new(target).exists()
+                && !known
+                    .iter()
+                    .any(|place| Path::new(target).starts_with(place))
+            {
+                places.push(Path::new(target));
+                known.push(target.into());
+            }
+        }
+        places
     }
 
     /// What each file held, to compare with what the user approved.
@@ -159,6 +184,27 @@ mod tests {
         );
         let pinned = pin_install(&[serve.into(), data]);
         assert_eq!(install.unwrap().pinned(), &pinned.unwrap());
+    }
+
+    #[test]
+    fn a_place_that_a_link_leads_to_is_named_beside_the_install() {
+        let scratch = Scratch::new("places");
+        let serve = scratch.program("server/serve", "serve");
+        scratch.program("server/lib/a", "a");
+        scratch.program("data/words", "words");
+        let server = scratch.0.join("server");
+        let data = scratch.0.join("data");
+        symlink(&data, server.join("words")).unwrap();
+        symlink("lib/a", server.join("inside")).unwrap();
+        symlink("/usr/bin/env", server.join("env")).unwrap();
+        symlink("/no/such/file", server.join("nowhere")).unwrap();
+        let install = ExtensionInstall::read(
+            std::slice::from_ref(&serve),
+            &[server.clone(), server.clone()],
+            OsStr::new(""),
+        );
+        let places = [Path::new(&serve), &server, &data];
+        assert_eq!(install.unwrap().places(), places);
     }
 
     #[test]

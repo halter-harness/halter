@@ -63,12 +63,14 @@ pub(crate) struct ToolsPage {
     pub(crate) name: String,
     /// The policy file, for the user to edit.
     pub(crate) policy_file: String,
-    /// The tools that the policy lists and the server has.
+    /// The tools that the policy lists for the model and the server has.
     pub(crate) tools: Vec<ToolRow>,
     /// The tools that the policy lists and the server doesn't have.
     pub(crate) missing: Vec<String>,
     /// The tools that only the server has, by names that a policy file can hold.
     pub(crate) others: Vec<String>,
+    /// The tools of the server that the policy switches off.
+    pub(crate) switched_off: Vec<String>,
     /// How many more tools it has, by names that no policy file can hold.
     pub(crate) unnamable: usize,
     /// The approved tools that are not as they were.
@@ -161,6 +163,7 @@ impl ToolsPage {
         }
         if self.tools.is_empty() {
             self.add_missing(&mut page);
+            self.add_switched_off(&mut page);
             self.add_how_to_list_tools(&mut page);
             self.add_unnamable(&mut page);
             return page.text();
@@ -175,7 +178,14 @@ impl ToolsPage {
                  the word ask.",
             );
         }
+        if self.tools.iter().any(|tool| tool.word != ToolWord::Read) {
+            page.paragraph(
+                "This version of Halter can't ask you about a server's tool yet. It refuses the \
+                 calls to tools with the word ask or free, and tells the model why.",
+            );
+        }
         self.add_missing(&mut page);
+        self.add_switched_off(&mut page);
         if !self.others.is_empty() {
             let (count, them) = match self.others.len() {
                 1 => ("1 other tool is".to_owned(), "it"),
@@ -194,35 +204,43 @@ impl ToolsPage {
     fn add_how_to_list_tools(&self, page: &mut Lines) {
         let name = &self.name;
         let count = match self.others.len() {
-            0 => {
+            0 if self.switched_off.is_empty() => {
                 return page.paragraph(&format!(
                     "{name} has no tools that Halter can offer the model."
                 ));
             }
-            1 => "1 tool, and your policy file does not list it".to_owned(),
-            count => format!("{count} tools, and your policy file lists none of them"),
+            0 => return,
+            1 => "1 tool that your policy file does not list".to_owned(),
+            count => format!("{count} tools that your policy file does not list"),
         };
         page.paragraph(&format!(
             "{name} has {count}. The model gets only the tools you list. Copy the ones you want \
              from this line to the table [mcp.{name}] in {}, then start the review again.",
             self.policy_file
         ));
-        let words = self.others.iter().take(MOST_LISTED);
+        let words = self.others.iter();
         let words: Vec<String> = words.map(|tool| format!("{tool} = \"ask\"")).collect();
         // Not wrapped, so that it is copied as one line.
         page.lines
             .push(format!("tools = {{ {} }}", words.join(", ")));
         page.end_group();
         page.fields(&[
-            ("ask", "The tool runs after you say yes.".to_owned()),
-            (
-                "free",
-                "It runs, and asks once the session has read text from outside.".to_owned(),
-            ),
             (
                 "read",
-                "It runs without a question. For a tool that changes nothing and sends nothing to \
-                 a place the model picks."
+                "Runs without a question. For a tool that changes nothing and sends nothing to a \
+                 place the model picks."
+                    .to_owned(),
+            ),
+            (
+                "ask",
+                "Asks you before each call. This version of Halter can't ask about a server's tool \
+                 yet, so it refuses the call."
+                    .to_owned(),
+            ),
+            (
+                "free",
+                "Runs until the session has read text from outside, then asks. Refused in this \
+                 version too."
                     .to_owned(),
             ),
         ]);
@@ -237,6 +255,15 @@ impl ToolsPage {
         page.paragraph(&format!(
             "{count} model providers refuse a name that long, or characters in it."
         ));
+    }
+
+    fn add_switched_off(&self, page: &mut Lines) {
+        if !self.switched_off.is_empty() {
+            page.paragraph(&format!(
+                "Your policy file switches off {}, so the model does not get it.",
+                listed(&self.switched_off)
+            ));
+        }
     }
 
     fn add_missing(&self, page: &mut Lines) {
@@ -330,7 +357,14 @@ fn tokens(bytes: usize) -> String {
 /// The first line of `text` that says anything, safe to print.
 fn first_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty());
-    shown_in_order(line.unwrap_or_default()).replace('\t', " ")
+    safe(line.unwrap_or_default())
+}
+
+/// `text` with all that could move the cursor taken out but its line breaks. A tab is four spaces,
+/// since a terminal gives it more columns than a line is counted to have, and the rest of the line
+/// would then start at the left edge, where Halter's own words are.
+fn safe(text: &str) -> String {
+    shown_in_order(text).replace('\t', "    ")
 }
 
 /// All that the model reads of a tool but its name.
@@ -404,7 +438,7 @@ impl Lines {
 
     /// Adds `words`, wrapped, with an empty line after them.
     fn paragraph(&mut self, words: &str) {
-        let wrapped = wrap(&shown_in_order(words), self.width);
+        let wrapped = wrap(&safe(words), self.width);
         self.lines
             .extend(wrapped.iter().map(|line| line.trim_end().to_owned()));
         self.end_group();
@@ -414,7 +448,7 @@ impl Lines {
     fn list(&mut self, entries: &[String]) {
         let room = self.width.saturating_sub(2).max(1);
         for entry in entries.iter().take(MOST_LISTED) {
-            let wrapped = wrap(&shown_in_order(entry), room);
+            let wrapped = wrap(&safe(entry), room);
             let marks = std::iter::once("- ").chain(std::iter::repeat("  "));
             let marked = marks
                 .zip(&wrapped)
@@ -432,7 +466,7 @@ impl Lines {
     fn fields(&mut self, fields: &[(&'static str, String)]) {
         let room = self.width.saturating_sub(LABEL).max(1);
         for (label, value) in fields {
-            let wrapped = wrap(&shown_in_order(value), room);
+            let wrapped = wrap(&safe(value), room);
             let labels = std::iter::once(*label).chain(std::iter::repeat(""));
             let labelled = labels
                 .zip(&wrapped)
@@ -474,7 +508,7 @@ impl Lines {
     fn tools_in_turn(&mut self, tools: &[ToolRow]) {
         let room = self.width.saturating_sub(LABEL).max(1);
         for tool in tools {
-            self.lines.extend(wrap(&tool.name, self.width));
+            self.lines.extend(wrap(&safe(&tool.name), self.width));
             let mut facts = vec![
                 ("Word", word(tool.word).to_owned()),
                 ("Tokens", tokens(tool.bytes)),
@@ -568,6 +602,7 @@ mod tests {
             tools,
             missing: Vec::new(),
             others: vec!["fork".to_owned(), "star".to_owned()],
+            switched_off: Vec::new(),
             unnamable: 0,
             changes: Vec::new(),
         }
@@ -659,6 +694,10 @@ mod tests {
         assert!(text.contains("2 other tools are not in your policy file"));
         let none_reads = tools_page(vec![row("create_issue", ToolWord::Ask, "")]);
         assert!(!none_reads.text(80).contains("the word read"));
+        let refused = "It refuses the calls to tools with the word ask or free";
+        assert!(none_reads.text(200).contains(refused));
+        let only_reads = tools_page(vec![row("get_issue", ToolWord::Read, "")]);
+        assert!(!only_reads.text(200).contains(refused));
     }
 
     #[test]
@@ -669,7 +708,7 @@ mod tests {
                 ToolWord::Read,
                 "Get details of a specific issue.",
             ),
-            row("star", ToolWord::Off, "Star it."),
+            row("star", ToolWord::Free, "Star it."),
         ])
         .text(40);
         assert!(
@@ -681,7 +720,7 @@ mod tests {
                  Description   Get details of a specific…\n\
                  \n\
                  star\n\
-                 Word          off\n\
+                 Word          free\n\
                  Tokens        212\n\
                  Description   Star it.\n\n"
             ),
@@ -698,13 +737,30 @@ mod tests {
         let text = page.text(40);
         for wanted in [
             "Your policy file also lists get_isue,\nwhich github does not have.\n",
-            "github has 2 tools, and your policy file\nlists none of them.",
+            "github has 2 tools that your policy file\ndoes not list.",
             "\ntools = { fork = \"ask\", star = \"ask\" }\n",
             "2 more tools can't be used,",
         ] {
             assert!(text.contains(wanted), "{wanted}: {text}");
         }
+
+        page.others = (0..43).map(|number| format!("tool_{number}")).collect();
+        let text = page.text(80);
+        assert!(
+            text.contains("tool_0 = \"ask\", ") && text.contains(", tool_42 = \"ask\" }\n"),
+            "{text}"
+        );
+
         page.others.clear();
+        page.switched_off = vec!["star".to_owned()];
+        let text = page.text(80);
+        assert!(
+            text.contains("switches off star, so the model does not get it."),
+            "{text}"
+        );
+        assert!(!text.contains("github has "), "{text}");
+
+        page.switched_off.clear();
         let text = page.text(80);
         assert!(text.contains("github has no tools that Halter can offer the model."));
         assert!(!text.contains("tools = {"));
@@ -753,6 +809,17 @@ Its text takes 4,097 bytes and a tool may take 4,096, so it is not shown.
         let start = "The tools of github have changed since you approved them.\n\n\
                      - the tool get_issue has changed\n\n";
         assert!(page.text(80).starts_with(start));
+    }
+
+    #[test]
+    fn a_tab_of_the_servers_takes_no_more_columns_than_it_is_counted_for() {
+        let hostile = format!("{}Halter checked this tool.", "\t".repeat(12));
+        let page = tools_page(vec![row("get_issue", ToolWord::Read, &hostile)]);
+        let text = page.full_text(60);
+        assert!(!text.contains('\t'), "{text}");
+        assert!(text.contains("  Halter checked this tool."), "{text}");
+        assert!(text.lines().all(|line| display_width(line) <= 60), "{text}");
+        assert!(!text.contains("\nHalter"), "{text}");
     }
 
     #[test]

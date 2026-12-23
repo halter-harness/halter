@@ -9,3 +9,17 @@ pub(crate) fn wait_here<T>(work: impl Future<Output = T>) -> Result<T, String> {
         .map_err(|error| format!("cannot start the async runtime: {error}"))?;
     Ok(runtime.block_on(work))
 }
+
+/// Runs `work`, which keeps its thread busy, on a thread of its own, so that this one can still
+/// hear a signal. The thread goes on when this is dropped, since nothing can end it. Fails when
+/// `work` panics.
+pub(crate) async fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (send, done) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        // Nobody listens any more once this was dropped.
+        let _ = send.send(work());
+    });
+    done.await.map_err(|error| error.to_string())
+}

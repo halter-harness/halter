@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::extension_install::{CertificateCheck, ExtensionInstall};
+use halter_core::grant::SHORTEST_MASKED;
 use halter_core::pinned_files::PinnedEntry;
-use halter_core::pins::{ApprovedServer, Pin, PinChange, PinnedPart, Pins};
+use halter_core::pins::{ApprovedServer, Opening, Pin, PinChange, PinnedPart, Pins};
 use halter_core::policy::{
     LocalServer, Policy, ServerPlace, ServerSettings, ServerWorkspace, is_tool_name,
     offered_tool_name,
@@ -24,28 +25,21 @@ use jiff::tz::TimeZone;
 
 use crate::exit::Outcome;
 use crate::halter_home::{pins_path, policy_path};
+use crate::mcp::Ending;
 use crate::mcp_pages::{FilesPage, Standing, ToolRow, ToolsPage, keys, paragraph};
-use crate::mcp_servers::{check_sizes, size};
-use crate::os_sandbox::check;
-use crate::own_runtime::wait_here;
-use crate::review_sandbox::ReviewSandbox;
+use crate::mcp_servers::{check_sizes, short_credentials, size};
+use crate::review_place::ReviewPlace;
 use crate::sandboxed_server::SandboxedServer;
-use crate::signals::Signals;
 use crate::text_log::shown;
-
-/// Shows a page and returns the line the user answers with, which is empty when there is none.
-/// Fails when the user stops the review.
-pub(crate) type Ask<'a> = dyn FnMut(&str) -> Result<String, Outcome> + 'a;
-
-/// How a review ended: the last page to print, and the outcome.
-pub(crate) type Ending = (String, Outcome);
+use crate::typed_answer::ask;
 
 /// Reviews the server that the policy file names `name`, on pages of `width` columns.
 ///
 /// Nothing is started before the first yes and nothing is written before the second. The server
 /// starts with no network and no workspace, and gets its credentials only after a yes to that.
-pub(crate) fn review(name: &str, width: usize, ask: &mut Ask<'_>) -> Result<Ending, Outcome> {
-    let server = Reviewed::read(name)?;
+/// Dropping this ends the review, with the server it runs.
+pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> {
+    let server = Reviewed::read(name).await?;
     let keys = keys(
         &[
             ("y", "start it and list its tools"),
@@ -53,21 +47,20 @@ pub(crate) fn review(name: &str, width: usize, ask: &mut Ask<'_>) -> Result<Endi
         ],
         width,
     );
-    if !is_yes(&ask(&(server.files_page().text(width) + &keys))?) {
+    if !is_yes(&ask(&(server.files_page().text(width) + &keys)).await?) {
         return Ok(nothing_approved(name));
     }
     let mut has_credentials = false;
-    let mut offer = match server.start(has_credentials)? {
+    let mut offer = match server.start(has_credentials).await? {
         Ok(offer) => offer,
         Err(why) if server.local.credentials.is_empty() => return Err(no_list(name, &why)),
         Err(why) => {
-            if !is_yes(&ask(&server.credentials_page(&why, width))?) {
+            if !is_yes(&ask(&server.credentials_page(&why, width)).await?) {
                 return Ok(nothing_approved(name));
             }
             has_credentials = true;
-            server
-                .start(has_credentials)?
-                .map_err(|why| no_list(name, &why))?
+            let started = server.start(has_credentials).await?;
+            started.map_err(|why| no_list(name, &why))?
         }
     };
     let mut page = server.tools_page(&offer);
@@ -83,17 +76,17 @@ pub(crate) fn review(name: &str, width: usize, ask: &mut Ask<'_>) -> Result<Endi
             return Ok((above, nothing_approved(name).1));
         }
         let keys = tools_keys(&page.tools, can_approve, can_get_credentials, width);
-        let answer = ask(&(above + &keys))?;
+        let answer = ask(&(above + &keys)).await?;
         above = match answer.as_str() {
-            "y" | "yes" if can_approve => return server.approve(&offer, width),
+            "y" | "yes" if can_approve => return server.approve(&page, offer.opening, width),
             "n" | "no" | "" => return Ok(nothing_approved(name)),
             "d" if !page.tools.is_empty() => page.full_text(width),
-            "c" if can_get_credentials => match server.start(true)? {
+            "c" if can_get_credentials => match server.start(true).await? {
                 Ok(with_credentials) => {
                     has_credentials = true;
                     offer = with_credentials;
                     page = server.tools_page(&offer);
-                    page.text(width)
+                    page.text(width) + &server.short_credentials_text(width)
                 }
                 Err(why) => paragraph(&format!("{name} did not list its tools. {why}"), width),
             },
@@ -116,8 +109,8 @@ struct Reviewed {
 impl Reviewed {
     /// Reads all that the first page shows. Fails when the server can't be approved whatever its
     /// tools are.
-    fn read(name: &str) -> Result<Reviewed, Outcome> {
-        let place = ReviewSandbox::new()?;
+    async fn read(name: &str) -> Result<Reviewed, Outcome> {
+        let place = ReviewPlace::new()?;
         let settings = settings(&place.policy, name)?;
         let ServerPlace::Local(local) = &settings.place else {
             return Err(cannot_approve(
@@ -125,22 +118,10 @@ impl Reviewed {
                 "it is on another machine, and this version of Halter does not use those yet",
             ));
         };
-        let install = place
-            .install(local)
-            .map_err(|error| cannot_approve(name, &error.to_string()))?;
-        let folders = &place.policy.extensions.server_folders;
-        let projects = folders.get(name).cloned().unwrap_or_default();
-        if let Some((path, project)) = inside_a_project(&install, &projects) {
-            return Err(cannot_approve(
-                name,
-                &format!(
-                    "{} lies in the project {}, where the commands of a session could change it. \
-                     Install the server outside your projects and change its command",
-                    path.display(),
-                    project.display()
-                ),
-            ));
-        }
+        let install = place.install(name, local).await;
+        let install = install.map_err(|why| cannot_approve(name, &why))?;
+        let projects = place.policy.extensions.projects_with(name);
+        let projects = projects.map(Path::to_owned).collect();
         let mut pins = read_pins()?;
         Ok(Reviewed {
             name: name.to_owned(),
@@ -162,18 +143,12 @@ impl Reviewed {
             })
             .collect();
         let sizes = files.iter().filter_map(|(path, _)| fs::metadata(path).ok());
-        let mut places: Vec<String> = Vec::new();
-        for root in self.install.roots() {
-            let root = root.display().to_string();
-            if !places.contains(&root) {
-                places.push(root);
-            }
-        }
+        let places = self.install.places().into_iter();
         FilesPage {
             name: self.name.clone(),
             standing: self.standing(),
             command: self.local.command.clone(),
-            places,
+            places: places.map(|path| path.display().to_string()).collect(),
             files: files.len(),
             bytes: sizes.map(|metadata| metadata.len()).sum(),
             sha256: match files.as_slice() {
@@ -210,9 +185,11 @@ impl Reviewed {
 
     /// Starts the server in a sandbox of its own to list its tools, and ends it. The inner failure
     /// is one of a server that ran, which its credentials may cure.
-    fn start(&self, with_credentials: bool) -> Result<Result<Offer, String>, Outcome> {
-        let place = ReviewSandbox::new()?;
-        check(&place.sandbox)?;
+    async fn start(&self, with_credentials: bool) -> Result<Result<Offer, String>, Outcome> {
+        let place = ReviewPlace::new()?;
+        let sandbox = place.sandbox_for(&self.name)?;
+        let checked = sandbox.check(&SystemClock).await;
+        checked.map_err(|error| Outcome::CannotRun(error.to_string()))?;
         let mut settings = LocalServer {
             hosts: Vec::new(),
             workspace: ServerWorkspace::None,
@@ -229,16 +206,9 @@ impl Reviewed {
                 ..Pin::default()
             },
             policy: Arc::clone(&place.policy),
-            sandbox: place.sandbox.clone(),
+            sandbox,
         };
-        let looked = wait_here(async {
-            let mut signals = Signals::listen()?;
-            tokio::select! {
-                looked = first_look(&server, &SystemClock) => Ok(looked),
-                _ = signals.next() => Err(STOPPED.to_owned()),
-            }
-        });
-        match looked.flatten().map_err(Outcome::CannotRun)? {
+        match first_look(&server, &SystemClock).await {
             Ok(offer) => Ok(Ok(offer)),
             // The server's last words may hold lines that look like Halter's own.
             Err(NoOffer::Failed(why)) => Ok(Err(why.replace('\n', "; "))),
@@ -271,6 +241,7 @@ impl Reviewed {
             ),
             width,
         ));
+        page.push_str(&self.short_credentials_text(width));
         page.push_str(&keys(
             &[
                 ("y", "start it with its credentials"),
@@ -279,6 +250,22 @@ impl Reviewed {
             width,
         ));
         page
+    }
+
+    /// A sentence for the credentials whose values Halter can't find in what the server says, or
+    /// nothing when there are none.
+    fn short_credentials_text(&self, width: usize) -> String {
+        let short: Vec<&str> = short_credentials(&self.local).map(String::as_str).collect();
+        if short.is_empty() {
+            return String::new();
+        }
+        let words = format!(
+            "The value of {} is shorter than {SHORTEST_MASKED} characters, so Halter does not look \
+             for it in what the server says. Look for it in the full text before you approve a \
+             tool.",
+            short.join(", ")
+        );
+        paragraph(&words, width)
     }
 
     fn tools_page(&self, offer: &Offer) -> ToolsPage {
@@ -293,8 +280,10 @@ impl Reviewed {
                 others.push(name.clone());
             }
         }
+        let is_off = |word: &ToolWord| *word == ToolWord::Off;
         let tools: Vec<ToolRow> = words
             .iter()
+            .filter(|(_, word)| !is_off(word))
             .filter_map(|(name, word)| {
                 let tool = offer.tools.iter().find(|tool| tool.name == *name)?;
                 Some(self.row(tool, *word))
@@ -310,6 +299,11 @@ impl Reviewed {
             tools,
             missing: words.keys().filter(|name| !has(name)).cloned().collect(),
             others,
+            switched_off: words
+                .iter()
+                .filter(|(name, word)| is_off(word) && has(name))
+                .map(|(name, _)| name.clone())
+                .collect(),
             unnamable,
         }
     }
@@ -332,19 +326,19 @@ impl Reviewed {
         }
     }
 
-    /// Writes down the yes to what the pages showed.
-    fn approve(&self, offer: &Offer, width: usize) -> Result<Ending, Outcome> {
-        let offered = offer.tools.iter();
-        let tools: BTreeMap<_, _> = offered
-            .filter(|tool| self.settings.tools.contains_key(&tool.name))
-            .map(|tool| (tool.name.clone(), tool.pinned()))
+    /// Writes down the yes to the tools on `page`, of a server whose connection opened as `opening`
+    /// says.
+    fn approve(&self, page: &ToolsPage, opening: Opening, width: usize) -> Result<Ending, Outcome> {
+        let shown = page.tools.iter();
+        let tools: BTreeMap<_, _> = shown
+            .map(|tool| (tool.name.clone(), tool.now.clone()))
             .collect();
         let count = tools.len();
         // Read again, since the user may have approved something else while this waited.
         let mut pins = read_pins()?;
         let approved = ApprovedServer {
             approved_at: SystemClock.now(),
-            opening: offer.opening,
+            opening,
             pin: Pin {
                 settings: self.settings.pinned(),
                 files: self.install.pinned().clone(),
@@ -383,9 +377,6 @@ impl Reviewed {
         paragraph(&how, width) + &table
     }
 }
-
-/// The last line when the user stopped the review.
-pub(crate) const STOPPED: &str = "stopped, and nothing was approved";
 
 fn nothing_approved(name: &str) -> Ending {
     let line = format!("nothing was approved for {name}");
@@ -436,7 +427,6 @@ fn tools_keys(
 fn problem_with_sizes(server: &str, tools: &[ToolRow]) -> Option<String> {
     let sizes: Vec<(String, usize)> = tools
         .iter()
-        .filter(|tool| tool.word != ToolWord::Off)
         .map(|tool| (offered_tool_name(server, &tool.name), tool.bytes))
         .collect();
     let sizes: Vec<(&str, usize)> = sizes.iter().map(|(name, size)| (&**name, *size)).collect();
@@ -457,20 +447,6 @@ fn settings<'a>(policy: &'a Policy, name: &str) -> Result<&'a ServerSettings, Ou
         Outcome::CannotRun(shown(&format!(
             "no MCP server is named {name} in {file}: {known}"
         )))
-    })
-}
-
-/// A path of the install that lies in one of `projects`, with that project.
-fn inside_a_project<'a>(
-    install: &'a ExtensionInstall,
-    projects: &'a [PathBuf],
-) -> Option<(&'a Path, &'a Path)> {
-    projects.iter().find_map(|project| {
-        // One that is not there holds nothing.
-        let real = fs::canonicalize(project).ok()?;
-        let mut paths = install.pinned().paths();
-        let path = paths.find(|path| path.starts_with(&real))?;
-        Some((path, project.as_path()))
     })
 }
 

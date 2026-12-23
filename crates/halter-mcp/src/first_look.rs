@@ -38,8 +38,10 @@ pub enum NoOffer {
 /// since some old ones end at a question they do not know. Each start gets 30 seconds. Whatever
 /// goes wrong, nothing is left running, and dropping the future kills what runs.
 ///
-/// Fails too when the server lists two different tools by one name, since a call could go to
-/// either, and when the text of a tool holds a secret that the server was given.
+/// Fails too when a file that is hidden from the server was replaced meanwhile, since the server
+/// can have read it, when the server lists two different tools by one name, since a call could go
+/// to either, and when the text of a tool holds a secret that the server was given. A secret that
+/// is too short to be hidden is not looked for.
 pub async fn first_look(starter: &dyn StartServer, clock: &impl Clock) -> Result<Offer, NoOffer> {
     match started_once(starter, None, clock).await {
         Err(Problem::NotOpened(_)) => started_once(starter, Some(Opening::Initialize), clock).await,
@@ -80,6 +82,13 @@ async fn started_once(
         asked = ask(server.output, server.input, known, program.as_ref()) => asked,
         () = &mut time_up => Err(too_slow()),
     };
+    let asked = asked.and_then(|offer| match program.first_opened_path() {
+        None => Ok(offer),
+        Some(path) => Err(Problem::Unusable(format!(
+            "{} was replaced while the server ran, which can open it to the server.",
+            path.display()
+        ))),
+    });
     match asked {
         Ok(offer) => {
             program.end().await;

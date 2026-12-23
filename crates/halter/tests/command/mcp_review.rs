@@ -76,6 +76,11 @@ struct Dialog {
 
 impl Dialog {
     fn start(scratch: &Scratch) -> Dialog {
+        Dialog::start_with(scratch, &[(TOKEN_NAME, TOKEN)])
+    }
+
+    /// Starts it with these variables.
+    fn start_with(scratch: &Scratch, variables: &[(&str, &str)]) -> Dialog {
         let size = Winsize {
             ws_row: 30,
             ws_col: 100,
@@ -87,7 +92,7 @@ impl Dialog {
         fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
         let mut command = scratch.halter(&["mcp", "review", "tracker"]);
         let child = command
-            .env(TOKEN_NAME, TOKEN)
+            .envs(variables.iter().copied())
             .stdin(Stdio::from(pty.slave.try_clone().unwrap()))
             .stdout(Stdio::from(pty.slave.try_clone().unwrap()))
             .stderr(Stdio::from(pty.slave))
@@ -124,6 +129,16 @@ impl Dialog {
     fn end_with(mut self, line: &str) -> (i32, String) {
         self.send(line);
         self.end()
+    }
+
+    /// Asks halter to stop as Ctrl-C does, and checks that it did.
+    fn stop(self) {
+        let child = Pid::from_raw(self.child.id().cast_signed());
+        kill(child, Signal::SIGINT).unwrap();
+        let (status, end) = self.end();
+        let line = "\nhalter: stopped, and nothing was approved";
+        assert!(end.contains(line), "{end}");
+        assert_eq!(status, 2);
     }
 
     fn end(mut self) -> (i32, String) {
@@ -231,18 +246,29 @@ fn nothing_is_approved_without_the_last_yes_and_nothing_is_left_behind() {
     }
     let mut dialog = Dialog::start(&scratch);
     dialog.page();
-    let child = Pid::from_raw(dialog.child.id().cast_signed());
-    kill(child, Signal::SIGINT).unwrap();
-    let (status, end) = dialog.end();
-    assert!(end.contains("\nhalter: stopped, and nothing was approved"));
-    assert_eq!(status, 2);
-
+    dialog.stop();
     assert_eq!(pins(&scratch), "");
+    nothing_left(&scratch);
+}
+
+/// Checks that a review took all its folders away.
+fn nothing_left(scratch: &Scratch) {
     let home = scratch.path().join("home/.halter");
     for folder in ["temp", "cache", "locks"] {
         let left = fs::read_dir(home.join(folder)).into_iter().flatten();
-        assert_eq!(left.count(), 0, "{folder}");
+        let left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
+        assert!(left.is_empty(), "{left:?}");
     }
+}
+
+#[test]
+fn a_stop_after_the_first_yes_ends_the_server_that_is_starting() {
+    let scratch = with_server("#!/bin/bash\nwhile read -r line; do :; done\n");
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    dialog.send("y");
+    dialog.stop();
+    nothing_left(&scratch);
 }
 
 #[test]
@@ -402,10 +428,123 @@ fn a_server_that_can_never_be_approved_is_refused_before_anything_starts() {
             scratch.workspace()
         ),
     );
-    assert!(why.contains("/serve lies in the project "), "{why}");
+    assert!(why.contains("/serve lies in "), "{why}");
+    assert!(why.contains("Install the server outside your projects"));
 
     let piped = output(scratch.halter(&["mcp", "review", "tracker"]));
     assert!(last_error_line(&piped).contains("needs a terminal"));
+}
+
+/// Approves the server as it is, with these variables.
+fn approve(scratch: &Scratch, variables: &[(&str, &str)]) {
+    let mut dialog = Dialog::start_with(scratch, variables);
+    dialog.page();
+    dialog.answer("y");
+    let (status, end) = dialog.end_with("y");
+    assert_eq!(status, 0, "{end}");
+}
+
+/// The page of `halter mcp`, with each run of spaces as one.
+fn listed(scratch: &Scratch) -> String {
+    let mut list = scratch.halter(&["mcp"]);
+    list.env(TOKEN_NAME, TOKEN);
+    flat(&String::from_utf8(output(list).stdout).unwrap())
+}
+
+#[test]
+fn a_program_that_a_project_puts_in_the_search_path_is_not_taken_for_the_servers() {
+    let model = ModelServer::start(vec![text("Done.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    let script = format!("{START}{SERVE}").replace("#!/bin/bash", "#!/usr/bin/env bash");
+    write_program(&scratch, &script);
+    let bin = scratch.workspace().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::copy("/bin/bash", bin.join("bash")).unwrap();
+    let usual = std::env::var("PATH").unwrap();
+    let path = format!("{}:{usual}", bin.display());
+
+    approve(&scratch, &[(TOKEN_NAME, TOKEN), ("PATH", &path)]);
+
+    assert!(!pins(&scratch).contains(&bin.display().to_string()));
+    let page = listed(&scratch);
+    assert!(page.contains("State approved on "), "{page}");
+    run(&scratch);
+    let requests = model.requests();
+    let tools = offered(&requests[0].body);
+    assert_eq!(tools, ["shell", "edit", "tracker__fetch", "tracker__look"]);
+}
+
+#[test]
+fn a_server_that_commands_can_change_is_refused_and_listed_as_off() {
+    let scratch = serving();
+    approve(&scratch, &[(TOKEN_NAME, TOKEN)]);
+    let file = scratch.path().join("home/.halter/policy.toml");
+    let folder = scratch.path().join("home/tracker");
+    let policy = fs::read_to_string(&file).unwrap();
+    let writable = format!("{policy}writable = [{folder:?}]\n");
+    let project = format!("{policy}[[project]]\npath = {folder:?}\nmcp = [\"tracker\"]\n");
+    for policy in [writable, project] {
+        let why = refused(&scratch, &policy);
+        assert!(why.contains("tracker/serve lies in "), "{why}");
+        let page = listed(&scratch);
+        assert!(page.contains("State off: "), "{page}");
+        let changeable = "where the commands of a session could change it.";
+        assert!(page.contains(changeable), "{page}");
+    }
+
+    // The table of a folder above everything is for the projects in it.
+    let home = scratch.path().join("home");
+    let above = format!("{policy}[[project]]\npath = {home:?}\nmcp = [\"tracker\"]\n");
+    fs::write(&file, above).unwrap();
+    let page = listed(&scratch);
+    assert!(page.contains("State approved on "), "{page}");
+}
+
+#[test]
+fn a_tool_that_is_switched_off_is_neither_shown_as_the_models_nor_approved() {
+    let scratch = serving();
+    let file = scratch.path().join("home/.halter/policy.toml");
+    let policy = fs::read_to_string(&file).unwrap();
+    let off = |tool: &str, policy: &str| {
+        let on = format!("{tool} = \"read\"");
+        assert!(policy.contains(&on), "{policy}");
+        policy.replace(&on, &format!("{tool} = \"off\""))
+    };
+    let policy = off("fetch", &policy);
+    fs::write(&file, &policy).unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(!page.contains("\nfetch "), "{page}");
+    let off_now = "switches off fetch, so the model does not get it.";
+    assert!(flat(&page).contains(off_now), "{page}");
+    assert!(page.contains("y   approve this tool\n"), "{page}");
+    dialog.end_with("y");
+    assert!(!pins(&scratch).contains("Fetches."));
+    assert!(listed(&scratch).contains("off fetch read look"));
+
+    fs::write(&file, off("look", &off("end", &policy))).unwrap();
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(!page.contains("y   approve"), "{page}");
+    let (_, end) = dialog.end_with("n");
+    assert!(end.contains("nothing was approved"), "{end}");
+}
+
+#[test]
+fn a_credential_too_short_to_look_for_is_told_of_before_the_yes() {
+    let scratch = serving();
+    let mut dialog = Dialog::start_with(&scratch, &[(TOKEN_NAME, "482913")]);
+    dialog.page();
+    let page = dialog.answer("y");
+    let told = "The value of EXAMPLE_TRACKER_TOKEN is shorter than 8 characters";
+    assert!(!flat(&page).contains(told), "{page}");
+    let page = dialog.answer("c");
+    assert!(flat(&page).contains(told), "{page}");
+    assert!(!page.contains("482913"), "{page}");
+    dialog.end_with("n");
 }
 
 #[test]

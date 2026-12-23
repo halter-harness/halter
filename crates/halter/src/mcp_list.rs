@@ -2,20 +2,22 @@
 
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::ServerSettings;
+use halter_core::tool_word::ToolWord;
 use jiff::tz::TimeZone;
 
 use crate::exit::Outcome;
 use crate::halter_home::pins_path;
+use crate::mcp::Ending;
 use crate::mcp_pages::{or_none, servers_text, word};
 use crate::mcp_review::{day, policy_file};
 use crate::mcp_servers::{LeftOut, is_switched_off, reason, usable};
-use crate::review_sandbox::ReviewSandbox;
+use crate::review_place::ReviewPlace;
 use crate::sandboxed_server::first_changed_file;
 
 /// The servers as text of `width` columns, and a line that says how many can be used. The files
 /// of each approved one are read, which can take seconds for a large install.
-pub(crate) fn list(width: usize) -> Result<(String, Outcome), Outcome> {
-    let place = ReviewSandbox::new()?;
+pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
+    let place = ReviewPlace::new()?;
     let extensions = &place.policy.extensions;
     let pins = pins_path().map_err(Outcome::CannotRun)?;
     let pins = Pins::read(&pins).map_err(|error| Outcome::CannotRun(error.to_string()))?;
@@ -26,23 +28,23 @@ pub(crate) fn list(width: usize) -> Result<(String, Outcome), Outcome> {
     let mut ready = 0;
     let mut servers = Vec::new();
     for (name, settings) in &extensions.servers {
-        let state = match state(name, settings, pins.servers.get(name), &place) {
+        let state = match state(name, settings, pins.servers.get(name), &place).await {
             Ok(approved) => {
                 ready += 1;
                 approved
             }
             Err(why) => format!("off: {why}"),
         };
-        let folders = extensions.server_folders.get(name).into_iter().flatten();
+        let folders = extensions.projects_with(name);
         let folders: Vec<_> = folders.map(|path| path.display().to_string()).collect();
         let tools = settings.tools.iter();
         let tools: Vec<_> = tools
             .map(|(tool, given)| {
-                let is_approved = pins
-                    .servers
-                    .get(name)
-                    .is_none_or(|approved| approved.pin.tools.contains_key(tool));
-                let note = if is_approved { "" } else { ", not approved" };
+                let approved = pins.servers.get(name);
+                let is_unseen = |approved: &ApprovedServer| !approved.pin.tools.contains_key(tool);
+                // The model does not get one that is off, seen or not.
+                let lacks_a_yes = *given != ToolWord::Off && approved.is_some_and(is_unseen);
+                let note = if lacks_a_yes { ", not approved" } else { "" };
                 format!("{} {tool}{note}", word(*given))
             })
             .collect();
@@ -60,17 +62,18 @@ pub(crate) fn list(width: usize) -> Result<(String, Outcome), Outcome> {
 }
 
 /// When the user approved a server that can be used now, or why it can't be.
-fn state(
+async fn state(
     name: &str,
     settings: &ServerSettings,
     approved: Option<&ApprovedServer>,
-    place: &ReviewSandbox,
+    place: &ReviewPlace,
 ) -> Result<String, String> {
     if is_switched_off(settings) {
         return Err("the policy file switches off all its tools.".to_owned());
     }
     let (local, approved) = usable(settings, approved).map_err(|why| reason(name, &why))?;
-    let install = place.install(local).map_err(|error| format!("{error}."))?;
+    let install = place.install(name, local).await;
+    let install = install.map_err(|why| format!("{why}."))?;
     if let Some(change) = first_changed_file(&install, &approved.pin) {
         return Err(reason(name, &LeftOut::Changed(change)));
     }

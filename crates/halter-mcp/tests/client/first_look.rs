@@ -143,3 +143,14 @@ async fn a_tool_whose_text_holds_a_secret_is_refused_without_repeating_it() {
         assert!(!why.contains("made-up-token"), "{why}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_a_hidden_file_may_have_been_open_to_is_refused() {
+    let starter = Starter::default();
+    starter.told().always_opened = Some("/home/kim/.config/token".into());
+    let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().expect("a time"));
+    let why = failed(first_look(&starter, &clock).await);
+    let start = "/home/kim/.config/token was replaced while the server ran, which";
+    assert!(why.starts_with(start), "{why}");
+    assert_eq!(starter.events(), ["start", "ended itself"]);
+}

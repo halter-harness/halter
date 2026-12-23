@@ -34,8 +34,8 @@ mod setting_change;
 use extension_settings::{HookTable, NotesTable, SearchTable, ServerSwitches, ServerTable};
 
 pub use extension_settings::{
-    ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
-    ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
+    ExtensionSettings, HookSettings, LocalServer, NoteSettings, ProjectServers, SearchSettings,
+    ServerPlace, ServerSettings, ServerWorkspace, is_tool_name, offered_tool_name,
 };
 pub use setting_change::{ChangeError, ChangeOutcome, PolicyChange, change_policy};
 
@@ -637,11 +637,11 @@ fn apply_project_table(
     extension_settings::check_project_servers("mcp", &project.mcp, servers)?;
     extension_settings::check_project_servers("mcp_off", &project.mcp_off, servers)?;
     let hooks = extension_settings::hooks(project.hooks, servers, home)?;
-    for server in &project.mcp {
-        let folders = &mut policy.extensions.server_folders;
-        let folders = folders.entry(server.clone()).or_default();
-        folders.push(folder.clone());
-    }
+    policy.extensions.projects.push(ProjectServers {
+        folder: folder.clone(),
+        servers: project.mcp.clone(),
+        writable: writable.clone(),
+    });
     if let Some(folder) = applied_folder(&folder, workspace) {
         policy.writable.append(&mut writable);
         policy.allowed_hosts.extend(project.allowed_hosts);

@@ -58,7 +58,7 @@ pub(crate) struct Told {
     /// The path that is open to a program that runs now.
     opened: Option<PathBuf>,
     /// The path that is open to every program from its start.
-    always_opened: Option<PathBuf>,
+    pub(crate) always_opened: Option<PathBuf>,
     network: NetworkUse,
 }
 
