@@ -3,6 +3,7 @@
 
 mod ansi_text;
 mod background;
+mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
 mod code_colours;
@@ -1197,6 +1198,7 @@ fn in_place_of(
             | Action::Decide { .. }
             | Action::PreviewRewind(_)
             | Action::ReadDifferences(_)
+            | Action::ReadChanges
             | Action::Rewind(_)
             | Action::Quit,
         )
@@ -1281,6 +1283,7 @@ fn session_command(action: Option<Action>) -> Command {
         Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
         Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
         Some(Action::ReadDifferences(to)) => Command::ReadDifferences(to),
+        Some(Action::ReadChanges) => Command::ReadChanges,
         Some(Action::Rewind(to)) => Command::Rewind(to),
         // A session that takes this one's place closes it.
         Some(Action::NewSession | Action::OpenSession(_) | Action::Quit) | None => Command::Close,
@@ -1321,6 +1324,7 @@ mod tests {
         for (action, command) in [
             (Action::PreviewRewind(to), Command::PreviewRewind(to)),
             (Action::ReadDifferences(to), Command::ReadDifferences(to)),
+            (Action::ReadChanges, Command::ReadChanges),
             (Action::Rewind(to), Command::Rewind(to)),
         ] {
             assert_eq!(session_command(Some(action)), command);

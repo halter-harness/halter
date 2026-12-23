@@ -91,6 +91,7 @@ impl EventUpdates {
             | Event::CheckpointStore(_)
             | Event::RewindPreview { .. }
             | Event::RewindDifferences { .. }
+            | Event::Changes(_)
             | Event::RewindRefused { .. } => Vec::new(),
         }
     }

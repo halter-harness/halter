@@ -19,5 +19,6 @@ mod restore;
 mod rewind_plan;
 mod scripts;
 mod server;
+mod session_changes;
 mod store;
 mod support;

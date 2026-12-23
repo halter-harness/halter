@@ -2,7 +2,8 @@
 //! starts it.
 //!
 //! A script is a small part of what runs: it loads its packages from the folder it was installed
-//! in, and an interpreter runs it. All of these are pinned, so an update to any is found.
+//! in, and an interpreter runs it. All of these are pinned, so an update to any is found. What
+//! comes with the system is not.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -12,14 +13,17 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::sandbox::changeable_link::links_on_the_way;
+use crate::sandbox::extension_files::system_folders;
+
 /// The folder npm and its relatives put packages in.
 const NODE_PACKAGES: &str = "node_modules";
 
 /// The file that marks a Node package's own folder.
 const NODE_MANIFEST: &str = "package.json";
 
-/// The file that marks a Python virtual environment.
-const PYTHON_ENVIRONMENT: &str = "pyvenv.cfg";
+/// The file that marks a Python virtual environment, and holds its settings.
+pub(crate) const PYTHON_ENVIRONMENT: &str = "pyvenv.cfg";
 
 /// The endings of a script that Node or one of its relatives runs.
 const NODE_ENDINGS: [&str; 6] = ["js", "mjs", "cjs", "ts", "mts", "cts"];
@@ -41,7 +45,8 @@ const MOST_INTERPRETERS: usize = 4;
 /// absolute path. `search_path` is the `PATH` the program will run with.
 ///
 /// They are the program, each argument that is the absolute path of a file, and the interpreter
-/// that `env` or a script's first line names. Each of them brings the install around it:
+/// that `env` or a script's first line names, unless it is one of the system's own. Each of them
+/// brings the install around it:
 ///
 /// - The Python virtual environment it lies in.
 /// - The outermost `node_modules` folder it lies in. A script outside of one that Node runs
@@ -54,8 +59,10 @@ const MOST_INTERPRETERS: usize = 4;
 /// does not exist is returned too, so that pinning it fails with its name.
 pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
-    for program in programs(command, search_path) {
-        add_with_install(&program, &mut found);
+    for (index, program) in programs(command, search_path).iter().enumerate() {
+        if index == 0 || !is_the_systems(program) {
+            add_with_install(program, &mut found);
+        }
     }
     for argument in command.iter().skip(1).map(Path::new) {
         if argument.is_absolute() && argument.is_file() {
@@ -63,6 +70,19 @@ pub fn install_files(command: &[String], search_path: &OsStr) -> Vec<PathBuf> {
         }
     }
     found.into_iter().collect()
+}
+
+/// Whether `program` comes with the system, as `/bin/bash` does. Only an administrator can change
+/// such a program, and each update of the system does. What people install themselves goes to
+/// `/usr/local`. A name of the user's own that leads to one, as the `python` of a virtual
+/// environment does, is no part of the system.
+fn is_the_systems(program: &Path) -> bool {
+    let is_there = |path: &Path| {
+        system_folders().any(|folder| path.starts_with(folder)) && !path.starts_with("/usr/local")
+    };
+    is_there(program)
+        && links_on_the_way(program).iter().all(|link| is_there(link))
+        && fs::canonicalize(program).is_ok_and(|real| is_there(&real))
 }
 
 /// Whether the program `file` is Node, one of its relatives or Python, by its name or the name of
@@ -80,7 +100,7 @@ pub(crate) fn is_node_or_python(file: &Path) -> bool {
 /// Whether `name` is one of Python's: `python` or `pypy` with a version, such as `python3.13`.
 /// The build without a global lock is called `python3.13t`, the one without a terminal `pythonw`,
 /// and the program inside a Mac's framework `Python`.
-fn is_python(name: &str) -> bool {
+pub(crate) fn is_python(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["python", "pypy"]
         .iter()
@@ -117,7 +137,8 @@ fn add_with_install(file: &Path, found: &mut BTreeSet<PathBuf>) {
     }
 }
 
-fn python_environment(file: &Path) -> Option<PathBuf> {
+/// The virtual environment that `file` lies in.
+pub(crate) fn python_environment(file: &Path) -> Option<PathBuf> {
     folders_above(file)
         .find(|folder| folder.join(PYTHON_ENVIRONMENT).is_file())
         .map(Path::to_owned)
