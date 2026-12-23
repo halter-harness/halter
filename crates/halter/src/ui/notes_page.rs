@@ -495,4 +495,29 @@ mod tests {
             assert!(lines.iter().all(|line| line.width() <= width), "{width}");
         }
     }
+
+    #[test]
+    fn only_a_note_that_waits_is_counted_as_waiting() {
+        let mut notes = made_up_notes();
+        notes.remove(0);
+        for (notes, count) in [
+            (notes, "1 waiting"),
+            (made_up_notes().split_off(2), "project"),
+        ] {
+            let (lines, _) = NotesPage::new(notes).lines(at(0), &TimeZone::UTC, 60, &DARK);
+            let heading = lines.first().unwrap().to_string();
+            assert!(heading.trim_end().ends_with(count), "{heading}");
+        }
+    }
+
+    #[test]
+    fn the_day_of_a_note_that_waits_takes_no_room_from_the_kept_ones() {
+        let mut notes = made_up_notes();
+        notes.truncate(3);
+        let day_after = at(24 * 60 * 60);
+        notes.last_mut().unwrap().note.at = day_after;
+        let (lines, _) = NotesPage::new(notes).lines(day_after, &TimeZone::UTC, 100, &DARK);
+        let kept = lines.last().unwrap().to_string();
+        assert!(kept.starts_with("      today   The API client"), "{kept}");
+    }
 }
