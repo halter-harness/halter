@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, Output, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text, tool_call};
@@ -310,14 +311,17 @@ impl OnTerminal {
         self.press_every(50, keys, done);
     }
 
-    /// Presses `keys` each time the screen has been still for `quiet` milliseconds, until `done`
-    /// holds. Fails after 3 seconds.
-    fn press_every(&mut self, quiet: u16, keys: &str, done: impl Fn() -> bool) {
-        for _ in 0..3000 / quiet {
+    /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 3 seconds.
+    fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
+        for _ in 0..3000 / pause {
             self.press(keys);
-            while self.written.read_within(quiet) {}
-            if done() {
-                return;
+            let next = Instant::now() + Duration::from_millis(pause.into());
+            while let Some(left) = next.checked_duration_since(Instant::now()) {
+                self.written
+                    .read_within(u16::try_from(left.as_millis()).unwrap() + 1);
+                if done() {
+                    return;
+                }
             }
         }
         panic!(
@@ -1375,7 +1379,7 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_until("\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -1390,7 +1394,7 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_until("\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
