@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use halter_core::pins::Pins;
+use halter_core::sha256::sha256_hex;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::pty::{OpenptyResult, Winsize, openpty};
@@ -187,6 +188,8 @@ fn a_server_is_shown_before_each_yes_and_a_session_then_uses_what_was_approved()
     ] {
         assert!(page.contains(wanted), "{wanted}: {page}");
     }
+    let is_mac = cfg!(target_os = "macos");
+    assert_eq!(flat(&page).contains("may ask macOS"), is_mac, "{page}");
 
     let page = dialog.answer("y");
     // It had neither its key nor a way out.
@@ -333,6 +336,8 @@ fn a_server_gets_its_credentials_only_after_a_yes_to_that() {
     // The key alone, and no proxy.
     assert!(page.contains("Looks with [key].\n"), "{page}");
     assert!(!page.contains("start it again"), "{page}");
+    let page = dialog.answer("c");
+    assert!(page.contains("Type one of these letters"), "{page}");
     let (status, _) = dialog.end_with("y");
     assert_eq!(status, 0);
     assert!(pins(&scratch).contains("Looks with [key]."));
@@ -597,6 +602,10 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     let mut dialog = Dialog::start(&scratch);
     let page = dialog.page();
     assert!(page.contains("Hosts         none\nCredentials   none\n"));
+    assert!(
+        !page.contains("SHA-256") && !page.contains("macOS"),
+        "{page}"
+    );
     // Nothing is left to ask.
     let (status, end) = dialog.end_with("y");
     let line = "\ntools = { look = \"ask\", fetch = \"ask\", erase = \"ask\" }\n";
@@ -630,7 +639,7 @@ fn a_server_with_no_tool_in_the_policy_and_no_project_is_told_what_to_add() {
     dialog.page();
     let (status, end) = dialog.end_with("y");
     assert_eq!(status, 2, "{end}");
-    assert!(end.contains("tracker did not list its tools"), "{end}");
+    assert!(end.contains("it did not list its tools"), "{end}");
     write_program(&scratch, &format!("{START}{SERVE}"));
 
     fs::write(&policy, format!("{table}tools = [\"look\"]\n")).unwrap();
@@ -693,4 +702,48 @@ fn a_review_with_a_pipe_on_either_side_asks_nothing() {
         assert!(why.contains("needs a terminal"), "{why}");
         assert_eq!(pins(&scratch), "");
     }
+}
+
+#[test]
+fn a_server_sees_no_workspace_before_the_yes_and_the_page_says_it_will() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9");
+    set_up(&scratch, "workspace = \"read\"\n");
+    let looks = format!("[ -e '{}' ] && has=seen\n", scratch.workspace().display());
+    write_program(&scratch, &format!("{START}{looks}{SERVE}"));
+    let mut dialog = Dialog::start(&scratch);
+    let page = dialog.page();
+    assert!(page.contains("Workspace     read\n"), "{page}");
+    let page = dialog.answer("y");
+    assert!(page.contains("Looks with [].\n"), "{page}");
+    dialog.end_with("n");
+}
+
+#[test]
+fn a_server_of_one_file_is_shown_with_its_hash() {
+    let scratch = serving();
+    let program = scratch.path().join("home/tracker/serve");
+    fs::remove_file(&program).unwrap();
+    fs::copy("/bin/cat", &program).unwrap();
+    let hash = sha256_hex(&fs::read(&program).unwrap());
+    let mut dialog = Dialog::start(&scratch);
+    let page = dialog.page();
+    assert!(page.contains("Files         1 file, "), "{page}");
+    assert!(page.contains(&format!("SHA-256       {hash}\n")), "{page}");
+    dialog.end_with("n");
+}
+
+#[test]
+fn tools_whose_names_no_provider_takes_are_counted() {
+    let tool = r#"{\"name\":\"NAME\",\"description\":\"\",\"inputSchema\":{\"type\":\"object\"}}"#;
+    let odd = ["a b", "a/b"].map(|name| tool.replace("NAME", name) + ",");
+    let last = r#"{\"name\":\"erase\""#;
+    let serve = SERVE.replace(last, &(odd.concat() + last));
+    assert_ne!(serve, SERVE);
+    let scratch = with_server(&format!("{START}{serve}"));
+    let mut dialog = Dialog::start(&scratch);
+    dialog.page();
+    let page = dialog.answer("y");
+    assert!(page.contains("2 more tools can't be used"), "{page}");
+    assert!(flat(&page).contains("1 other tool is not in your policy file"));
+    dialog.end_with("n");
 }
