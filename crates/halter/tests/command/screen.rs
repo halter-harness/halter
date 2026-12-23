@@ -1988,7 +1988,7 @@ fn a_server_switched_off_on_the_page_gets_no_call_in_the_open_session_until_it_i
     switch_the_tracker(&mut halter, "turn tracker off", "tracker is off in this");
     let off = fs::read_to_string(&policy).unwrap();
     halter.press("look\r");
-    halter.written.wait_for("It is off.");
+    halter.written.wait_for_a_row("It is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
     switch_the_tracker(&mut halter, "turn tracker on", "tracker is on in this");
     halter.press("look again\r");
@@ -2044,7 +2044,7 @@ fn a_server_is_switched_off_in_the_open_session_though_the_policy_file_can_not_b
 
     switch_the_tracker(&mut halter, "turn tracker off", "Off in this session only");
     halter.press("look\r");
-    halter.written.wait_for("It is off.");
+    halter.written.wait_for_a_row("It is off.");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
