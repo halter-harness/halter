@@ -60,6 +60,8 @@ Each session is a folder under `~/.halter/sessions`, or under `$HALTER_HOME/sess
 
 `halter --resume` lists the workspace's earlier sessions and opens the one you pick in the terminal UI, with its conversation as it was. `halter --resume <session id>` opens one directly. A prompt that was cut off waits there until you carry it on with return or stop it with `s` twice. The model, the sandbox and the workspace stay the session's own.
 
+`/new` in the terminal UI starts a new session without leaving Halter, with the flags Halter was started with and your profile and policy files read again. The session before it closes once the new one has started and keeps its record. A cost cap counts from zero again, and your files stay as they are. `/resume` lists the project's earlier sessions over the one you are in and opens the one you pick in its place, as `halter --resume` would. Started with `--read-only` or `--sandbox os`, Halter opens no session there that goes beyond the flag.
+
 ## In an editor
 
 `halter acp` lets an editor run Halter, over the [Agent Client Protocol](https://agentclientprotocol.com). In Zed it is one entry in `settings.json`:
@@ -184,7 +186,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. New sessions use the change, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. New sessions use the change, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 

@@ -159,6 +159,25 @@ const WHEEL_ROWS: usize = 3;
 const NO_UNDO: &str = "No checkpoint could be taken after the rewind, so what it did to the files \
                        can't be undone.";
 
+/// The session that is to take this one's place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedBy {
+    /// A new one.
+    NewSession,
+    /// An earlier one of the project.
+    EarlierSession,
+}
+
+impl ReplacedBy {
+    /// What a key gets that must wait until it is done.
+    fn under_way(self) -> &'static str {
+        match self {
+            ReplacedBy::NewSession => "Halter is starting a new session.",
+            ReplacedBy::EarlierSession => "Halter is opening that session.",
+        }
+    }
+}
+
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
 const QUICK_TURN: SignedDuration = SignedDuration::from_millis(500);
@@ -211,6 +230,10 @@ pub(crate) enum Action {
     ReadDifferences(RewindTo),
     /// Do this rewind.
     Rewind(RewindTo),
+    /// Start a new session, and close this one once that has started.
+    NewSession,
+    /// Open the earlier session with this id, and close this one once that is open.
+    OpenSession(String),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -242,6 +265,9 @@ pub(crate) enum ScreenAction {
     Notes(NotesAsk),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
+    /// Show the project's earlier sessions, and open the one the user picks with
+    /// `open_session`.
+    Sessions,
     /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
     Bell,
 }
@@ -354,6 +380,13 @@ pub(crate) struct State {
     pub(crate) rewind_armed: bool,
     /// The rewind the user chose, until the session has done it or said why it can't.
     rewinding: Option<RewindTo>,
+    /// What the start screen says under its table.
+    pub(crate) start_says: Vec<String>,
+    /// Whether the user changed the policy file from the settings page, or opened it there, so
+    /// that a new session may go by other settings than this one.
+    pub(crate) settings_changed: bool,
+    // The session that was asked for, until it takes this one's place or can't start.
+    replaced_by: Option<ReplacedBy>,
     /// The wait before the send key counts after a rewind.
     pub(crate) after_rewind: Option<AfterRewind>,
     /// Messages sent while Halter works that it has not read yet, oldest first.
@@ -516,6 +549,9 @@ impl State {
             screen_action: None,
             rewind_armed: false,
             rewinding: None,
+            start_says: Vec::new(),
+            settings_changed: false,
+            replaced_by: None,
             after_rewind: None,
             note: None,
             storing: None,
@@ -1262,12 +1298,15 @@ impl State {
         }
     }
 
-    /// What keeps the session from being rewound now, in a sentence.
+    /// What keeps the session from being rewound or replaced now, in a sentence.
     fn busy_with(&self) -> Option<&'static str> {
         // The session starts a prompt from a message that came just as the last one ended.
         let about_to_run = self.waiting.iter().any(|message| !message.recorded);
         if self.runs() || about_to_run {
             return Some("Halter is still working. Press esc twice to stop it.");
+        }
+        if let Some(replaced_by) = self.replaced_by {
+            return Some(replaced_by.under_way());
         }
         self.rewinding
             .is_some()
@@ -1457,7 +1496,8 @@ impl State {
                 None
             }
             KeyCode::Enter if typed_command && !new_line => {
-                if self.line_goes_on() {
+                // Only a skill takes more than one line.
+                if slash_command::calls_a_skill(&text, &self.skills) && self.line_goes_on() {
                     return None;
                 }
                 self.run_typed(&text, &choices)
@@ -1618,7 +1658,7 @@ impl State {
             (None, Some(cut_off)) => {
                 self.page.is_none()
                     && (ends || rewinds || key.code == KeyCode::Enter)
-                    && !cut_off.takes_keys_at(now)
+                    && !cut_off.takes_key_at(key.code, now)
             }
             (None, None) => false,
         };
@@ -1626,10 +1666,9 @@ impl State {
             return self.take_key(key);
         }
         if let Some(cut_off) = &mut self.cut_off {
-            if ends || rewinds {
-                // A key that is held down, or a word with two of the letter, never settles.
-                cut_off.shown_at = None;
-            } else {
+            // A key that is held down, or a word with two of the letter, never settles.
+            cut_off.shown_at = None;
+            if key.code == KeyCode::Enter {
                 cut_off.stop_armed = false;
             }
         }
@@ -1810,7 +1849,13 @@ impl State {
                 }
             },
         };
-        if command == SlashCommand::Rewind
+        // Called now, a skill would go to the session that is about to close.
+        let held = matches!(command, SlashCommand::Skill { .. }) && self.replaced_by.is_some();
+        let waits = matches!(
+            command,
+            SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind
+        );
+        if (held || waits)
             && let Some(busy) = self.busy_with()
         {
             self.note = Some(busy.to_owned());
@@ -1853,9 +1898,72 @@ impl State {
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
             }
+            SlashCommand::New => return self.start_new(),
+            SlashCommand::Resume => self.screen_action = Some(ScreenAction::Sessions),
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
+    }
+
+    /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
+    /// unless its settings may be old.
+    fn start_new(&mut self) -> Option<Action> {
+        if self.prompt_count() == 0 && !self.settings_changed {
+            self.note = Some("This session is new already: it has no prompt yet.".to_owned());
+            return None;
+        }
+        self.wait_for(ReplacedBy::NewSession);
+        Some(Action::NewSession)
+    }
+
+    /// Asks for the earlier session that the user picked, in this one's place.
+    pub(crate) fn open_session(&mut self, session_id: String) -> Action {
+        self.wait_for(ReplacedBy::EarlierSession);
+        Action::OpenSession(session_id)
+    }
+
+    /// Holds back what would go to this session until `replaced_by` has taken its place.
+    fn wait_for(&mut self, replaced_by: ReplacedBy) {
+        self.replaced_by = Some(replaced_by);
+        self.note = Some(replaced_by.under_way().to_owned());
+    }
+
+    /// Says that the session that was asked for could not start, since `why`, and that this one
+    /// goes on.
+    pub(crate) fn not_replaced(&mut self, why: &str) {
+        let failed = match self.replaced_by.take() {
+            Some(ReplacedBy::EarlierSession) => "That session could not be opened",
+            Some(ReplacedBy::NewSession) | None => "The new session could not start",
+        };
+        self.note = None;
+        let said = format!("{failed}, so you are still in this one: {why}");
+        if self.has_conversation() {
+            self.notice(said);
+            self.follow_the_newest();
+        } else {
+            // The start screen shows no notices.
+            self.start_says = vec![said];
+        }
+    }
+
+    /// The state for the session that takes this one's place: the look of the screen, the text
+    /// being written and the texts sent before stay, and the conversation begins empty.
+    pub(crate) fn for_the_next_session(self) -> State {
+        State {
+            writing: self.writing,
+            sent: self.sent,
+            recall: self.recall,
+            chosen: self.chosen,
+            view: self.view,
+            theme: self.theme,
+            spacing: self.spacing,
+            colour_support: self.colour_support,
+            background: self.background,
+            glyphs: self.glyphs,
+            focus: self.focus,
+            clicks: self.clicks,
+            ..State::new()
+        }
     }
 
     /// Empties the writing area.
@@ -2222,6 +2330,11 @@ impl State {
     fn send(&mut self) -> Option<Action> {
         let text = self.text();
         if text.trim().is_empty() {
+            return None;
+        }
+        if let Some(replaced_by) = self.replaced_by {
+            // Sent now, it would go to the session that is about to close.
+            self.note = Some(replaced_by.under_way().to_owned());
             return None;
         }
         self.clear_writing();
@@ -3097,6 +3210,19 @@ mod tests {
     }
 
     #[test]
+    fn a_backslash_at_the_end_of_halters_own_command_stays() {
+        let mut state = State::new();
+        typed(&mut state, "/remember Build output goes to C:\\out\\");
+
+        let action = state.take_key(press(KeyCode::Enter));
+
+        let note = NoteText::new("Build output goes to C:\\out\\").unwrap();
+        assert_eq!(action, None);
+        let asked = ScreenAction::Notes(NotesAsk::Remember(note));
+        assert_eq!(state.screen_action, Some(asked));
+    }
+
+    #[test]
     fn a_backslash_away_from_the_cursor_is_sent_as_it_is() {
         let mut state = State::new();
         typed(&mut state, "a\\b");
@@ -3826,10 +3952,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 7);
+        assert_eq!(choices.len(), 9);
         assert_eq!(chosen, 0);
 
-        for _ in 0..5 {
+        for _ in 0..7 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -4098,7 +4224,7 @@ mod tests {
         for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 6);
+        assert_eq!(state.command_list().1, 8);
 
         typed(&mut state, "v");
 
@@ -5157,6 +5283,197 @@ mod tests {
         assert_eq!(state.page, None);
     }
 
+    /// A session with a prompt that ended, where a new one was asked for.
+    fn starting_new() -> State {
+        let mut state = State::new();
+        for line in rewound_lines(18) {
+            state.take_event(Event::Recorded(line));
+        }
+        typed(&mut state, "/new");
+        assert_eq!(state.take_key(enter()), Some(Action::NewSession));
+        state
+    }
+
+    #[test]
+    fn while_a_new_session_starts_nothing_goes_to_the_one_about_to_close() {
+        let mut state = starting_new();
+        let said = Some("Halter is starting a new session.".to_owned());
+        assert_eq!(state.note, said);
+        state.skills = vec![SkillCommand::new("pdf", "Fills in forms.", "Run fill.py.")];
+        for text in [
+            "fix the time zones",
+            "/new",
+            "/resume",
+            "/rewind",
+            "/pdf fill in a.pdf",
+        ] {
+            state.clear_writing();
+            typed(&mut state, text);
+            assert_eq!(state.take_key(enter()), None);
+            assert_eq!((written(&state), &state.note), (text.to_owned(), &said));
+            assert_eq!(state.page, None);
+        }
+        state.clear_writing();
+        assert_eq!(state.take_key(control('d')), Some(Action::Quit));
+    }
+
+    #[test]
+    fn a_new_session_that_cannot_start_says_why_and_this_one_goes_on() {
+        let mut state = starting_new();
+        state.scrolled_to = Some(0);
+
+        state.not_replaced("no profile at ~/.halter/profile.toml");
+
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Notice {
+                text: "The new session could not start, so you are still in this one: no profile \
+                       at ~/.halter/profile.toml"
+                    .to_owned()
+            })
+        );
+        assert_eq!((&state.note, state.scrolled_to), (&None, None));
+        typed(&mut state, "go on");
+        let sent = Some(Action::Send("go on".to_owned()));
+        assert_eq!(state.take_key(enter()), sent);
+    }
+
+    #[test]
+    fn an_earlier_session_is_picked_on_the_screen_and_then_waited_for() {
+        let mut busy = working();
+        typed(&mut busy, "/resume");
+        assert_eq!(busy.take_key(enter()), None);
+        assert_eq!(
+            (written(&busy), &busy.screen_action),
+            ("/resume".to_owned(), &None)
+        );
+
+        // One with no prompt yet can be left for another too.
+        let mut state = State::new();
+        typed(&mut state, "/resume");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Sessions));
+
+        let picked = Action::OpenSession("0193f2a1".to_owned());
+        assert_eq!(state.open_session("0193f2a1".to_owned()), picked);
+        let said = Some("Halter is opening that session.".to_owned());
+        assert_eq!(state.note, said);
+        typed(&mut state, "go on");
+        assert_eq!(state.take_key(enter()), None);
+        assert_eq!(state.note, said);
+
+        state.not_replaced("another Halter has it open");
+        assert_eq!(
+            state.start_says,
+            [
+                "That session could not be opened, so you are still in this one: another Halter \
+                 has it open"
+            ]
+        );
+        assert_eq!(
+            state.take_key(enter()),
+            Some(Action::Send("go on".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_new_session_waits_for_the_prompt_to_end_and_needs_one_to_replace() {
+        let mut busy = working();
+        typed(&mut busy, "/new");
+        assert_eq!(busy.take_key(enter()), None);
+        assert_eq!(written(&busy), "/new", "the command stays to be run later");
+        assert_eq!(
+            busy.note.as_deref(),
+            Some("Halter is still working. Press esc twice to stop it.")
+        );
+
+        let mut unused = State::new();
+        unused.take_event(session_started());
+        typed(&mut unused, "/new");
+        assert_eq!(unused.take_key(enter()), None);
+        assert_eq!(
+            unused.note.as_deref(),
+            Some("This session is new already: it has no prompt yet.")
+        );
+        typed(&mut unused, "fix the dates");
+        let sent = Some(Action::Send("fix the dates".to_owned()));
+        assert_eq!(unused.take_key(enter()), sent);
+
+        let mut with_old_settings = State::new();
+        with_old_settings.take_event(session_started());
+        with_old_settings.settings_changed = true;
+        typed(&mut with_old_settings, "/new");
+        assert_eq!(
+            with_old_settings.take_key(enter()),
+            Some(Action::NewSession)
+        );
+        with_old_settings.not_replaced("policy.toml has an error");
+        assert_eq!(
+            with_old_settings.start_says,
+            [
+                "The new session could not start, so you are still in this one: policy.toml has an \
+              error"
+            ]
+        );
+        assert!(!with_old_settings.for_the_next_session().settings_changed);
+    }
+
+    #[test]
+    fn the_next_session_keeps_the_look_and_what_was_written_and_begins_empty() {
+        let mut state = starting_new();
+        state.sent = vec!["fix the dates".to_owned()];
+        state.view = View::Outline;
+        state.theme = ThemeName::Light;
+        state.spacing = Some(Spacing::Compact);
+        state.colour_support = ColourSupport::Sixteen;
+        state.background = Shade::Light;
+        state.glyphs = Glyphs::Plain;
+        state.focus = Focus::Out;
+        state.clicks = false;
+        typed(&mut state, "and the time zones");
+
+        let mut next = state.for_the_next_session();
+
+        assert_eq!(written(&next), "and the time zones");
+        assert_eq!(
+            (next.view, next.theme, next.spacing, next.colour_support),
+            (
+                View::Outline,
+                ThemeName::Light,
+                Some(Spacing::Compact),
+                ColourSupport::Sixteen
+            )
+        );
+        assert_eq!(
+            (next.background, next.glyphs, next.focus, next.clicks),
+            (Shade::Light, Glyphs::Plain, Focus::Out, false)
+        );
+        assert_eq!((next.items.len(), next.prompt_count()), (0, 0));
+        assert!(next.meter.is_none() && next.session_totals.is_none());
+        let sent = Some(Action::Send("and the time zones".to_owned()));
+        assert_eq!(next.take_key(enter()), sent);
+        next.activity = Activity::Idle;
+        next.take_key(press(KeyCode::Up));
+        next.take_key(press(KeyCode::Up));
+        assert_eq!(written(&next), "fix the dates");
+    }
+
+    #[test]
+    fn the_next_session_keeps_the_users_place_among_commands_and_earlier_texts() {
+        let mut state = starting_new();
+        state.sent = vec!["fix the dates".to_owned(), "add a test".to_owned()];
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(written(&state), "add a test");
+        let mut next = state.for_the_next_session();
+        next.take_key(press(KeyCode::Up));
+        assert_eq!(written(&next), "fix the dates");
+
+        let mut state = starting_new();
+        typed(&mut state, "/s");
+        state.take_key(press(KeyCode::Down));
+        assert_eq!(state.for_the_next_session().command_list().1, 1);
+    }
+
     #[test]
     fn the_rewind_command_says_why_there_is_nothing_to_choose() {
         let rewind = |state: &mut State| {
@@ -5756,8 +6073,12 @@ mod tests {
         let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
         cut_off.drawn_at(at("50:01.000"));
 
-        assert_eq!(state.take_key_at(enter(), at("50:01.400")), None);
-        let carried_on = state.take_key_at(enter(), at("50:01.500"));
+        assert_eq!(state.take_key_at(enter(), at("50:01.900")), None);
+        let held = state.take_key_at(enter(), at("50:02.100"));
+        assert_eq!(held, None, "an early press begins the wait again");
+        let cut_off = state.cut_off.as_mut().expect("the prompt still waits");
+        cut_off.drawn_at(at("50:02.200"));
+        let carried_on = state.take_key_at(enter(), at("50:03.200"));
         assert_eq!(carried_on, Some(Action::CarryOn));
     }
 
@@ -5784,7 +6105,8 @@ mod tests {
         // Enter right after the text is the text's, and one after a pause is a choice.
         let enter = || press(KeyCode::Enter);
         assert_eq!(state.take_key_at(enter(), at("50:12.600")), None);
-        let chosen = state.take_key_at(enter(), at("50:13.100"));
+        seen_at(&mut state, "50:12.700");
+        let chosen = state.take_key_at(enter(), at("50:13.700"));
         assert_eq!(chosen, Some(Action::CarryOn));
     }
 

@@ -66,7 +66,9 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         args.no_checkpoints,
         &args.common.caps,
     )?;
-    warn_of_unapplied_settings(recorded_sandbox(stopped.manifest()), &setup.policy);
+    let sandbox = recorded_sandbox(stopped.manifest());
+    warn_of_allow(setup.when_asked, sandbox);
+    warn_of_unapplied_settings(sandbox, &setup.policy);
     if let Some(sandbox) = &setup.os_sandbox {
         warn_of_grants(sandbox.grants());
         warn_of_unhidden(stopped.manifest(), sandbox.grants());
@@ -148,7 +150,6 @@ pub(crate) fn get_ready(
         Some(who) => who,
         None => who_answers(&policy)?,
     };
-    warn_of_allow(when_asked, recorded_sandbox(stopped.manifest()));
     // The model and its endpoint come from the record, so the session carries on as it began.
     let model = Adapter::new(&stopped.manifest().profile.model).map_err(Outcome::CannotRun)?;
     let (checkpoints, no_checkpoints) = checkpoint_setup(

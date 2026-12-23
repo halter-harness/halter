@@ -11,6 +11,10 @@ use crate::ui::theme::ThemeName;
 /// A command the writing area runs instead of sending.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SlashCommand {
+    /// Starts a new session and closes this one.
+    New,
+    /// Shows the project's earlier sessions, one of which can take this one's place.
+    Resume,
     /// Shows this view.
     View(View),
     /// Spaces the screen this way, whatever the window's size.
@@ -64,7 +68,17 @@ pub(crate) enum Then {
 const REMEMBER: &str = "/remember";
 
 /// The commands, in the order the list shows them.
-static COMMANDS: [Choice; 7] = [
+static COMMANDS: [Choice; 9] = [
+    Choice {
+        label: Cow::Borrowed("/new"),
+        about: Cow::Borrowed("start a new session, and keep this one's record"),
+        then: Then::Run(SlashCommand::New),
+    },
+    Choice {
+        label: Cow::Borrowed("/resume"),
+        about: Cow::Borrowed("open an earlier session of this project"),
+        then: Then::Run(SlashCommand::Resume),
+    },
     Choice {
         label: Cow::Borrowed("/rewind"),
         about: Cow::Borrowed("rewind the files and the conversation to an earlier prompt"),
@@ -124,7 +138,8 @@ static TYPED_COMMANDS: [Choice; 3] = [
 
 /// Names that other agents have for a command, which people type out of habit, each with the name
 /// it has here. The list never shows them.
-const OTHER_NAMES: [(&str, &str); 2] = [("/undo", "/rewind"), ("/exit", "/quit")];
+const OTHER_NAMES: [(&str, &str); 3] =
+    [("/clear", "/new"), ("/undo", "/rewind"), ("/exit", "/quit")];
 
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
@@ -194,6 +209,14 @@ pub(crate) fn is_built_in(label: &str) -> bool {
     built_in(label).is_some()
 }
 
+/// Whether `text` calls one of `skills`, so what follows the name is a message.
+pub(crate) fn calls_a_skill(text: &str, skills: &[SkillCommand]) -> bool {
+    let name = text.split_whitespace().next();
+    skills
+        .iter()
+        .any(|skill| Some(skill.label.as_str()) == name)
+}
+
 /// Halter's own command that `label` names, by its name here or by the one other agents have.
 fn built_in(label: &str) -> Option<&'static Choice> {
     let known_as = OTHER_NAMES
@@ -218,6 +241,9 @@ pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     // No label holds a space or a line break, so text with more of them than this matches
     // nothing.
     match text.split_once(' ') {
+        // The name another agent has for a command has no row of its own, and return must not
+        // take that of a skill whose name only starts with it.
+        None if OTHER_NAMES.iter().any(|(other, _)| *other == text) => Vec::new(),
         None => {
             let called = skills.iter().filter(|skill| skill.label.starts_with(text));
             let (named, others): (Vec<_>, Vec<_>) = called.partition(|skill| skill.label == text);
@@ -340,6 +366,8 @@ mod tests {
         assert_eq!(
             labels("/"),
             [
+                "/new",
+                "/resume",
                 "/rewind",
                 "/status",
                 "/settings",
@@ -361,16 +389,18 @@ mod tests {
 
     #[test]
     fn names_from_other_agents_work_and_are_never_listed() {
+        assert_eq!(parse("/clear", &[]), Ok(SlashCommand::New));
         assert_eq!(parse("/undo", &[]), Ok(SlashCommand::Rewind));
         assert_eq!(parse("/exit", &[]), Ok(SlashCommand::Quit));
         assert_eq!(
             parse("/exit now", &[]),
             Err("/exit takes nothing after it.".to_owned())
         );
+        assert_eq!(labels("/c"), Vec::<String>::new());
         assert_eq!(labels("/u"), Vec::<String>::new());
+        assert_eq!(labels("/e"), Vec::<String>::new());
         assert!(["/undo", "/view", "/quit"].into_iter().all(is_built_in));
         assert!(!is_built_in("/pdf"));
-        assert_eq!(labels("/e"), Vec::<String>::new());
     }
 
     #[test]
@@ -403,6 +433,8 @@ mod tests {
             parse("/spacing compact", &[]),
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
+        assert_eq!(parse("/new", &[]), Ok(SlashCommand::New));
+        assert_eq!(parse("/resume", &[]), Ok(SlashCommand::Resume));
         assert_eq!(parse("/help", &[]), Ok(SlashCommand::Help));
         assert_eq!(parse("/status", &[]), Ok(SlashCommand::Status));
         assert_eq!(parse("/quit", &[]), Ok(SlashCommand::Quit));
@@ -465,8 +497,8 @@ mod tests {
     fn skills_are_listed_after_the_commands_in_their_authors_words() {
         let listed = choices("/", &pdf_and_plan());
         let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
-        assert_eq!(last[6..], ["/quit", "/pdf", "/plan"]);
-        assert_eq!(listed[7].about, "skill: Fills in forms.");
+        assert_eq!(last[8..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[9].about, "skill: Fills in forms.");
         let listed = choices("/pd", &pdf_and_plan());
         assert_eq!(listed.len(), 1);
         assert_eq!(completed("/pd", &listed[0]), "/pdf ");
@@ -484,6 +516,20 @@ mod tests {
             .map(|c| c.label)
             .collect();
         assert_eq!(labels, ["/q", "/quit", "/qr"]);
+    }
+
+    #[test]
+    fn a_habit_from_another_agent_is_not_taken_for_a_skill_that_starts_with_it() {
+        let skills = ["exit-interview", "undo-migration"];
+        let skills = skills.map(|name| SkillCommand::new(name, "Any.", "Any."));
+        for (typed, runs) in [
+            ("/exit", SlashCommand::Quit),
+            ("/undo", SlashCommand::Rewind),
+        ] {
+            assert_eq!(choices(typed, &skills), []);
+            assert_eq!(parse(typed, &skills), Ok(runs));
+            assert_eq!(choices(&format!("{typed}-"), &skills).len(), 1);
+        }
     }
 
     #[test]

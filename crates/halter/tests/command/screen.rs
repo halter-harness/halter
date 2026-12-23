@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::process::{Child, Output, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::checkpoints_off::{off, recorded};
 use crate::model_server::{ModelServer, text, tool_call};
@@ -121,6 +122,11 @@ impl Written {
         self.wait_for_seen(wanted, |seen| {
             (1..=STATUS_ROW).any(|row| shown_row(seen, row).contains(wanted))
         });
+    }
+
+    /// Whether some row of the screen shows `wanted` now.
+    fn has_a_row(&self, wanted: &str) -> bool {
+        (1..=STATUS_ROW).any(|row| shown_row(&self.seen, row).contains(wanted))
     }
 
     /// Waits until halter has written `wanted` after the first `from` bytes.
@@ -312,20 +318,37 @@ impl OnTerminal {
         self.press_every(50, keys, done);
     }
 
-    /// Presses `keys` each time the screen has been still for `quiet` milliseconds, until `done`
-    /// holds. Fails after 3 seconds.
-    fn press_every(&mut self, quiet: u16, keys: &str, done: impl Fn() -> bool) {
-        for _ in 0..3000 / quiet {
+    /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 3 seconds.
+    fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
+        for _ in 0..3000 / pause {
             self.press(keys);
-            while self.written.read_within(quiet) {}
-            if done() {
-                return;
+            let next = Instant::now() + Duration::from_millis(pause.into());
+            while let Some(left) = next.checked_duration_since(Instant::now()) {
+                self.written
+                    .read_within(u16::try_from(left.as_millis()).unwrap() + 1);
+                if done() {
+                    return;
+                }
             }
         }
         panic!(
             "{keys:?} did nothing within 3 seconds: {:?}",
             self.written.text()
         );
+    }
+
+    /// Opens the first session of the list that `/resume` shows, and waits until a row says
+    /// `wanted`. The list takes return once it was in sight a second with no early press.
+    fn open_the_first(&mut self, wanted: &str) {
+        for _ in 0..3 {
+            self.press("\r");
+            while self.written.read_within(1050) {
+                if self.written.has_a_row(wanted) {
+                    return;
+                }
+            }
+        }
+        panic!("no row said {wanted:?}: {:?}", self.written.text());
     }
 
     /// Does `last`, which ends halter, and waits for halter to end while what it writes is
@@ -860,10 +883,13 @@ fn with_no_mouse_the_mouse_stays_with_the_terminal() {
     );
 
     halter.written.wait_for("Type what you want done");
+    halter.press("/status\r");
+    halter.written.wait_for("to copy it.");
     let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert!(!written.contains(TAKE_MOUSE), "{written:?}");
+    assert!(!written.contains("Click "), "{written:?}");
     assert!(written.contains(LEAVE_ALTERNATE_SCREEN), "{written:?}");
 }
 
@@ -1047,6 +1073,244 @@ fn a_session_picked_from_the_list_opens_as_it_was_and_takes_its_next_prompt() {
     );
 }
 
+/// Each session's record as text, the oldest first.
+fn records(scratch: &Scratch) -> Vec<String> {
+    let mut folders: Vec<_> = fs::read_dir(scratch.sessions())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    folders.sort();
+    let read = |folder: &std::path::PathBuf| fs::read_to_string(folder.join("record.jsonl"));
+    folders.iter().map(|folder| read(folder).unwrap()).collect()
+}
+
+#[test]
+fn a_new_session_reads_the_files_again_and_starts_on_the_same_screen() {
+    let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    scratch.cap_turns_in_profile(7);
+
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("saved, and /resume opens it");
+    let shown_so_far = halter.written.seen.len();
+    halter.press("add a test\r");
+    halter.written.wait_until("the second session's end", || {
+        records(&scratch)[1].contains("prompt_ended")
+    });
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    assert_eq!(written.matches(ENTER_ALTERNATE_SCREEN).count(), 1);
+    let printed = printed_after_the_screen(&written);
+    assert!(printed.contains("Test added."), "{printed:?}");
+    assert!(!printed.contains("The dates are fixed."), "{printed:?}");
+    let records = records(&scratch);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].matches("prompt_ended").count(), 1);
+    assert!(!records[0].contains("\"max_turns\":7"));
+    assert!(records[1].contains("\"max_turns\":7"));
+    let second = server.requests()[1].body.to_string();
+    assert!(!second.contains("fix the dates"), "{second}");
+}
+
+#[test]
+fn a_new_session_that_cannot_start_leaves_the_user_in_the_one_they_had() {
+    let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::write(&policy, "wrong = true\n").unwrap();
+
+    halter.press("/clear\r");
+    halter
+        .written
+        .wait_for_a_row("The new session could not start");
+    halter.press("add a test\r");
+    halter.written.wait_until("the second prompt's end", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let second = server.requests()[1].body.to_string();
+    assert!(second.contains("fix the dates"), "{second}");
+}
+
+#[test]
+fn a_new_session_after_a_read_only_one_says_that_it_can_change_files() {
+    let server = ModelServer::start(vec![text("The dates are wrong.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let ran = output(scratch.run("check the dates", &["--read-only"]));
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let usual_profile = scratch.path().join("home/.halter/profile.toml");
+    fs::copy(scratch.path().join("profile.toml"), usual_profile).unwrap();
+    let id = scratch.session_id();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("The dates are wrong.");
+
+    halter.press("/new\r");
+    halter
+        .written
+        .wait_for_a_row("The session before this one was read-only.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let read_only = |record: &String| record.contains("\"read_only\":true");
+    assert_eq!(
+        records(&scratch).iter().map(read_only).collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
+#[test]
+fn a_project_with_no_earlier_session_to_open_says_why() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let none = Scratch::new(&server.base_url);
+    let damaged = with_one_session(&server);
+    let record = damaged.sessions().join(damaged.session_id());
+    let lines = damaged
+        .record()
+        .replacen('\n', "\nnot a line of a record\n", 1);
+    fs::write(record.join("record.jsonl"), lines).unwrap();
+
+    for (scratch, said) in [
+        (none, "This project has no earlier session."),
+        (damaged, "can't read the project's earlier sessions."),
+    ] {
+        let mut halter = OnTerminal::start(&scratch);
+        halter.written.wait_for("Type what you want done");
+        halter.press("/resume\r");
+        halter.written.wait_for_row(STATUS_ROW, said);
+        let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+        assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    }
+}
+
+#[test]
+fn an_earlier_session_picked_over_the_open_one_takes_its_place() {
+    let server = ModelServer::start(vec![
+        text("The dates are fixed."),
+        text("The time zones are fixed."),
+        text("Test added."),
+    ]);
+    let scratch = with_one_session(&server);
+    let profile = scratch.path().join("profile.toml");
+    // The earlier session began without this credential, so it goes without it.
+    let flags = [
+        "--profile",
+        profile.to_str().unwrap(),
+        "--grant",
+        "EXAMPLE_TOKEN",
+    ];
+    let env = [("EXAMPLE_TOKEN", "example-token-not-real")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the time zones\r");
+    halter.written.wait_for("The time zones are fixed.");
+    halter.written.wait_for(PROMPT_END_MARK);
+
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    let list = shown_row(&halter.written.seen, FIRST_SESSION_ROW + 1);
+    assert!(!list.contains("fix the time zones"), "{list}");
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_a_row("Type what you want done next");
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    halter.open_the_first("The dates are fixed.");
+    let shown_so_far = halter.written.seen.len();
+    halter.press("add a test\r");
+    halter.written.wait_until("the second prompt's end", || {
+        records(&scratch)[0].matches("prompt_ended").count() == 2
+    });
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    assert_eq!(written.matches(ENTER_ALTERNATE_SCREEN).count(), 1);
+    let records = records(&scratch);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1].matches("prompt_ended").count(), 1);
+    let third = server.requests()[2].body.to_string();
+    assert!(third.contains("fix the dates"), "{third}");
+    assert!(!third.contains("fix the time zones"), "{third}");
+}
+
+#[test]
+fn halter_started_read_only_opens_no_earlier_session_that_can_change_files() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let id = scratch.session_id();
+    let before = scratch.record();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap(), "--read-only"];
+    let mut halter = OnTerminal::start_with(&scratch, &flags);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+    halter.open_the_first("can change files");
+    // The command may be cut over two rows, but an id never is.
+    halter.written.wait_for_a_row(&id);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(records(&scratch)[0], before);
+}
+
+#[test]
+fn a_terminate_signal_while_the_list_is_over_a_session_ends_both() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("/resume\r");
+    halter
+        .written
+        .wait_for_row(FIRST_SESSION_ROW, "fix the dates");
+
+    let (ended, written) = halter.end_with(Last::Signal(Signal::SIGTERM));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+}
+
+#[test]
+fn a_quit_while_a_new_session_is_got_ready_leaves_halter() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = with_one_session(&server);
+    let id = scratch.session_id();
+    let usual_profile = scratch.path().join("home/.halter/profile.toml");
+    fs::copy(scratch.path().join("profile.toml"), usual_profile).unwrap();
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
+    halter.written.wait_for("The dates are fixed.");
+
+    let (ended, written) = halter.end_with(Last::Keys("/new\r\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_terminal_given_back(&written);
+    let printed = printed_after_the_screen(&written);
+    assert!(printed.contains("The dates are fixed."), "{printed:?}");
+}
+
 #[test]
 fn a_session_opened_and_opened_again_with_checkpoints_switched_off_says_so() {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
@@ -1149,7 +1413,7 @@ fn a_cut_off_session_keeps_its_commands_temporary_files_until_its_prompt_ends() 
 
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_until("\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
@@ -1164,7 +1428,7 @@ fn a_cut_off_session_opened_by_its_id_is_carried_on_with_the_send_key() {
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &id]);
 
     halter.written.wait_for("Prompt 1 was cut off");
-    halter.press_until("\r", || scratch.record().contains("prompt_ended"));
+    halter.press_every(1050, "\r", || scratch.record().contains("prompt_ended"));
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
@@ -1385,6 +1649,15 @@ fn notes_are_kept_edited_deleted_and_typed_on_the_screen_and_a_credential_is_ref
     assert_eq!(server.requests().len(), 0);
 }
 
+/// Leaves the settings page and has `/new` start a session, though this one has no prompt.
+fn start_one_with_the_new_settings(halter: &mut OnTerminal) {
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    halter.press("/new\r");
+    // The list has no session without a prompt, so its own command is named.
+    halter.written.wait_for_a_row("and halter --resume");
+}
+
 #[test]
 fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     let server = ModelServer::start(vec![text("Filled in."), text("Done.")]);
@@ -1432,6 +1705,8 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     // A session opened again reads its own copy, whatever became of the project's skill.
     fs::remove_dir_all(scratch.workspace().join(".agents")).unwrap();
     let session = scratch.session_id();
+    let profile = scratch.path().join("home/.halter/profile.toml");
+    fs::copy(scratch.path().join("profile.toml"), profile).unwrap();
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &session]);
     halter.written.wait_for("Filled in.");
     halter.press("/pdf again\r");
@@ -1439,6 +1714,17 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
         .written
         .wait_until("the second request", || server.requests().len() == 2);
     halter.written.wait_for("Done.");
+    halter.written.wait_until("the second prompt's end", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    halter.written.wait_for(PROMPT_END_MARK);
+    // One that takes its place looks at the project again.
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+    halter.press("/pdf again\r");
+    halter.written.wait_for_a_row("/pdf is not a command.");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
     halter.end_with(Last::Keys("\u{4}"));
     let sent = user_texts(&server.requests()[1].body);
     assert_eq!(sent.last(), Some(&with_skill("/pdf again", "pdf", PDF)));
@@ -1471,7 +1757,10 @@ fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
     halter
         .written
         .wait_for_row(PAGE_ROW + 1, "On. New sessions take none.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Approvals");
+    start_one_with_the_new_settings(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(
@@ -1508,7 +1797,8 @@ fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
     halter
         .written
         .wait_for_a_row("New sessions refuse the call.");
-    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+    start_one_with_the_new_settings(&mut halter);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
