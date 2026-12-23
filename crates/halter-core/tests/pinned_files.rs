@@ -186,7 +186,11 @@ fn an_install_with_a_pipe_or_a_socket_is_refused_without_waiting() {
 
     fs::remove_file(&pipe).unwrap();
     let socket = scratch.path("install/socket");
-    let _listener = UnixListener::bind(&socket).unwrap();
+    // Bound under a shorter path first: macOS takes at most 103 bytes in a socket's address, and
+    // its temporary folder uses up more than half of them.
+    let short = scratch.path("s");
+    let _listener = UnixListener::bind(&short).unwrap();
+    fs::rename(&short, &socket).unwrap();
     assert!(matches!(scratch.pin("install"), Err(PinError::NotAFile(path)) if path == socket));
 }
 
