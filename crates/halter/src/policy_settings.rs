@@ -1,0 +1,134 @@
+//! The settings page's side of the user's policy file: reading it, and changing one setting in it.
+
+use std::path::{Path, PathBuf};
+
+use halter_core::clock::Clock;
+use halter_core::policy::{
+    ChangeOutcome, Policy, PolicyChange, PolicyError, change_policy, read_policy,
+};
+use halter_core::reviewer::Fallback;
+
+use crate::halter_home::{home_folder, policy_path};
+use crate::model_catalog::built_in;
+use crate::own_runtime::wait_here;
+use crate::reviewer_choice::reviewer;
+use crate::run::utc_day;
+use crate::ui::with_home_as_tilde;
+
+/// The user's policy file, as a session in one workspace reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct PolicySettings {
+    /// The file.
+    pub(crate) file: PathBuf,
+    workspace: PathBuf,
+    home: Option<PathBuf>,
+}
+
+impl PolicySettings {
+    /// The policy file for sessions in `workspace`, whose links are followed already, or none
+    /// when Halter has no home folder.
+    pub(crate) fn new(workspace: &Path) -> Option<PolicySettings> {
+        Some(PolicySettings {
+            // The user's editor starts in another folder.
+            file: std::path::absolute(policy_path()?).ok()?,
+            workspace: workspace.to_owned(),
+            home: home_folder(),
+        })
+    }
+
+    /// The policy as a new session would read it now.
+    pub(crate) fn read(&self) -> Result<Policy, PolicyError> {
+        read_policy(Some(&self.file), &self.workspace, self.home.as_deref())
+    }
+
+    /// Makes `change`, which the user chose while the page showed the policy `shown`, and waits
+    /// until the disk has it. When it can't, nothing is written, and the error says why. A
+    /// reviewer is not put in charge when its profile or key would stop new sessions.
+    pub(crate) fn change(
+        &self,
+        shown: &Policy,
+        change: &PolicyChange,
+        clock: &impl Clock,
+    ) -> Result<ChangeOutcome, String> {
+        if let PolicyChange::WhenAsked(who) = change {
+            let today = utc_day(clock.now());
+            reviewer(*who, shown, Fallback::Person, &today, built_in)
+                .map_err(|outcome| outcome.status_and_last_line().1)?;
+        }
+        let home = self.home.as_deref();
+        let changing = change_policy(&self.file, &self.workspace, home, shown, change, clock);
+        wait_here(changing)?.map_err(|error| error.to_string())
+    }
+
+    /// The file that the policy file leads to, when it is a link, with the home folder written
+    /// as `~`.
+    pub(crate) fn leads_to(&self) -> Option<String> {
+        let is_link = std::fs::symlink_metadata(&self.file).is_ok_and(|file| file.is_symlink());
+        let target = is_link.then(|| std::fs::canonicalize(&self.file).ok())?;
+        target.map(|path| with_home_as_tilde(&path, self.home.as_deref()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use halter_core::clock::SystemClock;
+    use halter_core::when_asked::WhenAsked;
+
+    use super::*;
+
+    #[test]
+    fn a_reviewer_that_would_stop_new_sessions_is_not_put_in_charge() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-policy-settings-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let settings = PolicySettings {
+            file: folder.join("policy.toml"),
+            workspace: folder.join("project"),
+            home: Some(folder.clone()),
+        };
+        let text = "[review]\nprofile = \"~/missing.toml\"\n";
+        fs::write(&settings.file, text).unwrap();
+        let shown = settings.read().unwrap();
+
+        let review = PolicyChange::WhenAsked(WhenAsked::Review);
+        let refused = settings.change(&shown, &review, &SystemClock);
+        let kept = fs::read_to_string(&settings.file).unwrap();
+        let refuse = PolicyChange::WhenAsked(WhenAsked::Refuse);
+        let changed = settings.change(&shown, &refuse, &SystemClock);
+
+        fs::remove_dir_all(&folder).unwrap();
+        let why = refused.unwrap_err();
+        assert!(why.contains("the reviewer: "), "{why}");
+        assert!(why.contains("missing.toml"), "{why}");
+        assert_eq!(kept, text);
+        assert!(
+            matches!(changed, Ok(ChangeOutcome::Written(_))),
+            "{changed:?}"
+        );
+    }
+
+    #[test]
+    fn a_policy_file_that_is_a_link_names_the_file_it_leads_to() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-policy-link-{}", std::process::id()));
+        fs::create_dir_all(folder.join("dotfiles")).unwrap();
+        // The temporary folder may itself be a link.
+        let home = fs::canonicalize(&folder).unwrap();
+        let settings = PolicySettings {
+            file: home.join("policy.toml"),
+            workspace: home.join("project"),
+            home: Some(home.clone()),
+        };
+        fs::write(&settings.file, "").unwrap();
+        let of_a_file = settings.leads_to();
+        fs::rename(&settings.file, home.join("dotfiles/halter.toml")).unwrap();
+        std::os::unix::fs::symlink("dotfiles/halter.toml", &settings.file).unwrap();
+        let of_a_link = settings.leads_to();
+
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(of_a_file, None);
+        assert_eq!(of_a_link.as_deref(), Some("~/dotfiles/halter.toml"));
+    }
+}

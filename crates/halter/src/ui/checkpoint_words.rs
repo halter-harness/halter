@@ -108,14 +108,14 @@ impl Checkpoints<'_> {
 }
 
 /// What checkpoints are for.
-const WHAT_THEY_DO: &str =
+pub(crate) const WHAT_THEY_DO: &str =
     "Halter saves your files before each command and edit, so /rewind can undo it.";
 
 /// What follows from having none.
 const NO_FILES_BACK: &str = "/rewind can't restore files.";
 
 /// Why a session takes none, as the start of a sentence.
-fn why_off(reason: &CheckpointsOff) -> String {
+pub(crate) fn why_off(reason: &CheckpointsOff) -> String {
     match reason {
         CheckpointsOff::Flag => "You started Halter with --no-checkpoints".to_owned(),
         CheckpointsOff::Policy => "Your policy file turns them off".to_owned(),
