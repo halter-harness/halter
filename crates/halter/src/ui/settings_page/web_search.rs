@@ -69,7 +69,7 @@ fn status(here: Search, new: Search, is_usable: bool) -> &'static str {
 
 /// The switch. Return turns the search off where the open session has it on, or where new ones
 /// alone do and this one never can, and on everywhere else. `problem` is what keeps new sessions
-/// from it.
+/// from it, so with one it is turned on in this session alone.
 pub(super) fn settings_row(
     policy: &Policy,
     problem: Option<&SearchProblem>,
@@ -78,13 +78,14 @@ pub(super) fn settings_row(
     let (here, new) = (here(in_force), in_new_sessions(policy, problem));
     let has_it = in_force.has_the_search();
     let turns_on = if has_it { here } else { new } != Search::On;
-    let blocked = problem.filter(|_| turns_on && new != Search::On);
+    let not_for_new_ones = problem.filter(|_| turns_on && new != Search::On);
+    let blocked = not_for_new_ones.filter(|_| !has_it);
     let settings = policy.extensions.search.as_ref();
     let then = if blocked.is_some() {
         OnReturn::Nothing
     } else {
         let the_file_has_it_so = settings.is_some_and(|settings| settings.enabled == turns_on);
-        match (turns_on, the_file_has_it_so) {
+        match (turns_on, the_file_has_it_so || not_for_new_ones.is_some()) {
             (true, true) => OnReturn::Open(Sheet::Question(Question::SearchOnHere)),
             (true, false) => OnReturn::Open(Sheet::Question(Question::SearchOn)),
             (false, true) => OnReturn::SwitchSearch(false),
@@ -94,7 +95,7 @@ pub(super) fn settings_row(
     let mut about = vec![format!(
         "Gives the model web_search and web_fetch. {WHAT_IS_SENT}"
     )];
-    match (blocked, problem.filter(|_| new == Search::On)) {
+    match (blocked, problem.filter(|_| new == Search::On || turns_on)) {
         (Some(problem), _) => about.push(cannot_be_on(problem)),
         (None, Some(problem)) => {
             about.extend([
@@ -443,6 +444,14 @@ mod tests {
             let shown = text(&page);
             assert!(in_one_row(&shown).contains(why), "{shown}");
             assert_eq!(press_return(&mut page), Switched::Nothing);
+        }
+        // The open session has it, so it can come back there, and the file stays as it is.
+        for (written, session) in [(OFF, started_with_it(false)), ("", asks())] {
+            let mut page = page(written, Some(refused_host()), session);
+            let shown = text(&page);
+            let why = "New sessions can't use it: the policy file refuses search.example.";
+            assert!(in_one_row(&shown).contains(why), "{shown}");
+            assert_eq!(press_return(&mut page), Switched::HereAlone(true));
         }
     }
 

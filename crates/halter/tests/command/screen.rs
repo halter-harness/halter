@@ -2480,6 +2480,33 @@ fn a_session_opened_again_still_proposes_notes() {
 }
 
 #[test]
+fn a_session_that_began_without_proposed_notes_stays_without_them_when_it_is_opened_again() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "[notes]\npropose = false");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    halter.written.wait_for("The dates are fixed.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+
+    set_policy(&scratch, "");
+    let mut halter = OnTerminal::start_with(&scratch, &["--resume", &scratch.session_id()]);
+    halter.written.wait_for("The dates are fixed.");
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("Approvals");
+    halter.press(&"\u{1b}[B".repeat(3));
+    halter
+        .written
+        .wait_for_a_row("This session goes on without it.");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn no_note_is_proposed_where_the_user_says_so_or_with_no_sandbox() {
     for (policy, flags) in [
         (

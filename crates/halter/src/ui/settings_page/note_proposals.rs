@@ -19,14 +19,15 @@ pub(crate) fn words_for_proposals(on: bool) -> BTreeMap<String, ToolWord> {
 }
 
 /// The switch. Return acts on the open session where that has the tool, and on new ones alone
-/// where it doesn't.
+/// where it doesn't. Where new ones could not use it, it is turned on in this session alone.
 pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
     let word = in_force.tools.get(PROPOSE_NOTE);
     let here = word.is_some_and(|word| *word != ToolWord::Off);
     let in_file = policy.extensions.notes.propose;
     let is_usable = policy.sandbox != Some(SandboxSetting::Outside);
     let turns_on = !(if word.is_some() { here } else { in_file });
-    let is_blocked = turns_on && !in_file && !is_usable;
+    let not_for_new_ones = turns_on && !in_file && !is_usable;
+    let is_blocked = not_for_new_ones && !in_force.can_propose_notes();
     let mut about = vec![
         "Lets the model propose notes about the project. You keep or discard each one in /notes, \
          and no session is sent it before you keep it."
@@ -37,7 +38,7 @@ pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
             "It can't be turned on: {NEW_SESSIONS_ARE_OUTSIDE}."
         ));
     } else {
-        if in_file && !is_usable {
+        if !is_usable && (in_file || turns_on) {
             about.push(format!(
                 "New sessions can't use it: {NEW_SESSIONS_ARE_OUTSIDE}."
             ));
@@ -52,7 +53,7 @@ pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
         does: format!("turn proposed notes {}", on_or_off(turns_on)),
         then: if is_blocked {
             OnReturn::Nothing
-        } else if in_file == turns_on {
+        } else if in_file == turns_on || not_for_new_ones {
             OnReturn::SwitchProposals(turns_on)
         } else {
             OnReturn::Change(PolicyChange::NoteProposals(turns_on))
@@ -206,6 +207,13 @@ mod tests {
                 "On. New sessions can't use it.",
                 "New sessions can't use it: sandbox is \"outside\"",
                 InTheFile(false),
+            ),
+            (
+                &off_and_outside,
+                off(),
+                "Off",
+                "New sessions can't use it: sandbox is \"outside\"",
+                HereAlone(true),
             ),
             (
                 &off_and_outside,

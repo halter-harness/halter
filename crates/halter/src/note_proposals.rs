@@ -9,7 +9,8 @@ use halter_core::added_tool::{
     AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer,
 };
 use halter_core::clock::{Clock, SystemClock};
-use halter_core::notes::Proposal;
+use halter_core::manifest::Manifest;
+use halter_core::notes::{PROPOSE_NOTE, Proposal};
 use halter_core::policy::Policy;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
@@ -49,6 +50,21 @@ pub(crate) fn note_proposals(
         session_id: session_id.to_owned(),
         clock: SystemClock,
     }))
+}
+
+/// The tool that the session `session_id`, which began as `manifest` says, can still use. One that
+/// began without the tool gets none, since the model was never told of it.
+pub(crate) fn note_proposals_for_a_resume(
+    policy: &Policy,
+    sandbox: Option<&SessionSandbox>,
+    manifest: &Manifest,
+    session_id: &str,
+    answering: Answering,
+) -> Option<AddedTool> {
+    let workspace = Path::new(&manifest.workspace);
+    let mut offered = manifest.tools.iter();
+    let had_it = offered.any(|spec| spec.name == PROPOSE_NOTE);
+    note_proposals(policy, workspace, sandbox, session_id, answering).filter(|_| had_it)
 }
 
 fn tool<C: Clock + Debug + 'static>(proposals: NoteProposals<C>) -> AddedTool {
