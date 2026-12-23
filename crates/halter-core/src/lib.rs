@@ -26,6 +26,7 @@ mod destructive_list;
 pub mod event;
 pub mod extension_install;
 pub mod extensions;
+mod file_lock;
 mod finish_check;
 pub mod gate;
 pub mod gate_environment;
