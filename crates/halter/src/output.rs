@@ -152,7 +152,7 @@ mod tests {
     #[tokio::test]
     async fn the_plain_log_shows_the_call_that_a_question_is_about() {
         let call = |shop: &str| {
-            let input = json!({"repo": shop, "title": "A\u{1b}"});
+            let input = json!({"repo": shop, "title": "A\u{1b}\u{202e}\u{e0041}"});
             ("call_0", "github__create_issue", input)
         };
         let question = json!({
@@ -185,7 +185,7 @@ mod tests {
         let printed = String::from_utf8(log.out).unwrap();
         for shop in ["acme/shop", "acme/other"] {
             let asks = format!(
-                "github__create_issue {{\"repo\":\"{shop}\",\"title\":\"A\\u001b\"}}\n  \
+                "github__create_issue {{\"repo\":\"{shop}\",\"title\":\"A\\u001b\\u{{202e}}\\u{{e0041}}\"}}\n  \
                  github create_issue needs a decision: the policy marks it ask\n"
             );
             assert_eq!(printed.matches(&asks).count(), 1, "{printed}");

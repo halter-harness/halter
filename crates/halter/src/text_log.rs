@@ -9,6 +9,7 @@ use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::receipt::Receipt;
 use halter_core::rewind::untouched_text;
+use halter_core::unseen_characters::with_unseen_written_out;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -147,12 +148,14 @@ fn assistant_text(blocks: &[Block]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// A call as the model wrote it. A person can decide on it by this line, so it hides nothing.
 fn tool_call(name: &str, input: &Value) -> String {
-    match (name, input["command"].as_str(), input["path"].as_str()) {
-        ("shell", Some(command), _) => format!("$ {}\n", shown(command)),
-        ("edit", _, Some(path)) => format!("edit {}\n", shown(path)),
-        _ => format!("{} {}\n", shown(name), shown(&input.to_string())),
-    }
+    let call = match (name, input["command"].as_str(), input["path"].as_str()) {
+        ("shell", Some(command), _) => format!("$ {command}\n"),
+        ("edit", _, Some(path)) => format!("edit {path}\n"),
+        _ => format!("{name} {input}\n"),
+    };
+    with_unseen_written_out(&call)
 }
 
 /// The call to an MCP server's tool that `line` asks about, with its whole input, where `lines`
