@@ -555,10 +555,12 @@ mod tests {
     use halter_core::model::ModelFailure;
     use halter_core::profile::Profile;
     use halter_core::receipt::FilesUntouched;
+    use halter_core::session::Event;
     use halter_core::tool_word::ToolWord;
     use jiff::Timestamp;
 
     use super::*;
+    use crate::ui::sample::session_started;
 
     #[test]
     fn the_instructions_line_names_a_cut_only_when_there_was_one() {
@@ -572,6 +574,21 @@ mod tests {
         assert_eq!(
             instructions_line(&read(900)),
             "AGENTS.md read: 10 bytes, 900 bytes past the limit cut\n"
+        );
+    }
+
+    #[test]
+    fn the_first_line_names_the_session_its_model_and_its_folder() {
+        let Event::Recorded(first) = session_started() else {
+            unreachable!("session_started gives a recorded line");
+        };
+
+        let shown = render(&first).unwrap();
+
+        assert_eq!(
+            shown.lines().next().unwrap(),
+            "session 0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90 started: example-model-1 through \
+             openai-compatible, working in /home/dev/dates"
         );
     }
 
