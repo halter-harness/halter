@@ -97,11 +97,12 @@ pub(crate) struct GateQuestion {
 
 impl GateQuestion {
     /// The question an `approval_requested` line asks about the call of `command`, under the
-    /// session's `boundary`.
+    /// session's `boundary`, in the folder `project`.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
         command: &str,
+        project: &Path,
         boundary: Option<&Boundary>,
     ) -> GateQuestion {
         let (findings, script_files, changed_beside, more_changed_beside, runs_unshown_code) =
@@ -119,7 +120,7 @@ impl GateQuestion {
                     more_changed_beside,
                     runs_unshown_code,
                 ),
-                Question::Hosts { hosts } => return hosts_question(call_id, hosts),
+                Question::Hosts { hosts } => return hosts_question(call_id, hosts, project),
             };
         GateQuestion {
             call_id: call_id.to_owned(),
@@ -185,23 +186,23 @@ pub(crate) fn settled(shown_at: Option<Timestamp>, wait: SignedDuration, now: Ti
         .is_some_and(|from| now >= from)
 }
 
-/// What the hosts question says above the policy line. A host listed there by name may lead
-/// to this machine or a private network, which a host allowed for the session may not.
-const HOSTS_IN_THE_POLICY: &str = "To allow them in every session, put them in the allowed_hosts \
-    list of the [network] table in your policy file. A host listed there may also lead to this \
-    machine or a private network, so list only names you trust:";
+/// What the hosts question says above the policy line. A host listed there leads only to public
+/// addresses, as one allowed for the session does.
+const HOSTS_IN_THE_POLICY: &str = "To allow them in every session of this project, add these \
+    lines at the end of your policy file. Commands can then send data to them without asking:";
 
 /// The question about `hosts`, which the proxy refused while the command of `call_id` ran. It
-/// also gives the line that allows them in every session, since Halter never writes the
-/// policy file.
-fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
+/// also gives the lines that allow them in every session, since the answer covers only this one.
+fn hosts_question(call_id: &str, hosts: &[String], project: &Path) -> GateQuestion {
+    // The library quotes each value, so a quote in a name can't end it.
+    let folder = toml::Value::from(with_unseen_written_out(&project.to_string_lossy()));
     let shown_hosts: Vec<String> = hosts
         .iter()
         .map(|host| with_unseen_written_out(host))
         .collect();
     let listed: Vec<String> = shown_hosts
         .iter()
-        .map(|host| format!("\"{host}\""))
+        .map(|host| toml::Value::from(host.as_str()).to_string())
         .collect();
     GateQuestion {
         call_id: call_id.to_owned(),
@@ -210,8 +211,9 @@ fn hosts_question(call_id: &str, hosts: &[String]) -> GateQuestion {
         finding: HOSTS_FINDING.to_owned(),
         reach: HOSTS_IN_THE_POLICY.to_owned(),
         script_files: vec![
-            "[network]".to_owned(),
-            format!("allowed_hosts = [{}]", listed.join(", ")),
+            "[[project]]".to_owned(),
+            format!("path = {folder}"),
+            format!("public_hosts = [{}]", listed.join(", ")),
         ],
         files: Vec::new(),
         command_top: 0,
@@ -360,7 +362,11 @@ mod tests {
     }
 
     fn asked(command: &str, boundary: Option<&Boundary>) -> GateQuestion {
-        GateQuestion::new("call_1", &teardown(), command, boundary)
+        GateQuestion::new("call_1", &teardown(), command, project(), boundary)
+    }
+
+    fn project() -> &'static Path {
+        Path::new("/home/dev/code/dates")
     }
 
     #[test]
@@ -393,23 +399,27 @@ mod tests {
         let hosts = Question::Hosts {
             hosts: vec!["pypi.org".to_owned(), "files.example:8443".to_owned()],
         };
-        let question = GateQuestion::new("call_1", &hosts, "pip install x", None);
+        let question = GateQuestion::new("call_1", &hosts, "pip install x", project(), None);
         assert_eq!(question.asking, Asking::Hosts);
         assert_eq!(question.first_line(), HOSTS_REFUSED);
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
         assert_eq!(
             question.script_files,
             [
-                "[network]",
-                "allowed_hosts = [\"pypi.org\", \"files.example:8443\"]"
+                "[[project]]",
+                "path = \"/home/dev/code/dates\"",
+                "public_hosts = [\"pypi.org\", \"files.example:8443\"]"
             ]
         );
-        assert!(
-            question
-                .reach
-                .contains("may also lead to this machine or a private network")
-        );
         assert_eq!(question.allow_key(), KeyHint::new("y", ALLOW_THEM));
+
+        let odd = Question::Hosts {
+            hosts: vec!["pypi.org\",\"*.com".to_owned()],
+        };
+        let odd = GateQuestion::new("call_1", &odd, "curl", Path::new("/a\"b\nc"), None);
+        let policy: toml::Table = odd.script_files.join("\n").parse().unwrap();
+        let project = &policy["project"][0];
+        assert_eq!(project["public_hosts"].as_array().unwrap().len(), 1);
         assert_eq!(
             question.other_keys(),
             [KeyHint::new("n", KEEP_REFUSING_THEM)]
@@ -441,7 +451,8 @@ mod tests {
             more_changed_beside: 0,
             runs_unshown_code: false,
         };
-        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None);
+        let question =
+            GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", project(), None);
         assert!(!question.command.contains('\u{1b}'));
         assert!(!question.finding.contains('\u{1b}'));
         assert!(
@@ -481,7 +492,7 @@ mod tests {
                 more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
-            GateQuestion::new("call_1", &question, "./a.sh", None)
+            GateQuestion::new("call_1", &question, "./a.sh", project(), None)
         };
         let four = vec![
             script("a.sh"),

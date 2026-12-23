@@ -21,6 +21,8 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
 use crate::clock::Clock;
+use crate::grant::Mask;
+use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart};
@@ -57,6 +59,8 @@ pub struct ProgramSandbox {
     pub(crate) temp: PathBuf,
     /// The program's own proxy. None when it may reach no host.
     pub(crate) proxy: Option<Arc<RunningProxy>>,
+    /// Hides the program's credentials and its proxy's password in what it writes.
+    pub(crate) mask: Mask,
 }
 
 /// What holds the program.
@@ -78,8 +82,9 @@ pub struct RunningProgram {
     closed: ClosedNames,
     temp: PathBuf,
     last_words: LastWords,
+    mask: Mask,
     /// Kept open for as long as the program runs.
-    _proxy: Option<Arc<RunningProxy>>,
+    proxy: Option<Arc<RunningProxy>>,
 }
 
 /// What a bubblewrap sandbox needs once its program has ended.
@@ -142,8 +147,9 @@ impl ProgramSandbox {
             bubblewrap,
             closed,
             temp: self.temp.clone(),
-            last_words: LastWords::of(errors),
-            _proxy: self.proxy.clone(),
+            last_words: LastWords::of(errors, self.mask.fresh()),
+            mask: self.mask.fresh(),
+            proxy: self.proxy.clone(),
         };
         Ok((running, ProgramPipes { input, output }))
     }
@@ -210,12 +216,27 @@ impl RunningProgram {
         }
     }
 
+    /// The hosts the program reached through its proxy, and those it was refused, since the last
+    /// time this was asked. A secret of the program's in a name is hidden.
+    pub fn take_network_use(&self) -> NetworkUse {
+        let proxy = self.proxy.as_ref();
+        let mut used = proxy.map_or_else(NetworkUse::default, |proxy| proxy.take_network_use());
+        self.mask.network(&mut used);
+        used
+    }
+
+    /// `written`, which came from the program, with a name in place of each secret that Halter gave
+    /// it: its credentials and the password of its proxy.
+    pub fn hide_secrets(&self, written: &[u8]) -> Vec<u8> {
+        self.mask.whole(written)
+    }
+
     /// Ends the program and everything it started, but for what `start` says of macOS, and returns
     /// the last of what it wrote to its error output, which may be empty. Drop its pipes first: a
     /// server ends when its input closes, and one that has not within 2 seconds is made to.
     ///
-    /// The returned text is the program's own. It may hold its credentials, and anything that
-    /// acts on a terminal.
+    /// The returned text is the program's own, with the names of its credentials in place of their
+    /// values. It may hold anything that acts on a terminal.
     pub async fn end(mut self, clock: &impl Clock) -> String {
         self.process.end_within(END_TIME_LIMIT, clock).await;
         if let Some(bubblewrap) = &mut self.bubblewrap {
@@ -293,18 +314,16 @@ struct LastWords {
 }
 
 impl LastWords {
-    fn of(mut errors: ChildStderr) -> LastWords {
+    fn of(mut errors: ChildStderr, mut mask: Mask) -> LastWords {
         let kept = Arc::new(Mutex::new(Vec::new()));
         let keep = Arc::clone(&kept);
         let reading = tokio::spawn(async move {
             let mut part = [0_u8; 4096];
             // A failed read ends the output as its close does.
             while let Ok(read @ 1..) = errors.read(&mut part).await {
-                let mut kept = keep.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.extend_from_slice(&part[..read]);
-                let too_many = kept.len().saturating_sub(MOST_LAST_WORDS);
-                kept.drain(..too_many);
+                keep_end(&keep, &mask.push(&part[..read]));
             }
+            keep_end(&keep, &mask.end());
         });
         LastWords { kept, reading }
     }
@@ -319,6 +338,15 @@ impl LastWords {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         String::from_utf8_lossy(&kept).trim().to_owned()
     }
+}
+
+/// Adds `more` to what is kept, and drops the start of it past the limit. A credential is hidden
+/// by then, since one cut in two would no longer be found.
+fn keep_end(kept: &Mutex<Vec<u8>>, more: &[u8]) {
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.extend_from_slice(more);
+    let too_many = kept.len().saturating_sub(MOST_LAST_WORDS);
+    kept.drain(..too_many);
 }
 
 impl Drop for LastWords {

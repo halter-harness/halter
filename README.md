@@ -160,6 +160,8 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
+In the terminal UI, `/settings` changes who answers, the checkpoints and how the screen looks. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. New sessions use the change, and an open one keeps the settings it started with.
+
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 
 Checkpoints are kept in a folder per project under `$HALTER_HOME/checkpoints`. A session drops the old ones of its own project only, so delete the folder of a project you no longer open, which starts with the project's name.

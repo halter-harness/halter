@@ -8,15 +8,18 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+futures-util.workspace = true
 halter-core = { path = "../halter-core" }
-rmcp = { workspace = true, features = ["client", "transport-async-rw"] }
+reqwest = { workspace = true, features = ["rustls", "http2", "system-proxy", "stream"] }
+rmcp = { workspace = true, features = ["client", "transport-async-rw", "transport-streamable-http-client"] }
 serde_json.workspace = true
+sse-stream.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }
 
 [dev-dependencies]
 jiff.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util"] }
 
 [lints]
 workspace = true

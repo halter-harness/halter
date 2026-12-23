@@ -1044,6 +1044,7 @@ dependencies = [
  "clap",
  "halter-acp",
  "halter-core",
+ "halter-mcp",
  "halter-models",
  "jiff 1.1.1",
  "nix",
@@ -1063,10 +1064,13 @@ name = "halter-mcp"
 version = "0.0.1"
 dependencies = [
  "base64",
+ "futures-util",
  "halter-core",
  "jiff 1.1.1",
+ "reqwest",
  "rmcp",
  "serde_json",
+ "sse-stream",
  "thiserror",
  "tokio",
 ]
@@ -2248,7 +2252,10 @@ version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0bd0df65c02a8f9ea22a93879a9dffb1636f1ec5fb248b932067c1f2d7e7e50"
 dependencies = [
+ "base64",
+ "bytes",
  "futures",
+ "http",
  "indexmap 2.15.0",
  "jiff 1.1.1",
  "libc",
@@ -2257,6 +2264,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sse-stream",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -2687,6 +2695,19 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

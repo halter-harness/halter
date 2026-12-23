@@ -1445,6 +1445,75 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
 }
 
 #[test]
+fn a_setting_changed_on_the_page_is_in_the_policy_file_with_the_rest_kept() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    let before = "# mine\nwhen_asked = \"refuse\" # for now\n";
+    fs::write(&policy, before).unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &[]);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/settings\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 1, "On, kept for 30 days");
+    halter.press("\r\r");
+    halter
+        .written
+        .wait_for_row(PAGE_ROW - 2, "Turn checkpoints off?");
+    // A yes counts only once the question has been in sight for a moment.
+    let changed = || fs::read_to_string(&policy).unwrap() != before;
+    halter.press_until("y", changed);
+    halter
+        .written
+        .wait_for_row(PAGE_ROW + 1, "On. New sessions take none.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        format!("{before}\n[checkpoints]\nenabled = false\n")
+    );
+    assert_eq!(server.requests().len(), 0);
+}
+
+#[test]
+fn a_policy_file_broken_in_the_editor_shows_its_line_until_it_is_put_right() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    fs::create_dir_all(policy.parent().unwrap()).unwrap();
+    fs::write(&policy, "when_asked = \"ask\"\n").unwrap();
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    // The first time it leaves an error on line 2, and the second time it takes the line out.
+    let editor = "f() { if grep -q wrong \"$1\"; then printf 'when_asked = \"refuse\"\\n' > \"$1\"; \
+        else echo 'wrong =' >> \"$1\"; fi; }; f";
+    // The editor starts in another folder, where this path would lead elsewhere.
+    let env = [("VISUAL", editor), ("HALTER_HOME", "../home/.halter")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/settings\r");
+    halter.written.wait_for_a_row("Ask me");
+    halter.press("e");
+    halter
+        .written
+        .wait_for_a_row("policy.toml has an error on line 2");
+    halter.press("e");
+    halter
+        .written
+        .wait_for_a_row("New sessions refuse the call.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn an_editor_that_is_not_there_changes_nothing_and_says_so() {
     let server = ModelServer::start(Vec::new());
     let scratch = Scratch::new(&server.base_url);

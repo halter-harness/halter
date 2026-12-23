@@ -14,7 +14,7 @@ use crate::checkpoint_store::serve_job::StorePaths;
 use crate::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
 use crate::clock::Clock;
 use crate::extension_install::{CertificateCheck, ExtensionInstall};
-use crate::grant::{GrantError, GrantedValues, Grants, Mask};
+use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
 use crate::host_rule::{BadHost, HostRule};
 use crate::manifest::PromptFacts;
@@ -394,6 +394,10 @@ impl SessionSandbox {
         let settings = server.settings;
         let temp = beside(&self.rules.temp, &format!(".mcp-{}", server.name));
         let files = extension_files(&self.rules, server.install, settings.workspace, &temp)?;
+        let current: Vec<(OsString, OsString)> = current.into_iter().collect();
+        let password = server.password;
+        let mask = mask_for(&settings.credentials, &current)
+            .also_hiding(&password.forms(), "[proxy password]");
         let mut environment =
             clean_environment(current, &settings.credentials, &temp.join("cache"), &temp)
                 .with_paths_that(
@@ -407,7 +411,6 @@ impl SessionSandbox {
                 return Err(ServerSandboxError::NoCredential(name.clone()));
             }
         }
-        let password = server.password;
         let way_out = if settings.hosts.is_empty() {
             None
         } else {
@@ -434,6 +437,7 @@ impl SessionSandbox {
             environment: environment.passed,
             temp,
             proxy,
+            mask,
         })
     }
 
