@@ -210,3 +210,40 @@ fn a_resumed_session_keeps_the_search_only_while_it_is_on() {
     assert!(last_result(2).contains("address"), "{}", last_result(2));
     assert!(last_result(4).contains("not set up"), "{}", last_result(4));
 }
+
+#[test]
+fn a_resumed_session_that_never_had_the_search_hears_nothing_of_it() {
+    let model = ModelServer::start(vec![text("One."), text("Two.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_policy(&scratch, "");
+    ended_well(&output(run(&scratch)));
+
+    // A new session would be told that this search is off.
+    let policy = "[search]\nenabled = true\n[rules]\nrefused_hosts = [\"*.parallel.ai\"]";
+    set_policy(&scratch, policy);
+    let resumed = output(scratch.resume(&["Read the page."]));
+
+    ended_well(&resumed);
+    let error_output = printed(&resumed.stderr);
+    assert!(!error_output.contains("web search"), "{error_output}");
+    assert_eq!(offered(&model.requests()[1].body), ["shell", "edit"]);
+}
+
+#[test]
+fn a_key_too_short_to_hide_is_said_at_the_start() {
+    let notice = "halter: The value of EXAMPLE_SEARCH_KEY, the key of the web search, is shorter \
+                  than 8 characters, so it is not masked in output.";
+    for (key, is_said) in [("1234567", true), ("12345678", false)] {
+        let model = ModelServer::start(vec![text("I can't tell.")]);
+        let scratch = Scratch::on_disk(&model.base_url);
+        set_policy(&scratch, &format!("[search]\nkey = \"{KEY_NAME}\""));
+
+        let mut run = run(&scratch);
+        run.env(KEY_NAME, key);
+        let done = output(run);
+
+        ended_well(&done);
+        let error_output = printed(&done.stderr);
+        assert_eq!(error_output.contains(notice), is_said, "{error_output}");
+    }
+}
