@@ -231,6 +231,39 @@ async fn a_file_in_a_hidden_folder_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn a_readable_folder_in_a_hidden_one_can_be_read_and_not_changed() {
+    let scratch = Scratch::new();
+    let skill = scratch.path("home/.halter/sessions/example/skills/pdf");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "Fill in the form.").unwrap();
+    fs::write(scratch.path("home/.halter/policy.toml"), SECRET).unwrap();
+    let mut rules = scratch.rules();
+    rules.hidden.push(scratch.path("home/.halter"));
+    rules
+        .readable
+        .push(scratch.path("home/.halter/sessions/example/skills"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    let file = skill.join("SKILL.md");
+
+    let read = run(&mut shell, &format!("cat '{}'", file.display())).await;
+    assert!(read.output.contains("Fill in the form."), "{}", read.output);
+
+    let folder = skill.display();
+    for change in [
+        format!("echo changed > '{folder}/SKILL.md'"),
+        format!("echo new > '{folder}/new.md'"),
+        format!("rm '{folder}/SKILL.md'"),
+        format!("mv '{folder}' '{folder}-2'"),
+        format!("chmod 777 '{folder}/SKILL.md'"),
+    ] {
+        let run = run(&mut shell, &change).await;
+        assert_ne!(exit_code(&run), 0, "{change}: {}", run.output);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "Fill in the form.");
+    assert_eq!(fs::read_dir(&skill).unwrap().count(), 1);
+}
+
+#[tokio::test]
 async fn a_credential_file_the_policy_hides_cannot_be_read() {
     let scratch = Scratch::new();
     fs::write(scratch.path("work/.env"), SECRET).unwrap();
