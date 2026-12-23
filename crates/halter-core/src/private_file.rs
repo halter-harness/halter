@@ -8,9 +8,9 @@ use std::path::Path;
 /// Writes `bytes` to `path`, readable by the user alone, making its folder when missing.
 ///
 /// The whole file is written to `beside`, a path in the same folder that no other process uses
-/// now, and then takes the place of the old one. What a killed Halter left at `beside` is removed. A kill part way or a full disk leaves the old
-/// file. Only when the very last step fails, the flush of the folder, is the new one there, and a
-/// power cut may undo it.
+/// now, and then takes the place of the old one. What a killed Halter left at `beside` is
+/// removed. A kill part way or a full disk leaves the old file. Only when the very last step
+/// fails, the flush of the folder, is the new one there, and a power cut may undo it.
 pub(crate) fn replace_private_file(path: &Path, beside: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().unwrap_or(path);
     make_private_folder(folder)?;
