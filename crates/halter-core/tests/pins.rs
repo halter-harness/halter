@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::pinned_files::{FolderFile, PinnedFiles, pin_contents};
-use halter_core::pins::{ApprovedPin, Pin, PinnedTool, Pins, PinsError};
+use halter_core::pins::{ApprovedPin, ApprovedServer, Opening, Pin, PinnedTool, Pins, PinsError};
 use serde_json::json;
 
 /// A scratch folder with a place for a pins file, removed when dropped.
@@ -87,13 +87,22 @@ fn approved(pin: Pin) -> ApprovedPin {
     }
 }
 
+fn approved_server(pin: Pin) -> ApprovedServer {
+    ApprovedServer {
+        approved_at: "2026-12-22T10:00:00.000Z".parse().unwrap(),
+        opening: Opening::Initialize,
+        pin,
+    }
+}
+
 #[test]
 fn what_is_written_is_read_back_and_only_the_user_can_read_it() {
     let scratch = Scratch::new();
     assert_eq!(Pins::read(&scratch.file()).unwrap(), Pins::default());
 
     let mut pins = Pins::default();
-    pins.servers.insert("github".to_owned(), approved(github()));
+    pins.servers
+        .insert("github".to_owned(), approved_server(github()));
     pins.hooks
         .insert("no-publish".to_owned(), approved(Pin::default()));
     pins.write(&scratch.file()).unwrap();
@@ -117,7 +126,8 @@ fn what_is_written_is_read_back_and_only_the_user_can_read_it() {
 fn pins_that_could_not_be_read_again_are_not_written() {
     let scratch = Scratch::new();
     let mut pins = Pins::default();
-    pins.servers.insert("github".to_owned(), approved(github()));
+    pins.servers
+        .insert("github".to_owned(), approved_server(github()));
     pins.write(&scratch.file()).unwrap();
 
     let mut deep = pins.clone();
@@ -130,7 +140,7 @@ fn pins_that_could_not_be_read_again_are_not_written() {
             ..tool("")
         },
     );
-    deep.servers.insert("deep".to_owned(), approved(pin));
+    deep.servers.insert("deep".to_owned(), approved_server(pin));
     assert!(matches!(
         deep.write(&scratch.file()),
         Err(PinsError::NotWritten { .. })
