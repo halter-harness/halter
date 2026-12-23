@@ -1069,6 +1069,7 @@ dependencies = [
  "jiff 1.1.1",
  "reqwest",
  "rmcp",
+ "serde",
  "serde_json",
  "sse-stream",
  "thiserror",
