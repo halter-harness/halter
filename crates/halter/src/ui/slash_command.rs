@@ -1,7 +1,10 @@
 //! The commands typed after a slash in the writing area, and the list that offers them.
 
+use std::borrow::Cow;
+
 use halter_core::notes::NoteText;
 
+use crate::skill_commands::SkillCommand;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::theme::ThemeName;
 
@@ -24,6 +27,13 @@ pub(crate) enum SlashCommand {
     Notes,
     /// Keeps this note about the project.
     Remember(NoteText),
+    /// Sends these words with the skill they name.
+    Skill {
+        /// What the user typed, the skill's name included.
+        words: String,
+        /// The words with the skill's instructions, as the session gets them.
+        message: String,
+    },
     /// Leaves Halter.
     Quit,
 }
@@ -32,9 +42,9 @@ pub(crate) enum SlashCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Choice {
     /// What the row offers, as it would be typed.
-    pub(crate) label: &'static str,
+    pub(crate) label: Cow<'static, str>,
     /// What it does, in a few words.
-    pub(crate) about: &'static str,
+    pub(crate) about: Cow<'static, str>,
     /// What Enter on the row does.
     pub(crate) then: Then,
 }
@@ -45,7 +55,7 @@ pub(crate) enum Then {
     /// Runs the command.
     Run(SlashCommand),
     /// Puts the command's name in the writing area, so its choices are listed next.
-    Fill(&'static str),
+    Fill(Cow<'static, str>),
 }
 
 /// The command that takes a note after it.
@@ -54,48 +64,48 @@ const REMEMBER: &str = "/remember";
 /// The commands, in the order the list shows them.
 static COMMANDS: [Choice; 9] = [
     Choice {
-        label: "/view",
-        about: "how much of each step to show: outline, folded or full",
-        then: Then::Fill("/view "),
+        label: Cow::Borrowed("/view"),
+        about: Cow::Borrowed("how much of each step to show: outline, folded or full"),
+        then: Then::Fill(Cow::Borrowed("/view ")),
     },
     Choice {
-        label: "/spacing",
-        about: "roomy or compact",
-        then: Then::Fill("/spacing "),
+        label: Cow::Borrowed("/spacing"),
+        about: Cow::Borrowed("roomy or compact"),
+        then: Then::Fill(Cow::Borrowed("/spacing ")),
     },
     Choice {
-        label: "/theme",
-        about: "auto, dark, light or the terminal's own colours",
-        then: Then::Fill("/theme "),
+        label: Cow::Borrowed("/theme"),
+        about: Cow::Borrowed("auto, dark, light or the terminal's own colours"),
+        then: Then::Fill(Cow::Borrowed("/theme ")),
     },
     Choice {
-        label: "/status",
-        about: "tokens, cache and cost for every turn",
+        label: Cow::Borrowed("/status"),
+        about: Cow::Borrowed("tokens, cache and cost for every turn"),
         then: Then::Run(SlashCommand::Status),
     },
     Choice {
-        label: "/rewind",
-        about: "take back what an earlier prompt changed",
+        label: Cow::Borrowed("/rewind"),
+        about: Cow::Borrowed("take back what an earlier prompt changed"),
         then: Then::Run(SlashCommand::Rewind),
     },
     Choice {
-        label: "/notes",
-        about: "read, answer and change your notes about this project",
+        label: Cow::Borrowed("/notes"),
+        about: Cow::Borrowed("read, answer and change your notes about this project"),
         then: Then::Run(SlashCommand::Notes),
     },
     Choice {
-        label: REMEMBER,
-        about: "add a note about this project that new sessions get",
-        then: Then::Fill("/remember "),
+        label: Cow::Borrowed(REMEMBER),
+        about: Cow::Borrowed("add a note about this project that new sessions get"),
+        then: Then::Fill(Cow::Borrowed("/remember ")),
     },
     Choice {
-        label: "/help",
-        about: "every key",
+        label: Cow::Borrowed("/help"),
+        about: Cow::Borrowed("every key"),
         then: Then::Run(SlashCommand::Help),
     },
     Choice {
-        label: "/quit",
-        about: "leave Halter",
+        label: Cow::Borrowed("/quit"),
+        about: Cow::Borrowed("leave Halter"),
         then: Then::Run(SlashCommand::Quit),
     },
 ];
@@ -103,18 +113,18 @@ static COMMANDS: [Choice; 9] = [
 /// The choices after `/view`.
 static VIEWS: [Choice; 3] = [
     Choice {
-        label: "outline",
-        about: "one line for each step",
+        label: Cow::Borrowed("outline"),
+        about: Cow::Borrowed("one line for each step"),
         then: Then::Run(SlashCommand::View(View::Outline)),
     },
     Choice {
-        label: "folded",
-        about: "long output and diffs folded",
+        label: Cow::Borrowed("folded"),
+        about: Cow::Borrowed("long output and diffs folded"),
         then: Then::Run(SlashCommand::View(View::Folded)),
     },
     Choice {
-        label: "full",
-        about: "everything, as the model got it",
+        label: Cow::Borrowed("full"),
+        about: Cow::Borrowed("everything, as the model got it"),
         then: Then::Run(SlashCommand::View(View::Full)),
     },
 ];
@@ -122,13 +132,13 @@ static VIEWS: [Choice; 3] = [
 /// The choices after `/spacing`.
 static SPACINGS: [Choice; 2] = [
     Choice {
-        label: "roomy",
-        about: "an empty row between steps",
+        label: Cow::Borrowed("roomy"),
+        about: Cow::Borrowed("an empty row between steps"),
         then: Then::Run(SlashCommand::Spacing(Spacing::Roomy)),
     },
     Choice {
-        label: "compact",
-        about: "no empty rows, for a small window",
+        label: Cow::Borrowed("compact"),
+        about: Cow::Borrowed("no empty rows, for a small window"),
         then: Then::Run(SlashCommand::Spacing(Spacing::Compact)),
     },
 ];
@@ -136,23 +146,23 @@ static SPACINGS: [Choice; 2] = [
 /// The choices after `/theme`.
 static THEMES: [Choice; 4] = [
     Choice {
-        label: "auto",
-        about: "dark or light, as the terminal's background is",
+        label: Cow::Borrowed("auto"),
+        about: Cow::Borrowed("dark or light, as the terminal's background is"),
         then: Then::Run(SlashCommand::Theme(ThemeName::Auto)),
     },
     Choice {
-        label: "dark",
-        about: "light text on dark ink",
+        label: Cow::Borrowed("dark"),
+        about: Cow::Borrowed("light text on dark ink"),
         then: Then::Run(SlashCommand::Theme(ThemeName::Dark)),
     },
     Choice {
-        label: "light",
-        about: "dark text on a pale background",
+        label: Cow::Borrowed("light"),
+        about: Cow::Borrowed("dark text on a pale background"),
         then: Then::Run(SlashCommand::Theme(ThemeName::Light)),
     },
     Choice {
-        label: "terminal",
-        about: "the terminal's own 16 colours, no fills",
+        label: Cow::Borrowed("terminal"),
+        about: Cow::Borrowed("the terminal's own 16 colours, no fills"),
         then: Then::Run(SlashCommand::Theme(ThemeName::Terminal)),
     },
 ];
@@ -163,18 +173,38 @@ pub(crate) fn is_command(text: &str) -> bool {
     text.starts_with('/')
 }
 
+/// Whether `label`, such as `/view`, is a command of Halter's own.
+pub(crate) fn is_built_in(label: &str) -> bool {
+    COMMANDS.iter().any(|command| command.label == label)
+}
+
 /// The rows the list shows for what has been typed: the commands whose names start with it,
 /// or once a command and a space are typed, that command's choices that start with what
-/// follows. Nothing is listed past that, or for text that is not a command.
-pub(crate) fn choices(text: &str) -> Vec<Choice> {
+/// follows. The `skills` come after Halter's own commands. Nothing is listed past that, or for
+/// text that is not a command.
+pub(crate) fn choices(text: &str, skills: &[SkillCommand]) -> Vec<Choice> {
     if !is_command(text) {
         return Vec::new();
     }
     // No label holds a space or a line break, so text with more of them than this matches
     // nothing.
     match text.split_once(' ') {
-        None => starting_with(&COMMANDS, text),
+        None => {
+            let mut listed = starting_with(&COMMANDS, text);
+            let called = skills.iter().filter(|skill| skill.label.starts_with(text));
+            listed.extend(called.map(skill_choice));
+            listed
+        }
         Some((name, typed)) => starting_with(arguments(name), typed),
+    }
+}
+
+/// The row for a skill, which says that what it does is in its author's words.
+fn skill_choice(skill: &SkillCommand) -> Choice {
+    Choice {
+        label: Cow::Owned(skill.label.clone()),
+        about: Cow::Owned(format!("skill: {}", skill.description)),
+        then: Then::Fill(Cow::Owned(format!("{} ", skill.label))),
     }
 }
 
@@ -183,8 +213,8 @@ pub(crate) fn choices(text: &str) -> Vec<Choice> {
 pub(crate) fn completed(text: &str, choice: &Choice) -> String {
     match (text.split_once(' '), &choice.then) {
         (Some((name, _)), _) => format!("{name} {}", choice.label),
-        (None, Then::Fill(name)) => (*name).to_owned(),
-        (None, Then::Run(_)) => choice.label.to_owned(),
+        (None, Then::Fill(name)) => name.clone().into_owned(),
+        (None, Then::Run(_)) => choice.label.clone().into_owned(),
     }
 }
 
@@ -207,12 +237,19 @@ fn arguments(name: &str) -> &'static [Choice] {
     }
 }
 
-/// Reads a whole command as typed, or says in a few words why it is not one.
-pub(crate) fn parse(text: &str) -> Result<SlashCommand, String> {
+/// Reads a whole command as typed, which may call one of `skills`, or says in a few words why it
+/// is not one.
+pub(crate) fn parse(text: &str, skills: &[SkillCommand]) -> Result<SlashCommand, String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let Some((name, rest)) = words.split_first() else {
         return Err(format!("{text} is not a command"));
     };
+    if let Some(skill) = skills.iter().find(|skill| skill.label == *name) {
+        return Ok(SlashCommand::Skill {
+            words: text.to_owned(),
+            message: skill.message(text),
+        });
+    }
     let Some(command) = COMMANDS.iter().find(|command| command.label == *name) else {
         return Err(format!(
             "{name} is not a command · a space first sends it as words"
@@ -242,7 +279,10 @@ pub(crate) fn parse(text: &str) -> Result<SlashCommand, String> {
 
 /// What a command that takes one of its choices says when it got something else.
 fn takes(name: &str) -> String {
-    let labels: Vec<&str> = arguments(name).iter().map(|choice| choice.label).collect();
+    let labels: Vec<&str> = arguments(name)
+        .iter()
+        .map(|choice| choice.label.as_ref())
+        .collect();
     match labels.split_last() {
         Some((last, [])) => format!("{name} takes {last}"),
         Some((last, others)) => format!("{name} takes {} or {last}", others.join(", ")),
@@ -252,10 +292,13 @@ fn takes(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::called_skill::with_skill;
+
     use super::*;
 
-    fn labels(text: &str) -> Vec<&'static str> {
-        choices(text).iter().map(|choice| choice.label).collect()
+    fn labels(text: &str) -> Vec<String> {
+        let listed = choices(text, &[]).into_iter();
+        listed.map(|choice| choice.label.into_owned()).collect()
     }
 
     #[test]
@@ -280,7 +323,7 @@ mod tests {
     fn the_list_keeps_the_commands_that_start_with_what_is_typed() {
         assert_eq!(labels("/s"), ["/spacing", "/status"]);
         assert_eq!(labels("/sp"), ["/spacing"]);
-        assert_eq!(labels("/x"), Vec::<&str>::new());
+        assert_eq!(labels("/x"), Vec::<String>::new());
     }
 
     #[test]
@@ -292,37 +335,40 @@ mod tests {
 
     #[test]
     fn nothing_is_listed_for_words_or_for_a_finished_command() {
-        assert_eq!(labels(" /view"), Vec::<&str>::new());
-        assert_eq!(labels("fix /view"), Vec::<&str>::new());
-        assert_eq!(labels("/view full more"), Vec::<&str>::new());
-        assert_eq!(labels("/help "), Vec::<&str>::new());
-        assert_eq!(labels("/view\nfull"), Vec::<&str>::new());
+        assert_eq!(labels(" /view"), Vec::<String>::new());
+        assert_eq!(labels("fix /view"), Vec::<String>::new());
+        assert_eq!(labels("/view full more"), Vec::<String>::new());
+        assert_eq!(labels("/help "), Vec::<String>::new());
+        assert_eq!(labels("/view\nfull"), Vec::<String>::new());
     }
 
     #[test]
     fn a_whole_command_is_read_with_its_choice() {
         assert_eq!(
-            parse("/view outline"),
+            parse("/view outline", &[]),
             Ok(SlashCommand::View(View::Outline))
         );
-        assert_eq!(parse("/view  full "), Ok(SlashCommand::View(View::Full)));
         assert_eq!(
-            parse("/spacing compact"),
+            parse("/view  full ", &[]),
+            Ok(SlashCommand::View(View::Full))
+        );
+        assert_eq!(
+            parse("/spacing compact", &[]),
             Ok(SlashCommand::Spacing(Spacing::Compact))
         );
-        assert_eq!(parse("/help"), Ok(SlashCommand::Help));
-        assert_eq!(parse("/status"), Ok(SlashCommand::Status));
-        assert_eq!(parse("/quit"), Ok(SlashCommand::Quit));
+        assert_eq!(parse("/help", &[]), Ok(SlashCommand::Help));
+        assert_eq!(parse("/status", &[]), Ok(SlashCommand::Status));
+        assert_eq!(parse("/quit", &[]), Ok(SlashCommand::Quit));
     }
 
     #[test]
     fn remember_takes_the_text_after_it_as_it_was_typed() {
         let note = |text| SlashCommand::Remember(NoteText::new(text).unwrap());
         assert_eq!(
-            parse("/remember  Use tabs,  not spaces. "),
+            parse("/remember  Use tabs,  not spaces. ", &[]),
             Ok(note("Use tabs,  not spaces."))
         );
-        assert_eq!(parse("/remember /view full"), Ok(note("/view full")));
+        assert_eq!(parse("/remember /view full", &[]), Ok(note("/view full")));
         for (text, why) in [
             ("/remember ", "the note is empty"),
             (
@@ -330,27 +376,27 @@ mod tests {
                 "a note is one line, and this has more",
             ),
         ] {
-            assert_eq!(parse(text), Err(why.to_owned()));
+            assert_eq!(parse(text, &[]), Err(why.to_owned()));
         }
-        assert_eq!(labels("/remember Use tabs."), Vec::<&str>::new());
+        assert_eq!(labels("/remember Use tabs."), Vec::<String>::new());
     }
 
     #[test]
     fn a_wrong_command_says_why_and_how_to_send_words() {
         assert_eq!(
-            parse("/usr/bin is missing"),
+            parse("/usr/bin is missing", &[]),
             Err("/usr/bin is not a command · a space first sends it as words".to_owned())
         );
         assert_eq!(
-            parse("/view sideways"),
+            parse("/view sideways", &[]),
             Err("/view takes outline, folded or full".to_owned())
         );
         assert_eq!(
-            parse("/spacing"),
+            parse("/spacing", &[]),
             Err("/spacing takes roomy or compact".to_owned())
         );
         assert_eq!(
-            parse("/quit now"),
+            parse("/quit now", &[]),
             Err("/quit takes nothing after it".to_owned())
         );
     }
@@ -360,5 +406,34 @@ mod tests {
         assert!(is_command("/view"));
         assert!(!is_command(" /view"));
         assert!(!is_command("look at /etc/hosts"));
+    }
+
+    fn pdf_and_plan() -> [SkillCommand; 2] {
+        ["pdf", "plan"].map(|name| SkillCommand::new(name, "Fills in forms.", "Run fill.py."))
+    }
+
+    #[test]
+    fn skills_are_listed_after_the_commands_in_their_authors_words() {
+        let listed = choices("/", &pdf_and_plan());
+        let last: Vec<&str> = listed.iter().map(|choice| choice.label.as_ref()).collect();
+        assert_eq!(last[8..], ["/quit", "/pdf", "/plan"]);
+        assert_eq!(listed[9].about, "skill: Fills in forms.");
+        let listed = choices("/pd", &pdf_and_plan());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(completed("/pd", &listed[0]), "/pdf ");
+        assert_eq!(choices("/pdf fill", &pdf_and_plan()), []);
+    }
+
+    #[test]
+    fn a_skill_is_called_with_all_that_follows_its_name() {
+        let words = "/pdf fill in  form.pdf\nand save it";
+        assert_eq!(
+            parse(words, &pdf_and_plan()),
+            Ok(SlashCommand::Skill {
+                words: words.to_owned(),
+                message: with_skill(words, "pdf", "Run fill.py."),
+            })
+        );
+        assert!(parse("/pdfs", &pdf_and_plan()).is_err());
     }
 }

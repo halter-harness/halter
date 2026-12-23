@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
-use halter_core::attached_files::words_to_send_again;
+use halter_core::attached_files::{without_called_skill, words_to_send_again};
 use halter_core::boundary::Boundary;
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
@@ -33,6 +33,7 @@ use serde_json::Value;
 
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
+use crate::skill_commands::SkillCommand;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Copied;
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
@@ -312,6 +313,8 @@ const NOT_COPIED: &str =
 pub(crate) struct State {
     /// The conversation so far.
     pub(crate) items: Vec<Item>,
+    /// The skills the user can call by typing their names.
+    pub(crate) skills: Vec<SkillCommand>,
     /// The text being written.
     pub(crate) writing: TextArea<'static>,
     /// What the session is doing.
@@ -468,6 +471,7 @@ impl State {
     pub(crate) fn new() -> State {
         State {
             items: Vec::new(),
+            skills: Vec::new(),
             writing: TextArea::default(),
             activity: Activity::Idle,
             meter: None,
@@ -812,7 +816,8 @@ impl State {
                 self.message_became_a_prompt(text);
                 self.prompt_started = Some(line.ts);
                 self.activity = Activity::Working;
-                self.items.push(Item::Prompt { text: text.clone() });
+                let text = without_called_skill(text).to_owned();
+                self.items.push(Item::Prompt { text });
             }
             Entry::TurnStarted { .. } => {
                 self.activity = Activity::Waiting(line.ts);
@@ -1295,7 +1300,7 @@ impl State {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let text = self.text();
         let typed_command = slash_command::is_command(&text);
-        let choices = slash_command::choices(&text);
+        let choices = slash_command::choices(&text, &self.skills);
         let new_line = key
             .modifiers
             .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT);
@@ -1608,7 +1613,7 @@ impl State {
 
     /// The rows of the command list for what is written, and which one is chosen.
     pub(crate) fn command_list(&self) -> (Vec<Choice>, usize) {
-        let choices = slash_command::choices(&self.text());
+        let choices = slash_command::choices(&self.text(), &self.skills);
         let chosen = self.chosen(&choices);
         (choices, chosen)
     }
@@ -1634,7 +1639,7 @@ impl State {
                 return None;
             }
             Some(Then::Run(command)) => command.clone(),
-            None => match slash_command::parse(text) {
+            None => match slash_command::parse(text, &self.skills) {
                 Ok(command) => command,
                 Err(why) => {
                     self.note = Some(why);
@@ -1672,6 +1677,9 @@ impl State {
             SlashCommand::Rewind => self.open_rewind(),
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
+            SlashCommand::Skill { words, message } => {
+                return Some(self.send_message(words, message));
+            }
             SlashCommand::Quit => return Some(Action::Quit),
         }
         None
@@ -2033,22 +2041,28 @@ impl State {
             return None;
         }
         self.clear_writing();
-        self.sent.push(text.clone());
+        Some(self.send_message(text.clone(), text))
+    }
+
+    /// Sends `message` for the `words` the user wrote, which are the same unless they called a
+    /// skill.
+    fn send_message(&mut self, words: String, message: String) -> Action {
+        self.sent.push(words);
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
-                text: text.clone(),
+                text: message.clone(),
                 recorded: false,
             });
         }
         if self.runs() {
-            return Some(Action::Send(text));
+            return Action::Send(message);
         }
         // A new prompt is what the user wants to watch, wherever they had scrolled to.
         self.follow_the_newest();
         // The prompt counts as running from now, so a quick second Enter or Ctrl+C acts on it
         // before its first line comes back.
         self.activity = Activity::Working;
-        Some(Action::Send(text))
+        Action::Send(message)
     }
 
     /// Drops the waiting message a prompt started from: one sent just as the last prompt ended
@@ -2101,10 +2115,10 @@ impl State {
             .into_iter()
             .partition(|message| message.recorded);
         self.waiting = unread;
-        self.items.extend(
-            read.into_iter()
-                .map(|message| Item::Message { text: message.text }),
-        );
+        self.items
+            .extend(read.into_iter().map(|message| Item::Message {
+                text: without_called_skill(&message.text).to_owned(),
+            }));
     }
 
     /// Shows each of `notices`, such as a warning found before the session started.
@@ -2667,6 +2681,44 @@ mod tests {
                 text: "also check leap years".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn a_called_skill_is_sent_whole_and_shown_as_the_words_typed() {
+        let mut state = State::new();
+        let pdf = SkillCommand::new("pdf", "Fills in forms.", "Run fill.py.");
+        let message = |words| pdf.message(words);
+        let sent = |words| Some(Action::Send(message(words)));
+        state.skills = vec![pdf.clone()];
+        typed(&mut state, "/pd");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.text(), "/pdf ");
+        typed(&mut state, "a.pdf");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), sent("/pdf a.pdf"));
+        let prompt = serde_json::json!({"prompt": 1, "text": message("/pdf a.pdf")});
+        state.take_event(line(1, "00:00.000", "prompt_started", prompt));
+        state.take_event(turn_started(2, "00:00.000"));
+
+        typed(&mut state, "/pdf b.pdf");
+        assert_eq!(state.take_key(press(KeyCode::Enter)), sent("/pdf b.pdf"));
+        let second = serde_json::json!({"prompt": 1, "text": message("/pdf b.pdf")});
+        state.take_event(line(3, "00:01.000", "user_message", second));
+        state.take_event(turn_started(4, "00:03.000"));
+
+        assert_eq!(state.waiting, []);
+        assert_eq!(
+            state.items,
+            [
+                Item::Prompt {
+                    text: "/pdf a.pdf".to_owned()
+                },
+                Item::Message {
+                    text: "/pdf b.pdf".to_owned()
+                }
+            ]
+        );
+        state.take_key(press(KeyCode::Up));
+        assert_eq!(state.text(), "/pdf b.pdf", "sent again, it calls the skill");
     }
 
     #[test]
@@ -3742,7 +3794,8 @@ mod tests {
         typed(&mut state, "/v");
         state.take_key(press(KeyCode::Enter));
         assert_eq!(state.text(), "/view ");
-        let labels: Vec<&str> = state.command_list().0.iter().map(|c| c.label).collect();
+        let (listed, _) = state.command_list();
+        let labels: Vec<&str> = listed.iter().map(|c| c.label.as_ref()).collect();
         assert_eq!(labels, ["outline", "folded", "full"]);
 
         state.take_key(press(KeyCode::Down));

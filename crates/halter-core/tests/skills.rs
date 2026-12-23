@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use halter_core::extensions::SkillPlace;
 use halter_core::skills::{
     FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, SkillError,
-    copy_skills, find_skills, split_at_limit, waiting_copy,
+    copy_skills, find_skills, fitting_in_the_list, waiting_copy,
 };
 use nix::sys::stat::Mode;
 
@@ -406,22 +406,18 @@ fn the_list_ends_at_twenty_skills_or_eight_kibibytes() {
         .map(|number| skill_with_line(&scratch, &format!("skill-{number}"), 100))
         .collect();
 
-    let (fitting, past) = split_at_limit(many.clone());
-
-    assert_eq!(fitting, many[..MOST_SKILLS_LISTED]);
-    assert_eq!(past, many[MOST_SKILLS_LISTED..]);
+    assert_eq!(fitting_in_the_list(many.iter()), MOST_SKILLS_LISTED);
 
     let half = MOST_SKILL_LIST_BYTES / 2;
     let two = |second: usize| {
-        let skills = vec![
+        let skills = [
             skill_with_line(&scratch, "first", half),
             skill_with_line(&scratch, "second", second),
         ];
-        let (fitting, past) = split_at_limit(skills);
-        (fitting.len(), past.len())
+        fitting_in_the_list(skills.iter())
     };
-    assert_eq!(two(half), (2, 0));
-    assert_eq!(two(half + 1), (1, 1));
+    assert_eq!(two(half), 2);
+    assert_eq!(two(half + 1), 1);
 }
 
 fn mode(path: &Path) -> u32 {

@@ -3,7 +3,7 @@
 
 mod ansi_text;
 mod background;
-mod checkpoint_words;
+pub(crate) mod checkpoint_words;
 mod clipboard;
 mod code_colours;
 mod cut_off_bar;
@@ -16,7 +16,7 @@ mod foreground;
 pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
-mod item_lines;
+pub(crate) mod item_lines;
 mod key_list;
 mod key_names;
 mod layout;
@@ -37,7 +37,7 @@ mod selection;
 mod session_picker;
 mod settings;
 mod short_id;
-mod slash_command;
+pub(crate) mod slash_command;
 mod small_file;
 mod state;
 mod status_page;
@@ -56,12 +56,15 @@ use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::event::Line;
+use halter_core::extensions::{Extensions, OfferedSkill};
+use halter_core::grant::GrantedValues;
 use halter_core::profile::Profile;
 use halter_core::record::in_use;
 use halter_core::resume::reopen;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
 use halter_core::session_list::{SessionList, sessions_of};
+use halter_core::skills::SKILLS_FOLDER;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
@@ -77,6 +80,7 @@ use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::unapplied_settings_warnings;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
+use crate::skill_commands::{SkillCommand, skill_commands};
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::glyphs::Glyphs;
@@ -138,6 +142,10 @@ struct Opening {
     mouse: Mouse,
     /// The user's notes about the project, or why there is nowhere to keep them.
     notes: Result<ProjectNotes, String>,
+    /// The skills line 0 offers the model.
+    offered: Vec<OfferedSkill>,
+    /// The credentials the session was granted.
+    granted: GrantedValues,
 }
 
 /// What a screen before the session's found out and took hold of, which the session's screen
@@ -324,7 +332,8 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         &setup.checkpoints,
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
-    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted);
+    let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
+    let offered = offered(manifest.extensions.as_ref());
     let earlier = stopped.lines().to_vec();
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -334,6 +343,8 @@ fn ready_again(args: OpenArgs, session_id: &str) -> Result<Opening, Outcome> {
         session_dir: args.session.session_dir,
         mouse: mouse(args.no_mouse),
         notes,
+        offered,
+        granted,
     })
 }
 
@@ -392,7 +403,9 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         session_dir.as_deref(),
         &setup.checkpoints,
     );
-    let notes = ProjectNotes::new(&setup.workspace, granted_values(setup.os_sandbox.as_ref()));
+    let granted = granted_values(setup.os_sandbox.as_ref());
+    let notes = ProjectNotes::new(&setup.workspace, granted.clone());
+    let offered = offered(setup.extensions.as_ref());
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         facts,
@@ -403,7 +416,14 @@ fn ready_new(args: OpenArgs) -> Result<Opening, Outcome> {
         session_dir,
         mouse: mouse(args.no_mouse),
         notes,
+        offered,
+        granted,
     })
+}
+
+/// The skills a session offers the model, from what its line 0 says of its `extensions`.
+fn offered(extensions: Option<&Extensions>) -> Vec<OfferedSkill> {
+    extensions.map_or_else(Vec::new, |extensions| extensions.skills.clone())
 }
 
 /// Starts the session and shows it until it has ended. `taken` is what a screen before this
@@ -412,15 +432,21 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
     let Opening {
         start,
         facts,
-        start_notices,
+        start_notices: mut notices,
         earlier,
         session_dir,
         mouse,
         notes,
+        offered,
+        granted,
     } = opening;
     let session_id = facts.session_id.clone();
     let closed_session = session_id.clone();
     let closed_in = session_dir.clone();
+    let skills_copy = sessions_dir(session_dir.clone())
+        .map_err(Outcome::CannotRun)?
+        .join(&session_id)
+        .join(SKILLS_FOLDER);
     let print = move |state: &State| {
         let command = carry_on_command(state.activity, &session_id, session_dir.as_deref());
         print_conversation(state, &session_id, &command);
@@ -434,12 +460,16 @@ fn show(opening: Opening, taken: Option<Taken>, runtime: Runtime) -> Result<Outc
             ),
         };
         let handle = start().map_err(Outcome::from)?;
+        // The session's folder holds the copy of its skills from when the session has started.
+        let (skills, uncallable) = skill_commands(&offered, &skills_copy, &granted);
+        notices.extend(uncallable);
         let looks = looks.unwrap_or_else(Looks::ask);
         let given = Given {
-            notices: start_notices,
+            notices,
             earlier,
             mouse,
             notes,
+            skills,
         };
         Ok::<_, Outcome>(run_both(handle, signals, facts, given, looks, print).await)
     });
@@ -684,6 +714,8 @@ struct Given {
     mouse: Mouse,
     /// The user's notes about the project, or why there is nowhere to keep them.
     notes: Result<ProjectNotes, String>,
+    /// The skills the user can call.
+    skills: Vec<SkillCommand>,
 }
 
 /// Runs the screen on a thread of its own and the session on this one, until the session has
@@ -706,6 +738,7 @@ async fn run_both(
         earlier,
         mouse,
         notes,
+        skills,
     } = given;
     let mut screen = match take_the_screen(mouse) {
         Ok(screen) => screen,
@@ -724,6 +757,7 @@ async fn run_both(
     let screen_thread = thread::spawn(move || {
         let mut state = State::new();
         state.use_settings(settings, settings_problem);
+        state.skills = skills;
         state.show_earlier(&earlier);
         state.add_notices(notices);
         state.colour_support = looks.colour_support;

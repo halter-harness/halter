@@ -142,7 +142,7 @@ fn name(left_out: &LeftOut) -> String {
 }
 
 /// `bytes` in the largest unit it fills, with one digit after the point below ten of them.
-fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1 << 30, "GB"), (1 << 20, "MB"), (1 << 10, "KB")];
     UNITS.iter().find(|(unit, _)| bytes >= *unit).map_or_else(
         || format!("{bytes} bytes"),

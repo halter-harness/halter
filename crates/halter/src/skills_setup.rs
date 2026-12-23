@@ -1,6 +1,7 @@
 //! Which of the user's skills a new session gets, and the copy of them that it reads.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use halter_core::extensions::{OfferedSkill, SkillPlace};
 use halter_core::grant::GrantedValues;
@@ -8,7 +9,7 @@ use halter_core::pins::{ApprovedPin, PinChange, Pins};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::skills::{
     FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, copy_skills,
-    find_skills, split_at_limit, waiting_copy,
+    find_skills, fitting_in_the_list, waiting_copy,
 };
 
 use crate::halter_home::{home_folder, pins_path};
@@ -122,6 +123,60 @@ fn shows_too_much(
         .map(|file| format!("commands are not allowed to read its file {file}"))
 }
 
+/// What becomes of one of the skills that were found.
+#[derive(Debug)]
+pub(crate) enum Standing {
+    /// A session gets it: its files are what the user approved.
+    On(Skill),
+    /// The user has not approved it.
+    NotApproved,
+    /// It is not what the user approved, and these are the differences.
+    Changed(Vec<PinChange>),
+    /// The user approved it, and it can't be used for this reason.
+    Unusable(String),
+    /// It is the user's own, and a project's skill of the same name is on.
+    BehindTheProjects,
+    /// The skills before it fill the list the model gets.
+    PastTheLimit,
+}
+
+impl Standing {
+    /// The skill, when a session gets it.
+    fn skill(&self) -> Option<&Skill> {
+        if let Standing::On(skill) = self {
+            Some(skill)
+        } else {
+            None
+        }
+    }
+}
+
+/// What becomes of each skill in `found`, in the same order, with what `pins` approve and when
+/// `refusal` gives a reason against some.
+pub(crate) fn standings(
+    found: &FoundSkills,
+    pins: &Pins,
+    refusal: impl Fn(&Skill) -> Option<String>,
+) -> Vec<Standing> {
+    let mut standings: Vec<Standing> = Vec::new();
+    for skill in &found.skills {
+        // The project's comes first. One that can't be used leaves the user's own in place.
+        let is_taken = matches!(standings.last(), Some(Standing::On(on)) if on.name == skill.name);
+        standings.push(match pins.skills.get(&skill.approval_name()) {
+            _ if is_taken => Standing::BehindTheProjects,
+            // What nobody approved is not even read.
+            None => Standing::NotApproved,
+            Some(yes) => as_approved(skill, yes, &refusal),
+        });
+    }
+    let fitting = fitting_in_the_list(standings.iter().filter_map(Standing::skill));
+    let on = standings.iter_mut().filter(|one| one.skill().is_some());
+    for past in on.skip(fitting) {
+        *past = Standing::PastTheLimit;
+    }
+    standings
+}
+
 /// Of the skills that were `found`, those that `pins` approve, that `refusal` gives no reason against
 /// and that fit in the list, and a sentence for each thing the user should know.
 fn choose(
@@ -129,66 +184,89 @@ fn choose(
     pins: &Pins,
     refusal: impl Fn(&Skill) -> Option<String>,
 ) -> (Vec<Skill>, Vec<String>) {
-    let mut notices: Vec<String> = found
-        .unreadable
-        .iter()
-        .map(|(folder, error)| {
-            let folder = shown_in_order(&folder.to_string_lossy());
-            format!("Halter leaves out the skills in {folder}, because {error}.")
-        })
-        .collect();
+    let mut notices = unreadable_places(found);
     let mut waiting = Vec::new();
-    let mut usable: Vec<Skill> = Vec::new();
-    for skill in &found.skills {
-        let yes = pins.skills.get(&skill.approval_name());
-        // The project's comes first. One that can't be used leaves the user's own in place.
-        if usable.last().is_some_and(|used| used.name == skill.name) {
-            if yes.is_some() {
-                notices.push(format!(
-                    "Halter leaves out your own skill {0}, because this project has one named {0}.",
-                    shown_in_order(&skill.name)
-                ));
+    let mut past = Vec::new();
+    let mut chosen = Vec::new();
+    for (skill, standing) in found.skills.iter().zip(standings(found, pins, refusal)) {
+        let name = name_among(skill, found);
+        match standing {
+            Standing::On(skill) => chosen.push(skill),
+            Standing::NotApproved => waiting.push(name),
+            Standing::Changed(changes) => {
+                let why = format!("it changed since you approved it: {}", changed(&changes));
+                let left_out = left_out(&[name], &why);
+                notices.push(format!("{left_out} {}", how_to_approve("it")));
             }
-            continue;
-        }
-        let Some(yes) = yes else {
-            // What nobody approved is not even read.
-            waiting.push(name_among(skill, found));
-            continue;
-        };
-        let read = as_approved(skill, yes);
-        match read.and_then(|read| refusal(&read).map_or(Ok(read), Err)) {
-            Ok(read) => usable.push(read),
-            Err(why) => notices.push(left_out(&[name_among(skill, found)], &why)),
+            Standing::Unusable(why) => notices.push(left_out(&[name], &why)),
+            // Without a yes it would not be on either way.
+            Standing::BehindTheProjects if pins.skills.contains_key(&skill.approval_name()) => {
+                notices.push(behind_the_projects(&skill.name));
+            }
+            Standing::BehindTheProjects => {}
+            Standing::PastTheLimit => past.push(skill.name.clone()),
         }
     }
     if !waiting.is_empty() {
         let them = if waiting.len() == 1 { "it" } else { "them" };
-        notices.push(left_out(&waiting, &format!("you have not approved {them}")));
+        let left_out = left_out(&waiting, &format!("you have not approved {them}"));
+        notices.push(format!("{left_out} {}", how_to_approve(them)));
     }
-    let (chosen, past) = split_at_limit(usable);
     if !past.is_empty() {
-        let names: Vec<String> = past.into_iter().map(|skill| skill.name).collect();
-        let limit = format!(
-            "a session gets at most {MOST_SKILLS_LISTED} skills and {} KiB of their descriptions",
-            MOST_SKILL_LIST_BYTES / 1024
-        );
-        notices.push(left_out(&names, &limit));
+        notices.push(left_out(&past, &past_the_limit()));
     }
     (chosen, notices)
 }
 
-/// The skill, when its files are what the user said `yes` to, or why it can't be used.
-fn as_approved(skill: &FoundSkill, yes: &ApprovedPin) -> Result<Skill, String> {
-    let read = Skill::read(skill).map_err(|error| error.to_string())?;
-    match read.pin().changes_since(&yes.pin).as_slice() {
-        [] => Ok(read),
-        changes => Err(changed(changes)),
+/// A sentence for each place whose skills could not be looked for.
+pub(crate) fn unreadable_places(found: &FoundSkills) -> Vec<String> {
+    let sentence = |(folder, error): &(PathBuf, io::Error)| {
+        let folder = shown_in_order(&folder.to_string_lossy());
+        format!("Halter leaves out the skills in {folder}, because {error}.")
+    };
+    found.unreadable.iter().map(sentence).collect()
+}
+
+/// The sentence for the user's own skill `name` when the project's of that name is on.
+pub(crate) fn behind_the_projects(name: &str) -> String {
+    format!(
+        "Halter leaves out your own skill {0}, because this project has one named {0}.",
+        shown_in_order(name)
+    )
+}
+
+/// Why the skills past the end of the list are left out.
+pub(crate) fn past_the_limit() -> String {
+    format!(
+        "a session gets at most {MOST_SKILLS_LISTED} skills and {} KB of their descriptions",
+        MOST_SKILL_LIST_BYTES / 1024
+    )
+}
+
+/// The sentence that says how the user can approve `them`, the skill or skills just named.
+fn how_to_approve(them: &str) -> String {
+    format!("To read and approve {them}, run halter skills review in a terminal.")
+}
+
+/// What becomes of a skill that the user said `yes` to.
+fn as_approved(
+    skill: &FoundSkill,
+    yes: &ApprovedPin,
+    refusal: impl Fn(&Skill) -> Option<String>,
+) -> Standing {
+    let read = match Skill::read(skill) {
+        Ok(read) => read,
+        Err(error) => return Standing::Unusable(error.to_string()),
+    };
+    let changes = read.pin().changes_since(&yes.pin);
+    if !changes.is_empty() {
+        return Standing::Changed(changes);
     }
+    refusal(&read).map_or(Standing::On(read), Standing::Unusable)
 }
 
 /// The skill's name, with whose it is when both places have one of that name.
-fn name_among(skill: &FoundSkill, found: &FoundSkills) -> String {
+pub(crate) fn name_among(skill: &FoundSkill, found: &FoundSkills) -> String {
     let same_name = |other: &&FoundSkill| other.name == skill.name;
     match skill.from {
         _ if found.skills.iter().filter(same_name).count() < 2 => skill.name.clone(),
@@ -198,7 +276,7 @@ fn name_among(skill: &FoundSkill, found: &FoundSkills) -> String {
 }
 
 /// The sentence that says the skills `names` are left out, and `why`.
-fn left_out(names: &[String], why: &str) -> String {
+pub(crate) fn left_out(names: &[String], why: &str) -> String {
     let skills = if names.len() == 1 { "skill" } else { "skills" };
     let sentence = format!(
         "Halter leaves out the {skills} {}, because {why}.",
@@ -220,13 +298,13 @@ fn names_in_words(names: &[String]) -> String {
     }
 }
 
-/// What changed in a skill since the user's yes: the first change, and how many more there are.
-fn changed(changes: &[PinChange]) -> String {
+/// The first of the `changes` since the user's yes, and how many more there are.
+pub(crate) fn changed(changes: &[PinChange]) -> String {
     let first = changes.first().map(PinChange::to_string);
     let first = first.unwrap_or_default();
     match changes.len().saturating_sub(1) {
-        0 => format!("it changed since you approved it: {first}"),
-        more => format!("it changed since you approved it: {first}, and {more} more"),
+        0 => first,
+        more => format!("{first}, and {more} more"),
     }
 }
 
@@ -298,7 +376,7 @@ mod tests {
             [
                 "Halter leaves out the skill skill-10, because it is the first.",
                 "Halter leaves out the skills skill-31, skill-32, skill-33, skill-34, skill-35 and \
-                 3 more, because a session gets at most 20 skills and 8 KiB of their descriptions."
+                 3 more, because a session gets at most 20 skills and 8 KB of their descriptions."
             ]
         );
     }
@@ -327,7 +405,8 @@ mod tests {
             notices,
             [
                 "Halter leaves out the skill pdf (this project's), because it changed since you \
-                 approved it: the file SKILL.md has changed."
+                 approved it: the file SKILL.md has changed. To read and approve it, run halter \
+                 skills review in a terminal."
             ]
         );
 
@@ -337,7 +416,8 @@ mod tests {
         assert_eq!(
             notices[1],
             "Halter leaves out the skill pdf (your own), because it changed since you approved \
-             it: the file SKILL.md has changed."
+             it: the file SKILL.md has changed. To read and approve it, run halter skills review \
+             in a terminal."
         );
     }
 
@@ -352,7 +432,7 @@ mod tests {
             notices,
             [
                 "Halter leaves out the skill form\\u{1b}[2J s\\u{202e}, because you have not \
-                 approved it."
+                 approved it. To read and approve it, run halter skills review in a terminal."
             ]
         );
     }
