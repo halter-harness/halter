@@ -15,7 +15,9 @@ pub struct HostRule {
     /// The hosts allowed only while they lead to public addresses, each as it was written.
     public: Vec<(String, HostEntry)>,
     /// The hosts the user allowed while the session ran.
-    allowed_in_session: Vec<HostEntry>,
+    allowed_in_session: Vec<(String, HostEntry)>,
+    /// The hosts that the user took back since they last allowed them.
+    taken_back: Vec<String>,
     refused: Vec<HostEntry>,
 }
 
@@ -100,6 +102,7 @@ impl HostRule {
             allowed: read_entries(allowed_hosts, "allowed_hosts")?,
             public: Vec::new(),
             allowed_in_session: Vec::new(),
+            taken_back: Vec::new(),
             refused: read_entries(refused_hosts, "refused_hosts")?,
         })
     }
@@ -136,15 +139,38 @@ impl HostRule {
             Pattern::Exact(_) => {}
             Pattern::Under(_) => return Err(bad()),
         }
-        if !self.allowed_in_session.contains(&entry) {
-            self.allowed_in_session.push(entry);
+        let known = |(_, allowed): &(String, HostEntry)| *allowed == entry;
+        if !self.allowed_in_session.iter().any(known) {
+            self.allowed_in_session.push((host.to_owned(), entry));
         }
+        self.taken_back.retain(|text| text != host);
         Ok(())
     }
 
-    /// Takes back every host that `allow` added.
-    pub fn forget_allowed(&mut self) {
+    /// The hosts that `allow` added, as they were written.
+    pub(crate) fn hosts_allowed_in_session(&self) -> Vec<String> {
+        let texts = self.allowed_in_session.iter().map(|(text, _)| text);
+        texts.cloned().collect()
+    }
+
+    /// Takes back `host`, written as `hosts_allowed_in_session` gives it, until `allow` adds it
+    /// again.
+    pub fn take_back(&mut self, host: &str) {
+        self.allowed_in_session.retain(|(text, _)| text != host);
+        self.taken_back.push(host.to_owned());
+    }
+
+    /// Takes back every host that `allow` added but the ones in `recorded`, and adds those that
+    /// are missing. One that `take_back` took back stays so, since the record may not have that
+    /// yet.
+    pub fn allow_only(&mut self, recorded: &[String]) {
         self.allowed_in_session.clear();
+        for host in recorded {
+            if !self.taken_back.contains(host) {
+                // What the rule doesn't take stays refused, as it was when the user said yes.
+                let _ = self.allow(host);
+            }
+        }
     }
 
     /// Makes what the public hosts say of `host` the same as `written` says, a policy's
@@ -173,7 +199,7 @@ impl HostRule {
             .allowed
             .iter()
             .chain(self.public.iter().map(|(_, entry)| entry))
-            .chain(&self.allowed_in_session)
+            .chain(self.allowed_in_session.iter().map(|(_, entry)| entry))
             .filter(|entry| entry.pattern.covers(&asked.pattern))
             .flat_map(HostEntry::ports)
             .collect::<Vec<_>>();
@@ -279,7 +305,7 @@ impl HostRule {
             .allowed
             .iter()
             .chain(self.public.iter().map(|(_, entry)| entry))
-            .chain(&self.allowed_in_session)
+            .chain(self.allowed_in_session.iter().map(|(_, entry)| entry))
             .filter(|entry| entry.pattern.matches(&target.host))
             .collect();
         let name = match &target.host {

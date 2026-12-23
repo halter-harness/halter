@@ -28,6 +28,8 @@ use crate::ui::theme::{Theme, ThemeName, marks};
 
 mod allowed_hosts;
 
+pub(crate) use allowed_hosts::taken_back;
+
 /// The empty columns between two columns of a table.
 const COLUMN_GAP: usize = 3;
 
@@ -143,6 +145,8 @@ pub(crate) enum Asked {
     Close,
     /// To change this setting in the policy file, which held the policy given with it.
     Change(Box<Policy>, PolicyChange),
+    /// To take back this host, which the user allowed for the session.
+    TakeBack(String),
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -236,8 +240,16 @@ struct Row {
     /// What Return does on it.
     does: String,
     then: OnReturn,
-    /// The change that `x` makes on it, which takes away what the row stands for.
-    removes: Option<PolicyChange>,
+    /// What `x` on it takes away, which is what the row stands for.
+    removes: Option<Removal>,
+}
+
+/// Something that `x` takes away.
+enum Removal {
+    /// A host of this project's list in the policy file.
+    ProjectHost(String),
+    /// A host that the user allowed for the session.
+    SessionHost(String),
 }
 
 /// What Return on a row does.
@@ -447,9 +459,14 @@ impl SettingsPage {
             KeyCode::Char('e' | 'E') => return Asked::OpenFile(None),
             KeyCode::Char('x' | 'X') => {
                 let row = rows.into_iter().nth(self.sheet().chosen);
-                if let Some(change) = row.and_then(|row| row.removes) {
-                    return Asked::Change(Box::new(policy), change);
-                }
+                return match row.and_then(|row| row.removes) {
+                    Some(Removal::ProjectHost(host)) => {
+                        let allowed = false;
+                        Asked::Change(Box::new(policy), PolicyChange::Host { host, allowed })
+                    }
+                    Some(Removal::SessionHost(host)) => Asked::TakeBack(host),
+                    None => Asked::Nothing,
+                };
             }
             KeyCode::Enter => {
                 let row = rows.get(self.sheet().chosen);

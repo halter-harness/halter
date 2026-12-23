@@ -134,6 +134,7 @@ fn retry_promised(path: &[&Line]) -> bool {
             | Entry::ToolCallStarted { .. }
             | Entry::ToolCallFinished { .. }
             | Entry::CheckpointFailed { .. }
+            | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
@@ -191,6 +192,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }
+        | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
@@ -240,6 +242,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ModelCallStopped { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::CheckpointFailed { .. }
+        | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
         | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }

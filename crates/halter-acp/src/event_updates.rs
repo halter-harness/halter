@@ -168,6 +168,7 @@ impl EventUpdates {
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
             | Entry::ApprovalDecided { .. }
+            | Entry::SessionChanged(_)
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }
