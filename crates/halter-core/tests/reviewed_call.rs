@@ -795,6 +795,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         gate_environment: GateEnvironment::default(),
         os_sandbox: None,
         checkpoints: CheckpointSetup::Off(CheckpointsOff::Flag),
+        skills: None,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

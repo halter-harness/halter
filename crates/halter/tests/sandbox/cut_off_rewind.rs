@@ -135,6 +135,7 @@ async fn rewound(
         gate_environment: GateEnvironment::default(),
         os_sandbox: Some(sandbox(scratch)),
         checkpoints: CheckpointSetup::On(Box::new(store)),
+        skills: None,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),

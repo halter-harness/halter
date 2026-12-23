@@ -162,7 +162,8 @@ struct Opening {
     start: Box<dyn FnOnce() -> Result<OpenSessionHandle, SessionError> + Send>,
     shown: Shown,
     begins: Begins,
-    /// The skills line 0 offers the model.
+    /// The skills that commands can read, which the user can call: line 0's, without those that
+    /// were taken away since.
     offered: Vec<OfferedSkill>,
     /// The credentials the session is granted.
     granted: GrantedValues,
@@ -487,8 +488,9 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
+    let skills = setup.skills.clone();
+    let offered = skills.unwrap_or_else(|| offered(manifest.extensions.as_ref()));
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
-    let offered = offered(manifest.extensions.as_ref());
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
     Ok(Opening {

@@ -135,6 +135,7 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
         gate_environment: gate_environment(),
         os_sandbox,
         checkpoints,
+        skills: None,
         decision: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
