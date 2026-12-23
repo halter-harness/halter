@@ -1,11 +1,13 @@
 //! `halter mcp`: lists the MCP servers of the policy file, and whether each can be used.
 
+use halter_core::key_store::KeyStore;
 use halter_core::pins::ApprovedServer;
 use halter_core::policy::{ServerPlace, ServerSettings};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::tool_word::ToolWord;
 use jiff::tz::TimeZone;
 
+use crate::credentials::stored_credentials;
 use crate::exit::Outcome;
 use crate::hosted_servers::hosted_server;
 use crate::mcp_pages::word;
@@ -29,10 +31,20 @@ pub(crate) async fn list(width: usize) -> Result<Ending, Outcome> {
         let line = format!("no MCP server is set up in {}", policy_file());
         return Ok((String::new(), Outcome::Shown(line)));
     }
+    let stored = stored_credentials();
     let mut ready = 0;
     let mut servers = Vec::new();
     for (name, settings) in &extensions.servers {
-        let state = match state(name, settings, pins.servers.get(name), &place, &sandbox).await {
+        let state = match state(
+            name,
+            settings,
+            pins.servers.get(name),
+            &place,
+            &sandbox,
+            stored.as_ref(),
+        )
+        .await
+        {
             Ok(approved) => {
                 ready += 1;
                 approved
@@ -72,6 +84,7 @@ async fn state(
     approved: Option<&ApprovedServer>,
     place: &ReviewPlace,
     sandbox: &SessionSandbox,
+    stored: Option<&KeyStore>,
 ) -> Result<String, String> {
     if is_switched_off(settings) {
         return Err("the policy file switches off all its tools.".to_owned());
@@ -80,7 +93,8 @@ async fn state(
     let approved = usable(settings, approved).map_err(off)?;
     match &settings.place {
         ServerPlace::Local(local) => {
-            let install = place.install(sandbox, name, with_credentials(local).map_err(off)?);
+            let install =
+                place.install(sandbox, name, with_credentials(local, stored).map_err(off)?);
             let install = install.await.map_err(|why| format!("{why}."))?;
             let install = install.with_approved_caches(&approved.pin.files);
             if let Some(change) = first_changed_file(&install, &approved.pin) {
@@ -89,7 +103,7 @@ async fn state(
         }
         // It is not asked anything here, so nothing is known of a change to its tools.
         ServerPlace::Hosted { url, token } => {
-            hosted_server(url.as_str(), token.as_deref(), &place.policy).map_err(off)?;
+            hosted_server(url.as_str(), token.as_deref(), &place.policy, stored).map_err(off)?;
         }
     }
     let day = day(approved.approved_at, &TimeZone::system());

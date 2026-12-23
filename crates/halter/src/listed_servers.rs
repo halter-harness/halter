@@ -1,5 +1,6 @@
 //! What the settings page shows of each MCP server in the policy file.
 
+use halter_core::key_store::KeyStore;
 use halter_core::pins::{ApprovedServer, Pins};
 use halter_core::policy::{Policy, ServerPlace, ServerSettings, offered_tool_name};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -86,10 +87,14 @@ impl ListedServer {
 
 /// Every server in the policy file, with what the user has approved of it, and those of
 /// `in_session` that the file no longer has. The files of a server are not looked at, which can
-/// take seconds.
-pub(crate) fn listed_servers(policy: &Policy, in_session: &[String]) -> Vec<ListedServer> {
+/// take seconds. A credential that is not set can be one that is `stored`.
+pub(crate) fn listed_servers(
+    policy: &Policy,
+    in_session: &[String],
+    stored: Option<&KeyStore>,
+) -> Vec<ListedServer> {
     let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
-    let mut listed = in_policy(policy, &pins);
+    let mut listed = in_policy(policy, &pins, stored);
     for name in in_session {
         if listed.iter().all(|server| server.name != *name) {
             listed.push(gone(name));
@@ -117,20 +122,31 @@ fn gone(name: &str) -> ListedServer {
 
 /// Every server in the policy file, with what `pins` say the user approved of it, or with why they
 /// can't be read.
-fn in_policy(policy: &Policy, pins: &Result<Pins, String>) -> Vec<ListedServer> {
+fn in_policy(
+    policy: &Policy,
+    pins: &Result<Pins, String>,
+    stored: Option<&KeyStore>,
+) -> Vec<ListedServer> {
     let extensions = &policy.extensions;
     let servers = extensions.servers.iter();
     servers
         .map(|(name, settings)| {
             let is_on = extensions.project_servers.contains(name);
             let server = match pins {
-                Ok(pins) => listed(name, settings, is_on, pins.servers.get(name), policy),
+                Ok(pins) => listed(
+                    name,
+                    settings,
+                    is_on,
+                    pins.servers.get(name),
+                    policy,
+                    stored,
+                ),
                 Err(why) => ListedServer {
                     problem: Some(ServerProblem {
                         kind: ProblemKind::LeftOut,
                         reason: format!("{why}."),
                     }),
-                    ..listed(name, settings, is_on, None, policy)
+                    ..listed(name, settings, is_on, None, policy, stored)
                 },
             };
             // Without a sandbox no server is looked at, so none stops a session either.
@@ -185,6 +201,7 @@ fn listed(
     is_on: bool,
     approved: Option<&ApprovedServer>,
     policy: &Policy,
+    stored: Option<&KeyStore>,
 ) -> ListedServer {
     let (host, hosts) = match &settings.place {
         ServerPlace::Local(local) => (None, local.hosts.clone()),
@@ -196,7 +213,7 @@ fn listed(
             reason: "policy.toml switches off all its tools.".to_owned(),
         })
     } else {
-        let why = can_be_used(settings, approved, policy).err();
+        let why = can_be_used(settings, approved, policy, stored).err();
         why.map(|why| ServerProblem {
             kind: kind(&why),
             reason: reason(name, &why),
@@ -232,12 +249,13 @@ fn can_be_used(
     settings: &ServerSettings,
     approved: Option<&ApprovedServer>,
     policy: &Policy,
+    stored: Option<&KeyStore>,
 ) -> Result<(), LeftOut> {
     usable(settings, approved)?;
     match &settings.place {
-        ServerPlace::Local(local) => with_credentials(local).map(|_| ()),
+        ServerPlace::Local(local) => with_credentials(local, stored).map(|_| ()),
         ServerPlace::Hosted { url, token } => {
-            hosted_server(url.as_str(), token.as_deref(), policy).map(|_| ())
+            hosted_server(url.as_str(), token.as_deref(), policy, stored).map(|_| ())
         }
     }
 }
@@ -283,6 +301,7 @@ mod tests {
             true,
             Some(&approved),
             &Policy::default(),
+            None,
         );
 
         assert_eq!(reason_of(&listed), None);
@@ -320,7 +339,7 @@ mod tests {
     #[test]
     fn a_server_that_only_the_open_session_has_is_listed_too() {
         let in_session = ["tracker".to_owned(), "tracker".to_owned()];
-        let listed = listed_servers(&Policy::default(), &in_session);
+        let listed = listed_servers(&Policy::default(), &in_session, None);
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "tracker");
         assert!(!listed[0].is_on);
@@ -335,11 +354,18 @@ mod tests {
         let with = |change: fn(&mut ServerSettings)| {
             let mut changed = settings.clone();
             change(&mut changed);
-            listed("tracker", &changed, true, Some(&yes), &Policy::default())
+            listed(
+                "tracker",
+                &changed,
+                true,
+                Some(&yes),
+                &Policy::default(),
+                None,
+            )
         };
         for (listed, kind, words) in [
             (
-                listed("tracker", &settings, true, None, &Policy::default()),
+                listed("tracker", &settings, true, None, &Policy::default(), None),
                 ProblemKind::NeedsReview,
                 "have not approved",
             ),
@@ -403,7 +429,7 @@ mod tests {
             ),
         ] {
             let yes = approved(&settings);
-            let listed = listed("tracker", &settings, true, Some(&yes), &policy);
+            let listed = listed("tracker", &settings, true, Some(&yes), &policy, None);
             match (reason_of(&listed), problem) {
                 (None, None) => {}
                 (Some((found, reason)), Some((kind, words))) => {
@@ -414,7 +440,7 @@ mod tests {
             }
         }
         let key = hosted(Some(missing));
-        let listed = listed("tracker", &key, true, None, &Policy::default());
+        let listed = listed("tracker", &key, true, None, &Policy::default(), None);
         assert_eq!(listed.host.as_deref(), Some("tracker.example"));
         assert_eq!(listed.credentials, [missing]);
     }
@@ -439,11 +465,11 @@ mod tests {
             (None, None),
         ] {
             policy.sandbox = sandbox;
-            let listed = in_policy(&policy, &pins);
+            let listed = in_policy(&policy, &pins, None);
             assert!(listed[0].is_on);
             assert_eq!(reason_of(&listed[0]), problem);
         }
-        let listed = in_policy(&policy, &Err("cannot read pins.toml".to_owned()));
+        let listed = in_policy(&policy, &Err("cannot read pins.toml".to_owned()), None);
         assert_eq!(
             reason_of(&listed[0]),
             Some((ProblemKind::LeftOut, "cannot read pins.toml."))
@@ -456,7 +482,14 @@ mod tests {
         let yes = approved(&settings);
         settings.tools.insert("change_it".to_owned(), ToolWord::Off);
         settings.tools.insert("new_it".to_owned(), ToolWord::Read);
-        let listed = listed("tracker", &settings, true, Some(&yes), &Policy::default());
+        let listed = listed(
+            "tracker",
+            &settings,
+            true,
+            Some(&yes),
+            &Policy::default(),
+            None,
+        );
         let offered: Vec<_> = listed.offered().map(|(tool, _)| &tool.name).collect();
         assert_eq!(offered, ["read_it"]);
     }

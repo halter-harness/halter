@@ -35,6 +35,7 @@ use ratatui::crossterm::terminal::{
 use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
+use crate::credentials::stored_credentials;
 use crate::hook_scripts;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
@@ -929,10 +930,11 @@ fn page_file(
     handover: &Handover,
     in_force: &InForce,
 ) -> PolicyFile {
+    let stored = stored_credentials();
     PolicyFile {
         servers: policy.as_ref().map_or_else(
             |_| Vec::new(),
-            |policy| listed_servers(policy, &in_force.servers),
+            |policy| listed_servers(policy, &in_force.servers, stored.as_ref()),
         ),
         skills: policy.as_ref().map_or_else(
             |_| Vec::new(),
@@ -942,7 +944,10 @@ fn page_file(
             |_| Vec::new(),
             |policy| listed_hooks(policy, &facts.workspace, &in_force.hooks),
         ),
-        search_problem: policy.as_ref().ok().and_then(search_problem),
+        search_problem: policy
+            .as_ref()
+            .ok()
+            .and_then(|policy| search_problem(policy, stored.as_ref())),
         policy: policy.map_err(|error| {
             BrokenFile::new(
                 &error,

@@ -8,6 +8,7 @@ use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
 use halter_core::host_rule::HostRule;
+use halter_core::key_store::KeyStore;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::{Policy, SearchSettings};
 use halter_core::resume::{ResumeDecision, StoppedSession};
@@ -19,6 +20,7 @@ use halter_core::web_tools::{WebTool, search_was_turned_on};
 use halter_core::when_asked::WhenAsked;
 use halter_mcp::{HostedServerError, WebSearch, search_server};
 
+use crate::credentials::stored_credentials;
 use crate::exit::Outcome;
 use crate::hosted_servers::{key_in, refused_hosts};
 use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
@@ -112,7 +114,7 @@ pub(crate) fn web_tools_for_a_new_session(
         // Someone who never chose it is told nothing of a search that can't be used.
         Choice::AskFirst => return Ok(asking_first(policy).unwrap_or_default()),
     };
-    match web_tools(settings, policy) {
+    match web_tools(settings, policy, stored_credentials().as_ref()) {
         Ok(tools) => Ok(tools),
         Err(SearchProblem::Key(why)) => Err(Outcome::CannotRun(format!(
             "the web search cannot get its key: {why}; set it to the key on one line, or take key \
@@ -139,7 +141,7 @@ pub(crate) fn web_tools_for_a_resume(
     }
     let not_chosen = policy.extensions.search.is_none();
     let tools = match choice(policy, asking) {
-        Choice::On(settings) => web_tools(settings, policy),
+        Choice::On(settings) => web_tools(settings, policy, stored_credentials().as_ref()),
         Choice::Off if not_chosen && search_was_turned_on(stopped.lines(), decision) => {
             asking_first(policy)
         }
@@ -166,13 +168,14 @@ pub(crate) fn with_search(
     })
 }
 
-/// What would keep new sessions from the search with it turned on, or none where nothing would.
-pub(crate) fn search_problem(policy: &Policy) -> Option<SearchProblem> {
+/// What would keep new sessions from the search with it turned on, or none where nothing would. Its
+/// key can be one that is `stored`.
+pub(crate) fn search_problem(policy: &Policy, stored: Option<&KeyStore>) -> Option<SearchProblem> {
     if policy.sandbox == Some(SandboxSetting::Outside) {
         return Some(SearchProblem::Other(NEW_SESSIONS_ARE_OUTSIDE.to_owned()));
     }
     let settings = policy.extensions.search.as_ref();
-    web_tools(settings.unwrap_or(&WITHOUT_AN_ACCOUNT), policy).err()
+    web_tools(settings.unwrap_or(&WITHOUT_AN_ACCOUNT), policy, stored).err()
 }
 
 fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
@@ -185,7 +188,7 @@ fn choice(policy: &Policy, asking: AskingAboutSearch) -> Choice<'_> {
 
 /// The two tools for a user who has not chosen yet, whose first call asks.
 fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
-    let mut web = web_tools(&WITHOUT_AN_ACCOUNT, policy)?;
+    let mut web = web_tools(&WITHOUT_AN_ACCOUNT, policy, None)?;
     for tool in &mut web.tools {
         tool.word = ToolWord::Ask;
     }
@@ -193,8 +196,13 @@ fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
 }
 
 /// Halter's two tools over the search service, which gets the user's key when the policy names one.
-fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, SearchProblem> {
-    let key = settings.key.as_deref().map(key_in).transpose();
+fn web_tools(
+    settings: &SearchSettings,
+    policy: &Policy,
+    stored: Option<&KeyStore>,
+) -> Result<WebTools, SearchProblem> {
+    let key = settings.key.as_deref();
+    let key = key.map(|name| key_in(name, stored)).transpose();
     let key = key.map_err(|problem| SearchProblem::Key(problem.to_string()))?;
     let refused_hosts = refused_hosts(policy);
     let service = settings.provider;
@@ -225,16 +233,15 @@ fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, Sea
         notices: settings
             .key
             .iter()
-            .filter_map(|key| unmasked(key))
+            .filter_map(|name| unmasked(name, key.as_deref()?))
             .collect(),
     })
 }
 
-/// A sentence that says so when the key in the variable `name` is too short to look for in what
+/// A sentence that says so when the `key` in the variable `name` is too short to look for in what
 /// the service answers.
-fn unmasked(name: &str) -> Option<String> {
-    let value = std::env::var_os(name)?;
-    (value.len() < SHORTEST_MASKED).then(|| {
+fn unmasked(name: &str, key: &str) -> Option<String> {
+    (key.len() < SHORTEST_MASKED).then(|| {
         format!(
             "The value of {name}, the key of the web search, is shorter than {SHORTEST_MASKED} \
              characters, so it is not masked in output."
@@ -253,17 +260,18 @@ fn none_used(why: &str) -> WebTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::tests::{NEVER_SET, with_stored};
 
     #[test]
     fn new_sessions_can_not_use_a_search_without_a_sandbox_a_service_or_its_key() {
         let problem = |change: fn(&mut Policy)| {
             let mut policy = Policy::default();
             change(&mut policy);
-            search_problem(&policy)
+            search_problem(&policy, None)
         };
         let with_a_key = |policy: &mut Policy| {
             policy.extensions.search = Some(SearchSettings {
-                key: Some("HALTER_TEST_SEARCH_KEY_THAT_IS_NEVER_SET".to_owned()),
+                key: Some(NEVER_SET.to_owned()),
                 ..WITHOUT_AN_ACCOUNT
             });
         };
@@ -276,6 +284,11 @@ mod tests {
             problem(with_a_key),
             Some(SearchProblem::Key(why)) if why.contains("NEVER_SET")
         ));
+        let mut stored = Policy::default();
+        with_a_key(&mut stored);
+        with_stored("search-key", "made-up-search-key", |store| {
+            assert_eq!(search_problem(&stored, Some(store)), None);
+        });
     }
 
     #[test]

@@ -20,6 +20,7 @@ use halter_core::policy::{
 use halter_core::tool_word::ToolWord;
 use halter_mcp::{HostedServer, NoOffer, Offer, ServerTool, first_look};
 
+use crate::credentials::stored_credentials;
 use crate::exit::Outcome;
 use crate::hosted_servers::hosted_server;
 use crate::install_facts::InstallFacts;
@@ -136,7 +137,12 @@ impl Reviewed {
                 }
             }
             ServerPlace::Hosted { url, token } => {
-                let server = hosted_server(url.as_str(), token.as_deref(), &place.policy);
+                let server = hosted_server(
+                    url.as_str(),
+                    token.as_deref(),
+                    &place.policy,
+                    stored_credentials().as_ref(),
+                );
                 let server = server.map_err(|why| {
                     let why = reason(name, &why);
                     cannot_approve(name, why.trim_end_matches('.'))
@@ -279,6 +285,7 @@ impl Reviewed {
             },
             policy: Arc::clone(&place.policy),
             sandbox,
+            stored: stored_credentials(),
         };
         self.looked_at(first_look(&server, &SystemClock).await)
     }
@@ -338,9 +345,10 @@ impl Reviewed {
     /// What there is to say of credentials that are too short to be looked for in what the server
     /// says.
     pub(crate) fn about_short_credentials(&self) -> Option<String> {
-        let short: Vec<&str> = short_credentials(&self.settings.place)
-            .map(String::as_str)
-            .collect();
+        let short: Vec<&str> =
+            short_credentials(&self.settings.place, stored_credentials().as_ref())
+                .map(String::as_str)
+                .collect();
         if short.is_empty() {
             return None;
         }

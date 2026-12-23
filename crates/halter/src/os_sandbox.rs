@@ -15,6 +15,7 @@ use halter_core::sha256::sha256_hex;
 use halter_core::skills::{SKILLS_FOLDER, waiting_copy};
 use halter_core::tool::output_file::OUTPUTS_FOLDER;
 
+use crate::credentials::{environment_with, stored_credentials};
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, home_folder};
 use crate::own_runtime::wait_here;
@@ -60,19 +61,26 @@ pub(crate) fn checked_sandbox(
             refuse_extension_credentials(granted, policy)?;
             let sandbox = session_sandbox(places, policy, hidden_env)?
                 .granting(granted, std::env::vars_os(), &policy.grant_use, hidden_env)
-                .map_err(|error| Outcome::CannotRun(error.to_string()))?
-                .hiding(&hidden_values(granted, policy), std::env::vars_os());
+                .map_err(|error| Outcome::CannotRun(error.to_string()))?;
+            let sandbox = hiding_credentials(sandbox, granted, policy);
             check(&sandbox)?;
             Ok(Some(sandbox))
         }
     }
 }
 
-/// The variables whose values are hidden wherever a session tells of what ran: the credentials
-/// in `granted`, and those of the servers and the search, which one of them can answer with.
-pub(crate) fn hidden_values(granted: &[String], policy: &Policy) -> Vec<String> {
-    let of_extensions = policy.extensions.credentials();
-    granted.iter().chain(of_extensions).cloned().collect()
+/// The `sandbox` of a session, which hides some values wherever it tells of what ran: those of the
+/// credentials in `granted`, and of those of the servers and the search, which one of them can
+/// answer with.
+pub(crate) fn hiding_credentials(
+    sandbox: SessionSandbox,
+    granted: &[String],
+    policy: &Policy,
+) -> SessionSandbox {
+    let of_extensions: Vec<String> = policy.extensions.credentials().cloned().collect();
+    let environment = environment_with(&of_extensions, stored_credentials().as_ref());
+    let names: Vec<String> = granted.iter().cloned().chain(of_extensions).collect();
+    sandbox.hiding(&names, environment)
 }
 
 /// Fails when `granted` names a credential of a server or the search. A command that has it could

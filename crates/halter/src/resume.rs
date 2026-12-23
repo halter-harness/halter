@@ -32,7 +32,7 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals_for_a_resume;
 use crate::os_sandbox::{
-    SandboxPlaces, checked_sandbox, clear_left_stand_ins, hidden_values, make_session_temp,
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, hiding_credentials, make_session_temp,
     remove_session_temp, workspace_access,
 };
 use crate::policy_file::check_policy;
@@ -371,8 +371,7 @@ pub(crate) fn prepare(
         .boundary
         .as_ref()
         .map_or(&[][..], |boundary| &boundary.environment.granted);
-    let sandbox = sandbox
-        .map(|sandbox| sandbox.hiding(&hidden_values(at_start, &policy), std::env::vars_os()));
+    let sandbox = sandbox.map(|sandbox| hiding_credentials(sandbox, at_start, &policy));
     Ok((policy, sandbox))
 }
 

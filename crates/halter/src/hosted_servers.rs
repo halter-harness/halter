@@ -1,18 +1,23 @@
-//! The way to a server at an address: its key from the environment, and the hosts the user refuses.
+//! The way to a server at an address: its key, and the hosts the user refuses.
 
+use halter_core::key_store::KeyStore;
 use halter_core::policy::{Policy, PolicyRule};
 use halter_mcp::HostedServer;
 
-use crate::mcp_servers::{CredentialProblem, LeftOut, credential_problem};
+use crate::mcp_servers::{CredentialProblem, LeftOut, usable_credential};
 
-/// The server at `url`, which gets the key in the variable `token` when it names one. Nothing is
-/// sent yet.
+/// The server at `url`, which gets the key in the variable `token` when it names one, or else the one
+/// `stored` under that name. Nothing is sent yet.
 pub(crate) fn hosted_server(
     url: &str,
     token: Option<&str>,
     policy: &Policy,
+    stored: Option<&KeyStore>,
 ) -> Result<HostedServer, LeftOut> {
-    let key = token.map(key_in).transpose().map_err(LeftOut::Credential)?;
+    let key = token
+        .map(|name| key_in(name, stored))
+        .transpose()
+        .map_err(LeftOut::Credential)?;
     let server = HostedServer::new(url, key.as_deref(), &refused_hosts(policy));
     server.map_err(LeftOut::Address)
 }
@@ -27,12 +32,10 @@ pub(crate) fn refused_hosts(policy: &Policy) -> Vec<String> {
     hosts.collect()
 }
 
-/// The key in the variable `name`, which can be sent in a request and hidden in what comes back.
-pub(crate) fn key_in(name: &str) -> Result<String, CredentialProblem> {
-    let value = std::env::var_os(name).unwrap_or_default();
-    if let Some(problem) = credential_problem(name, &value) {
-        return Err(problem);
-    }
+/// The key in the variable `name`, or else the one `stored` under that name, which can be sent in a
+/// request and hidden in what comes back.
+pub(crate) fn key_in(name: &str, stored: Option<&KeyStore>) -> Result<String, CredentialProblem> {
+    let value = usable_credential(name, stored)?;
     let sendable = |c: char| c == ' ' || c.is_ascii_graphic();
     let key = value.into_string().ok();
     let key = key.filter(|key| key.chars().all(sendable));

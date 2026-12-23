@@ -9,6 +9,7 @@ use halter_core::policy::ServerWorkspace;
 use halter_core::tool_word::ToolWord;
 use halter_mcp::Offer;
 
+use crate::credentials::stored_credentials;
 use crate::exit::Outcome;
 use crate::mcp_pages::{FilesPage, ToolRow, tools_in_full};
 use crate::mcp_review::{Reachable, Reviewed, keep_yes, no_list};
@@ -81,7 +82,7 @@ impl ReadServer {
         let server = wait_here(Reviewed::read(name, Some(workspace)))?
             .map_err(|outcome| sentence(&outcome))?;
         if let Reachable::Local { settings, .. } = &server.place {
-            with_credentials(settings)
+            with_credentials(settings, stored_credentials().as_ref())
                 .map_err(|why| format!("Halter can't review {name} yet: {}", reason(name, &why)))?;
         }
         Ok(of(&server, workspace, width))

@@ -1,7 +1,7 @@
 //! Which MCP servers a session may use: those the policy names for its project and the user
 //! approved as they are now.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use halter_core::clock::SystemClock;
 use halter_core::event::CalledServer;
 use halter_core::extensions::{Extensions, OfferedServer, OfferedTool};
 use halter_core::grant::SHORTEST_MASKED;
+use halter_core::key_store::KeyStore;
 use halter_core::manifest::Manifest;
 use halter_core::pins::{ApprovedServer, Pin, PinChange, Pins};
 use halter_core::policy::{
@@ -20,6 +21,7 @@ use halter_core::tool::ToolSpec;
 use halter_core::tool_word::ToolWord;
 use halter_mcp::{HostedServerError, ServerLife, StartServer};
 
+use crate::credentials::{credential, stored_credentials};
 use crate::exit::Outcome;
 use crate::halter_home::pins_path;
 use crate::hosted_servers::hosted_server;
@@ -67,6 +69,13 @@ pub(crate) enum LeftOut {
 pub(crate) enum CredentialProblem {
     /// It is not set, or empty.
     NotSet(String),
+    /// It is not set, and the store can't be read.
+    NotRead {
+        /// Its name.
+        name: String,
+        /// Why the store can't be read.
+        problem: String,
+    },
     /// Its value holds a line break, which hiding it in what the server answers could miss.
     LineBreak(String),
     /// Its value holds a character that no request can carry.
@@ -79,6 +88,9 @@ impl fmt::Display for CredentialProblem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CredentialProblem::NotSet(name) => write!(formatter, "{name} is not set or empty"),
+            CredentialProblem::NotRead { name, problem } => {
+                write!(formatter, "{name} is not set or empty, and {problem}")
+            }
             CredentialProblem::LineBreak(name) => write!(
                 formatter,
                 "the value of {name} holds a line break, so it cannot be masked in output"
@@ -108,7 +120,8 @@ pub(crate) fn servers_for_a_new_session(
     let Some(sandbox) = sandbox else {
         return Ok(Servers::default());
     };
-    let (mut servers, others) = match servers(policy, sandbox) {
+    let stored = stored_credentials();
+    let (mut servers, others) = match servers(policy, sandbox, stored.as_ref()) {
         Ok(found) => found,
         Err(problem) => return Ok(none_used(&problem)),
     };
@@ -124,7 +137,8 @@ pub(crate) fn servers_for_a_new_session(
     }
     let specs = servers.tools.iter().map(|tool| &tool.spec);
     check_sizes(&sizes(specs)).map_err(Outcome::CannotRun)?;
-    servers.notices.extend(unmasked(policy, &servers.offered));
+    let unmasked = unmasked(policy, &servers.offered, stored.as_ref());
+    servers.notices.extend(unmasked);
     Ok(servers)
 }
 
@@ -143,10 +157,12 @@ pub(crate) fn servers_for_a_resume(
     let (Some(sandbox), false) = (sandbox, at_start.is_empty()) else {
         return Servers::default();
     };
-    match servers(policy, sandbox) {
+    let stored = stored_credentials();
+    match servers(policy, sandbox, stored.as_ref()) {
         Ok((now, others)) => {
             let mut servers = as_at_start(at_start, now, &others);
-            servers.notices.extend(unmasked(policy, &servers.offered));
+            let unmasked = unmasked(policy, &servers.offered, stored.as_ref());
+            servers.notices.extend(unmasked);
             servers
         }
         Err(problem) => none_used(&problem),
@@ -166,8 +182,10 @@ pub(crate) fn servers_to_add(
     others: &[AddedTool],
 ) -> Result<Servers, String> {
     let sandbox = sandbox.ok_or("the session runs without Halter's sandbox")?;
-    let mut servers = not_there_yet(name, servers(policy, sandbox)?, manifest, others)?;
-    servers.notices = unmasked(policy, &servers.offered);
+    let stored = stored_credentials();
+    let found = servers(policy, sandbox, stored.as_ref())?;
+    let mut servers = not_there_yet(name, found, manifest, others)?;
+    servers.notices = unmasked(policy, &servers.offered, stored.as_ref());
     Ok(servers)
 }
 
@@ -287,12 +305,15 @@ fn as_at_start(
 
 /// A sentence for each credential of the servers `used` that is too short to look for in what
 /// they answer.
-fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
+fn unmasked(policy: &Policy, used: &[OfferedServer], stored: Option<&KeyStore>) -> Vec<String> {
     let mut notices = Vec::new();
     for server in used {
         let settings = policy.extensions.servers.get(&server.name);
         let place = settings.map(|settings| &settings.place);
-        for name in place.into_iter().flat_map(short_credentials) {
+        for name in place
+            .into_iter()
+            .flat_map(|place| short_credentials(place, stored))
+        {
             notices.push(format!(
                 "The value of {name}, which the MCP server {} gets, is shorter than \
                  {SHORTEST_MASKED} characters, so it is not masked in output.",
@@ -304,9 +325,14 @@ fn unmasked(policy: &Policy, used: &[OfferedServer]) -> Vec<String> {
 }
 
 /// The credentials of a server whose values are too short to look for in what it says.
-pub(crate) fn short_credentials(server: &ServerPlace) -> impl Iterator<Item = &String> {
-    let is_short =
-        |name: &&String| std::env::var_os(name).is_some_and(|value| value.len() < SHORTEST_MASKED);
+pub(crate) fn short_credentials<'a>(
+    server: &'a ServerPlace,
+    stored: Option<&KeyStore>,
+) -> impl Iterator<Item = &'a String> {
+    let is_short = move |name: &&String| {
+        let value = credential(name, stored).ok().flatten();
+        value.is_some_and(|value| value.len() < SHORTEST_MASKED)
+    };
     server.credentials().iter().filter(is_short)
 }
 
@@ -334,7 +360,11 @@ pub(crate) fn with_servers(
 
 /// Looks up each server that the policy gives the project among those the user approved. Fails
 /// with the reason when what the user approved can't be read.
-fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
+fn servers(
+    policy: &Policy,
+    sandbox: &SessionSandbox,
+    stored: Option<&KeyStore>,
+) -> Result<Found, String> {
     let mut servers = Servers::default();
     let mut others = Vec::new();
     let extensions = &policy.extensions;
@@ -353,14 +383,18 @@ fn servers(policy: &Policy, sandbox: &SessionSandbox) -> Result<Found, String> {
             let starter: Box<dyn StartServer> = match &settings.place {
                 ServerPlace::Local(local) => Box::new(SandboxedServer {
                     name: name.clone(),
-                    settings: with_credentials(local)?.clone(),
+                    settings: with_credentials(local, stored)?.clone(),
                     approved: approved.pin.clone(),
                     policy: Arc::clone(&shared_policy),
                     sandbox: sandbox.clone(),
+                    stored: stored.cloned(),
                 }),
-                ServerPlace::Hosted { url, token } => {
-                    Box::new(hosted_server(url.as_str(), token.as_deref(), policy)?)
-                }
+                ServerPlace::Hosted { url, token } => Box::new(hosted_server(
+                    url.as_str(),
+                    token.as_deref(),
+                    policy,
+                    stored,
+                )?),
             };
             Ok((approved, starter))
         });
@@ -406,19 +440,34 @@ pub(crate) fn usable<'a>(
     Ok(approved)
 }
 
-/// The server, once each of its credentials is known to be one that it can be given.
-pub(crate) fn with_credentials(local: &LocalServer) -> Result<&LocalServer, LeftOut> {
+/// The server, once each of its credentials is known to be one that it can be given, from the
+/// environment or from what is `stored`.
+pub(crate) fn with_credentials<'a>(
+    local: &'a LocalServer,
+    stored: Option<&KeyStore>,
+) -> Result<&'a LocalServer, LeftOut> {
     for name in &local.credentials {
-        let value = std::env::var_os(name).unwrap_or_default();
-        if let Some(problem) = credential_problem(name, &value) {
-            return Err(LeftOut::Credential(problem));
-        }
+        usable_credential(name, stored).map_err(LeftOut::Credential)?;
     }
     Ok(local)
 }
 
+/// The value of the credential `name`, from the environment or from what is `stored`, once it is
+/// known to be one that a server can be given.
+pub(crate) fn usable_credential(
+    name: &str,
+    stored: Option<&KeyStore>,
+) -> Result<OsString, CredentialProblem> {
+    let value = credential(name, stored).map_err(|error| CredentialProblem::NotRead {
+        name: name.to_owned(),
+        problem: error.to_string(),
+    })?;
+    let value = value.unwrap_or_default();
+    credential_problem(name, &value).map_or(Ok(value), Err)
+}
+
 /// What is wrong with `value` as the credential in the variable `name`.
-pub(crate) fn credential_problem(name: &str, value: &OsStr) -> Option<CredentialProblem> {
+fn credential_problem(name: &str, value: &OsStr) -> Option<CredentialProblem> {
     let bytes = value.as_encoded_bytes();
     if bytes.is_empty() {
         Some(CredentialProblem::NotSet(name.to_owned()))
@@ -570,6 +619,8 @@ pub(crate) fn check_sizes(sizes: &[(&str, usize)]) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::credentials::tests::{NEVER_SET, with_stored};
+    use crate::hosted_servers::key_in;
     use crate::ui::sample::session_started;
     use halter_core::event::Entry;
     use halter_core::pins::{Opening, PinnedTool};
@@ -716,13 +767,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stored_credential_serves_as_one_that_is_set() {
+        let ServerPlace::Local(local) = settings(ServerWorkspace::None, &[NEVER_SET]).place else {
+            panic!("the server runs here");
+        };
+        let short = |store: Option<&KeyStore>| {
+            short_credentials(&ServerPlace::Local(local.clone()), store).count()
+        };
+        with_stored("server-credential", "made-up-credential", |store| {
+            assert_eq!(with_credentials(&local, Some(store)), Ok(&local));
+            assert_eq!(short(Some(store)), 0);
+            let key = Ok("made-up-credential".to_owned());
+            assert_eq!(key_in(NEVER_SET, Some(store)), key);
+        });
+        with_stored("short-credential", "short", |store| {
+            assert_eq!(short(Some(store)), 1);
+        });
+        assert_eq!(short(None), 0);
+    }
+
+    #[test]
+    fn a_store_that_can_not_be_read_is_why_a_credential_is_missing() {
+        with_stored("unreadable-store", "made-up-credential", |store| {
+            let home = std::env::temp_dir();
+            let home = home.join(format!("halter-unreadable-store-{}", std::process::id()));
+            std::fs::write(home.join("keys.json"), "not a store").unwrap();
+            let why = usable_credential(NEVER_SET, Some(store)).unwrap_err();
+            let why = why.to_string();
+            assert!(why.contains("is not set or empty, and"), "{why}");
+            assert!(why.contains("are damaged"), "{why}");
+            assert!(usable_credential("PATH", Some(store)).is_ok());
+        });
+    }
+
+    #[test]
     fn a_server_waits_for_each_of_its_credentials() {
         let with = |names: &[&str]| {
             let settings = settings(ServerWorkspace::None, names);
             let ServerPlace::Local(local) = settings.place else {
                 panic!("the server runs here");
             };
-            with_credentials(&local).map(|local| local.credentials.len())
+            with_credentials(&local, None).map(|local| local.credentials.len())
         };
         // Every test run has this one.
         assert_eq!(with(&["PATH"]), Ok(1));
