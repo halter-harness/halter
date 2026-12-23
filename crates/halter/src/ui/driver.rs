@@ -654,7 +654,7 @@ fn switch_proposals_here(on: bool, state: &mut State, in_force: &InForce) -> Swi
 
 /// Has the open session get `addition` with its next prompt, or no longer.
 fn join(addition: Addition, on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
-    if in_force.can_be_given_tools() && state.join(addition, on) {
+    if (!on || in_force.can_get(&addition)) && state.join(addition, on) {
         SwitchedHere::AtTheNextPrompt
     } else {
         SwitchedHere::Not
@@ -682,6 +682,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
 fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     let mut in_force = facts.in_force.clone();
     in_force.servers_off = state.servers_off();
+    in_force.has_outside_text = state.has_outside_text();
     in_force.joining.clone_from(state.joining());
     in_force.uncached_once = uncached_once(state, facts.price_of_a_cache_miss);
     for hook in &mut in_force.hooks {

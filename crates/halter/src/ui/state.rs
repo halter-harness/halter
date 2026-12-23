@@ -31,6 +31,7 @@ use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
 };
+use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
@@ -510,6 +511,8 @@ pub(crate) struct State {
     streaming: bool,
     // Every recorded line, which the meter is worked out from.
     lines: Vec<Line>,
+    // How many of them were there before this Halter opened the session.
+    earlier_lines: usize,
     // The notices from before the session started, which no line of the record holds.
     opening_notices: Vec<String>,
     // When the running prompt began, for its time at the end.
@@ -641,6 +644,7 @@ impl State {
             notes_sent: 0,
             streaming: false,
             lines: Vec::new(),
+            earlier_lines: 0,
             opening_notices: Vec::new(),
             prompt_started: None,
             workspace: PathBuf::new(),
@@ -754,6 +758,7 @@ impl State {
             }
         }
         self.lines = lines.to_vec();
+        self.earlier_lines = lines.len();
         self.meter = meter_rows(&self.lines).pop();
     }
 
@@ -1583,7 +1588,7 @@ impl State {
         switched
             .find(|switched| switched.hook == *hook)
             .map(|switched| switched.on)
-            .or_else(|| recorded_hook_switch(&self.lines, hook))
+            .or_else(|| recorded_hook_switch(self.lines_since_opened(), hook))
     }
 
     /// Takes in that the user switched `hook` on or off, and returns what tells the session.
@@ -1601,10 +1606,16 @@ impl State {
         search_choice(&self.lines)
     }
 
+    /// The lines that this Halter recorded since it opened the session. An earlier one went by
+    /// switches of its own.
+    fn lines_since_opened(&self) -> &[Line] {
+        self.lines.get(self.earlier_lines..).unwrap_or_default()
+    }
+
     /// The words that the user gave tools in the open session, by the name the
     /// model calls each tool by.
     pub(crate) fn words_given(&self) -> BTreeMap<String, ToolWord> {
-        let mut words = recorded_tool_words(&self.lines);
+        let mut words = recorded_tool_words(self.lines_since_opened());
         words.extend(self.tools_given.clone());
         words
     }
@@ -2049,8 +2060,10 @@ impl State {
                 }
             },
         };
-        // Called now, a skill would go to the session that is about to close.
-        let held = matches!(command, SlashCommand::Skill { .. }) && self.replaced_by.is_some();
+        // Called now, a skill would go to the session that is about to close, and a switch on the
+        // settings page would be lost with it.
+        let held = self.replaced_by.is_some()
+            && matches!(command, SlashCommand::Skill { .. } | SlashCommand::Settings);
         let waits = matches!(
             command,
             SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind | SlashCommand::Diff
@@ -2134,6 +2147,11 @@ impl State {
         } else {
             self.joining.remove(&addition)
         }
+    }
+
+    /// Whether the session has read text from a website or an MCP server.
+    pub(crate) fn has_outside_text(&self) -> bool {
+        has_outside_text(&self.lines)
     }
 
     /// What the user turned on that the session gets with its next prompt.
@@ -5796,6 +5814,7 @@ mod tests {
             "/new",
             "/resume",
             "/rewind",
+            "/settings",
             "/pdf fill in a.pdf",
         ] {
             state.clear_writing();
@@ -7068,7 +7087,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_is_as_the_user_switched_it_last_here_or_else_as_the_record_says() {
+    fn a_hook_is_as_the_user_switched_it_last_since_the_session_was_opened() {
         let hook = |program: &str| SetHook {
             when: HookTime::BeforeCall,
             tools: vec!["shell".to_owned()],
@@ -7081,15 +7100,15 @@ mod tests {
             { "hook": &guard, "on": false },
             { "hook": &check, "on": false },
         ]);
-        let mut state = opened_again(vec![
-            session_started(),
-            line(
-                1,
-                "00:00.000",
-                "session_changed",
-                serde_json::json!({ "hooks": hooks }),
-            ),
-        ]);
+        let changed = line(
+            1,
+            "00:00.000",
+            "session_changed",
+            serde_json::json!({ "hooks": hooks }),
+        );
+        let mut state = opened_again(vec![session_started(), changed.clone()]);
+        assert_eq!(state.hook_switched(&check), None);
+        state.take_event(changed);
 
         let told = state.switch_hook(guard.clone(), true);
         state.switch_hook(format.clone(), false);
@@ -7110,17 +7129,17 @@ mod tests {
     }
 
     #[test]
-    fn the_words_on_the_tools_are_the_records_with_what_was_given_since() {
+    fn the_words_on_the_tools_are_those_given_since_the_session_was_opened() {
         let given = |tools: Value| serde_json::json!({ "tools": tools });
-        let mut state = opened_again(vec![
-            session_started(),
-            line(
-                1,
-                "00:00.000",
-                "session_changed",
-                given(serde_json::json!({"docs__search": "ask", "github__get_issue": "ask"})),
-            ),
-        ]);
+        let changed = line(
+            1,
+            "00:00.000",
+            "session_changed",
+            given(serde_json::json!({"docs__search": "ask", "github__get_issue": "ask"})),
+        );
+        let mut state = opened_again(vec![session_started(), changed.clone()]);
+        assert!(state.words_given().is_empty());
+        state.take_event(changed);
 
         let told = state.give_words([("github__get_issue".to_owned(), ToolWord::Read)].into());
 

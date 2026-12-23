@@ -243,8 +243,6 @@ struct Shown {
     read_only: bool,
     /// The warnings it was shown with, which are not given again when it is given more.
     warned: Vec<String>,
-    /// The sandbox of its commands, when it has one, whose proxy runs for as long as this is here.
-    sandbox: Option<SessionSandbox>,
 }
 
 impl Shown {
@@ -522,7 +520,6 @@ fn ready_again(
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
-    let sandbox = setup.os_sandbox.clone();
     let hooks = setup.hooks.clone();
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
@@ -533,7 +530,6 @@ fn ready_again(
             session_dir: args.session.session_dir.clone(),
             read_only,
             warned: Vec::new(),
-            sandbox,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -598,6 +594,7 @@ fn in_force(
         servers: servers_of(tools),
         first_servers: servers_of(tools),
         servers_off: BTreeSet::new(),
+        has_outside_text: false,
         told_of: tools.iter().map(|tool| tool.spec.name.clone()).collect(),
         joining: BTreeSet::new(),
         uncached_once: None,
@@ -670,7 +667,6 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
     let offered = offered_skills(setup.extensions.as_ref());
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
-    let sandbox = setup.os_sandbox.clone();
     let hooks = setup.hooks.clone();
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -679,7 +675,6 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             session_dir,
             read_only: args.session.read_only,
             warned: Vec::new(),
-            sandbox,
         },
         begins: Begins {
             in_place_of: Vec::new(),
@@ -737,12 +732,13 @@ fn more_for(
 ) -> JoinHandle<Result<Ready, Outcome>> {
     let args = Arc::clone(args);
     let session_id = shown.facts.session_id.clone();
-    let sandbox = shown.sandbox.clone();
     tokio::task::spawn_blocking(move || {
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
-        let (sandbox, flag) = (sandbox.as_ref(), args.when_asked);
-        additions::check(&additions, &sessions_folder, &session_id, sandbox, flag)?;
+        let manifest = first_line(&sessions_folder, &session_id)?;
+        let granted = granted_in_both(&args.session.grant, &manifest);
+        let flag = args.when_asked;
+        additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(additions))
     })
 }
@@ -913,7 +909,10 @@ async fn started_again(
         Before::Nothing => Vec::new(),
         Before::Earlier(lines) | Before::Same(lines) => lines,
     };
-    let switched = switched_since_opened(&lines);
+    // A word on a tool that the session has no more would make the settings page show the tool.
+    let mut switched = switched_since_opened(&lines);
+    let tools = &opening.shown.facts.in_force.tools;
+    switched.tools.retain(|name, _| tools.contains_key(name));
     opening.shown.warned.clone_from(&shown.warned);
     opening.begins.before = Before::Same(lines);
     let started = opening.start()?;
@@ -1288,7 +1287,7 @@ async fn run_both(
 ) -> Ended {
     let Started {
         mut handle,
-        mut shown,
+        shown,
         begins,
         skills,
     } = session;
@@ -1343,8 +1342,6 @@ async fn run_both(
     }
     drop(news);
     let finished = handle.finish().await.map_err(Outcome::from);
-    // The session can't be opened again while its proxy runs.
-    shown.sandbox = None;
     // Until the screen's thread has ended, the session's outcome is all that is known.
     let session_outcome = match &finished {
         Ok(()) => Outcome::Shown("session closed".to_owned()),

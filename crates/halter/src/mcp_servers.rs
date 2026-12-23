@@ -154,7 +154,7 @@ pub(crate) fn servers_for_a_resume(
 }
 
 /// The server `name` with its tools, for a session that is as `manifest` says and gets `others`
-/// too. It is none when the session had a server of that name before.
+/// too. It is none when the session had that server before, since it gets that back by itself.
 ///
 /// Fails with the reason when the server can't be used, or when its tools with those that the
 /// session has would take too much of every request.
@@ -165,18 +165,30 @@ pub(crate) fn servers_to_add(
     manifest: &Manifest,
     others: &[AddedTool],
 ) -> Result<Servers, String> {
+    let sandbox = sandbox.ok_or("the session runs without Halter's sandbox")?;
+    let found = servers(policy, sandbox)?;
     let extensions = manifest.extensions.iter();
     let mut had = extensions.flat_map(|extensions| &extensions.servers);
-    if had.any(|server| server.name == name) {
-        return Ok(Servers::default());
+    if let Some(server) = had.find(|server| server.name == name) {
+        return comes_back(server, found).map(|()| Servers::default());
     }
-    let sandbox = sandbox.ok_or("the session runs without Halter's sandbox")?;
-    let mut servers = only_server(name, servers(policy, sandbox)?)?;
+    let mut servers = only_server(name, found)?;
     let others = others.iter().filter(|tool| tool.server.is_some());
     let more = others.chain(&servers.tools).map(|tool| &tool.spec);
     check_sizes(&sizes(tools_of_servers(manifest).chain(more)))?;
     servers.notices = unmasked(policy, &servers.offered);
     Ok(servers)
+}
+
+/// Checks that a session which had `server` can use it again, with those that were `found` now, and
+/// says why where it can't.
+fn comes_back(server: &OfferedServer, found: Found) -> Result<(), String> {
+    let (now, others) = found;
+    let back = as_at_start(std::slice::from_ref(server), now, &others);
+    if back.offered.is_empty() {
+        return Err(back.notices.join(" "));
+    }
+    Ok(())
 }
 
 /// The server `name` of those that were `found`, or why it can't be used.
@@ -813,6 +825,18 @@ pub(crate) mod tests {
         let tools: Vec<_> = servers.tools.iter().map(|tool| &tool.spec.name).collect();
         assert_eq!(tools, ["tracker__read_it"]);
         assert_eq!(servers.notices, [""; 0]);
+    }
+
+    #[test]
+    fn a_server_that_changed_since_the_session_had_it_does_not_come_back() {
+        let settings = settings(ServerWorkspace::None, &[]);
+        let had = tracker(&settings).offered.remove(0);
+        assert_eq!(comes_back(&had, (tracker(&settings), Vec::new())), Ok(()));
+
+        let mut changed = tracker(&settings);
+        changed.offered[0].pin_sha256 = "f".repeat(64);
+        let why = comes_back(&had, (changed, Vec::new())).unwrap_err();
+        assert!(why.contains("you approved a change to it"), "{why}");
     }
 
     #[test]

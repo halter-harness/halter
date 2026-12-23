@@ -150,6 +150,9 @@ pub(crate) struct InForce {
     pub(crate) first_servers: Vec<String>,
     /// The MCP servers that the user switched off in it.
     pub(crate) servers_off: BTreeSet<String>,
+    /// Whether it has read text from a website or an MCP server, after which its model can propose
+    /// no notes.
+    pub(crate) has_outside_text: bool,
     /// The tools that its model has been told of, by name, those that it can't use now included.
     pub(crate) told_of: BTreeSet<String>,
     /// What the user turned on in it that it has from its next prompt on.
@@ -1615,6 +1618,7 @@ pub(crate) mod tests {
             servers: Vec::new(),
             first_servers: Vec::new(),
             servers_off: BTreeSet::new(),
+            has_outside_text: false,
             told_of: BTreeSet::new(),
             joining: BTreeSet::new(),
             uncached_once: None,

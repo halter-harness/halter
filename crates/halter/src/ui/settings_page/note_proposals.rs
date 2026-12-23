@@ -30,7 +30,7 @@ pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
     let is_getting_it = in_force.is_getting(&Addition::ProposedNotes);
     let turns_on = !(if word.is_some() {
         here
-    } else if in_force.can_be_given_tools() && is_usable {
+    } else if why_not_here(in_force).is_none() && is_usable {
         is_getting_it
     } else {
         in_file
@@ -82,11 +82,13 @@ fn effect(turns_on: bool, in_force: &InForce) -> String {
         (true, true) => {
             "Turning it on takes effect now and costs nothing. The tool is still in the prompt."
         }
-        (true, false) if in_force.can_be_given_tools() => {
+        (true, false) => {
             let is_in_the_prompt = in_force.told_of.contains(PROPOSE_NOTE);
-            return from_the_next_prompt(is_in_the_prompt, in_force);
+            return why_not_here(in_force).map_or_else(
+                || from_the_next_prompt(is_in_the_prompt, in_force),
+                str::to_owned,
+            );
         }
-        (true, false) => WITHOUT_THE_SANDBOX,
         (false, true) => {
             "Turning it off takes effect now and costs nothing. Halter refuses every call to the \
              tool, which stays in the prompt so the cache still hits."
@@ -96,19 +98,35 @@ fn effect(turns_on: bool, in_force: &InForce) -> String {
     effect.to_owned()
 }
 
-/// Why a session without Halter's sandbox has no proposals.
-const WITHOUT_THE_SANDBOX: &str = "This session runs without Halter's sandbox, so its model \
-    proposes no notes. Sessions with the sandbox get it.";
+/// Why the open session, which goes without the proposals, can't be given them, or none when it
+/// can.
+fn why_not_here(in_force: &InForce) -> Option<&'static str> {
+    if !in_force.can_be_given_tools() {
+        Some(
+            "This session runs without Halter's sandbox, so its model proposes no notes. Sessions \
+             with the sandbox get it.",
+        )
+    } else if in_force.has_outside_text {
+        Some(
+            "This session has read text from the web or an MCP server, so its model proposes no \
+             notes. New sessions get it.",
+        )
+    } else {
+        None
+    }
+}
 
 /// What the page says once the policy file has the proposals on or off, and the open session goes
 /// by `in_force`.
 pub(super) fn saved_proposals(on: bool, in_force: &InForce) -> String {
     let now = match (on, in_force.can_propose_notes()) {
         (true, true) => "The model can propose notes in this session and in new ones.".to_owned(),
-        (true, false) if in_force.can_be_given_tools() => "The model can propose notes in new \
-             sessions, and in this one from the next prompt on."
-            .to_owned(),
-        (true, false) => format!("Proposed notes are on. {WITHOUT_THE_SANDBOX}"),
+        (true, false) => match why_not_here(in_force) {
+            Some(why) => format!("Proposed notes are on. {why}"),
+            None => "The model can propose notes in new sessions, and in this one from the next \
+                     prompt on."
+                .to_owned(),
+        },
         (false, true) => {
             "The model can't propose notes in this session or in new ones. Other sessions that \
              are open go on as they are."
@@ -154,6 +172,14 @@ mod tests {
     fn about_to() -> InForce {
         InForce {
             joining: [Addition::ProposedNotes].into(),
+            ..in_force()
+        }
+    }
+
+    /// A session without it that has used the web search.
+    fn after_outside_text() -> InForce {
+        InForce {
+            has_outside_text: true,
             ..in_force()
         }
     }
@@ -275,6 +301,37 @@ mod tests {
             };
             assert_eq!(switched_now, switched, "{shown}");
         }
+    }
+
+    #[test]
+    fn a_session_that_has_read_text_from_outside_is_promised_no_proposals() {
+        for (written, value, says, turns_on) in [
+            (OFF, "Off", "This session has read text from the web", true),
+            (
+                "",
+                "Off here. On in new sessions.",
+                "new sessions start without it",
+                false,
+            ),
+        ] {
+            let mut page = page(written, after_outside_text());
+
+            let shown = in_one_row(&text(&page));
+            assert!(
+                shown.contains(&format!("Notes {value} Checkpoints")),
+                "{shown}"
+            );
+            assert!(shown.contains(says), "{shown}");
+            let asked = press(&mut page, KeyCode::Enter);
+            assert!(
+                matches!(asked, Asked::Change(_, PolicyChange::NoteProposals(on)) if on == turns_on),
+                "{asked:?}"
+            );
+        }
+        let saved = saved_proposals(true, &after_outside_text());
+        assert!(saved.contains("New sessions get it."), "{saved}");
+        assert!(!after_outside_text().can_get(&Addition::ProposedNotes));
+        assert!(after_outside_text().can_get(&Addition::WebSearch));
     }
 
     #[test]

@@ -17,6 +17,13 @@ impl InForce {
         self.sandbox == SandboxSetting::Os
     }
 
+    /// Whether the session can be given `addition`. One that has read text from outside proposes no
+    /// notes.
+    pub(crate) fn can_get(&self, addition: &Addition) -> bool {
+        let is_kept_from_it = self.has_outside_text && *addition == Addition::ProposedNotes;
+        self.can_be_given_tools() && !is_kept_from_it
+    }
+
     /// Whether the session was set up with `addition`, also while the user has it off.
     pub(crate) fn has(&self, addition: &Addition) -> bool {
         match addition {

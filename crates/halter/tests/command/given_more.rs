@@ -178,6 +178,15 @@ fn what_was_switched_off_in_the_session_alone_stays_off_when_it_is_given_more() 
 
 #[test]
 fn a_session_that_cannot_be_given_more_says_why_and_goes_on_as_it_was() {
+    // Commands that can write Halter's own folder get no sandbox.
+    for policy in ["sandbox = \"none\"\n", "writable = [\"~/.halter\"]\n"] {
+        goes_on_without_more_under(policy);
+    }
+}
+
+/// Turns proposed notes on, and has another Halter write `now` to the policy file before the
+/// session gets them.
+fn goes_on_without_more_under(now: &str) {
     let server = ModelServer::start(vec![text("The dates are fixed.")]);
     let scratch = Scratch::on_disk(&server.base_url);
     set_policy(
@@ -190,7 +199,7 @@ fn a_session_that_cannot_be_given_more_says_why_and_goes_on_as_it_was() {
     open_the_settings(&mut halter, 4, "gets it from the next prompt on");
     halter.press("\r");
     halter.written.wait_for_a_row("On from the next prompt");
-    fs::write(&policy, "sandbox = \"none\"\n").unwrap();
+    fs::write(&policy, now).unwrap();
     halter.press("\u{1b}");
     halter
         .written
@@ -208,6 +217,44 @@ fn a_session_that_cannot_be_given_more_says_why_and_goes_on_as_it_was() {
         )
     };
     assert_eq!(lines_that(&scratch.lines(), changed), 0);
+}
+
+#[test]
+fn what_was_off_when_the_session_was_given_more_can_be_given_to_it_later() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    set_policy(&scratch, "[search]\nenabled = false");
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    open_the_settings(&mut halter, 4, "Lets the model propose notes");
+    halter.press("\r");
+    halter.written.wait_for_a_row("can't propose notes in this");
+    halter.press("\u{1b}[A");
+    halter.written.wait_for_a_row("Gives the model web_search");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Turn the web search on?");
+    let policy = scratch.path().join("home/.halter/policy.toml");
+    halter.press_until("y", || {
+        !fs::read_to_string(&policy)
+            .unwrap()
+            .contains("[search]\nenabled = false")
+    });
+    halter.written.wait_for_a_row("On from the next prompt");
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_a_row("On in this session now: the web search.");
+
+    open_the_settings(&mut halter, 4, "its tools are still in the prompt");
+    halter.press("\r");
+    halter.written.wait_for_a_row("On from the next prompt");
+    halter.press("\u{1b}");
+    halter
+        .written
+        .wait_for_a_row("On in this session now: proposed notes.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
 #[test]
