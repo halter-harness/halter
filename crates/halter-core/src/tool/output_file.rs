@@ -92,6 +92,29 @@ impl OutputFolder {
         }
     }
 
+    /// Saves `bytes` whole as the new file `name`, or not at all when the session's limit or the
+    /// disk has no room for them. It waits for the disk.
+    pub(crate) fn save_file(&mut self, name: &str, bytes: &[u8]) -> Result<(), NotSaved> {
+        let failed = |error: io::Error| NotSaved::WriteFailed(error.to_string());
+        let size = bytes.len() as u64;
+        if size > self.limits.per_session.saturating_sub(self.used) {
+            return Err(NotSaved::SessionLimitReached);
+        }
+        let free = free_space(&self.folder).map_err(NotSaved::WriteFailed)?;
+        if size > free.saturating_sub(SPACE_KEPT_FREE) {
+            return Err(NotSaved::DiskNearlyFull);
+        }
+        let path = self.folder.join(name);
+        let mut file = open(&self.folder, &path).map_err(failed)?;
+        if let Err(error) = file.write_all(bytes) {
+            // Part of a file would read as all of it.
+            let _ = fs::remove_file(&path);
+            return Err(failed(error));
+        }
+        self.used = self.used.saturating_add(size);
+        Ok(())
+    }
+
     /// Counts what a saver wrote against the session's limit.
     pub(crate) fn count(&mut self, saved: &Saved) {
         self.used = self.used.saturating_add(saved.bytes_on_disk());
@@ -344,6 +367,18 @@ pub(crate) enum NotSaved {
     DiskTooSlow,
     /// The folder or the file could not be made or written, for this reason.
     WriteFailed(String),
+}
+
+impl NotSaved {
+    /// The reason, as the model reads it.
+    pub(crate) fn reason(&self) -> &str {
+        match self {
+            NotSaved::SessionLimitReached => "the session's limit for saved output is reached",
+            NotSaved::DiskNearlyFull => "the disk is nearly full",
+            NotSaved::DiskTooSlow => "the disk could not keep up with the output",
+            NotSaved::WriteFailed(reason) => reason,
+        }
+    }
 }
 
 /// What a saver kept on disk.

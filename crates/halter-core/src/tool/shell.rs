@@ -24,6 +24,7 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 use tokio::task::JoinSet;
 
+use crate::added_tool::AnsweredFile;
 use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
@@ -36,10 +37,11 @@ use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, answer};
 use crate::tool::live_output::LiveOutput;
 use crate::tool::output_file::{
-    NotSaved, OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
+    OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputSaver, Saved,
 };
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
 use crate::tool::shell::restoration::Restoration;
@@ -71,15 +73,6 @@ pub(crate) const GIT_PROMPT_VARIABLE: &str = "GIT_TERMINAL_PROMPT";
 /// The variable Halter takes out of a command's environment and hands to bash as its start-up
 /// file instead, so a non-interactive bash still runs it.
 pub(crate) const BASH_STARTUP_VARIABLE: &str = "BASH_ENV";
-
-/// The reason given when the session's files already hold its limit.
-pub(crate) const SESSION_LIMIT_REASON: &str = "the session's limit for saved output is reached";
-
-/// The reason given when the disk is nearly full.
-pub(crate) const DISK_NEARLY_FULL_REASON: &str = "the disk is nearly full";
-
-/// The reason given when the disk could not keep up with the output.
-pub(crate) const DISK_TOO_SLOW_REASON: &str = "the disk could not keep up with the output";
 
 /// How long a stopped command gets to exit after the polite signal, before it is killed.
 pub(crate) const GRACE: Duration = Duration::from_secs(2);
@@ -544,6 +537,13 @@ impl Shell {
             text: capped.text,
             bytes_left_out: capped.bytes_left_out,
         }
+    }
+
+    /// Saves the files a tool beyond the two answered with to the same folder, and returns a line
+    /// about each for the model. Granted credentials in them are masked. `seq` is as in
+    /// `keep_answer`.
+    pub(crate) fn keep_files(&mut self, files: &[AnsweredFile], seq: u64) -> Vec<String> {
+        save_files(&mut self.outputs, &self.mask, files, seq)
     }
 
     /// Takes one step of an edit where this shell's commands run: in this process for a plain
@@ -1242,17 +1242,8 @@ fn left_out_line(left_out: u64, saved: &Saved) -> String {
         } => with_bytes(LEFT_OUT_PART_SAVED_LINE)
             .replace("{saved}", &bytes.to_string())
             .replace("{file}", name),
-        Saved::Not(NotSaved::SessionLimitReached) => {
-            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", SESSION_LIMIT_REASON)
-        }
-        Saved::Not(NotSaved::DiskNearlyFull) => {
-            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", DISK_NEARLY_FULL_REASON)
-        }
-        Saved::Not(NotSaved::DiskTooSlow) => {
-            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", DISK_TOO_SLOW_REASON)
-        }
-        Saved::Not(NotSaved::WriteFailed(reason)) => {
-            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", reason)
+        Saved::Not(problem) => {
+            with_bytes(LEFT_OUT_NOT_SAVED_LINE).replace("{reason}", problem.reason())
         }
         // The saver makes a file for every output longer than the part kept, so this does not
         // come; if it did, the line would still be true.
