@@ -1,0 +1,484 @@
+//! Changes one setting at a time in made-up policy files.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
+)]
+
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use halter_core::clock::ManualClock;
+use halter_core::policy::{
+    ChangeError, ChangeOutcome, Policy, PolicyChange, change_policy, read_policy,
+};
+use halter_core::tool_word::ToolWord;
+use halter_core::when_asked::WhenAsked;
+
+/// A scratch folder with a home folder and a workspace `home/work/shop`, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "policy-change-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Left over only if an earlier run was killed; a missing folder is fine.
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(path.join("home/work/shop")).unwrap();
+        fs::create_dir_all(path.join("home/work/blog")).unwrap();
+        Scratch(path.canonicalize().unwrap())
+    }
+
+    fn with(text: &str) -> Scratch {
+        let scratch = Scratch::new();
+        fs::create_dir_all(scratch.home().join(".halter")).unwrap();
+        fs::write(scratch.file(), text).unwrap();
+        scratch
+    }
+
+    fn home(&self) -> PathBuf {
+        self.0.join("home")
+    }
+
+    fn workspace(&self) -> PathBuf {
+        self.home().join("work/shop")
+    }
+
+    fn file(&self) -> PathBuf {
+        self.home().join(".halter/policy.toml")
+    }
+
+    fn text(&self) -> String {
+        fs::read_to_string(self.file()).unwrap()
+    }
+
+    fn read_in(&self, workspace: &Path) -> Policy {
+        read_policy(Some(&self.file()), workspace, Some(&self.home())).unwrap()
+    }
+
+    fn read(&self) -> Policy {
+        self.read_in(&self.workspace())
+    }
+
+    async fn change_shown(
+        &self,
+        shown: &Policy,
+        change: &PolicyChange,
+    ) -> Result<ChangeOutcome, ChangeError> {
+        let home = self.home();
+        let workspace = self.workspace();
+        change_policy(
+            &self.file(),
+            &workspace,
+            Some(&home),
+            shown,
+            change,
+            &clock(),
+        )
+        .await
+    }
+
+    async fn change(&self, change: &PolicyChange) -> Result<ChangeOutcome, ChangeError> {
+        self.change_shown(&self.read(), change).await
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A folder left in the build's temporary folder is harmless.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clock() -> ManualClock {
+    ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap())
+}
+
+fn server(name: &str, on: bool) -> PolicyChange {
+    PolicyChange::Server {
+        name: name.to_owned(),
+        on,
+    }
+}
+
+fn tool(tool: &str, word: ToolWord) -> PolicyChange {
+    PolicyChange::Tool {
+        server: "github".to_owned(),
+        tool: tool.to_owned(),
+        word,
+    }
+}
+
+/// Makes `change` in a file that holds `before`, and checks that it then holds `after` and that a
+/// new session would read the policy that was given back.
+async fn assert_change(before: &str, change: PolicyChange, after: &str) {
+    let scratch = Scratch::with(before);
+    let outcome = scratch.change(&change).await;
+    let outcome = outcome.unwrap_or_else(|error| panic!("{error}, in:\n{before}"));
+    assert_eq!(scratch.text(), after, "{change:?} in:\n{before}");
+    assert_eq!(outcome, ChangeOutcome::Written(scratch.read()));
+}
+
+const SERVERS: &str = r#"
+[mcp.github]
+url = "https://mcp.github.example"
+
+[mcp.docs]
+url = "https://docs.example"
+
+[mcp.db]
+url = "https://db.example"
+"#;
+
+#[tokio::test]
+async fn three_changes_leave_every_other_line_and_comment_as_it_was() {
+    let before = r#"# My rules for every project.
+when_asked = "ask"                    # I answer
+
+[mcp.docs]
+url = "https://docs.example"          # hosted
+
+[mcp.github]
+command = ["/usr/local/bin/github-mcp-server", "stdio"]
+tools = { get_issue = "read", create_issue = "ask" }   # two are enough
+
+# the shop needs GitHub
+[[project]]
+path = "~/work/shop"
+mcp = [
+  "github",   # issues
+  "docs",     # the library's manual
+]
+# the end
+"#;
+    let scratch = Scratch::with(before);
+    for change in [
+        server("docs", false),
+        tool("create_issue", ToolWord::Free),
+        PolicyChange::Search(true),
+    ] {
+        scratch.change(&change).await.unwrap();
+    }
+    let after = before
+        .replace(r#"create_issue = "ask""#, r#"create_issue = "free""#)
+        .replace(
+            "]\n# the end\n",
+            "]\nmcp_off = [\"docs\"]\n# the end\n\n[search]\nenabled = true\n",
+        );
+    assert_eq!(scratch.text(), after);
+
+    scratch.change(&server("docs", true)).await.unwrap();
+    assert_eq!(
+        scratch.text(),
+        after.replace(r#"mcp_off = ["docs"]"#, "mcp_off = []")
+    );
+}
+
+#[tokio::test]
+async fn a_value_is_changed_in_its_place_in_every_layout() {
+    for (before, change, after) in [
+        (
+            "when_asked   =   'ask' # me\r\n\r\n[files]\r\nhidden = []\r\n",
+            PolicyChange::WhenAsked(WhenAsked::Refuse),
+            "when_asked   =   \"refuse\" # me\r\n\r\n[files]\r\nhidden = []\r\n",
+        ),
+        (
+            "sandbox = \"os\"\n\n# hosts\n[network]\nallowed_hosts = []\n",
+            PolicyChange::WhenAsked(WhenAsked::Wait),
+            "sandbox = \"os\"\nwhen_asked = \"wait\"\n\n# hosts\n[network]\nallowed_hosts = []\n",
+        ),
+        (
+            "[checkpoints]\nenabled = true # always\n# a month\n# keep_days = 30\n\n[files]\n",
+            PolicyChange::Checkpoints(false),
+            "[checkpoints]\nenabled = false # always\n# a month\n# keep_days = 30\n\n[files]\n",
+        ),
+        (
+            "[checkpoints]\nenabled = true # always\n\n# files\n[files]\n",
+            PolicyChange::CheckpointDays(90),
+            "[checkpoints]\nenabled = true # always\nkeep_days = 90\n\n# files\n[files]\n",
+        ),
+        (
+            "checkpoints = { keep_days = 30, max_file_mb = 5 } # small\n",
+            PolicyChange::CheckpointDays(7),
+            "checkpoints = { keep_days = 7, max_file_mb = 5 } # small\n",
+        ),
+        (
+            "search.provider = \"parallel\"\nsearch.enabled = false\n",
+            PolicyChange::Search(true),
+            "search.provider = \"parallel\"\nsearch.enabled = true\n",
+        ),
+        (
+            "[files]\nhidden = [] # none",
+            PolicyChange::Search(false),
+            "[files]\nhidden = [] # none\n\n[search]\nenabled = false\n",
+        ),
+    ] {
+        assert_change(before, change, after).await;
+    }
+}
+
+#[tokio::test]
+async fn a_tools_word_is_set_in_a_table_and_in_a_list_of_names() {
+    let head = "[mcp.github]\nurl = \"https://mcp.github.example\"\n";
+    for (before, after) in [
+        (
+            "tools = { get = \"read\", push = \"ask\" } # both\n",
+            "tools = { get = \"read\", push = \"off\" } # both\n",
+        ),
+        (
+            "tools = [\"get\", \"push\"] # both\n",
+            "tools = { get = \"ask\", push = \"off\" } # both\n",
+        ),
+        ("tools = {}\n", "tools = { push = \"off\" }\n"),
+        (
+            "tools = { get = \"read\" }\n",
+            "tools = { get = \"read\", push = \"off\" }\n",
+        ),
+        ("", "tools = { push = \"off\" }\n"),
+        (
+            "\n[mcp.github.tools]\n# writes\npush = \"ask\" # careful\n",
+            "\n[mcp.github.tools]\n# writes\npush = \"off\" # careful\n",
+        ),
+    ] {
+        let change = tool("push", ToolWord::Off);
+        assert_change(
+            &format!("{head}{before}"),
+            change,
+            &format!("{head}{after}"),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn a_name_goes_on_a_line_like_the_others_and_every_comment_stays_with_its_name() {
+    for (before, after) in [
+        ("[]", r#"["docs"]"#),
+        ("[ ]", r#"[ "docs" ]"#),
+        ("[\n  # none\n]", "[\n  # none\n  \"docs\"\n]"),
+        (r#"["db"]"#, r#"["db", "docs"]"#),
+        (r#"[ "db" ]"#, r#"[ "db", "docs" ]"#),
+        (r#"["db",]"#, r#"["db", "docs",]"#),
+        ("[\n    \"db\",\n]", "[\n    \"db\",\n    \"docs\",\n]"),
+        (
+            "[\n  \"db\"   # rows\n]",
+            "[\n  \"db\",   # rows\n  \"docs\"\n]",
+        ),
+        (
+            "[\n  \"db\",   # rows\n  # more to come\n]",
+            "[\n  \"db\",   # rows\n  \"docs\",\n  # more to come\n]",
+        ),
+        ("[\n  \"db\"]", "[\n  \"db\",\n  \"docs\"]"),
+        ("[\"db\", # rows\n]", "[\"db\", # rows\n  \"docs\",\n]"),
+    ] {
+        let file = |list: &str| {
+            format!(
+                "[[project]]\npath = \"~/work/shop\"\nmcp = [\"docs\"]\nmcp_off = {list} # off\n{SERVERS}"
+            )
+        };
+        assert_change(&file(before), server("docs", false), &file(after)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_name_leaves_with_its_own_comments_and_no_others() {
+    for (before, after) in [
+        (r#"["docs"]"#, "[]"),
+        (r#"["docs", "db"]"#, r#"["db"]"#),
+        (r#"["db", "docs"]"#, r#"["db"]"#),
+        (r#"[ "db", "docs" ]"#, r#"[ "db" ]"#),
+        (r#"["db", "docs", "github"]"#, r#"["db", "github"]"#),
+        (r#"["docs", "db", "docs"]"#, r#"["db"]"#),
+        ("[\n  \"docs\", # a manual\n]", "[\n]"),
+        (
+            "[\n  \"db\", # rows\n  # a manual\n  \"docs\", # hosted\n  # issues\n  \"github\", # last\n]",
+            "[\n  \"db\", # rows\n  # issues\n  \"github\", # last\n]",
+        ),
+        (
+            "[\n  \"docs\", # a manual\n  \"db\", # rows\n]",
+            "[\n  \"db\", # rows\n]",
+        ),
+        (
+            "[\n  \"db\", # rows\n  \"docs\" # a manual\n]",
+            "[\n  \"db\" # rows\n]",
+        ),
+        ("[\n  \"db\", # rows\n  \"docs\"]", "[\n  \"db\" # rows\n]"),
+        ("[\n  \"docs\", \"db\",\n]", "[\n  \"db\",\n]"),
+    ] {
+        let file = |list: &str| {
+            format!(
+                "[[project]]\npath = \"~/work/shop\"\nmcp = [\"docs\"]\nmcp_off = {list} # off\n{SERVERS}"
+            )
+        };
+        assert_change(&file(before), server("docs", true), &file(after)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_is_switched_in_this_project_alone() {
+    let above = format!("[[project]]\npath = \"~/work\"\nmcp = [\"docs\"]\n{SERVERS}");
+    let shop = "\n[[project]]\npath = \"~/work/shop\"\n";
+    let off = format!("{above}{shop}mcp_off = [\"docs\"]\n");
+    assert_change(&above, server("docs", false), &off).await;
+    assert_change(
+        &off,
+        server("docs", true),
+        &off.replace("mcp_off = [\"docs\"]", "mcp_off = []"),
+    )
+    .await;
+    let on = format!("{above}{shop}mcp = [\"db\"]\n");
+    assert_change(&above, server("db", true), &on).await;
+
+    let scratch = Scratch::with(&off);
+    let blog = scratch.read_in(&scratch.home().join("work/blog"));
+    assert!(blog.extensions.project_servers.contains("docs"));
+}
+
+#[tokio::test]
+async fn a_server_that_a_folder_above_has_off_is_named_as_on_in_the_projects_table() {
+    let above = format!("{SERVERS}\n[[project]]\npath = \"~/work\"\nmcp_off = [\"docs\"]\n");
+    let before = format!("{above}\n[[project]]\npath = \"~/work/shop\"\nmcp_off = [\"docs\"]\n");
+    let after =
+        format!("{above}\n[[project]]\npath = \"~/work/shop\"\nmcp_off = []\nmcp = [\"docs\"]\n");
+    assert_change(&before, server("docs", true), &after).await;
+}
+
+#[tokio::test]
+async fn the_first_change_makes_a_file_only_the_user_can_read() {
+    let scratch = Scratch::new();
+    let outcome = scratch.change(&PolicyChange::Search(true)).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::Written(scratch.read()));
+    assert_eq!(scratch.text(), "[search]\nenabled = true\n");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&scratch.file()), 0o600);
+    assert_eq!(mode(scratch.file().parent().unwrap()), 0o700);
+}
+
+#[tokio::test]
+async fn nothing_is_written_when_the_file_no_longer_holds_what_was_shown() {
+    let scratch = Scratch::with("when_asked = \"ask\"\n");
+    let shown = scratch.read();
+    let theirs = "when_asked = \"refuse\" # by hand\n";
+    fs::write(scratch.file(), theirs).unwrap();
+    let change = PolicyChange::WhenAsked(WhenAsked::Wait);
+    let outcome = scratch.change_shown(&shown, &change).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::NotWritten(scratch.read()));
+    assert_eq!(scratch.text(), theirs);
+
+    // Another setting that changed by hand meanwhile is kept, and does not stand in the way.
+    let change = PolicyChange::Checkpoints(false);
+    let outcome = scratch.change_shown(&shown, &change).await.unwrap();
+    assert_eq!(outcome, ChangeOutcome::Written(scratch.read()));
+    assert_eq!(
+        scratch.text(),
+        format!("{theirs}\n[checkpoints]\nenabled = false\n")
+    );
+}
+
+#[tokio::test]
+async fn a_change_a_new_session_would_refuse_is_not_written() {
+    let text = "when_asked = \"ask\"\n";
+    for change in [
+        PolicyChange::CheckpointDays(0),
+        PolicyChange::WhenAsked(WhenAsked::Allow),
+        PolicyChange::WhenAsked(WhenAsked::Review),
+        server("nobody", false),
+        server("nobody", true),
+    ] {
+        let scratch = Scratch::with(text);
+        let outcome = scratch.change(&change).await;
+        let nothing_to_do = matches!(outcome, Ok(ChangeOutcome::NotWritten(_)));
+        assert!(
+            nothing_to_do || matches!(outcome, Err(ChangeError::Policy(_))),
+            "{change:?}: {outcome:?}"
+        );
+        assert_eq!(scratch.text(), text);
+    }
+}
+
+#[tokio::test]
+async fn a_layout_that_would_lose_something_is_left_for_the_user_to_change() {
+    let names =
+        "[mcp.github]\nurl = \"https://mcp.github.example\"\ntools = [\n  \"get\", # safe\n]\n";
+    let projects = format!("project = [{{ path = \"~/work/shop\", mcp = [\"docs\"] }}]\n{SERVERS}");
+    for (text, change) in [
+        (names, tool("get", ToolWord::Read)),
+        ("sandbox = \"os\"\r\n\n", PolicyChange::Search(true)),
+        (&projects, server("docs", false)),
+    ] {
+        let scratch = Scratch::with(text);
+        let outcome = scratch.change(&change).await;
+        assert!(
+            matches!(outcome, Err(ChangeError::Layout { .. })),
+            "{outcome:?}"
+        );
+        assert_eq!(scratch.text(), text);
+    }
+}
+
+#[tokio::test]
+async fn the_file_keeps_its_permissions_and_a_link_to_it_stays_a_link() {
+    let scratch = Scratch::with("");
+    let kept = scratch.home().join("dotfiles.toml");
+    fs::write(&kept, "# mine\n").unwrap();
+    fs::set_permissions(&kept, Permissions::from_mode(0o640)).unwrap();
+    fs::remove_file(scratch.file()).unwrap();
+    symlink("../dotfiles.toml", scratch.file()).unwrap();
+
+    scratch.change(&PolicyChange::Search(true)).await.unwrap();
+    assert_eq!(
+        fs::read_link(scratch.file()).unwrap(),
+        Path::new("../dotfiles.toml")
+    );
+    assert_eq!(
+        fs::read_to_string(&kept).unwrap(),
+        "# mine\n\n[search]\nenabled = true\n"
+    );
+    assert_eq!(
+        fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_file_is_left_alone() {
+    let scratch = Scratch::with("# mine\n");
+    fs::set_permissions(scratch.file(), Permissions::from_mode(0o444)).unwrap();
+    let outcome = scratch.change(&PolicyChange::Search(true)).await;
+    assert!(
+        matches!(outcome, Err(ChangeError::NotWritten { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(scratch.text(), "# mine\n");
+}
+
+#[tokio::test]
+async fn a_change_waits_two_seconds_for_another_halter_and_then_gives_up() {
+    let scratch = Scratch::with("");
+    let shown = scratch.read();
+    let lock = File::create(scratch.home().join(".halter/policy.lock")).unwrap();
+    lock.lock().unwrap();
+    let clock = clock();
+    let (file, workspace, home) = (scratch.file(), scratch.workspace(), scratch.home());
+    let change = PolicyChange::Search(true);
+    let changing = change_policy(&file, &workspace, Some(&home), &shown, &change, &clock);
+    let waiting = async {
+        for _ in 0..100 {
+            clock.advance_through_sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (outcome, ()) = tokio::join!(changing, waiting);
+    assert!(matches!(outcome, Err(ChangeError::Busy)), "{outcome:?}");
+    assert_eq!(scratch.text(), "");
+
+    lock.unlock().unwrap();
+    scratch.change(&change).await.unwrap();
+    assert_eq!(scratch.text(), "[search]\nenabled = true\n");
+}
