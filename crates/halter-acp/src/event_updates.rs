@@ -463,4 +463,59 @@ mod tests {
             assert_eq!(told, (Vec::new(), shown), "{stop:?}");
         }
     }
+
+    /// What the editor shows of a command's output after each of `pieces`, each with the bytes
+    /// that were dropped before it.
+    fn output_shown(pieces: &[(&str, u64)]) -> Vec<String> {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"));
+        updates.of(recorded(Entry::ToolCallStarted {
+            call_id: "call_1".to_owned(),
+            name: "shell".to_owned(),
+            input: Box::new(json!({"command": "ls"})),
+            before_sha256: None,
+            after_sha256: None,
+            workspace_before: None,
+            server: None,
+            cannot_write_workspace: false,
+        }));
+        let outputs = pieces.iter().map(|&(text, bytes_skipped)| {
+            updates.of(Event::ToolOutput {
+                call_seq: 1,
+                text: text.to_owned(),
+                bytes_skipped,
+            })
+        });
+        outputs
+            .map(|told| {
+                let [Told::Update(update)] = told.as_slice() else {
+                    panic!("a piece of output is one update: {told:?}");
+                };
+                let update = serde_json::to_value(update).unwrap();
+                let text = update["content"][0]["content"]["text"].as_str().unwrap();
+                text.trim_matches('`').trim().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn live_output_says_when_some_of_it_was_dropped_and_keeps_saying_so() {
+        let left_out = "[some output is left out here]\n";
+        assert_eq!(
+            output_shown(&[("one ", 0), ("two ", 3), ("three", 0)]),
+            [
+                "one".to_owned(),
+                format!("{left_out}one two"),
+                format!("{left_out}one two three"),
+            ]
+        );
+    }
+
+    #[test]
+    fn live_output_keeps_its_newest_8_kib() {
+        let full = "a".repeat(8192);
+        let shown = output_shown(&[(&full, 0), ("bcd", 0)]);
+        assert_eq!(shown[0], full);
+        let kept = format!("{}bcd", "a".repeat(8189));
+        assert_eq!(shown[1], format!("[some output is left out here]\n{kept}"));
+    }
 }

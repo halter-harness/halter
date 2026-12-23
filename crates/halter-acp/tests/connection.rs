@@ -748,6 +748,7 @@ async fn servers_the_editor_offers_are_named_and_not_used() {
     let servers = json!([
         {"name": "files", "command": "/bin/false", "args": [], "env": []},
         {"type": "http", "name": "web", "url": "http://localhost:9/mcp", "headers": []},
+        {"type": "sse", "name": "news", "url": "http://localhost:9/sse", "headers": []},
     ]);
     for shows_notices in [false, true] {
         let scratch = Arc::new(Scratch::new());
@@ -783,6 +784,7 @@ async fn servers_the_editor_offers_are_named_and_not_used() {
             "Checkpoints are off.".to_owned(),
             not_used("files"),
             not_used("web"),
+            not_used("news"),
         ];
         let expected: Vec<Value> = told
             .iter()
