@@ -126,10 +126,10 @@ fn a_script_is_shown_before_the_yes_and_then_stops_the_calls_it_refuses() {
     ] {
         assert!(page.contains(wanted), "{wanted}: {page}");
     }
-    let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains(&format!("{path} is a hook that you have not approved")));
+    let not_approved = format!("{path} is a hook that you have not approved");
+    assert!(says(&page, &not_approved), "{page}");
     // The system's own bash is no part of what the yes covers.
-    assert!(flat.contains("Files 1 file, "), "{page}");
+    assert!(says(&page, "Files 1 file, "), "{page}");
     let (status, _) = dialog.end_with("y");
     assert_eq!(status, 0);
     let ended = run(&scratch);
@@ -187,14 +187,14 @@ fn a_script_that_changed_stops_new_sessions_until_a_new_yes() {
     );
     let (listed, last) = list(&scratch);
     assert!(
-        listed.contains("changed since you approved it on "),
+        says(&listed, "changed since you approved it on "),
         "{listed}"
     );
     let line = "halter: 0 of 1 can run, and no session starts while one of its hooks can't";
     assert_eq!(last, line);
     let page = look(&scratch).page();
-    let wanted = "- the file ";
-    assert!(page.contains(wanted), "{page}");
+    let wanted = format!("- the file {} has changed", script(&scratch).display());
+    assert!(says(&page, &wanted), "{page}");
     approve(&scratch);
     assert_eq!(list(&scratch).1, "halter: 1 of 1 can run");
 }
@@ -239,10 +239,10 @@ fn a_hook_that_commands_could_change_can_not_be_approved() {
     let (status, seen) = look(&scratch).end();
 
     assert_eq!(status, 0);
-    assert!(seen.contains("can't run: "), "{seen}");
-    let flat = seen.split_whitespace().collect::<Vec<_>>().join(" ");
     let wanted = "where the commands of a session could change it. Move it outside your projects";
-    assert!(flat.contains(wanted), "{flat}");
+    for wanted in ["can't run: ", wanted] {
+        assert!(says(&seen, wanted), "{seen}");
+    }
     assert!(why_no_session_starts(&scratch).contains("you have not approved it"));
 }
 
@@ -257,10 +257,7 @@ fn a_hook_that_is_switched_off_does_not_run() {
 
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
     let (listed, last) = list(&scratch);
-    assert!(
-        listed.contains("switched off in the policy file"),
-        "{listed}"
-    );
+    assert!(says(&listed, "switched off in the policy file"), "{listed}");
     assert_eq!(last, "halter: 0 of 0 can run");
 }
 
@@ -273,9 +270,11 @@ fn without_a_hook_there_is_nothing_to_list() {
     assert!(last.starts_with("halter: no hook is set up in /"), "{last}");
 }
 
-/// `text` without spaces and line breaks, since a page breaks a long path anywhere.
-fn unspaced(text: &str) -> String {
-    text.split_whitespace().collect()
+/// Whether a page says `wanted`. Spaces and line breaks don't count, since a page breaks a long
+/// path anywhere, and the words around it with it.
+fn says(page: &str, wanted: &str) -> bool {
+    let unspaced = |text: &str| text.split_whitespace().collect::<String>();
+    unspaced(page).contains(&unspaced(wanted))
 }
 
 /// `command` with `folders` before the others in its `PATH`.
@@ -311,7 +310,7 @@ fn a_hook_runs_with_the_same_interpreter_whichever_environment_is_active() {
     let review = with_path(scratch.halter(&["hooks"]), &[&active, &programs]);
     let mut dialog = Dialog::start(review);
     let page = dialog.page();
-    assert!(unspaced(&page).contains("home/programs/snake"), "{page}");
+    assert!(says(&page, "home/programs/snake"), "{page}");
     dialog.end_with("y");
     assert_eq!(session(&[&active, &programs]).status.code(), Some(0));
     assert_eq!(statuses(&scratch.lines()), [ToolStatus::Completed]);
@@ -340,7 +339,7 @@ fn a_script_that_may_not_be_started_is_told_of_with_the_cure() {
     let cure = format!("may not be started. Run `chmod +x {}`", program.display());
     forbid();
     let (listed, _) = list(&scratch);
-    assert!(unspaced(&listed).contains(&unspaced(&cure)), "{listed}");
+    assert!(says(&listed, &cure), "{listed}");
 
     write_script(&program, GUARD);
     approve(&scratch);
@@ -377,7 +376,7 @@ fn a_guard_whose_python_loads_modules_from_a_project_is_refused() {
     let policy = table(&script(&scratch), &["shell"]) + &project;
     write_policy(&scratch, &policy);
     let (listed, last) = list(&scratch);
-    assert!(unspaced(&listed).contains(&unspaced(&wanted)), "{listed}");
+    assert!(says(&listed, &wanted), "{listed}");
     assert!(last.starts_with("halter: 0 of 1 can run"), "{last}");
 }
 

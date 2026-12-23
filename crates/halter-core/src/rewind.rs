@@ -5,6 +5,7 @@ pub mod differences;
 mod masked_names;
 pub(crate) mod message;
 mod restoring;
+pub mod session_changes;
 
 use std::path::Path;
 

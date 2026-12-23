@@ -33,7 +33,8 @@ pub(crate) fn difference_lines(
     for file in &differences.files {
         lines.push(Line::default());
         lines.extend(said(&heading(file), width, bold));
-        lines.extend(file_lines(file, width, theme));
+        let sides = (file.now.as_ref(), file.then.as_ref());
+        lines.extend(change_rows(sides, &REWIND, width, theme).lines);
     }
     if differences.more > 0 {
         let more = format!("and {} more, not shown here", grouped(differences.more));
@@ -43,10 +44,14 @@ pub(crate) fn difference_lines(
     lines
 }
 
+const REWIND: Sides = Sides {
+    before: "now",
+    after: "after the rewind",
+};
+
 /// The file's name and what becomes of it, where it is there on one side only.
 fn heading(file: &FileDifference) -> String {
-    // A line break in a name could pass for a row of Halter's own.
-    let path = file.path.replace('\n', "\\n");
+    let path = one_row(&file.path);
     match (&file.now, &file.then) {
         (_, None) => format!("{path}   deleted, because it wasn't there then"),
         (None, Some(_)) => format!("{path}   {BROUGHT_BACK}"),
@@ -54,45 +59,71 @@ fn heading(file: &FileDifference) -> String {
     }
 }
 
-fn file_lines(file: &FileDifference, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// What a row calls each side of a change, in words that go before a colon.
+pub(crate) struct Sides {
+    /// The side whose lines are marked as removed.
+    pub(crate) before: &'static str,
+    /// The side whose lines are marked as added.
+    pub(crate) after: &'static str,
+}
+
+/// The rows for the change of one file.
+pub(crate) struct ChangeRows {
+    pub(crate) lines: Vec<Line<'static>>,
+    /// How many lines of text were added and removed, where both sides are text.
+    pub(crate) counted: Option<(usize, usize)>,
+}
+
+/// The rows for a file that changes from `before` to `after`, below its name.
+pub(crate) fn change_rows(
+    (before, after): (Option<&HeldFile>, Option<&HeldFile>),
+    sides: &Sides,
+    width: usize,
+    theme: &Theme,
+) -> ChangeRows {
     let quiet = Style::new().fg(theme.quiet);
     let mut lines = Vec::new();
-    if let (Some(HeldFile::File { mode: now, .. }), Some(HeldFile::File { mode: then, .. })) =
-        (&file.now, &file.then)
-        && now != then
+    let mut counted = None;
+    if let (Some(HeldFile::File { mode: old, .. }), Some(HeldFile::File { mode: new, .. })) =
+        (before, after)
+        && old != new
     {
         let modes = format!(
-            "permissions {:o} now, {:o} after the rewind",
-            now & 0o7777,
-            then & 0o7777
+            "permissions {:o} {}, {:o} {}",
+            old & 0o7777,
+            sides.before,
+            new & 0o7777,
+            sides.after
         );
         lines.extend(said(&modes, width, quiet));
     }
-    match (text_of(file.now.as_ref()), text_of(file.then.as_ref())) {
-        (Some(now), Some(then)) if now == then => {
-            if now.is_empty() {
+    match (text_of(before), text_of(after)) {
+        (Some(old), Some(new)) if old == new => {
+            if old.is_empty() {
                 lines.extend(said("an empty file", width, quiet));
             } else if lines.is_empty() {
                 let hidden = "only a credential that is hidden here changes";
                 lines.extend(said(hidden, width, quiet));
             }
         }
-        (Some(now), Some(then)) => {
-            lines.extend(diff_lines(
-                &whole_file_diff(now, then),
-                View::Full,
-                width,
-                theme,
-            ));
+        (Some(old), Some(new)) => {
+            let diff = whole_file_diff(old, new);
+            lines.extend(diff_lines(&diff, View::Full, width, theme));
+            counted = Some((diff.added, diff.removed));
         }
         _ => {
-            for (when, held) in [("now", &file.now), ("after the rewind", &file.then)] {
-                let held = held.as_ref().map_or("nothing".to_owned(), about);
+            for (when, held) in [(sides.before, before), (sides.after, after)] {
+                let held = held.map_or("nothing".to_owned(), about);
                 lines.extend(said(&format!("{when}: {held}"), width, quiet));
             }
         }
     }
-    lines
+    ChangeRows { lines, counted }
+}
+
+/// `path` with no line break in it, which could pass for a row of Halter's own.
+pub(crate) fn one_row(path: &str) -> String {
+    path.replace('\n', "\\n")
 }
 
 /// The text to compare, where no file counts as an empty one. None when there is no text.
@@ -112,7 +143,7 @@ fn about(held: &HeldFile) -> String {
     let contents = match held {
         HeldFile::Link { target } => {
             return target.as_ref().map_or(GONE.to_owned(), |target| {
-                format!("a link to {}", target.replace('\n', "\\n"))
+                format!("a link to {}", one_row(target))
             });
         }
         HeldFile::File { contents, .. } => contents,
@@ -129,7 +160,7 @@ fn about(held: &HeldFile) -> String {
 const GONE: &str = "the checkpoint store no longer has it";
 
 /// `text` in rows below the start of the conversation's text.
-fn said(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+pub(crate) fn said(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
     wrap(
         &plain(text),
         width.saturating_sub(TEXT_START + MARGIN).max(1),
