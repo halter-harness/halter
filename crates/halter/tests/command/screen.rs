@@ -1709,6 +1709,8 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     fs::copy(scratch.path().join("profile.toml"), profile).unwrap();
     let mut halter = OnTerminal::start_with(&scratch, &["--resume", &session]);
     halter.written.wait_for("Filled in.");
+    halter.written.wait_for(PROMPT_END_MARK);
+    let shown_so_far = halter.written.seen.len();
     halter.press("/pdf again\r");
     halter
         .written
@@ -1717,7 +1719,7 @@ fn a_skill_is_approved_at_the_terminal_and_then_called_by_its_name() {
     halter.written.wait_until("the second prompt's end", || {
         scratch.record().matches("prompt_ended").count() == 2
     });
-    halter.written.wait_for(PROMPT_END_MARK);
+    halter.written.wait_for_after(PROMPT_END_MARK, shown_so_far);
     // One that takes its place looks at the project again.
     halter.press("/new\r");
     halter.written.wait_for_a_row("This is a new session.");
