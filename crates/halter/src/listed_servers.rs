@@ -9,9 +9,10 @@ use crate::halter_home::pins_path;
 use crate::mcp_pages::first_line;
 use crate::mcp_servers::{LeftOut, check_sizes, is_switched_off, reason, size, usable};
 
-/// Why new sessions can't use what only a sandbox of Halter's makes safe.
-const NEW_SESSIONS_ARE_OUTSIDE: &str =
-    "sandbox is \"outside\" in policy.toml, so new sessions run without Halter's sandbox.";
+/// Why new sessions can't use what only a sandbox of Halter's makes safe, as the end of a
+/// sentence.
+pub(crate) const NEW_SESSIONS_ARE_OUTSIDE: &str =
+    "sandbox is \"outside\" in policy.toml, so new sessions run without Halter's sandbox";
 
 /// An MCP server of the policy file, as new sessions in the project get it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +128,7 @@ fn in_policy(policy: &Policy, pins: &Result<Pins, String>) -> Vec<ListedServer> 
 fn outside(policy: &Policy) -> Option<ServerProblem> {
     (policy.sandbox == Some(SandboxSetting::Outside)).then(|| ServerProblem {
         needs_review: false,
-        reason: NEW_SESSIONS_ARE_OUTSIDE.to_owned(),
+        reason: format!("{NEW_SESSIONS_ARE_OUTSIDE}."),
     })
 }
 
@@ -324,11 +325,9 @@ mod tests {
         let mut policy = Policy::default();
         policy.extensions.servers = [("tracker".to_owned(), settings)].into();
         policy.extensions.project_servers = ["tracker".to_owned()].into();
+        let why = format!("{NEW_SESSIONS_ARE_OUTSIDE}.");
         for (sandbox, problem) in [
-            (
-                Some(SandboxSetting::Outside),
-                Some((false, NEW_SESSIONS_ARE_OUTSIDE)),
-            ),
+            (Some(SandboxSetting::Outside), Some((false, why.as_str()))),
             (Some(SandboxSetting::Os), None),
             (None, None),
         ] {

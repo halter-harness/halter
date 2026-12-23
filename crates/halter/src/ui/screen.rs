@@ -3023,7 +3023,16 @@ mod tests {
             "settings-search-40",
             &drawn(&mut state, 40, 12, "00:50.000"),
         );
-        press(&mut state, &[DOWN, ENTER]);
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-search-question",
+            &drawn(&mut state, 80, 24, "00:50.000"),
+        );
+        assert_fixture(
+            "settings-search-question-40",
+            &drawn(&mut state, 40, 12, "00:50.000"),
+        );
+        press(&mut state, &[KeyCode::Esc, DOWN, ENTER]);
         assert_fixture(
             "settings-checkpoints",
             &drawn(&mut state, 80, 24, "00:50.000"),

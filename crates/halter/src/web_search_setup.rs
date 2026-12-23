@@ -12,12 +12,14 @@ use halter_core::policy::{Policy, PolicyRule, SearchSettings};
 use halter_core::resume::{ResumeDecision, StoppedSession};
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool_word::ToolWord;
 use halter_core::web_tools::{WebTool, search_was_turned_on};
 use halter_core::when_asked::WhenAsked;
 use halter_mcp::{HostedServerError, WebSearch, search_server};
 
 use crate::exit::Outcome;
+use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
 use crate::mcp_servers::credential_problem;
 
 /// How long one search or one page may take.
@@ -161,6 +163,9 @@ pub(crate) fn with_search(
 
 /// What would keep new sessions from the search with it turned on, or none where nothing would.
 pub(crate) fn search_problem(policy: &Policy) -> Option<SearchProblem> {
+    if policy.sandbox == Some(SandboxSetting::Outside) {
+        return Some(SearchProblem::Other(NEW_SESSIONS_ARE_OUTSIDE.to_owned()));
+    }
     let settings = policy.extensions.search.as_ref();
     web_tools(settings.unwrap_or(&WITHOUT_AN_ACCOUNT), policy).err()
 }
@@ -267,6 +272,30 @@ fn none_used(why: &str) -> WebTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_sessions_can_not_use_a_search_without_a_sandbox_a_service_or_its_key() {
+        let problem = |change: fn(&mut Policy)| {
+            let mut policy = Policy::default();
+            change(&mut policy);
+            search_problem(&policy)
+        };
+        let with_a_key = |policy: &mut Policy| {
+            policy.extensions.search = Some(SearchSettings {
+                key: Some("HALTER_TEST_SEARCH_KEY_THAT_IS_NEVER_SET".to_owned()),
+                ..WITHOUT_AN_ACCOUNT
+            });
+        };
+        assert_eq!(problem(|_| {}), None);
+        assert!(matches!(
+            problem(|policy| policy.sandbox = Some(SandboxSetting::Outside)),
+            Some(SearchProblem::Other(why)) if why == NEW_SESSIONS_ARE_OUTSIDE
+        ));
+        assert!(matches!(
+            problem(with_a_key),
+            Some(SearchProblem::Key(why)) if why.contains("NEVER_SET")
+        ));
+    }
 
     #[test]
     fn the_search_is_asked_about_only_where_a_person_answers() {

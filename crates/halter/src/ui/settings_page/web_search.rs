@@ -9,7 +9,7 @@ use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
 use halter_core::when_asked::WhenAsked;
 
 use super::servers::{here_and_in_new_sessions, on_or_off};
-use super::{InForce, OnReturn, Row, new_sessions_ask};
+use super::{InForce, OnReturn, Question, Row, Sheet, new_sessions_ask};
 use crate::web_search_setup::SearchProblem;
 
 /// The words that turn both web tools of an open session on or off, by the names of the tools.
@@ -84,8 +84,10 @@ pub(super) fn settings_row(
         OnReturn::Nothing
     } else if settings.is_some_and(|settings| settings.enabled == turns_on) {
         OnReturn::SwitchSearch(turns_on)
+    } else if turns_on {
+        OnReturn::Open(Sheet::Question(Question::SearchOn))
     } else {
-        OnReturn::Change(PolicyChange::Search(turns_on))
+        OnReturn::Change(PolicyChange::Search(false))
     };
     let mut about = vec![format!(
         "Gives the model web_search and web_fetch. {WHAT_IS_SENT}"
@@ -131,6 +133,16 @@ fn effect(turns_on: bool, here: Search, in_force: &InForce) -> String {
         }
     };
     effect.to_owned()
+}
+
+/// What a yes to turning the search on makes possible.
+pub(super) fn what_turning_it_on_means(in_force: &InForce) -> String {
+    let where_it_counts = if in_force.has_the_search() {
+        "in this session and new ones"
+    } else {
+        "in new sessions"
+    };
+    format!("The model can then search the web {where_it_counts}. {WHAT_IS_SENT}")
 }
 
 /// Why the search can't be turned on.
@@ -250,7 +262,23 @@ mod tests {
     }
 
     fn press_return(page: &mut SettingsPage) -> Switched {
-        match press(page, KeyCode::Enter) {
+        let mut asked = press(page, KeyCode::Enter);
+        if text(page).contains("Turn the web search on?") {
+            assert_eq!(asked, Asked::Nothing);
+            assert!(in_one_row(&text(page)).contains("go to Parallel, which may keep them"));
+            assert_eq!(press(page, KeyCode::Enter), Asked::Nothing);
+            asked = press(page, KeyCode::Char('y'));
+            assert!(matches!(
+                asked,
+                Asked::Change(_, PolicyChange::Search(true))
+            ));
+        } else {
+            assert!(!matches!(
+                asked,
+                Asked::Change(_, PolicyChange::Search(true))
+            ));
+        }
+        match asked {
             Asked::Change(_, PolicyChange::Search(on)) => Switched::InTheFile(on),
             Asked::SwitchSearch(on) => Switched::HereAlone(on),
             Asked::Nothing => Switched::Nothing,

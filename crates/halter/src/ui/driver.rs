@@ -417,23 +417,8 @@ fn do_with_settings(
                         ..SessionChange::default()
                     }));
                 }
-                if let PolicyChange::Server { name, on } = &change
-                    && (in_force.servers.contains(name) || in_force.servers_off.contains(name))
-                {
-                    changed = Some(state.switch_server(name, *on));
-                    in_force = in_force_now(state, facts, handover);
-                }
-                if let PolicyChange::Tool { server, tool, word } = &change
-                    && let name = offered_tool_name(server, tool)
-                    && in_force.tools.contains_key(&name)
-                {
-                    changed = Some(state.give_words([(name, *word)].into()));
-                    in_force = in_force_now(state, facts, handover);
-                }
-                if let PolicyChange::Search(on) = &change
-                    && in_force.has_the_search()
-                {
-                    changed = Some(state.give_words(words_for_the_search(*on)));
+                if let Some(switched) = switch_here(&change, state, &in_force) {
+                    changed = Some(switched);
                     in_force = in_force_now(state, facts, handover);
                 }
                 said = Some(saved(&change, &new, &in_force));
@@ -445,13 +430,16 @@ fn do_with_settings(
                 policy = Some(new);
             }
             Err(why) => {
-                changed = off_here_all_the_same(&change, state, &in_force);
-                in_force = in_force_now(state, facts, handover);
-                said = Some(if changed.is_some() {
-                    format!("Off in this session only. Nothing was saved: {why}.")
-                } else {
-                    format!("Nothing was saved: {why}.")
-                });
+                said = Some(format!("Nothing was saved: {why}."));
+                if turns_off(&change)
+                    && let Some(switched) = switch_here(&change, state, &in_force)
+                {
+                    changed = Some(switched);
+                    in_force = in_force_now(state, facts, handover);
+                    said = Some(format!(
+                        "Off in this session only. Nothing was saved: {why}."
+                    ));
+                }
             }
         },
         SettingsAsk::TakeBack(host) => {
@@ -524,33 +512,39 @@ fn kept(settings: Option<&PolicySettings>, choice: &PolicyChange, clock: &impl C
     }
 }
 
-/// Switches off in the open session what `change` could not switch off in the policy file, and
-/// returns what tells the session. None where the change does something else.
-fn off_here_all_the_same(
-    change: &PolicyChange,
-    state: &mut State,
-    in_force: &InForce,
-) -> Option<Action> {
+/// Switches in the open session what `change` switches in the policy file, and returns what tells
+/// the session. None where the session has no such thing.
+fn switch_here(change: &PolicyChange, state: &mut State, in_force: &InForce) -> Option<Action> {
     match change {
-        PolicyChange::Server { name, on: false } if in_force.servers.contains(name) => {
-            Some(state.switch_server(name, false))
+        PolicyChange::Server { name, on } => {
+            let is_here = in_force.servers.contains(name) || in_force.servers_off.contains(name);
+            is_here.then(|| state.switch_server(name, *on))
         }
-        PolicyChange::Tool {
-            server,
-            tool,
-            word: ToolWord::Off,
-        } => {
+        PolicyChange::Tool { server, tool, word } => {
             let name = offered_tool_name(server, tool);
             let is_here = in_force.tools.contains_key(&name);
-            is_here.then(|| state.give_word(&name, ToolWord::Off))
+            is_here.then(|| state.give_words([(name, *word)].into()))
         }
-        PolicyChange::Server { .. }
-        | PolicyChange::WhenAsked(_)
+        PolicyChange::Search(on) => in_force
+            .has_the_search()
+            .then(|| state.give_words(words_for_the_search(*on))),
+        PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::Search(_)
-        | PolicyChange::Tool { .. }
         | PolicyChange::Host { .. } => None,
+    }
+}
+
+/// Whether `change` keeps something from the model, which has to work in the open session also
+/// when the policy file can't be written.
+fn turns_off(change: &PolicyChange) -> bool {
+    match change {
+        PolicyChange::Server { on, .. } | PolicyChange::Search(on) => !on,
+        PolicyChange::Tool { word, .. } => *word == ToolWord::Off,
+        PolicyChange::WhenAsked(_)
+        | PolicyChange::Checkpoints(_)
+        | PolicyChange::CheckpointDays(_)
+        | PolicyChange::Host { .. } => false,
     }
 }
 

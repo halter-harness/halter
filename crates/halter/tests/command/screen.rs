@@ -1702,6 +1702,11 @@ fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_
     open_the_search(&mut halter);
     halter.written.wait_for_a_row("Asks first");
     halter.press("\r");
+    halter.written.wait_for_a_row("Turn the web search on?");
+    // A yes counts only once the question has been in sight for a moment.
+    halter.press_until("y", || {
+        fs::read_to_string(&policy).unwrap().contains("[search]")
+    });
     halter
         .written
         .wait_for_a_row("The web search is on in this session");
@@ -1722,6 +1727,13 @@ fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_
         .wait_for_a_row("Off here. On in new sessions.");
     halter.press("\r");
     halter.written.wait_for_a_row("on in this session now");
+    // Halter changes no file whose lines end in two ways, since it could not keep them.
+    let mixed = "# mine\r\n[search]\nenabled = true\n";
+    fs::write(&policy, mixed).unwrap();
+    close(&mut halter);
+    open_the_search(&mut halter);
+    halter.press("\r");
+    halter.written.wait_for_a_row("Off in this session only");
     close(&mut halter);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
 
@@ -1749,7 +1761,8 @@ fn the_search_switched_on_the_settings_page_holds_in_the_open_session_without_a_
         BTreeMap::from(names.map(|name| (name, word)))
     };
     let (on, off) = (both(ToolWord::Read), both(ToolWord::Off));
-    assert_eq!(given, [on.clone(), off, on]);
+    assert_eq!(given, [on.clone(), off.clone(), on, off]);
+    assert_eq!(fs::read_to_string(&policy).unwrap(), mixed);
 }
 
 #[test]

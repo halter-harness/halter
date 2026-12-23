@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Turn the web search on?
+
+      The model can then search the web in new sessions. Searches and page
+      addresses go to Parallel, which may keep them and train models on them.
+
+
+
+
+
+
+
+
+
+
+
+
+
+      y   turn it on
+
+   esc keep it as it is        context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
