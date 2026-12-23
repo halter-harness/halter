@@ -49,24 +49,25 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             return Ok(ends);
         }
         let mut allowed = allowed;
-        if let ControlFlow::Break(ends) =
-            self.ask_once(&call_id, &tool, &input, &mut allowed).await?
-        {
-            return Ok(ends);
-        }
-        let mut before = None;
-        if tool.writes_workspace {
-            before = match self.checkpoint_before(&call_id).await? {
-                Before::Ready(snapshot) => snapshot,
-                Before::Ended(end) => return self.end_before(call_id, end).await,
-            };
-            // The user can mark the tool as one to ask about while the snapshot is taken.
+        let before = loop {
             if let ControlFlow::Break(ends) =
                 self.ask_once(&call_id, &tool, &input, &mut allowed).await?
             {
                 return Ok(ends);
             }
-        }
+            if !tool.writes_workspace {
+                break None;
+            }
+            let before = match self.checkpoint_before(&call_id).await? {
+                Before::Ready(snapshot) => snapshot,
+                Before::Ended(end) => return self.end_before(call_id, end).await,
+            };
+            // The user can mark the tool as one to ask about while the snapshot is taken. The
+            // files may change while that question is open, so a yes to it needs a new snapshot.
+            if allowed || self.findings_of(&tool, &input).is_empty() {
+                break before;
+            }
+        };
         // The user can switch the server off while the question is open or the snapshot is taken.
         if let Some((status, text)) = self.refused_as_off(&tool) {
             self.write(finished(call_id, status, text)).await?;
@@ -116,19 +117,26 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         allowed: &mut bool,
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
-        let name = &tool.spec.name;
-        let findings = tool_findings(self.word_on(tool), name, input, &self.log.lines);
+        let findings = self.findings_of(tool, input);
         if !*allowed && !findings.is_empty() {
             match self.ask_about(call_id, tool, input, findings).await? {
                 Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
                 Answer::Allowed(_) => *allowed = true,
             }
             // What a hook looks at may have changed while the question was open.
-            if let HookVerdict::Over(ends) = self.run_hooks_before(call_id, name, input).await? {
+            if let HookVerdict::Over(ends) = self
+                .run_hooks_before(call_id, &tool.spec.name, input)
+                .await?
+            {
                 return Ok(ControlFlow::Break(ends));
             }
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// What a call to `tool` with `input` needs an answer for as things are now.
+    fn findings_of(&self, tool: &AddedTool, input: &serde_json::Value) -> Vec<Finding> {
+        tool_findings(self.word_on(tool), &tool.spec.name, input, &self.log.lines)
     }
 
     /// The user's word on `tool` as it is now.

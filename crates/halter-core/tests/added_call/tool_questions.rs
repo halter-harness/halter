@@ -208,17 +208,27 @@ async fn a_word_given_in_the_open_session_counts_from_the_next_call_until_a_resu
     }
 }
 
+fn snapshot_before_the_call(lines: &[Line]) -> Option<&str> {
+    lines.iter().find_map(|line| match &line.entry {
+        Entry::ToolCallStarted {
+            workspace_before, ..
+        } => workspace_before.as_deref(),
+        _ => None,
+    })
+}
+
 #[tokio::test]
-async fn a_tool_set_to_ask_while_a_snapshot_is_taken_asks_before_the_call() {
-    for (when_asked, calls, expected) in [
+async fn a_tool_set_to_ask_while_a_snapshot_is_taken_asks_and_takes_a_new_one_after_a_yes() {
+    for (when_asked, before, expected) in [
         (
             WhenAsked::Refuse,
-            0,
+            None,
             &["Refused by RefuseSetting", "RefusedByBoundary"][..],
         ),
         (
             WhenAsked::Allow,
-            1,
+            // Number 2 was taken before the question, and the files may have changed since.
+            Some("snapshot 3"),
             &["Allowed by AllowSetting", "started", "Completed"],
         ),
     ] {
@@ -227,7 +237,8 @@ async fn a_tool_set_to_ask_while_a_snapshot_is_taken_asks_before_the_call() {
         let lines = changed_during_the_snapshot(give(ToolWord::Ask), when_asked, &runner).await;
 
         assert_eq!(steps(&lines), [&["asked"], expected].concat());
-        assert_eq!(runner.calls().len(), calls);
+        assert_eq!(snapshot_before_the_call(&lines), before);
+        assert_eq!(runner.calls().len(), usize::from(before.is_some()));
     }
 }
 
@@ -249,6 +260,7 @@ async fn a_call_that_was_allowed_is_not_asked_about_again_after_its_snapshot() {
 
     let asked_once = ["asked", "Allowed by AllowSetting", "started", "Completed"];
     assert_eq!(steps(&lines), asked_once);
+    assert_eq!(snapshot_before_the_call(&lines), Some("snapshot 2"));
 }
 
 #[tokio::test]
