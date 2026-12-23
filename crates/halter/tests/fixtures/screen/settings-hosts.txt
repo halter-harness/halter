@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Allowed hosts
+
+      Host                     Scope
+      pypi.org                 All projects
+      files.pythonhosted.org   All projects
+   ❯  api.dates.example        This project
+
+      Add a host
+
+
+      Commands in ~/code/dates can send data to api.dates.example without asking.
+
+      This session started with other settings, so only new sessions reach it without asking.
+
+
+
+
+
+
+
+
+      ↑ ↓   choose a row
+      x     remove it
+      e     open policy.toml in your editor
+
+   esc go back                                     context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

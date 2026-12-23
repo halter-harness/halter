@@ -4,21 +4,21 @@
 
       Settings
 
-      All projects   Now
-   ❯  Checkpoints    On, kept for 30 days
-      Approvals      Ask me. New sessions refuse the call.
-      Appearance     Auto theme, spacing by window height
+      This project    Now
+   ❯  Allowed hosts   None
 
 
-      Halter saves your files before each command and edit, so /rewind can
-      undo it.
+      All projects    Now
+      Checkpoints     On, kept for 30 days
+      Approvals       Ask me. New sessions refuse the call.
+      Appearance      Auto theme, spacing by window height
 
 
-
-
+      The hosts that commands can reach without asking. Any other host needs
+      a yes, which lasts for the session.
 
       ↑ ↓      choose a row
-      return   open checkpoints
+      return   open the allowed hosts
       e        open policy.toml in your editor
 
    esc close                   context ━━━━━━━━ 2%   cache 96%   cost $0.0041

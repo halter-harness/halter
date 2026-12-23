@@ -66,8 +66,10 @@ use halter_core::grant::GrantedValues;
 use halter_core::manifest::Manifest;
 use halter_core::policy::Policy;
 use halter_core::profile::Profile;
+use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
+use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session::{Command, OpenSessionHandle, SessionError, open as open_session};
 use halter_core::session_checkpoints::CheckpointSetup;
@@ -91,7 +93,7 @@ use crate::project_notes::ProjectNotes;
 use crate::resume::{ReadyToResume, get_ready, recorded_sandbox};
 use crate::reviewer_choice::reviewer_warnings;
 use crate::sandbox_choice::SandboxChoice;
-use crate::sandbox_choice::unapplied_settings_warnings;
+use crate::sandbox_choice::unapplied_settings_warning;
 use crate::signals::{Request, STOPPED_AT_ONCE, Signals};
 use crate::skill_commands::{SkillCommand, skill_commands};
 use crate::ui::background::Shade;
@@ -272,6 +274,8 @@ struct Begins {
     earlier: Vec<Line>,
     /// The user's notes about the project, or why there is nowhere to keep them.
     notes: Result<ProjectNotes, String>,
+    /// Its public hosts, or none when it runs without Halter's sandbox.
+    public_hosts: Option<PublicHosts>,
 }
 
 impl Shown {
@@ -450,7 +454,8 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         &args.session.caps,
     )?;
     let manifest = stopped.manifest();
-    let mut start_notices = unapplied_settings_warnings(recorded_sandbox(manifest), &setup.policy);
+    let warning = unapplied_settings_warning(recorded_sandbox(manifest), &setup.policy);
+    let mut start_notices = Vec::from_iter(warning);
     start_notices.extend(reviewer_warnings(
         reviewer.as_ref(),
         &manifest.profile.model.id,
@@ -469,6 +474,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
         args.session.session_dir.as_deref(),
         in_force(
             args,
+            Path::new(&manifest.workspace),
             recorded_sandbox(manifest),
             &setup.checkpoints,
             &setup.policy,
@@ -477,6 +483,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(Path::new(&manifest.workspace), granted.clone());
+    let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let offered = offered(manifest.extensions.as_ref());
     let earlier = stopped.lines().to_vec();
     let read_only = is_read_only(manifest);
@@ -492,6 +499,7 @@ fn ready_again(args: &OpenArgs, session_id: &str, granted: &[String]) -> Result<
             start_notices,
             earlier,
             notes,
+            public_hosts,
         },
         offered,
         granted,
@@ -528,12 +536,18 @@ fn facts(
 /// The settings a session goes by that is set up with these, for a Halter started with `args`.
 fn in_force(
     args: &OpenArgs,
+    workspace: &Path,
     sandbox: SandboxSetting,
     checkpoints: &CheckpointSetup,
     policy: &Policy,
     when_asked: WhenAsked,
 ) -> InForce {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     InForce {
+        project: with_home_as_tilde(workspace, home.as_deref()),
+        host_rule: None,
+        policy_hosts: policy.allowed_hosts.clone(),
+        session_hosts: Vec::new(),
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
@@ -569,6 +583,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         session_dir.as_deref(),
         in_force(
             args,
+            &setup.workspace,
             setup.sandbox,
             &setup.checkpoints,
             &setup.policy,
@@ -577,6 +592,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     );
     let granted = granted_values(setup.os_sandbox.as_ref());
     let notes = ProjectNotes::new(&setup.workspace, granted.clone());
+    let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let offered = offered(setup.extensions.as_ref());
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -592,6 +608,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             start_notices: notices,
             earlier: Vec::new(),
             notes,
+            public_hosts,
         },
         offered,
         granted,
@@ -1028,6 +1045,7 @@ fn show_session(
         }),
         notes: begins.notes,
         policy: PolicySettings::new(&facts.workspace),
+        public_hosts: begins.public_hosts,
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };
