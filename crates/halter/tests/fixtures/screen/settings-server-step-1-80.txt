@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Review MCP server tracker, step 1 of 2
+
+      Command          /home/dev/.halter/servers/tracker/serve
+      Files            212 files, 4.1 MB, SHA-256 9f2c…41d7
+      Allowed hosts    api.example.com
+      Credentials      EXAMPLE_TRACKER_TOKEN
+      Project access   None
+
+      Halter hasn't run it yet. Next, it starts tracker in a sandbox with no
+      network, no credentials and no access to your project, and lists its
+      tools. You see them before the model does.
+
+
+
+
+      y   start tracker and list its tools
+      d   show all of it
+      e   open policy.toml in your editor
+
+   esc leave it off            context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

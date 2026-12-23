@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use halter_core::extension_install::ExtensionInstall;
-use halter_core::policy::{HookSettings, LocalServer, Policy, ServerWorkspace};
+use halter_core::policy::{
+    ExtensionSettings, HookSettings, LocalServer, Policy, ProjectExtensions, ServerWorkspace,
+};
 use halter_core::sandbox::file_rules::{FileRulesError, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox::stand_in::StandInLock;
@@ -41,8 +43,10 @@ struct Folders {
 }
 
 impl ReviewPlace {
-    /// Makes the workspace and reads the policy file. Fails when it can't be used.
-    pub(crate) fn new() -> Result<ReviewPlace, Outcome> {
+    /// Makes the workspace and reads the policy file. What is looked at from here has to be safe
+    /// also in a session in the project `open_in`, when there is one, as if the policy file had
+    /// every server on there. Fails when the policy file can't be used.
+    pub(crate) fn new(open_in: Option<&Path>) -> Result<ReviewPlace, Outcome> {
         let id = format!("review-{}", Uuid::new_v4());
         let sessions = sessions_dir(None).map_err(Outcome::CannotRun)?;
         let profile = profile_path(None).map_err(Outcome::CannotRun)?;
@@ -58,8 +62,13 @@ impl ReviewPlace {
         private_folder(&folders.workspace).map_err(cannot)?;
         // A Mac's temporary folder is reached through a link.
         let workspace = folders.workspace.canonicalize().map_err(cannot)?;
+        let mut policy = check_policy(&workspace)?;
+        if let Some(project) = open_in {
+            let writable = check_policy(project)?.writable;
+            has_every_server_on(&mut policy.extensions, project, writable);
+        }
         Ok(ReviewPlace {
-            policy: Arc::new(check_policy(&workspace)?),
+            policy: Arc::new(policy),
             workspace,
             profile,
             folders,
@@ -98,19 +107,16 @@ impl ReviewPlace {
         Ok(install)
     }
 
-    /// Reads the files of a hook in the same way, for a session in the project `open_in` too when
-    /// there is one, which the policy file need not name.
+    /// Reads the files of a hook in the same way.
     pub(crate) async fn hook_install(
         &self,
         sandbox: &SessionSandbox,
         hook: &HookSettings,
-        open_in: Option<&Path>,
     ) -> Result<ExtensionInstall, String> {
         can_be_started(hook)?;
         let search_path = std::env::var_os("PATH").unwrap_or_default();
         let search_path = sandbox.hook_search_path(&search_path, &self.policy);
-        let mut written = sandbox.written_beside_hooks(&self.policy);
-        written.extend(open_in.map(Path::to_path_buf));
+        let written = sandbox.written_beside_hooks(&self.policy);
         let install = read_install(&hook.command, &hook.read, search_path, &written).await?;
         loads_from(&install, &written).map_or(Ok(()), Err)?;
         // A session makes the same sandbox, which some files can't be part of.
@@ -119,6 +125,25 @@ impl ReviewPlace {
             .map_err(|error| error.to_string())?;
         Ok(install)
     }
+}
+
+/// Gives `extensions` a table for `project` that has every server on, and whose commands may write
+/// the folders `writable`.
+fn has_every_server_on(extensions: &mut ExtensionSettings, project: &Path, writable: Vec<PathBuf>) {
+    let real = |folder: &Path| folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    // Where the tables of one folder differ, off wins.
+    for table in &mut extensions.projects {
+        if real(&table.folder) == real(project) {
+            table.off.clear();
+        }
+    }
+    extensions.projects.push(ProjectExtensions {
+        folder: project.to_owned(),
+        on: extensions.servers.keys().cloned().collect(),
+        off: Vec::new(),
+        hooks: Vec::new(),
+        writable,
+    });
 }
 
 async fn read_install(
@@ -176,5 +201,45 @@ impl Drop for Folders {
             let _ = StandInLock::new(&halter_home, &workspace).remove();
         }
         let _ = fs::remove_dir_all(&self.workspace);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(folder: &Path, on: &[&str], off: &[&str]) -> ProjectExtensions {
+        let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        ProjectExtensions {
+            folder: folder.to_owned(),
+            on: names(on),
+            off: names(off),
+            hooks: Vec::new(),
+            writable: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_off_in_the_open_project_is_read_as_if_it_were_on_there() {
+        let folder = std::env::temp_dir().join(format!("halter-place-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let real = folder.canonicalize().unwrap();
+        let [project, shared, other] = ["project", "shared", "other"].map(|name| real.join(name));
+        for folder in [&project, &shared, &other] {
+            fs::create_dir(folder).unwrap();
+        }
+        let policy = format!(
+            "[mcp.tracker]\ncommand = [\"/opt/tracker/serve\"]\ntools = {{ look = \"ask\" }}\n\n\
+             [[project]]\npath = {other:?}\nmcp_off = [\"tracker\"]\n"
+        );
+        let file = real.join("policy.toml");
+        fs::write(&file, policy).unwrap();
+        let policy = halter_core::policy::read_policy(Some(&file), &project, None).unwrap();
+        let mut extensions = policy.extensions;
+        extensions.projects.push(table(&project, &[], &["tracker"]));
+        assert_eq!(extensions.written_beside("tracker"), Vec::<PathBuf>::new());
+        has_every_server_on(&mut extensions, &project, vec![shared.clone()]);
+        assert_eq!(extensions.written_beside("tracker"), [project, shared]);
+        fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -23,7 +23,7 @@ use halter_mcp::{HostedServer, NoOffer, Offer, ServerTool, first_look};
 use crate::exit::Outcome;
 use crate::hosted_servers::hosted_server;
 use crate::install_facts::InstallFacts;
-use crate::mcp_pages::{AddressPage, FilesPage, ToolRow, ToolsPage};
+use crate::mcp_pages::{AddressPage, FilesPage, ToolRow, ToolsPage, tools_in_full};
 use crate::mcp_servers::{check_sizes, reason, short_credentials, size};
 use crate::page_command::Ending;
 use crate::page_lines::{keys, paragraph};
@@ -42,7 +42,7 @@ use crate::typed_answer::{ask, is_yes};
 /// to that. One at an address gets its key with the first yes, which the page before it says.
 /// Dropping this ends the review, with the server it runs.
 pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> {
-    let server = Reviewed::read(name).await?;
+    let server = Reviewed::read(name, None).await?;
     if !is_yes(&ask(&server.first_page(width)).await?) {
         return Ok(nothing_approved(name));
     }
@@ -76,7 +76,7 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
         above = match answer.as_str() {
             "y" | "yes" if can_approve => return server.approve(&page, offer.opening, width),
             "n" | "no" | "" => return Ok(nothing_approved(name)),
-            "d" if !page.tools.is_empty() => page.full_text(width),
+            "d" if !page.tools.is_empty() => tools_in_full(&page.tools, width),
             "c" if can_get_credentials => match server.start(true).await? {
                 Ok(with_credentials) => {
                     has_credentials = true;
@@ -92,17 +92,19 @@ pub(crate) async fn review(name: &str, width: usize) -> Result<Ending, Outcome> 
 }
 
 /// A server of the policy file, and the yes it has.
-struct Reviewed {
-    name: String,
-    settings: ServerSettings,
-    place: Reachable,
+pub(crate) struct Reviewed {
+    pub(crate) name: String,
+    pub(crate) settings: ServerSettings,
+    pub(crate) place: Reachable,
     /// The folders of the projects that use it.
     projects: Vec<PathBuf>,
+    /// The project of the session that it is reviewed in, if it is in one.
+    open_in: Option<PathBuf>,
     approved: Option<ApprovedServer>,
 }
 
 /// How a reviewed server can be reached.
-enum Reachable {
+pub(crate) enum Reachable {
     /// By starting it, with its files as they were read once.
     Local {
         settings: LocalServer,
@@ -114,9 +116,9 @@ enum Reachable {
 
 impl Reviewed {
     /// Reads all that the first page shows. Fails when the server can't be approved whatever its
-    /// tools are.
-    async fn read(name: &str) -> Result<Reviewed, Outcome> {
-        let place = ReviewPlace::new()?;
+    /// tools are, or not for a session in the project `open_in` when there is one.
+    pub(crate) async fn read(name: &str, open_in: Option<&Path>) -> Result<Reviewed, Outcome> {
+        let place = ReviewPlace::new(open_in)?;
         let settings = settings(&place.policy, name)?;
         let approved = read_pins()?.servers.remove(name);
         let reachable = match &settings.place {
@@ -152,16 +154,26 @@ impl Reviewed {
             settings: settings.clone(),
             place: reachable,
             projects,
+            open_in: open_in.map(Path::to_owned),
             approved,
         })
     }
 
     /// What the server is, with the keys to look at its tools or to leave it.
     fn first_page(&self, width: usize) -> String {
-        let (page, yes) = match &self.place {
+        let yes = match &self.place {
+            Reachable::Local { .. } => "start it and list its tools",
+            Reachable::Hosted { .. } => "connect to it and list its tools",
+        };
+        let keys = keys(&[("y", yes), ("n", "leave it, as Enter alone does")], width);
+        self.first_page_text(width) + &keys
+    }
+
+    /// The same page without its keys.
+    pub(crate) fn first_page_text(&self, width: usize) -> String {
+        match &self.place {
             Reachable::Local { settings, install } => {
-                let page = self.files_page(settings, install).text(width);
-                (page, "start it and list its tools")
+                self.files_page(settings, install).text(width)
             }
             Reachable::Hosted { url, .. } => {
                 let page = AddressPage {
@@ -170,15 +182,13 @@ impl Reviewed {
                     url: url.clone(),
                     key: self.settings.place.credentials().first().cloned(),
                 };
-                let page = page.text(width) + &self.short_credentials_text(width);
-                (page, "connect to it and list its tools")
+                page.text(width) + &self.short_credentials_text(width)
             }
-        };
-        page + &keys(&[("y", yes), ("n", "leave it, as Enter alone does")], width)
+        }
     }
 
     /// The credentials that the server is started without at first.
-    fn kept_credentials(&self) -> &[String] {
+    pub(crate) fn kept_credentials(&self) -> &[String] {
         match &self.place {
             Reachable::Local { settings, .. } => &settings.credentials,
             Reachable::Hosted { .. } => &[],
@@ -186,14 +196,14 @@ impl Reviewed {
     }
 
     /// The files that a yes covers.
-    fn pinned_files(&self) -> PinnedFiles {
+    pub(crate) fn pinned_files(&self) -> PinnedFiles {
         match &self.place {
             Reachable::Local { install, .. } => install.pinned().clone(),
             Reachable::Hosted { .. } => PinnedFiles::default(),
         }
     }
 
-    fn files_page(&self, local: &LocalServer, install: &ExtensionInstall) -> FilesPage {
+    pub(crate) fn files_page(&self, local: &LocalServer, install: &ExtensionInstall) -> FilesPage {
         let entries = install.pinned().entries();
         let files: Vec<&String> = entries
             .values()
@@ -224,7 +234,7 @@ impl Reviewed {
         }
     }
 
-    fn standing(&self) -> Standing {
+    pub(crate) fn standing(&self) -> Standing {
         let Some(approved) = &self.approved else {
             return Standing::New;
         };
@@ -238,14 +248,17 @@ impl Reviewed {
 
     /// Starts the server in a sandbox of its own to list its tools, and ends it. One at an address
     /// is only asked. The inner failure is one of a server that ran, which its credentials may cure.
-    async fn start(&self, with_credentials: bool) -> Result<Result<Offer, String>, Outcome> {
+    pub(crate) async fn start(
+        &self,
+        with_credentials: bool,
+    ) -> Result<Result<Offer, String>, Outcome> {
         let (local, install) = match &self.place {
             Reachable::Local { settings, install } => (settings, install),
             Reachable::Hosted { server, .. } => {
                 return self.looked_at(first_look(server, &SystemClock).await);
             }
         };
-        let place = ReviewPlace::new()?;
+        let place = ReviewPlace::new(self.open_in.as_deref())?;
         let sandbox = place.sandbox()?;
         let checked = sandbox.check(&SystemClock).await;
         checked.map_err(|error| Outcome::CannotRun(error.to_string()))?;
@@ -318,22 +331,28 @@ impl Reviewed {
     /// A sentence for the credentials whose values Halter can't find in what the server says, or
     /// nothing when there are none.
     fn short_credentials_text(&self, width: usize) -> String {
+        let words = self.about_short_credentials();
+        words.map_or_else(String::new, |words| paragraph(&words, width))
+    }
+
+    /// What there is to say of credentials that are too short to be looked for in what the server
+    /// says.
+    pub(crate) fn about_short_credentials(&self) -> Option<String> {
         let short: Vec<&str> = short_credentials(&self.settings.place)
             .map(String::as_str)
             .collect();
         if short.is_empty() {
-            return String::new();
+            return None;
         }
-        let words = format!(
+        Some(format!(
             "The value of {} is shorter than {SHORTEST_MASKED} characters, so Halter does not look \
              for it in what the server says. Look for it in the full text before you approve a \
              tool.",
             short.join(", ")
-        );
-        paragraph(&words, width)
+        ))
     }
 
-    fn tools_page(&self, offer: &Offer) -> ToolsPage {
+    pub(crate) fn tools_page(&self, offer: &Offer) -> ToolsPage {
         let words = &self.settings.tools;
         let has = |name: &String| offer.tools.iter().any(|tool| tool.name == *name);
         let mut others: Vec<String> = Vec::new();
@@ -346,14 +365,8 @@ impl Reviewed {
             }
         }
         let is_off = |word: &ToolWord| *word == ToolWord::Off;
-        let tools: Vec<ToolRow> = words
-            .iter()
-            .filter(|(_, word)| !is_off(word))
-            .filter_map(|(name, word)| {
-                let tool = offer.tools.iter().find(|tool| tool.name == *name)?;
-                Some(self.row(tool, *word))
-            })
-            .collect();
+        let mut tools = self.rows(offer);
+        tools.retain(|tool| !is_off(&tool.word));
         let changed = tools.iter().filter(|tool| tool.before.is_some());
         ToolsPage {
             name: self.name.clone(),
@@ -371,6 +384,16 @@ impl Reviewed {
                 .collect(),
             unnamable,
         }
+    }
+
+    /// The tools of the `offer` that the policy names, those that it switches off included.
+    pub(crate) fn rows(&self, offer: &Offer) -> Vec<ToolRow> {
+        let words = self.settings.tools.iter();
+        let rows = words.filter_map(|(name, word)| {
+            let tool = offer.tools.iter().find(|tool| tool.name == *name)?;
+            Some(self.row(tool, *word))
+        });
+        rows.collect()
     }
 
     fn row(&self, tool: &ServerTool, word: ToolWord) -> ToolRow {
@@ -400,18 +423,12 @@ impl Reviewed {
             .collect();
         let count = tools.len();
         // Read again, since the user may have approved something else while this waited.
-        let mut pins = read_pins()?;
-        let approved = ApprovedServer {
-            approved_at: SystemClock.now(),
-            opening,
-            pin: Pin {
-                settings: self.settings.pinned(),
-                files: self.pinned_files(),
-                tools,
-            },
+        let pin = Pin {
+            settings: self.settings.pinned(),
+            files: self.pinned_files(),
+            tools,
         };
-        pins.servers.insert(self.name.clone(), approved);
-        write_pins(&pins)?;
+        keep_yes(&self.name, opening, pin, &SystemClock)?;
         let name = &self.name;
         let tools = if count == 1 { "tool" } else { "tools" };
         let line = format!("approved {name} with {count} {tools}");
@@ -441,6 +458,24 @@ impl Reviewed {
     }
 }
 
+/// Keeps the user's yes to the server `name` as `pin` says it is, whose connection opened in this
+/// way. The yes is given at the time of `clock`.
+pub(crate) fn keep_yes(
+    name: &str,
+    opening: Opening,
+    pin: Pin,
+    clock: &impl Clock,
+) -> Result<(), Outcome> {
+    let mut pins = read_pins()?;
+    let approved = ApprovedServer {
+        approved_at: clock.now(),
+        opening,
+        pin,
+    };
+    pins.servers.insert(name.to_owned(), approved);
+    write_pins(&pins)
+}
+
 fn nothing_approved(name: &str) -> Ending {
     let line = format!("nothing was approved for {name}");
     (String::new(), Outcome::Shown(line))
@@ -450,7 +485,7 @@ fn cannot_approve(name: &str, why: &str) -> Outcome {
     Outcome::CannotRun(shown(&format!("{name} can't be approved: {why}")))
 }
 
-fn no_list(name: &str, why: &str) -> Outcome {
+pub(crate) fn no_list(name: &str, why: &str) -> Outcome {
     cannot_approve(name, &format!("it did not list its tools. {why}"))
 }
 

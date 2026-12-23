@@ -95,15 +95,13 @@ async fn read_hook(
     workspace: &Path,
     width: usize,
 ) -> Result<(ReadHook, String), Outcome> {
-    let place = ReviewPlace::new()?;
+    let place = ReviewPlace::new(Some(workspace))?;
     let hooks = listed(&place.policy.extensions);
     let cannot = |why: &str| Outcome::CannotRun(why.to_owned());
     let hook = hooks.iter().find(|hook| hook_key(&hook.settings) == key);
     let hook = hook.ok_or_else(|| cannot("policy.toml doesn't have it any more"))?;
     let pins = read_pins()?;
-    let install = place
-        .hook_install(&place.sandbox()?, &hook.settings, Some(workspace))
-        .await;
+    let install = place.hook_install(&place.sandbox()?, &hook.settings).await;
     match state(hook, pins.hooks.get(key), install) {
         State::Waiting(page, pin) => {
             let settings = hook.settings.clone();
@@ -115,7 +113,7 @@ async fn read_hook(
 }
 
 async fn list_and_ask(width: usize) -> Result<Ending, Outcome> {
-    let place = ReviewPlace::new()?;
+    let place = ReviewPlace::new(None)?;
     let hooks = listed(&place.policy.extensions);
     if hooks.is_empty() {
         let line = format!("no hook is set up in {}", policy_file());
@@ -128,7 +126,7 @@ async fn list_and_ask(width: usize) -> Result<Ending, Outcome> {
     let mut can_run = 0;
     for hook in &hooks {
         let approved = pins.hooks.get(&hook_key(&hook.settings));
-        let install = place.hook_install(&sandbox, &hook.settings, None).await;
+        let install = place.hook_install(&sandbox, &hook.settings).await;
         let state = (hook.settings.enabled).then(|| state(hook, approved, install));
         groups.push((
             program(&hook.settings).to_owned(),
