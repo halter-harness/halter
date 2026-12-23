@@ -32,6 +32,8 @@ commit="$(commit_copy "Source under check")"
 # under the same name, so the copy's files are given the time of the copy (tar -m above):
 # with their old times kept, Cargo could take the last run's build of an older copy as current.
 export CARGO_TARGET_DIR="$root/target/build-info-check"
+# Nobody debugs this copy, and without debug information each of its builds is faster.
+export CARGO_PROFILE_DEV_DEBUG=0
 
 version_of_copy_build() {
   (cd "$tree" && cargo build --quiet --locked --package halter-harness)
