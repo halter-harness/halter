@@ -452,8 +452,7 @@ fn a_run_in_the_os_sandbox_says_which_tables_it_does_not_use_yet() {
     std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
     // A server that no project turns on is no part of the session.
     let policy_text = "[mcp.github]\ncommand = [\"/opt/github\"]\n\
-                       [[hooks]]\nwhen = \"before_call\"\ntools = [\"shell\"]\n\
-                       command = [\"/opt/guard\"]\n";
+                       [search]\nenabled = true\n";
     std::fs::write(&policy, policy_text).unwrap();
 
     let output = output(scratch.run(TASK, &[]));
@@ -467,7 +466,7 @@ fn a_run_in_the_os_sandbox_says_which_tables_it_does_not_use_yet() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(
-            "halter: this version of Halter reads the policy's hooks and does not use them yet\n"
+            "halter: this version of Halter reads the policy's search and does not use them yet\n"
         ),
         "{stderr}"
     );
