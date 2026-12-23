@@ -29,7 +29,30 @@ pub(crate) fn follow_links_outside(
     path: &Path,
     is_changeable: impl Fn(&Path) -> bool,
 ) -> Result<PathBuf, PathBuf> {
-    follow_links(path, |folder, _| is_changeable(folder))
+    follow_links(path, |folder, _, turn| {
+        turn == Turn::Link && is_changeable(folder)
+    })
+}
+
+/// The place `path` leads to, when no command can make it lead anywhere else, or the first link
+/// or folder on the way that a command could replace: one that lies in a folder that
+/// `is_changeable`, which gets each folder by its real name. A folder counts where the way goes
+/// back out of it with `..`, since a link in its place would go back out of another. `path` has
+/// to be absolute, and a place that can't be looked at counts as a link.
+pub(crate) fn follow_unchangeable(
+    path: &Path,
+    is_changeable: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, PathBuf> {
+    follow_links(path, |folder, _, _| is_changeable(folder))
+}
+
+/// What the way to a path does at a place where it could be led elsewhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// It follows the link there.
+    Link,
+    /// It goes back out of the folder there.
+    Back,
 }
 
 /// Every link on the way to `path`, which counts too, each by its real place. `path` has to be
@@ -37,18 +60,21 @@ pub(crate) fn follow_links_outside(
 pub(crate) fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
     let mut links = Vec::new();
     // Only the links count here, and not where they lead in the end.
-    let _ = follow_links(path, |_, link| {
-        links.push(link.to_owned());
+    let _ = follow_links(path, |_, place, turn| {
+        if turn == Turn::Link {
+            links.push(place.to_owned());
+        }
         false
     });
     links
 }
 
-/// The folder `path` leads to, or the first link for which `stops` is true. It gets the real
-/// folder the link lies in, and the link. A place that can't be looked at stops the way too.
+/// The folder `path` leads to, or the first turn for which `stops` is true. It gets the real
+/// folder that the link or the folder at the turn lies in, that place itself, and which turn it
+/// is. A place that can't be looked at stops the way too.
 fn follow_links(
     path: &Path,
-    mut stops: impl FnMut(&Path, &Path) -> bool,
+    mut stops: impl FnMut(&Path, &Path, Turn) -> bool,
 ) -> Result<PathBuf, PathBuf> {
     let mut ahead: VecDeque<PathBuf> = steps(path).collect();
     let mut reached = PathBuf::from("/");
@@ -56,6 +82,11 @@ fn follow_links(
     while let Some(step) = ahead.pop_front() {
         match step.components().next() {
             Some(Component::ParentDir) => {
+                if let Some(folder) = reached.parent()
+                    && stops(folder, &reached, Turn::Back)
+                {
+                    return Err(reached);
+                }
                 reached.pop();
             }
             Some(Component::RootDir) => reached = PathBuf::from("/"),
@@ -78,7 +109,7 @@ fn follow_links(
                     Err(_) => return Err(next),
                 };
                 links += 1;
-                if stops(&reached, &next) || links > MOST_LINKS {
+                if stops(&reached, &next, Turn::Link) || links > MOST_LINKS {
                     return Err(next);
                 }
                 for step in steps(&target).rev() {
@@ -188,7 +219,7 @@ mod tests {
         symlink("deep", scratch.join("real/second")).unwrap();
 
         let through_links = links_on_the_way(&scratch.join("first/second/missing"));
-        let through_none = links_on_the_way(&scratch.join("real/deep"));
+        let through_none = links_on_the_way(&scratch.join("real/deep/../deep"));
 
         fs::remove_dir_all(&scratch).unwrap();
         assert_eq!(

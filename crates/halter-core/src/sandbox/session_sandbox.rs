@@ -178,9 +178,8 @@ impl SessionSandbox {
                 let entry = rules.outside_writable("the halter binary", &entry)?;
                 let socket =
                     rules.outside_writable("the proxy's socket", &proxy_socket(&rules.temp))?;
-                let running =
-                    RunningProxy::at_socket(host_rule(&policy.allowed_hosts, policy)?, &socket)
-                        .map_err(SessionSandboxError::Proxy)?;
+                let running = RunningProxy::at_socket(commands_host_rule(policy)?, &socket)
+                    .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(BRIDGE_PORT);
                 proxy = Arc::new(running);
                 let bubblewrap = Bubblewrap::new(program, entry, &rules)
@@ -196,9 +195,8 @@ impl SessionSandbox {
             }
             SandboxProgram::Seatbelt { entry } => {
                 let entry = rules.outside_writable("the halter binary", &entry)?;
-                let (running, port) =
-                    RunningProxy::on_port(host_rule(&policy.allowed_hosts, policy)?)
-                        .map_err(SessionSandboxError::Proxy)?;
+                let (running, port) = RunningProxy::on_port(commands_host_rule(policy)?)
+                    .map_err(SessionSandboxError::Proxy)?;
                 environment = environment.through_proxy(port);
                 let network = Network {
                     proxy_port: Some(port),
@@ -479,6 +477,11 @@ impl fmt::Debug for SessionSandbox {
     }
 }
 
+/// The rule of the proxy that commands go through.
+fn commands_host_rule(policy: &Policy) -> Result<HostRule, BadHost> {
+    host_rule(&policy.allowed_hosts, policy)?.with_public_hosts(&policy.public_hosts)
+}
+
 /// A proxy's rule from the hosts it is to allow and the refused-host rules of `policy`.
 fn host_rule(allowed: &[String], policy: &Policy) -> Result<HostRule, BadHost> {
     let refused: Vec<String> = policy
@@ -519,6 +522,9 @@ fn path_text(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network_use::HostRefusal;
+    use crate::policy::SourcedRule;
+    use crate::request_target::connect_target;
 
     fn paths() -> SessionPaths {
         SessionPaths {
@@ -552,6 +558,29 @@ mod tests {
         let shown = format!("{sandbox:?}");
         assert!(shown.contains("\"PATH\""), "{shown}");
         assert!(!shown.contains("/made/up/value"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn the_proxy_for_commands_lets_a_public_host_through_and_a_refused_one_not() {
+        let policy = Policy {
+            public_hosts: vec!["docs.example".to_owned(), "uploads.example".to_owned()],
+            rules: vec![SourcedRule {
+                rule: PolicyRule::RefusedHost("uploads.example".to_owned()),
+                from: "/no-such-root/home/.halter/policy.toml".into(),
+            }],
+            ..Policy::default()
+        };
+        let rule = commands_host_rule(&policy).unwrap();
+        let answer = async |target| {
+            let address = "203.0.113.7".parse().unwrap();
+            let target = connect_target(target).unwrap();
+            let found = |_, _| std::future::ready(Ok(vec![address]));
+            rule.check(&target, found)
+                .await
+                .map(|reached| reached.len())
+        };
+        assert_eq!(answer("docs.example:443").await, Ok(1));
+        assert_eq!(answer("uploads.example:443").await, Err(HostRefusal::Rule));
     }
 
     #[test]
