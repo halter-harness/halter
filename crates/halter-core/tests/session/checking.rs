@@ -95,6 +95,17 @@ fn told(lines: &[Line]) -> Vec<(Guard, &str)> {
     lines.iter().filter_map(told).collect()
 }
 
+/// The number of each turn, once for one that was started again.
+fn turns(lines: &[Line]) -> Vec<u32> {
+    let started = lines.iter().filter_map(|line| match line.entry {
+        Entry::TurnStarted { turn, .. } => Some(turn),
+        _ => None,
+    });
+    let mut turns: Vec<u32> = started.collect();
+    turns.dedup();
+    turns
+}
+
 fn count(lines: &[Line], name: &str) -> usize {
     types(lines).iter().filter(|other| *other == name).count()
 }
@@ -450,7 +461,9 @@ async fn a_session_stopped_after_any_line_still_runs_its_check_and_no_command_tw
         let ledger = fs::read_to_string(scratch.workspace().join("ledger")).unwrap();
         assert_eq!(ledger, "call_1\ncall_2\n", "{stopped_at}");
         // What was cut off is started again, and nothing else is new or missing.
-        let mut all = types(&[kept, &ended.lines].concat());
+        let lines = [kept, &ended.lines].concat();
+        assert_eq!(turns(&lines), turns(&whole.lines), "{stopped_at}");
+        let mut all = types(&lines);
         all.retain(|name| name != "session_resumed");
         all.dedup();
         assert_eq!(all, expected, "{stopped_at}");
@@ -707,6 +720,12 @@ async fn a_message_joins_a_prompt_whose_check_has_not_run() {
             "prompt_ended"
         ]
     );
+    let record = scratch.record();
+    let lines: Vec<Line> = record
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(turns(&lines), [1, 2, 3]);
 }
 
 #[tokio::test]

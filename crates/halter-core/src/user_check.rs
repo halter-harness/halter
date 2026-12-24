@@ -334,6 +334,10 @@ mod tests {
         assert!(changed(&[job(1), next.clone()]));
         assert!(changed(&[job(1), next.clone(), ended.clone()]));
         assert!(changed(&[job(1), job(2), ended.clone(), next.clone()]));
+        let looks = [call_started(Some("a")), call_finished(Some("a"))];
+        let mut long = vec![job(1), next.clone()];
+        long.extend([looks.clone(), looks].concat());
+        assert!(changed(&long));
         assert!(!changed(&[job(1), ended, next]));
     }
 
