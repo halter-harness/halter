@@ -13,27 +13,14 @@ from typing import Any, BinaryIO
 
 from harbor.environments.base import BaseEnvironment
 
-# The trial's logs in the container.
-LOGS = "/logs/agent"
-
-# Beside Halter's own logs, so Harbor keeps them with the trial.
-FOLDER = "first-done"
-FIRST_PATCH = "first.patch"
-END_PATCH = "end.patch"
+from halter_harness.kept_work import LOGS, KeptAs, NotSaved, WorkKeeper, run_in
 
 # Where the metadata in a trial's result tells how the saving went.
 SAVED = "first_done"
 
-# How `sha256sum` and then `wc -c` end the output of the command that saves the first patch.
-TOLD_BY_A_SAVE = re.compile(r"([0-9a-f]{64})\s+-\s+(\d+)\s*$")
-
-# Where a DeepSWE task keeps its repository. Its own hook takes the patch it grades from here.
-REPOSITORY = "/app"
-GIT = f"git -c safe.directory={REPOSITORY} -C {REPOSITORY}"
-
-# How long one command of the saver may take before the save counts as failed. Halter stands still
-# for as long, and at the end of a run the try's own time limit still counts.
-COMMAND_SECONDS = 30
+# Halter's commands by their start in a record, and what `grep -c` prints for a helper's record.
+COMMAND_STARTED = '"type":"tool_call_started"'
+HELPERS_COMMANDS = re.compile(r"/helpers/(\d{1,9})/record\.jsonl:(\d{1,9})$", re.MULTILINE)
 
 LOOK_AGAIN_SECONDS = 0.1
 
@@ -48,30 +35,19 @@ MOST_DETAIL = 2000
 SUBFOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-class NotSaved(Exception):
-    """The work at the first "done" could not be saved as it stood.
-
-    `problem` is in this file's own words, so it can be published. `detail` can hold what a program
-    in the sandbox printed, which the model may have chosen.
-    """
-
-    def __init__(self, problem: str, detail: str = "") -> None:
-        """Say what went wrong."""
-        super().__init__(f"{problem}: {detail}" if detail else problem)
-        self.problem = problem
-        self.detail = detail
-
-
 @dataclass(frozen=True)
 class Saved:
     """How the saving went.
 
     The model's commands can change every file the saver leaves with the logs, so this is kept
-    where they can't reach. It holds the first patch's digest, taken while Halter stood still.
+    where they can't reach. `first` and `end` are the digests of the two kept states, the first
+    taken while Halter stood still.
     """
 
+    kept_as: KeptAs
     done_seq: int | None
-    first_sha256: str | None
+    first: str | None
+    end: str | None
     problem: str | None
     detail: str
 
@@ -120,6 +96,10 @@ class GrowingRecord:
         self._ran_a_call_later = False
         self.done_seq: int | None = None
         """The number of the first whole reply without a tool call, once there is one."""
+        self.started_a_job = False
+        """Whether a background job ever started. It can go on after the first "done"."""
+        self.later_helpers: set[int] = set()
+        """The helpers that started after it. Their commands are in records of their own."""
 
     @property
     def found(self) -> bool:
@@ -157,18 +137,21 @@ class GrowingRecord:
             self._file.close()
 
     def _take(self, line: dict[str, Any]) -> None:
+        self.started_a_job |= line["type"] == "job_started"
         if self.done_seq is not None:
             self._ran_a_call_later |= line["type"] == "tool_call_started"
+            if line["type"] == "helper_started":
+                self.later_helpers.add(int(line["helper"]))
         elif line["type"] == "assistant_message" and line["stop"] in WHOLE:
             if all(block["type"] == "text" for block in line["blocks"]):
                 self.done_seq = int(line["seq"])
 
 
 class FirstDoneSaver:
-    """Watches a running Halter's record and saves the patch a DeepSWE grader would take.
+    """Watches a running Halter's record and keeps the work as it is at the first "done".
 
-    Halter is stopped with SIGSTOP while the patch is taken, so nothing the model asks for next
-    can be in it. A patch taken too late shows in the record and is not used. A save that fails
+    Halter is stopped with SIGSTOP while the work is kept, so nothing the model asks for next
+    can be in it. A state kept too late shows in the record and is not used. A save that fails
     never fails the try: `save_end` tells what went wrong, and the try has no first grade.
     """
 
@@ -177,28 +160,28 @@ class FirstDoneSaver:
         environment: BaseEnvironment,
         logs_dir: Path,
         pid_file: str,
+        keeper: WorkKeeper,
         pause: Callable[[], Awaitable[None]] = look_again_soon,
     ) -> None:
         """Save what happens in `environment`, whose `/logs/agent` is `logs_dir` on this machine."""
         self._environment = environment
         self._logs_dir = logs_dir
         self._pid_file = pid_file
+        self._keeper = keeper
         self._pause = pause
         self._record = GrowingRecord(logs_dir)
-        self._base = ""
-        self._first_sha256: str | None = None
+        self._first: str | None = None
+        self._end: str | None = None
         self._problem: NotSaved | None = None
 
     async def prepare(self) -> None:
-        """Note the commit the task starts from.
+        """Get ready to keep the work.
 
-        Fails before the run if there is none, or if the record can't be read while Halter runs.
+        Fails before the run if that can't work, or if the record can't be read while Halter runs.
         """
         if not self._environment.is_path_mounted(LOGS, self._logs_dir):
             raise NotSaved(f"{LOGS} is not on this machine during the run: turn on auto_mounting")
-        (self._logs_dir / FOLDER).mkdir()
-        base = await self._execute(f"{GIT} rev-parse --verify HEAD")
-        self._base = base.strip().splitlines()[-1]
+        await self._keeper.prepare()
 
     async def beside[Result](self, run: Coroutine[Any, Any, Result]) -> Result:
         """Await `run`, which runs Halter, and save the work at the first "done".
@@ -232,8 +215,10 @@ class FirstDoneSaver:
         finally:
             self._record.close()
         return Saved(
+            kept_as=self._keeper.kept_as,
             done_seq=self._record.done_seq,
-            first_sha256=self._first_sha256,
+            first=self._first,
+            end=self._end,
             problem=self._problem.problem if self._problem else None,
             detail=self._problem.detail[:MOST_DETAIL] if self._problem else "",
         )
@@ -241,19 +226,28 @@ class FirstDoneSaver:
     async def _watch(self, run_is_over: asyncio.Event) -> None:
         try:
             if await self._comes_to_first_done(run_is_over):
-                self._first_sha256 = await self._save_first()
+                self._first = await self._save_first()
         except (NotSaved, OSError) as error:
             self._problem = _as_not_saved(error)
 
     async def _save_end(self) -> None:
-        if self._first_sha256 is None:
+        if self._first is None:
             # A run that was cut off can hold lines the watching had not come to.
             self._record.read_on()
             if self._record.done_seq is not None:
                 raise NotSaved("the run was cut off before the work was saved")
         if not self._record.found:
             raise NotSaved("no record of the run could be read")
-        await self._execute(self._patch_command(END_PATCH))
+        self._end = await self._keeper.keep_end(self._first if self._nothing_ran_since() else None)
+
+    def _nothing_ran_since(self) -> bool:
+        try:
+            self._record.read_on()
+        except (NotSaved, OSError):
+            return False
+        record = self._record
+        ran = record.went_on or record.later_helpers or record.started_a_job
+        return self._first is not None and not ran
 
     async def _comes_to_first_done(self, run_is_over: asyncio.Event) -> bool:
         while True:
@@ -265,50 +259,31 @@ class FirstDoneSaver:
             await self._pause()
 
     async def _save_first(self) -> str:
-        """Save the first patch and return its digest."""
-        # One command, so Halter goes on even when nobody here is left to say so. A Halter that has
-        # ended by now can't be stopped and changes nothing more. The patch's digest and the
-        # record's size are taken while it stands still, since the next command may start, and
-        # change both, before this one's output is back.
-        go_on = f"kill -CONT $(cat {self._pid_file}) 2>/dev/null"
+        """Keep the first state and return its digest."""
+        # A Halter that has ended by now can't be stopped and changes nothing more. The record's
+        # size and its helpers' commands are taken while it stands still, since the next command may
+        # start before this one's output is back.
+        go_on = f"kill -CONT $(cat {self._pid_file}) 2>/dev/null; true"
         try:
-            told = await self._execute(
-                f"kill -STOP $(cat {self._pid_file}) 2>/dev/null; "
-                f"{self._patch_command(FIRST_PATCH)}; status=$?; "
-                f"sha256sum < {LOGS}/{FOLDER}/{FIRST_PATCH}; "
-                f"cat {LOGS}/halter/*/record.jsonl | wc -c; "
-                f"{go_on}; exit $status"
+            kept = await self._keeper.keep_first(
+                before=f"kill -STOP $(cat {self._pid_file}) 2>/dev/null",
+                after=f"grep -c '{COMMAND_STARTED}' {LOGS}/halter/*/helpers/*/record.jsonl "
+                f"/dev/null 2>/dev/null; cat {LOGS}/halter/*/record.jsonl | wc -c; {go_on}",
             )
         except BaseException:
-            # A command given up on from here may still be at its patch in the container.
+            # A command given up on from here may still be at its work in the container.
             with contextlib.suppress(NotSaved):
-                await self._execute(f"{go_on}; true")
+                await run_in(self._environment, go_on)
             raise
-        found = TOLD_BY_A_SAVE.search(told)
-        if found is None:
-            raise NotSaved("the patch's digest and the record's size are not known", told)
-        self._record.read_on(up_to=int(found[2]))
-        if self._record.went_on:
-            raise NotSaved("the model's next command had started before the work was saved")
-        return found[1]
-
-    def _patch_command(self, name: str) -> str:
-        # What the task's own hook runs, so the same work gives the same bytes.
-        path = f"{LOGS}/{FOLDER}/{name}"
-        return f"{GIT} diff --binary {self._base} HEAD > {path}.part && mv {path}.part {path}"
-
-    async def _execute(self, command: str) -> str:
         try:
-            result = await self._environment.exec(
-                command=command, user="root", timeout_sec=COMMAND_SECONDS
-            )
-        except (RuntimeError, OSError) as error:
-            # Harbor's word for a command that ran out of time, and a command that can't start.
-            raise NotSaved("a command of the saver did not run to its end", str(error)) from error
-        if result.return_code != 0:
-            detail = f"{command}: status {result.return_code}: {result.stdout}"
-            raise NotSaved("a command of the saver failed", detail)
-        return result.stdout or ""
+            size = int(kept.told.split()[-1])
+        except (ValueError, IndexError):
+            raise NotSaved("the record's size at the save is not known", kept.told) from None
+        self._record.read_on(up_to=size)
+        commands = {int(helper): int(n) for helper, n in HELPERS_COMMANDS.findall(kept.told)}
+        if self._record.went_on or any(commands.get(n) for n in self._record.later_helpers):
+            raise NotSaved("the model's next command had started before the work was saved")
+        return kept.digest
 
 
 def _as_not_saved(error: NotSaved | OSError) -> NotSaved:
