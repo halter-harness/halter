@@ -128,6 +128,8 @@ pub(super) fn section(
             | Entry::PicturesMissing { .. }
             | Entry::NotesWritten { .. }
             | Entry::Compacted { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }
