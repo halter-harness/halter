@@ -3984,6 +3984,20 @@ mod tests {
     }
 
     #[test]
+    fn a_project_that_allows_only_local_models_shows_no_hosted_one() {
+        let only_local = halter_core::policy::OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let choices = made_up_choices_with_servers().kept_to(only_local);
+        let mut state = on_the_page_of(choices, "/model");
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-only-local{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
     fn a_server_on_this_machine_has_its_list_its_question_and_what_was_looked_at() {
         let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
         let mut state = on_the_page_of(made_up_choices_with_servers(), "/model");

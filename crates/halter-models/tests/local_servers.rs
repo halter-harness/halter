@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use halter_models::{CannotUse, LocalModel, LocalServer, LocalServerKind, local_servers};
+use halter_core::server_url::ServerUrl;
+use halter_models::{
+    CannotUse, LocalModel, LocalServer, LocalServerKind, SetupError, local_server_at, local_servers,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -360,8 +363,47 @@ async fn a_publisher_named_like_another_program_does_not_make_a_model_local() {
     let version = json!({"version": "1.2.3"});
     let server = MadeUpServer::start(&[("/api/version", version), ("/v1/models", list)]).await;
     let found = server.found().await;
-    assert_eq!(found[0].kind, None);
+    assert_eq!(found[0].kind, Some(LocalServerKind::Ollama));
     assert_eq!(found[0].models, [model("vllm/example")]);
+}
+
+#[tokio::test]
+async fn an_ollama_that_lists_nothing_is_still_known_to_be_one() {
+    let version = json!({"version": "1.2.3"});
+    let server = MadeUpServer::start(&[("/api/version", version)]).await;
+    let found = server.found().await;
+    assert_eq!(found[0].kind, Some(LocalServerKind::Ollama));
+    assert_eq!(found[0].models, []);
+}
+
+#[tokio::test]
+async fn a_server_is_asked_at_the_very_address_it_was_named_by() {
+    let named = |host: &str, port| ServerUrl::parse(&format!("http://{host}:{port}/v1")).unwrap();
+    let server = MadeUpServer::start(&[("/v1/models", json!({"data": [{"id": "example"}]}))]).await;
+    let port = server.port;
+
+    for host in ["127.0.0.1", "localhost"] {
+        let found = local_server_at(&named(host, port), WAIT).await.unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.port, port);
+        assert_eq!(found.base_url, format!("http://{host}:{port}/v1"));
+        assert_eq!(found.models, [model("example")]);
+    }
+
+    // Nothing answers on this one, though the port is the same.
+    let other = named("[::1]", port);
+    assert_eq!(local_server_at(&other, WAIT).await, Ok(None));
+    let elsewhere = ServerUrl::parse("https://models.example/v1").unwrap();
+    let refused = local_server_at(&elsewhere, WAIT).await;
+    assert_eq!(refused, Err(SetupError::InvalidBaseUrl));
+}
+
+#[tokio::test]
+async fn a_server_that_answers_without_a_list_is_told_from_none() {
+    let server = MadeUpServer::start(&[]).await;
+    let address = ServerUrl::parse(&format!("http://127.0.0.1:{}/v1", server.port)).unwrap();
+    let found = local_server_at(&address, WAIT).await.unwrap().unwrap();
+    assert_eq!((found.kind, found.models), (None, Vec::new()));
 }
 
 #[tokio::test]

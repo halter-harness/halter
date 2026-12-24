@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Choose a model
+
+      This project's policy file allows only local models, so hosted ones are hidden and web
+      search is off. This session uses deepseek-flash, and so do new ones.
+
+                                               Price per 1M tokens
+      Model               Runs on              Input     Output    Context   Last used
+
+   ❯  example-local       localhost:8080       unknown   unknown   100K      never
+      example-coder:35b   Ollama on this Mac   free      free      64K       19 Dec 2026
+
+
+      Provider                Models   API key
+
+      Ollama on this Mac      1        not needed
+      port 8000 on this Mac   1        not needed
+
+
+
+      return   use this model, here and in new sessions
+      s        use it in this session only
+      /        search all models
+      w        show what Halter looked at
+      e        open profile.toml, where this is saved
+
+   esc close                                                 context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
