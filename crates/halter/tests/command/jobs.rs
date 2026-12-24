@@ -1,14 +1,14 @@
 //! Background jobs in a session of the built `halter`: one run and the terminal UI.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
 
 use halter_core::event::Entry;
 use halter_core::job_ending::JobEnding;
 use serde_json::json;
 
 use crate::acp::Editor;
+use crate::free_port::port;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output};
 use crate::screen::{Last, OnTerminal, PROMPT_END_MARK};
@@ -27,20 +27,6 @@ while True:
         got = b''.join(iter(lambda: client.recv(4096), b''))
         client.sendall(b'page ' + got)
 ";
-
-/// A port that nobody listens on and no other test here gets. It lies under the ones that the
-/// system hands out at random.
-fn free_port() -> u16 {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    loop {
-        // Another run of the tests on this machine starts somewhere else.
-        let next = std::process::id() * 100 + NEXT.fetch_add(1, Ordering::Relaxed);
-        let port = 10_000 + u16::try_from(next % 20_000).unwrap();
-        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
-            return port;
-        }
-    }
-}
 
 /// The model's call that starts the server on `port` as a job.
 fn start_the_server(port: u16) -> Reply {
@@ -83,7 +69,7 @@ fn asked_from_outside(port: u16) -> String {
 
 #[test]
 fn in_one_run_a_command_reaches_the_server_of_a_job_which_stops_once_the_prompt_ended() {
-    let port = free_port();
+    let port = port();
     let ask = format!(
         "python3 -c \"import socket; c = socket.create_connection(('localhost', {port})); \
          c.sendall(b'hi'); c.shutdown(1); print(c.makefile().read())\""
@@ -108,7 +94,7 @@ fn in_one_run_a_command_reaches_the_server_of_a_job_which_stops_once_the_prompt_
 
 #[test]
 fn on_the_screen_a_job_runs_on_after_the_prompt_until_the_user_stops_it() {
-    let port = free_port();
+    let port = port();
     let model = ModelServer::start(vec![start_the_server(port), text("It is up.")]);
     let scratch = with_the_server(&model);
     let mut halter = OnTerminal::start(&scratch);
@@ -131,7 +117,7 @@ fn on_the_screen_a_job_runs_on_after_the_prompt_until_the_user_stops_it() {
 
 #[test]
 fn the_question_in_an_editor_says_that_a_job_runs_on_and_names_its_port() {
-    let port = free_port();
+    let port = port();
     let start = json!({"action": "start", "command": "echo deploy", "ports": [port]});
     let model = ModelServer::start(vec![tool_call("c1", "job", &start), text("It is up.")]);
     let scratch = Scratch::on_disk(&model.base_url);
