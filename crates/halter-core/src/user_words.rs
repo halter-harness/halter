@@ -93,6 +93,16 @@ fn shortened_skill(skill: &str, most: usize, rest_is_in: &str) -> String {
     format!("{}{instructions}{}", &skill[..start], &skill[end..])
 }
 
+/// Whether a file came with the message whose text is in no saved copy, so that the block drops it.
+pub(crate) fn drops_a_text(written: &str, attached: &[MessageFile]) -> bool {
+    let has_copy = |number: &usize| {
+        // A user can write text of the same form, with any number in it.
+        let file = number.checked_sub(1).and_then(|at| attached.get(at));
+        file.is_some_and(|file| !saved_copies(file).is_empty())
+    };
+    !numbers_with_text(written).iter().all(has_copy)
+}
+
 /// The saved copies of a file, as commands find them: the file itself, or else its picture, and the
 /// text of a PDF.
 fn saved_copies(file: &MessageFile) -> Vec<String> {
