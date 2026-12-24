@@ -83,11 +83,26 @@ impl Running {
 
     /// Checks that nothing is written to `files` for a while.
     fn none_grows(&self, files: &[&str]) {
-        let sizes = || -> Vec<u64> { files.iter().map(|name| self.size(name)).collect() };
+        let (before, after) = self.looked_on(files);
+        assert_eq!(after, before);
+    }
+
+    /// Checks that nothing is written to `files` for a while in a pause. macOS lets a process that
+    /// was starting its program when it was stopped run that, and then Halter has to hear of it.
+    async fn none_grows_unheard(&mut self, files: &[&str]) {
+        let (before, after) = self.looked_on(files);
+        if cfg!(target_os = "linux") || within_3_seconds(self.jobs.has_moved()).await.is_none() {
+            assert_eq!(after, before);
+        }
+    }
+
+    /// The sizes of `files` before and after a while.
+    fn looked_on(&self, files: &[&str]) -> (Vec<u64>, Vec<u64>) {
+        let sizes = || files.iter().map(|name| self.size(name)).collect();
         let before = sizes();
         let looked = Command::new("/bin/sh").args(["-c", LOOK_ON]).status();
         assert!(looked.expect("a shell is there").success());
-        assert_eq!(sizes(), before);
+        (before, sizes())
     }
 }
 
@@ -103,7 +118,7 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
     for _ in 0..3 {
         assert_eq!(within_3_seconds(running.jobs.pause()).await, Ok(vec![1, 2]));
         assert_eq!(running.jobs.paused().collect::<Vec<_>>(), [1, 2]);
-        running.none_grows(&files);
+        running.none_grows_unheard(&files).await;
         running.jobs.go_on();
         assert_eq!(running.jobs.paused().count(), 0);
         running.all_grow(&files).await;
@@ -137,7 +152,7 @@ async fn pause_what_always_starts_another(bytes: u32) {
 
     // On macOS nothing may be able to stop it, and then the pause has to fail.
     if running.jobs.pause().await.is_ok() {
-        running.none_grows(&["hops", "other"]);
+        running.none_grows_unheard(&["hops", "other"]).await;
     }
     within_3_seconds(running.jobs.close()).await;
 }
@@ -173,7 +188,7 @@ async fn processes_that_wake_and_stop_in_turn_are_not_passed_over() {
 
     // On macOS nothing may be able to stop them, and then the pause has to fail.
     if running.jobs.pause().await.is_ok() {
-        running.none_grows(&["one", "two"]);
+        running.none_grows_unheard(&["one", "two"]).await;
     }
     within_3_seconds(running.jobs.close()).await;
 }

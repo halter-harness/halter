@@ -17,6 +17,7 @@ use tokio::net::unix::pipe::Receiver;
 
 use crate::clock::Clock;
 use crate::grant::Mask;
+use crate::model_socket::{ModelSocket, is_short_enough};
 use crate::sandbox::kept_output::KeptOutput;
 use crate::sandbox::model_sandbox::{in_bubblewrap, under_seatbelt};
 use crate::sandbox::program_run::status_pipe;
@@ -41,10 +42,6 @@ const MOST_LINKS: usize = 40;
 
 /// How much is kept of the last words of a program that ended, in bytes.
 const MOST_LAST_WORDS: usize = 4096;
-
-/// The longest path of a Unix socket, in bytes, on macOS and on Linux. The system's own limit
-/// counts the zero byte after it.
-const LONGEST_SOCKET: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 
 /// One start of the program: what it reads, where it writes, and its arguments.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,15 +87,14 @@ pub enum ModelStartError {
 
 impl ModelRun {
     /// The name of the socket in the folder that the program may write to.
-    pub const SOCKET: &str = "model.sock";
+    const SOCKET: &str = "model.sock";
 
     /// A run of `program` with the model in `files`, the first part first, and with `folder` as
     /// the only place it may write.
     ///
     /// The program sees every file in its own folder, so nothing else belongs there. Fails when one
-    /// of the paths is not there, when the program or the model lies in `folder`, where the
-    /// program could change it, or when `folder` lies so deep that a socket in it could not be
-    /// reached.
+    /// of the paths is not there, and when the program or the model lies in `folder`, where the
+    /// program could change it.
     pub fn new(program: &Path, files: &[PathBuf], folder: &Path) -> io::Result<ModelRun> {
         let program = program.canonicalize()?;
         let program_folder = folder_of(&program)?.to_owned();
@@ -110,12 +106,6 @@ impl ModelRun {
             folder: folder.canonicalize()?,
             arguments: Vec::new(),
         };
-        if run.socket().as_os_str().len() > LONGEST_SOCKET {
-            return Err(io::Error::other(format!(
-                "the path {} is too long for a socket",
-                run.socket().display()
-            )));
-        }
         let files = run.files.iter().flat_map(|file| [&file.shown, &file.real]);
         if files
             .chain([&run.program])
@@ -144,8 +134,20 @@ impl ModelRun {
 
     /// Where the program is to make its socket. One that an earlier run left there has to be
     /// removed first.
+    ///
+    /// The path is for the program alone: the system takes no long one, so in a deep folder it is
+    /// only the name, and the program starts in that folder.
     pub fn socket(&self) -> PathBuf {
-        self.folder.join(ModelRun::SOCKET)
+        let path = self.folder.join(ModelRun::SOCKET);
+        if is_short_enough(&path) {
+            return path;
+        }
+        ModelRun::SOCKET.into()
+    }
+
+    /// The way to that socket for Halter. Fails when the folder is gone or can't be opened.
+    pub fn way_to_the_socket(&self) -> io::Result<ModelSocket> {
+        ModelSocket::in_folder(&self.folder, ModelRun::SOCKET)
     }
 
     /// The folder it may write to, by its real path.
