@@ -660,6 +660,34 @@ mod tests {
     }
 
     #[test]
+    fn the_arrows_choose_a_job_and_scroll_its_output() {
+        let mut page = JobsPage::new(vec![job(1, None), job(2, None), job(3, None)]);
+        let mut chosen = Vec::new();
+        for code in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Up,
+        ] {
+            assert_eq!(page.take_key(code), Asked::Nothing);
+            chosen.push(page.chosen);
+        }
+        assert_eq!(chosen, [0, 1, 2, 2, 1]);
+
+        assert_eq!(page.take_key(KeyCode::Enter), Asked::Turn);
+        for (code, asked) in [
+            (KeyCode::Up, Asked::Up(1)),
+            (KeyCode::Down, Asked::Down(1)),
+            (KeyCode::PageUp, Asked::Up(ROWS_AT_ONCE)),
+            (KeyCode::PageDown, Asked::Down(ROWS_AT_ONCE)),
+        ] {
+            assert_eq!(page.take_key(code), asked);
+        }
+        assert_eq!(page.chosen, 1);
+    }
+
+    #[test]
     fn a_page_with_no_job_offers_no_key_for_one() {
         let mut page = JobsPage::new(Vec::new());
         for code in [KeyCode::Enter, KeyCode::Char('s'), KeyCode::Down] {
@@ -785,7 +813,10 @@ mod tests {
         scratch.write("job-1.txt", &"a line\n".repeat(40_000));
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
         page.look(&scratch.0, &scratch.0, at(3));
-        assert!(text(&mut page, 3).contains("Only the newest part is shown here."));
+        let shown = text(&mut page, 3);
+        assert!(shown.contains("Only the newest part is shown here."));
+        let lines = shown.matches("a line").count();
+        assert!((37_000..38_000).contains(&lines), "{lines} lines of 256 KB");
 
         scratch.write("job-1.not-saved.txt", "the disk is nearly full");
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);

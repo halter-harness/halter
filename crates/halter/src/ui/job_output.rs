@@ -156,11 +156,32 @@ fn in_rows(line: &str, room: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::{DARK, LIGHT};
+
+    #[test]
+    fn the_rows_fit_the_window_and_take_its_colours_as_these_change() {
+        let mut output = ShownOutput {
+            text: "abcdefghijkl\n".to_owned(),
+            ..ShownOutput::default()
+        };
+        let around = TEXT_START + MARGIN;
+        let shown = |rows: &[Line<'_>]| -> Vec<String> {
+            let rows = rows.iter().map(|row| row.to_string().trim().to_owned());
+            rows.collect()
+        };
+        let wide = output.rows(around + 8, &DARK);
+        assert_eq!(shown(&wide), ["abcdefgh", "ijkl"]);
+        let narrow = output.rows(around + 4, &DARK);
+        assert_eq!(shown(&narrow), ["abcd", "efgh", "ijkl"]);
+        let light = output.rows(around + 4, &LIGHT);
+        assert_eq!(light[0].spans[1].style.fg, Some(LIGHT.quiet));
+    }
 
     #[test]
     fn a_long_line_takes_as_many_rows_as_it_needs() {
         assert_eq!(in_rows("", 3), [""]);
         assert_eq!(in_rows("abc", 3), ["abc"]);
+        assert_eq!(in_rows("abcdef", 3), ["abc", "def"]);
         assert_eq!(in_rows("abcdefg", 3), ["abc", "def", "g"]);
         assert_eq!(in_rows("äbcd", 3), ["äbc", "d"]);
     }
