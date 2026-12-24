@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use crate::sandbox::file_rules::FileRules;
 
-/// The most entries a home folder is put together from. bubblewrap takes 9,000 arguments at most,
-/// and an entry takes three.
-const MOST_ENTRIES: usize = 2_000;
+/// The most entries a home folder is put together from. bubblewrap needs about a second for these,
+/// and four for twice as many.
+const MOST_ENTRIES: usize = 1_000;
 
 /// The folders that every sandbox makes anew, which a home folder may not cover.
 const MADE_ANEW: [&str; 4] = ["/proc", "/dev", "/run", "/tmp"];
@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_home_folder_with_more_entries_than_bubblewrap_takes_is_kept_whole() {
+    fn a_home_folder_with_too_many_entries_is_kept_whole() {
         let home = Scratch::new("many");
         let rules = home.hiding(&[".cargo/credentials"]);
         fs::create_dir(home.0.join(".cargo")).unwrap();

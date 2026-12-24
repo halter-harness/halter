@@ -995,8 +995,9 @@ mod tests {
     #[test]
     fn as_root_the_command_runs_as_another_user() {
         let rules = rules(Path::new("/work"));
-        let as_root = layout(&rules, &View::WholeMachine, &[], true);
-        let as_user = layout(&rules, &View::WholeMachine, &[], false);
+        let home = HomeFolder::default();
+        let as_root = layout(&rules, &View::WholeMachine, &home, &[], true);
+        let as_user = layout(&rules, &View::WholeMachine, &home, &[], false);
         assert!(
             as_root
                 .windows(2)
