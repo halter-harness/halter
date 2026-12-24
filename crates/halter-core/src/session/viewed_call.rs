@@ -112,6 +112,8 @@ fn shown_before(asked: &ViewInput, lines: &[Line]) -> Option<String> {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }

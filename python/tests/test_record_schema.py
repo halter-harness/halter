@@ -15,6 +15,7 @@ REWOUND_RECORD = FIXTURES / "rewound_record.jsonl"
 EXTENSION_RECORD = FIXTURES / "extension_record.jsonl"
 PICTURE_RECORD = FIXTURES / "picture_record.jsonl"
 LONG_RUN_RECORD = FIXTURES / "long_run_record.jsonl"
+JOB_RECORD = FIXTURES / "job_record.jsonl"
 
 
 def all_lines() -> list[dict]:
@@ -27,6 +28,7 @@ def all_lines() -> list[dict]:
         EXTENSION_RECORD,
         PICTURE_RECORD,
         LONG_RUN_RECORD,
+        JOB_RECORD,
     )
     return [line for record in records for line in record_lines(record)]
 

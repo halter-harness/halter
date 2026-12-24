@@ -168,6 +168,8 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
+        | Entry::JobStarted { .. }
+        | Entry::JobEnded { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalDecided { .. }

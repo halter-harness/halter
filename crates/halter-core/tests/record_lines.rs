@@ -6,6 +6,7 @@ use halter_core::event::{
     SCHEMA_VERSION, SessionChange, ShortenedDigest, ToolStatus,
 };
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
+use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
 use halter_core::network_use::HostRefusal;
 use halter_core::sandbox_setting::SandboxSetting;
@@ -28,6 +29,8 @@ const EXTENSION_RECORD: &str = include_str!("fixtures/extension_record.jsonl");
 const PICTURE_RECORD: &str = include_str!("fixtures/picture_record.jsonl");
 /// A session whose older turns were compacted for each reason and whose check never passed.
 const LONG_RUN_RECORD: &str = include_str!("fixtures/long_run_record.jsonl");
+/// A session with ten background jobs, each ended in its own way, the last by a cut-off.
+const JOB_RECORD: &str = include_str!("fixtures/job_record.jsonl");
 /// A session that a build from before checkpoints wrote.
 const VERSION_2_RECORD: &str = include_str!("fixtures/version_2_record.jsonl");
 
@@ -47,6 +50,7 @@ fn every_line_is_written_back_byte_for_byte() {
         .chain(EXTENSION_RECORD.lines())
         .chain(PICTURE_RECORD.lines())
         .chain(LONG_RUN_RECORD.lines())
+        .chain(JOB_RECORD.lines())
         .chain(VERSION_2_RECORD.lines())
     {
         let line = parse(text);
@@ -455,6 +459,35 @@ fn the_long_run_record_holds_the_check_its_runs_and_how_each_prompt_ended() {
         })
         .collect();
     assert_eq!(ends, [EndReason::CheckFailed, EndReason::CheckNotRun]);
+}
+
+#[test]
+fn the_job_record_holds_every_way_a_job_can_end() {
+    let ended: Vec<_> = JOB_RECORD
+        .lines()
+        .filter_map(|text| match parse(text).entry {
+            Entry::JobEnded { job, ending, .. } => Some((job, ending)),
+            _ => None,
+        })
+        .collect();
+    let exited = |exit_code, signal| JobEnding::Exited { exit_code, signal };
+    let reason = "no such folder: /home/dev/dates\u{1b}\n\tjob 9 ended".to_owned();
+    let path = "/home/dev/dates/.env".to_owned();
+    assert_eq!(
+        ended,
+        [
+            (2, exited(Some(1), None)),
+            (1, JobEnding::StoppedByModel),
+            (3, JobEnding::FailedToStart { reason }),
+            (4, JobEnding::StoppedByUser),
+            (5, exited(None, Some(9))),
+            (6, JobEnding::DiskLimit),
+            (7, JobEnding::ClosedFileOpened { path }),
+            (8, JobEnding::Rewound),
+            (9, JobEnding::SessionClosed),
+            (10, JobEnding::CutOff),
+        ]
+    );
 }
 
 #[test]
