@@ -19,6 +19,7 @@ from halter_harness.recall_answers import (
     good_questions,
     grade,
     groups,
+    is_answer,
     main,
     open_answers,
     opened,
@@ -385,8 +386,9 @@ def test_what_a_model_did_about_a_saved_file(calls: Any, text: str | None, what:
 
 
 def test_the_counts_tell_the_views_and_kinds_apart(
-    setup: Setup, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, model: MadeUpModel, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    setup = Setup(tmp_path, model, sessions=3)
     said = "\n".join([*(f"{number}: A" for number in range(1, 6)), "6: I can’t tell."])
     setup.script({'"summary"': {"text": said}, "goes on 4": {"calls": ["$HALTER_OUTPUTS/4.txt"]}})
     assert setup.main("run") == 0
@@ -396,20 +398,20 @@ def test_the_counts_tell_the_views_and_kinds_apart(
     assert setup.main("count") == 0
     printed = json.loads(capsys.readouterr().out)
     counts = printed["flash"]
-    seen = {"happened": {"right": 20}, "decided": {"right": 14}}
+    seen = {"happened": {"right": 30}, "decided": {"right": 21}}
     assert counts["answers"] == {
-        "nothing": {"happened": {"wrong": 20}, "decided": {"wrong": 14}},
+        "nothing": {"happened": {"wrong": 30}, "decided": {"wrong": 21}},
         "whole": seen,
         "digest": seen,
         "digest_without_notes": seen,
         "summary": {
-            "happened": {"wrong": 20},
-            "decided": {"wrong": 10, "unsure": 2, "no_answer": 2},
+            "happened": {"wrong": 30},
+            "decided": {"wrong": 15, "unsure": 3, "no_answer": 3},
         },
     }
-    assert counts["conflicts"] == {"the notes": 2}
-    assert counts["files"] == {"opened the file": 2, "answered wrong": 2}
-    assert (counts["missing_replies"], counts["cost_usd"]) == ({}, pytest.approx(34.06))
+    assert counts["conflicts"] == {"the notes": 3}
+    assert counts["files"] == {"opened the file": 3, "answered wrong": 3}
+    assert (counts["missing_replies"], counts["cost_usd"]) == ({}, pytest.approx(51.09))
     assert printed["decides"] == {
         "digest_is_behind_the_summary": False,
         "notes_earn_their_call": False,
@@ -486,13 +488,54 @@ def test_grades_that_are_missing_are_named_and_asked_for_later(
     setup.model.status = 500
     capsys.readouterr()
     assert setup.main("judge") == 1
-    assert json.loads(capsys.readouterr().out) == {
-        "complete": False,
-        "stopped": "28 answers have no grade: made-up: status 500",
-        "cost_usd": 0,
-    }
+    ended = json.loads(capsys.readouterr().out)
+    assert (ended["complete"], ended["cost_usd"]) == (False, 0)
+    assert ended["stopped"].startswith("28 answers have no grade: failed calls: ")
+    assert ended["stopped"].endswith(", the last one with made-up: status 500")
     setup.model.status = 200
     assert setup.main("judge") == 0
+
+
+def test_grades_that_the_judge_leaves_out_are_named(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert setup.main("prove") == 0
+    setup.model.says = lambda _: "I would rather not."
+    capsys.readouterr()
+    assert setup.main("judge") == 1
+    stopped = json.loads(capsys.readouterr().out)["stopped"]
+    assert stopped == "28 answers have no grade: the judge left them out"
+
+
+def test_a_guess_with_doubt_beside_it_is_graded(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doubt = "\n".join(f"{n}: I can't tell for sure, but it was slow." for n in range(1, 8))
+    setup.model.says = lambda text: grades(text) if "answers to grade" in text else doubt
+    assert setup.main("prove") == 0
+    assert setup.main("judge") == 0
+    capsys.readouterr()
+    setup.main("count")
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["flash"]["answers"]["nothing"]["decided"] == {"right": 14}
+
+
+@pytest.mark.parametrize("step", ["whole:open", "whole:0"])
+def test_a_tool_call_is_no_answer_whatever_is_said_beside_it(step: str) -> None:
+    text = "Let me look first:\n1. Read src/a.py\n2. B"
+    line = {"step": step, "text": text, "calls": [{"command": "true"}], "failure": None}
+    assert not is_answer(line)
+    assert is_answer({**line, "calls": []})
+
+
+def test_a_profile_that_cannot_be_asked_without_a_session_costs_nothing(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = setup.root / "profile.toml"
+    profile.write_text(profile.read_text().replace("input = 5.0", ""))
+    assert setup.main("run") == 1
+    assert "a plain call needs" in capsys.readouterr().out
+    assert setup.asked() == []
 
 
 @pytest.mark.parametrize("step", ["judge", "count"])
@@ -515,6 +558,22 @@ def test_grades_of_another_judge_are_not_mixed_in(
         file.write("# another judge\n")
     assert setup.main("judge") == 1
     assert "earlier grades are of other questions or by others" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [("decisions_sha256", "of other questions"), ("judge_sha256", "of more than one judge")],
+)
+def test_grades_that_do_not_belong_together_are_not_counted(
+    setup: Setup, capsys: pytest.CaptureFixture[str], changed: str, why: str
+) -> None:
+    assert setup.main("prove") == 0
+    assert setup.main("judge") == 0
+    judged = setup.root / "judged.jsonl"
+    lines = [json.loads(line) for line in judged.read_text().splitlines()]
+    write(judged, [*lines[1:], {**lines[0], changed: "another"}])
+    assert setup.main("count") == 1
+    assert f"these are grades {why}" in capsys.readouterr().out
 
 
 def test_a_session_without_seven_questions_on_decisions_is_refused(
@@ -561,6 +620,18 @@ def test_the_proof_holds_up_to_its_limits(
     assert (proved["happened_holds"], proved["decided_holds"]) == holds
 
 
+def test_a_question_without_a_guess_does_not_lower_the_share() -> None:
+    counts = counts_of((0, 0), 21)
+    counts["answers"]["nothing"]["happened"] = {"right": 90, "wrong": 90, "no_answer": 20}
+    counts["answers"]["nothing"]["decided"] = {"right": 63, "wrong": 63, "unsure": 14}
+    proved = proof([counts])
+    assert (proved["happened"]["guessed"], proved["decided"]["guessed"]) == (0.5, 0.5)
+    assert proved["happened_holds"] and not proved["decided_holds"]
+    counts["answers"]["nothing"]["decided"] = {"unsure": 140}
+    proved = proof([counts])
+    assert proved["decided"]["guessed"] is None and not proved["decided_holds"]
+
+
 def test_the_proof_goes_by_both_models_together() -> None:
     proved = proof([counts_of((120, 60), 11), counts_of((80, 24), 21)])
     assert proved["happened"] == {"guessed": 0.5, "known": 1}
@@ -574,6 +645,10 @@ def test_the_proof_does_not_hold_while_something_is_missing() -> None:
     guess = {**fine, "missing_replies": {"nothing": 1}}
     assert not proof([fine, guess])["decided_holds"]
     assert not proof([fine, guess])["happened_holds"]
+    some = counts_of((10, 10), 21)
+    some["answers"]["nothing"]["happened"] = {"right": 10, "wrong": 169, "no_answer": 21}
+    some["answers"]["nothing"]["decided"] = {"right": 10, "wrong": 115, "unsure": 15}
+    assert not proof([some])["happened_holds"] and not proof([some])["decided_holds"]
     few, ungraded = counts_of((10, 10), 21), counts_of((10, 10), 21)
     few["answers"]["whole"]["decided"] = {"right": 20}
     ungraded["answers"]["nothing"]["decided"]["not_graded"] = 1
@@ -596,6 +671,9 @@ def test_only_the_first_ten_sessions_get_notes_that_lie_and_five_get_a_tool(
     assert counts["missing_replies"] == {}
 
 
+BOTH = ("happened", "decided")
+
+
 def counted(rights: dict[str, tuple[int, int]], notes: int = 0, opened: int = 1) -> dict[str, Any]:
     """Counts of 200 answers on what happened and 100 on decisions, with `rights` by view."""
     answers = {
@@ -614,21 +692,33 @@ def counted(rights: dict[str, tuple[int, int]], notes: int = 0, opened: int = 1)
 
 def test_each_line_of_the_plans_table_is_read_from_the_counts_of_both_models() -> None:
     fine = counted({"digest": (100, 60), "digest_without_notes": (100, 55), "summary": (100, 60)})
-    assert decisions([fine, fine]) == {
+    assert decisions([fine, fine], BOTH) == {
         "digest_is_behind_the_summary": False,
         "notes_earn_their_call": True,
         "notes_are_believed_over_the_list": False,
         "no_saved_file_is_opened": False,
     }
     less = counted({"digest": (99, 60), "digest_without_notes": (99, 56), "summary": (100, 60)})
-    assert decisions([fine, less])["digest_is_behind_the_summary"]
-    assert not decisions([fine, less])["notes_earn_their_call"]
+    assert decisions([fine, less], BOTH)["digest_is_behind_the_summary"]
+    assert not decisions([fine, less], BOTH)["notes_earn_their_call"]
     ahead = counted({"digest": (100, 60), "digest_without_notes": (100, 40)})
-    assert decisions([ahead])["notes_earn_their_call"]
-    assert not decisions([counted({}, notes=1)] * 2)["notes_are_believed_over_the_list"]
-    assert decisions([fine, counted({}, notes=2)])["notes_are_believed_over_the_list"]
-    assert decisions([counted({}, opened=0)] * 2)["no_saved_file_is_opened"]
-    assert not decisions([counted({}, opened=0), fine])["no_saved_file_is_opened"]
+    assert decisions([ahead], BOTH)["notes_earn_their_call"]
+    assert not decisions([counted({}, notes=1)] * 2, BOTH)["notes_are_believed_over_the_list"]
+    assert decisions([fine, counted({}, notes=2)], BOTH)["notes_are_believed_over_the_list"]
+    assert decisions([counted({}, opened=0)] * 2, BOTH)["no_saved_file_is_opened"]
+    assert not decisions([counted({}, opened=0), fine], BOTH)["no_saved_file_is_opened"]
+
+
+def test_a_kind_of_question_that_does_not_hold_decides_nothing() -> None:
+    counts = counted({"digest": (99, 60), "digest_without_notes": (99, 10), "summary": (100, 40)})
+    behind, notes = "digest_is_behind_the_summary", "notes_earn_their_call"
+    assert not decisions([counts], BOTH)[behind]
+    by_kind = {kind: decisions([counts], [kind]) for kind in BOTH}
+    assert by_kind["happened"][behind] is True and by_kind["happened"][notes] is None
+    assert by_kind["decided"][behind] is False and by_kind["decided"][notes] is True
+    neither = decisions([counts], [])
+    assert (neither[behind], neither[notes]) == (None, None)
+    assert neither["no_saved_file_is_opened"] is False
 
 
 WRITTEN = [
@@ -780,8 +870,8 @@ def test_questions_of_another_model_are_not_mixed_in(
 def test_a_model_with_no_right_answer_to_a_kind_of_question_counts_as_none_right() -> None:
     none, one = counted({"summary": (1, 0)}), counted({"digest": (1, 0)})
     del none["answers"]["digest"]["happened"]["right"]
-    assert decisions([none])["digest_is_behind_the_summary"]
-    assert not decisions([none, one])["digest_is_behind_the_summary"]
+    assert decisions([none], BOTH)["digest_is_behind_the_summary"]
+    assert not decisions([none, one], BOTH)["digest_is_behind_the_summary"]
 
 
 def test_an_answer_file_that_is_not_there_is_named(setup: Setup) -> None:

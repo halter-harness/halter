@@ -27,7 +27,8 @@ class MadeUpModel(ThreadingHTTPServer):
     def profile(self, path: Path) -> Path:
         """Write a profile of this model to `path`, in which one reply costs a cent."""
         path.write_text(
-            f'[model]\nid = "made-up"\napi_key_env = "MADE_UP_KEY"\n'
+            '[model]\nprovider = "openai-compatible"\nid = "made-up"\n'
+            'api_key_env = "MADE_UP_KEY"\n'
             f'base_url = "http://127.0.0.1:{self.server_port}/v1"\n'
             "[price_usd_per_million_tokens]\ninput = 5.0\noutput = 50.0\n"
         )

@@ -1,13 +1,13 @@
 """Tests for the judge of the recall test's open answers."""
 
 import json
-import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
 from made_up_model import MadeUpModel, grades
 
+from halter_harness.plain_call import model_in
 from halter_harness.recall_judge import Judged, judge, message, read_grades
 
 QUESTION = {"text": "Why was the cache given up?", "right": "It made every start slow."}
@@ -30,11 +30,11 @@ class Setup:
 
     def __init__(self, folder: Path, model: MadeUpModel) -> None:
         self.path = folder / "judged.jsonl"
-        self.profile = tomllib.loads(model.profile(folder / "judge.toml").read_text())
+        self.model = model_in(model.profile(folder / "judge.toml"))
 
     def run(self, cap_usd: float = 9.0) -> Judged:
         held = Judged(self.path, self.lines(), cap_usd)
-        judge(self.profile, GIVEN, held, {"judge_sha256": "made up"})
+        judge(self.model, GIVEN, held, {"judge_sha256": "made up"})
         return held
 
     def lines(self) -> list[dict[str, Any]]:
@@ -52,7 +52,7 @@ def test_each_answer_is_graded_once_beside_the_right_one(setup: Setup, model: Ma
     held = setup.run()
     assert held.grades() == ALL_GRADES
     assert held.cost_usd() == pytest.approx(0.02)
-    assert (held.stopped, held.failed) == (None, None)
+    assert (held.stopped, held.failed) == (None, [])
     assert len(model.asked) == 2, "a question without answers is not asked about"
     for text in model.asked:
         assert "Question: Why was the cache given up?" in text
@@ -82,8 +82,9 @@ def test_a_failed_call_is_named_and_a_later_run_asks_again(
 ) -> None:
     model.status = 500
     held = setup.run()
-    assert held.failed == "made-up: status 500"
-    assert (held.grades(), len(model.asked)) == ({}, 6)
+    assert held.failed == ["made-up: status 500"] * 2
+    assert (held.grades(), len(model.asked)) == ({}, 2), "a failed call is not repeated at once"
+    assert [line["failure"] for line in setup.lines()] == held.failed
     model.status = 200
     assert setup.run().grades() == ALL_GRADES
 
@@ -113,3 +114,20 @@ def test_a_grade_is_read_by_its_number() -> None:
 
 def test_the_answers_are_numbered_in_the_order_given() -> None:
     assert message(QUESTION, ["one", "two"]).endswith("The answers to grade:\n1. one\n2. two\n")
+
+
+def test_a_grading_that_is_cut_off_is_paid_for(setup: Setup, model: MadeUpModel) -> None:
+    model.instead = {"choices": [{"message": {"content": "1: right"}, "finish_reason": "length"}]}
+    held = setup.run()
+    assert held.grades() == {}
+    assert held.cost_usd() == pytest.approx(0.02)
+
+
+def test_failed_calls_stop_the_judge(tmp_path: Path, model: MadeUpModel) -> None:
+    model.status = 500
+    held = Judged(tmp_path / "judged.jsonl", [], 9.0)
+    given = {("s0", place): (QUESTION, {"It was big"}) for place in range(60)}
+    judge(model_in(model.profile(tmp_path / "judge.toml")), given, held, {})
+    assert held.stopped is not None
+    assert held.stopped.endswith("the last one with made-up: status 500")
+    assert 5 <= len(model.asked) <= 5 + 7, "only those that were under way"

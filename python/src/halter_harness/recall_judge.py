@@ -13,10 +13,13 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from halter_harness.plain_call import CallFailed, NoCost, plain_call
+from halter_harness.plain_call import CallFailed, NoCost, PlainModel, plain_call
 
 MOST_TRIES = 3
 WORKERS = 8
+
+# So many failed calls stop a run, since what a lost call cost is not known.
+MOST_FAILED = 5
 
 JUDGE = """\
 Below are a question about a session of programming work, its right answer, and answers that \
@@ -39,7 +42,7 @@ class Judged:
         self._cap_usd = cap_usd
         self._lock = Lock()
         self.stopped: str | None = None
-        self.failed: str | None = None
+        self.failed: list[str] = []
 
     def grades(self) -> dict[Graded, str]:
         """Every grade so far."""
@@ -52,7 +55,9 @@ class Judged:
             return sum(line["cost_usd"] for line in self._lines)
 
     def may_ask(self) -> bool:
-        """Whether the cap is not reached and can be kept."""
+        """Whether the cap is not reached and can be kept, and few enough calls failed."""
+        if len(self.failed) >= MOST_FAILED:
+            self.stopped = f"failed calls: {len(self.failed)}, the last one with {self.failed[-1]}"
         if self.stopped is None and self.cost_usd() >= self._cap_usd:
             self.stopped = f"the cap of ${self._cap_usd:g} is spent, earlier runs included"
         return self.stopped is None
@@ -74,14 +79,14 @@ def grades_in(lines: Sequence[Mapping[str, Any]]) -> dict[Graded, str]:
 
 
 def judge(
-    profile: dict[str, Any],
+    model: PlainModel,
     given: Mapping[tuple[str, int], tuple[dict[str, str], set[str]]],
     held: Judged,
     under: Mapping[str, str],
 ) -> None:
     """Grade the answers in `given`, the question and the set of its answers by session and place,
     that `held` has no grade for yet. When some are left out, `held.stopped` or `held.failed` says
-    why."""
+    why. A failed call is not repeated at once: a later run asks again."""
 
     def one(key: tuple[str, int]) -> None:
         question, answers = given[key]
@@ -91,17 +96,18 @@ def judge(
             if not left or not held.may_ask():
                 return
             random.Random(f"{key}").shuffle(left)
+            line = {"session": key[0], "place": key[1], **under}
             try:
-                text, cost = plain_call(profile, message(question, left))
+                text, cost = plain_call(model, message(question, left))
             except CallFailed as error:
-                held.failed = str(error)
-                continue
+                held.failed.append(str(error))
+                held.add({**line, "grades": {}, "failure": str(error), "cost_usd": error.cost_usd})
+                return
             except NoCost as error:
                 held.stopped = str(error)
                 return
             grades = read_grades(text, left)
-            line = {"session": key[0], "place": key[1], "grades": grades, "text": text}
-            held.add({**line, "cost_usd": cost, **under})
+            held.add({**line, "grades": grades, "text": text, "cost_usd": cost})
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         list(pool.map(one, given))

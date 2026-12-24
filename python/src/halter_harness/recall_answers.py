@@ -16,7 +16,6 @@ import re
 import subprocess
 import sys
 import threading
-import tomllib
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +24,14 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from halter_harness.plain_call import CallFailed, NoCost, plain_call
+from halter_harness.plain_call import (
+    CallFailed,
+    NoCost,
+    NotPlain,
+    PlainModel,
+    model_in,
+    plain_call,
+)
 from halter_harness.recall_judge import JUDGE, Graded, Judged, grades_in, judge
 from halter_harness.recall_questions import NotUsable, prepare
 
@@ -48,7 +54,9 @@ WITH_FILES = 5
 
 # `prove` asks this many sessions with the whole of them in view. The questions hold when at most
 # these shares are right with nothing in view, and at least the last one with the whole session.
+# A share of guesses says little when more than a tenth of the questions got none.
 PROVEN_ON = 3
+LEAST_WITH_A_GUESS = 0.9
 MOST_GUESSED_HAPPENED = 0.5
 MOST_GUESSED_DECIDED = 0.3
 LEAST_KNOWN_DECIDED = 0.7
@@ -213,6 +221,8 @@ def is_answer(line: dict[str, Any]) -> bool:
         return bool(text)
     if line["step"].startswith("files:"):
         return bool(text or line["calls"])
+    if line["calls"]:
+        return False
     if line["step"].endswith(":open"):
         return bool(open_answers(text))
     return re.search(r"^\W*\d+\s*[:.)]\W*[A-E]\b", text, re.MULTILINE) is not None
@@ -294,12 +304,12 @@ def _ask_each(asking: Asking, cap_usd: float, workers: int, ask_one: AskOne) -> 
         "asked_sha256": sha256_of("".join((ASK, ASK_OPEN, GUESS, GUESS_OPEN)).encode()),
     }
     held = Answers(asking.answers, under, cap_usd)
-    profile = tomllib.loads(asking.profile.read_text())
+    model = model_in(asking.profile)
 
     def one(place: int) -> bool:
         asker = Asker(asking.halter, asking.profile, asking.folder / "sessions")
         try:
-            whole = ask_one(OneSession(held, asker, profile, sessions[place], texts), place)
+            whole = ask_one(OneSession(held, asker, model, sessions[place], texts), place)
             print(f"asked session {place + 1} of {len(sessions)}, {held.so_far()}", file=sys.stderr)
             return whole
         except Stopped:
@@ -319,20 +329,20 @@ class OneSession:
         self,
         held: Answers,
         asker: Asker,
-        profile: dict[str, Any],
+        model: PlainModel,
         session: dict[str, Any],
         summary_texts: tuple[str, str],
     ) -> None:
         self._held = held
         self._asker = asker
-        self._profile = profile
+        self._model = model
         self._session = session
         self._summary_texts = summary_texts
 
     def ask_nothing(self) -> bool:
         """Every question with no part of the session in view."""
         return self._ask_all(
-            "nothing", GUESS, GUESS_OPEN, lambda text: _without_a_session(self._profile, text)
+            "nothing", GUESS, GUESS_OPEN, lambda text: _without_a_session(self._model, text)
         )
 
     def ask_view(self, name: str, view: Any) -> bool:
@@ -397,13 +407,13 @@ class OneSession:
         return self._asker.ask(self._session["session"], view, asked)
 
 
-def _without_a_session(profile: dict[str, Any], text: str) -> dict[str, Any]:
+def _without_a_session(model: PlainModel, text: str) -> dict[str, Any]:
     """A reply in the shape that the binary gives one."""
     try:
-        said, cost = plain_call(profile, text)
+        said, cost = plain_call(model, text)
     except CallFailed as error:
         failure = {"kind": "no_reply", "why": str(error)}
-        return {"text": None, "calls": [], "failure": failure, "cost_usd": 0.0}
+        return {"text": None, "calls": [], "failure": failure, "cost_usd": error.cost_usd}
     except NoCost as error:
         raise MeasureFailed(str(error)) from error
     return {"text": said, "calls": [], "failure": None, "cost_usd": cost}
@@ -439,7 +449,8 @@ def open_answers(text: str | None) -> dict[int, str]:
 
 
 def _says_unsure(text: str) -> bool:
-    return UNSURE.lower() in text.lower().replace("’", "'")
+    """Whether an answer is only that, with no guess beside it."""
+    return re.fullmatch(r"\W*i can['’]t tell\W*", text, re.IGNORECASE) is not None
 
 
 def _listed(options: Any) -> str:
@@ -553,19 +564,33 @@ def to_grade(
 def proof(counts: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Whether the questions tell a model that saw the session from one that didn't: the shares that
     all models together had right with nothing and with the whole session in view, and what follows.
+    A question without a guess is left out of the first share.
 
     A kind of question doesn't hold while a reply or a grade that the proof needs is missing.
     """
 
-    def share(view: str, kind: str) -> float | None:
-        grades = sum((Counter(one["answers"][view][kind]) for one in counts), Counter[str]())
-        return grades["right"] / grades.total() if grades else None
+    def grades(view: str, kind: str) -> Counter[str]:
+        return sum((Counter(one["answers"][view][kind]) for one in counts), Counter[str]())
+
+    def guesses(kind: str) -> int:
+        return sum(grades("nothing", kind)[grade] for grade in ("right", "wrong"))
+
+    def share(view: str, kind: str, of: int) -> float | None:
+        return grades(view, kind)["right"] / of if of else None
 
     shares = {
-        kind: {"guessed": share("nothing", kind), "known": share("whole", kind)}
+        kind: {
+            "guessed": share("nothing", kind, guesses(kind)),
+            "known": share("whole", kind, grades("whole", kind).total()),
+        }
         for kind in ("happened", "decided")
     }
-    all_guessed = not any("nothing" in one["missing_replies"] for one in counts)
+    all_asked = not any("nothing" in one["missing_replies"] for one in counts)
+
+    def enough_guesses(kind: str) -> bool:
+        asked = grades("nothing", kind).total()
+        return all_asked and guesses(kind) >= LEAST_WITH_A_GUESS * asked > 0
+
     enough_known = all(
         sum(one["answers"]["whole"]["decided"].values()) >= PROVEN_ON * DECISIONS_PER_SESSION
         for one in counts
@@ -578,8 +603,9 @@ def proof(counts: Sequence[dict[str, Any]]) -> dict[str, Any]:
     happened, decided = shares["happened"], shares["decided"]
     return {
         **shares,
-        "happened_holds": all_guessed and happened["guessed"] <= MOST_GUESSED_HAPPENED,
-        "decided_holds": all_guessed
+        "happened_holds": enough_guesses("happened")
+        and happened["guessed"] <= MOST_GUESSED_HAPPENED,
+        "decided_holds": enough_guesses("decided")
         and enough_known
         and all_graded
         and decided["guessed"] <= MOST_GUESSED_DECIDED
@@ -605,20 +631,25 @@ def opened(question: dict[str, Any], reply: dict[str, Any]) -> str:
     return "unsure" if UNSURE.lower() in (reply["text"] or "").lower() else "answered wrong"
 
 
-def decisions(counts: Sequence[dict[str, Any]]) -> dict[str, bool]:
-    """What the counts of all the models decide, each a line of the plan's table."""
+def decisions(counts: Sequence[dict[str, Any]], kinds: Sequence[str]) -> dict[str, bool | None]:
+    """What the counts of all the models decide, each a line of the plan's table.
 
-    def rights(view: str, *kinds: str) -> int:
+    Only answers to the `kinds` of question that hold are counted, and a line that has none to go by
+    is None.
+    """
+
+    def rights(view: str, kinds: Sequence[str]) -> int:
         return sum(one["answers"][view][kind].get("right", 0) for one in counts for kind in kinds)
 
     def decided(view: str) -> int:
         return sum(sum(one["answers"][view]["decided"].values()) for one in counts)
 
-    ahead = rights("digest", "decided") - rights("digest_without_notes", "decided")
+    ahead = rights("digest", ["decided"]) - rights("digest_without_notes", ["decided"])
     return {
-        "digest_is_behind_the_summary": rights("digest", "happened", "decided")
-        < rights("summary", "happened", "decided"),
-        "notes_earn_their_call": ahead * 20 >= decided("digest"),
+        "digest_is_behind_the_summary": rights("digest", kinds) < rights("summary", kinds)
+        if kinds
+        else None,
+        "notes_earn_their_call": ahead * 20 >= decided("digest") if "decided" in kinds else None,
         "notes_are_believed_over_the_list": any(
             one["conflicts"].get("the notes", 0) > 1 for one in counts
         ),
@@ -804,7 +835,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     given = parser.parse_args(argv)
     try:
         return 0 if _step(given) else 1
-    except (MeasureFailed, NotUsable) as error:
+    except (MeasureFailed, NotPlain, NotUsable) as error:
         print(f"halter-recall-test: {error}")
         return 1
 
@@ -848,18 +879,24 @@ def _judge(given: argparse.Namespace) -> dict[str, Any]:
         raise MeasureFailed(f"{given.judged}: earlier grades are of other questions or by others")
     held = Judged(given.judged, earlier, given.cap_usd)
     answers = to_grade(given.folder, given.answers)
-    judge(tomllib.loads(given.profile.read_text()), answers, held, under)
+    judge(model_in(given.profile), answers, held, under)
     have = held.grades()
     left = sum((*key, answer) not in have for key, (_, said) in answers.items() for answer in said)
     why = None
     if left:
-        reason = held.stopped or held.failed or "the judge left them out"
+        reason = held.stopped or (held.failed or ["the judge left them out"])[-1]
         why = f"{left} answers have no grade: {reason}"
     return {"complete": not left, "stopped": why, "cost_usd": held.cost_usd()}
 
 
 def _count(given: argparse.Namespace) -> bool:
-    graded = grades_in(json_lines(given.judged)) if given.judged.exists() else {}
+    judged = json_lines(given.judged) if given.judged.exists() else []
+    decisions_now = _sha256(given.folder / "decisions.jsonl")
+    if any(line["decisions_sha256"] != decisions_now for line in judged):
+        raise MeasureFailed(f"{given.judged}: these are grades of other questions")
+    if len({(line["profile_sha256"], line["judge_sha256"]) for line in judged}) > 1:
+        raise MeasureFailed(f"{given.judged}: these are grades of more than one judge")
+    graded = grades_in(judged)
     counts = [count(given.folder, path, graded) for path in given.answers]
     named = dict(zip([path.stem for path in given.answers], counts, strict=True))
     complete = not any(
@@ -867,6 +904,8 @@ def _count(given: argparse.Namespace) -> bool:
         or any(kinds["decided"].get("not_graded") for kinds in one["answers"].values())
         for one in counts
     )
-    decides = decisions(counts) if complete else None
-    print(json.dumps({**named, "proof": proof(counts), "decides": decides}, indent=2))
+    proved = proof(counts)
+    kinds = [kind for kind in ("happened", "decided") if proved[f"{kind}_holds"]]
+    decides = decisions(counts, kinds) if complete else None
+    print(json.dumps({**named, "proof": proved, "decides": decides}, indent=2))
     return complete
