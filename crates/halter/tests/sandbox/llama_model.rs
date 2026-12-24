@@ -713,7 +713,8 @@ async fn a_call_waits_for_the_end_of_a_test_and_of_a_removal() {
             // Before the start of the model looks again.
             drop(lock);
         };
-        let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), it_ends);
+        let both = async { tokio::join!(ask(&model, &clock, &scratch), it_ends) };
+        let (reply, ()) = within_3_seconds(both).await;
         reply.unwrap();
     }
 }
