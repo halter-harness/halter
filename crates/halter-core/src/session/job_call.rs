@@ -1,5 +1,6 @@
 //! The calls to the job tool: each starts a background job, waits for one or stops one.
 
+use std::collections::BTreeMap;
 use std::future::pending;
 use std::ops::ControlFlow;
 use std::pin::pin;
@@ -18,8 +19,8 @@ use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
 use crate::job_texts::{
-    JobState, Returned, named, not_paused_text, on_a_new_line, output_from_before, output_text,
-    paused_line, saved_in, state_text, still_running,
+    JobState, Returned, moved_reason, named, not_paused_text, on_a_new_line, output_from_before,
+    output_text, paused_line, saved_in, state_text, still_running,
 };
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
@@ -224,6 +225,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Waits until the job with the number `job` has ended or has printed `until`, for at most
     /// `limit`. Without a limit nothing but a cancel or the end of the prompt's time cuts it short.
+    /// The job is stopped when something moves in another one that is paused for its start.
     /// A line about another job, a message and a changed setting that come meanwhile are written at
     /// once.
     async fn follow(
@@ -247,9 +249,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let clock = self.clock.clone();
         let mut time = pin!(clock.sleep(time));
+        let mut paused_moves = pin!(self.paused_job_moves());
+        let mut is_stopped = false;
         while self.inbox.jobs.runs(job) {
             tokio::select! {
                 biased;
+                reason = &mut paused_moves, if !is_stopped => {
+                    is_stopped = true;
+                    self.inbox.jobs.stop(job, JobEnding::FailedToStart { reason });
+                }
                 arrival = self.inbox.next() => match arrival {
                     Arrival::Cancel => return Ok(Followed::ToACancel),
                     Arrival::Message(kept) => {
@@ -421,6 +429,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.write(finished(call_id.to_owned(), ToolStatus::Failed, text))
             .await?;
         Ok(ControlFlow::Break(None))
+    }
+
+    /// Waits until something moves in a job that is paused for a command, and gives the reason why
+    /// that command has to stop. It never resolves when no job is paused.
+    pub(super) fn paused_job_moves(&self) -> impl Future<Output = String> + Send + use<C, M> {
+        let moved = self.inbox.jobs.moved();
+        let running = self.inbox.jobs.running();
+        let names: BTreeMap<u32, String> = running.map(|job| (job, self.state_of(job).0)).collect();
+        async move { moved_reason(&names[&moved.await]) }
     }
 
     /// Lets the jobs go on that were paused for a command, and returns the line about them for its

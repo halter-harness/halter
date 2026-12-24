@@ -18,6 +18,9 @@ use super::{Open, call, completed, results, shell, start_job, with_jobs};
 use crate::host_question::{Scratch, done, send};
 use crate::support::within_3_seconds;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 /// A job that writes to the file `log` without end.
 const WRITES: &str = "echo up; while :; do echo x >> log; done";
 

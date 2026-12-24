@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::future::poll_fn;
 use std::panic::resume_unwind;
 use std::pin::pin;
 use std::sync::PoisonError;
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -119,7 +121,8 @@ pub struct NotPaused {
 pub enum Obstacle {
     /// A process in it did not stop in time.
     TooSlow,
-    /// The system lets nobody hold a process in it still, so trying again is of no use.
+    /// The system does not let Halter hold a process in it still, or a debugger in the job has that
+    /// process. Trying again is of no use.
     CannotBeHeld,
 }
 
@@ -255,7 +258,11 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
 
     /// Stops all processes of every running job until [`Jobs::go_on`], and returns the jobs' numbers.
     /// A process that had stopped itself stays stopped after that. A job whose processes can't be
-    /// stopped within about [`PAUSE_LIMIT`] fails it.
+    /// stopped within about [`PAUSE_LIMIT`] fails it. [`Jobs::moved`] tells when one of them moves
+    /// all the same.
+    ///
+    /// It doesn't reach a process on macOS that outlived its job or its command, which [`Jobs`]
+    /// says how to do.
     ///
     /// Dropping the future can leave some jobs paused, so call [`Jobs::go_on`] after that too.
     ///
@@ -323,6 +330,27 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             }
         }
         Ok(())
+    }
+
+    /// Waits until something in a paused job moves all the same, and gives the job's number. A
+    /// program that is killed can set another one going, and no pause can keep it from being killed.
+    /// So whatever the pause was for has to stop.
+    ///
+    /// Call it once [`Jobs::pause`] has returned. It never resolves when no job is paused.
+    pub fn moved(&self) -> impl Future<Output = u32> + Send + use<C> {
+        let running = self.running.iter().filter(|(_, running)| running.is_paused);
+        let lines = running.filter_map(|(job, running)| Some((*job, running.pause.as_ref()?)));
+        let mut waits: Vec<_> = lines
+            .map(|(job, line)| (job, Box::pin(line.moved())))
+            .collect();
+        poll_fn(move |context| {
+            for (job, moved) in &mut waits {
+                if moved.as_mut().poll(context).is_ready() {
+                    return Poll::Ready(*job);
+                }
+            }
+            Poll::Pending
+        })
     }
 
     /// Lets every paused job go on.

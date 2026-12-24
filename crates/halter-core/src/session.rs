@@ -1992,7 +1992,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             return Ok(ControlFlow::Break(None));
         }
         // From here until the command has ended, no job may change a file that somebody looked at
-        // or that a command with a credential reads. Under `allow` nobody looked.
+        // or that a command with a credential reads. Under `allow` nobody looked. A process that
+        // outlived its sandbox on macOS is in no job, and nothing pauses it.
         let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
         if was_judged || !grants.is_empty() {
             let paused = self.pause_jobs_for(call_id).await?;
@@ -2665,12 +2666,19 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         limit: TimeLimit,
     ) -> Result<ShellRun, SessionError> {
         let (stop, stopped) = oneshot::channel::<()>();
-        let cancel = only_when_sent(stopped);
+        let moved = self.paused_job_moves();
+        let stop_for = async {
+            tokio::select! {
+                biased;
+                () = only_when_sent(stopped) => Ending::Cancelled,
+                reason = moved => Ending::Abandoned(reason),
+            }
+        };
         let seq = self.last_seq();
         let (live, pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
         let running = self
             .shell
-            .run(command, seq, limit, &self.clock, cancel, live);
+            .run_until(command, seq, limit, &self.clock, stop_for, live);
         let watched = Watched { seq, pieces };
         let (run, asked_to_stop) = until_done(
             running,

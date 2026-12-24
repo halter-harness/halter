@@ -490,6 +490,23 @@ impl Shell {
         cancel: impl Future<Output = ()>,
         live: LiveOutput,
     ) -> ShellRun {
+        let stop = async {
+            cancel.await;
+            Ending::Cancelled
+        };
+        self.run_until(command, seq, limit, clock, stop, live).await
+    }
+
+    /// As [`Shell::run`], but `stop` also says how a command that it stopped counts as ended.
+    pub(crate) async fn run_until(
+        &mut self,
+        command: &str,
+        seq: u64,
+        limit: TimeLimit,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        live: LiveOutput,
+    ) -> ShellRun {
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let mut output = CommandOutput {
             cap: OutputCap::new(saver, self.mask.fresh()),
@@ -499,7 +516,7 @@ impl Shell {
             tokio::select! {
                 biased;
                 () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
-                () = cancel => Ending::Cancelled,
+                ending = stop => ending,
             }
         };
         // On the heap, so the future that holds it stays small.

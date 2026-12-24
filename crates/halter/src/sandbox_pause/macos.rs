@@ -7,10 +7,13 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use proc_pidinfo::{ProcBSDShortInfo, proc_pidinfo};
 
-use super::{Kept, Other, State, signal};
+use super::{Kept, Line, Other, State, signal};
 
 /// The highest number macOS gives a process.
 const LAST_PID: i32 = 99_999;
+
+/// How many milliseconds to wait between two looks at processes that should stay stopped.
+const BETWEEN_WATCHES: u8 = 10;
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -45,8 +48,8 @@ pub(super) fn stop_all(seen: &[Other]) {
     }
 }
 
-/// Nothing has to be held on macOS. It has no timer that sends a signal of a program's choice, so a
-/// stopped process stays stopped while everything else in the sandbox is.
+/// Nothing can be held on macOS. A stopped process stays stopped there while nothing else in the
+/// sandbox moves, unless it arranged for a signal before. [`Watch`] tells of that.
 #[derive(Default)]
 pub(super) struct Holds {}
 
@@ -73,6 +76,32 @@ impl Holds {
         reason = "on Linux it lets go of what still ran before, and both have one caller"
     )]
     pub(super) fn let_go_of_the_rest(self) {}
+}
+
+/// Tells when a stopped process runs or ends.
+pub(super) struct Watch(Vec<Pid>);
+
+impl Watch {
+    /// Watches these processes, which are all stopped.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "on Linux it can fail, and both have one caller"
+    )]
+    pub(super) fn new(others: &[Other]) -> io::Result<Watch> {
+        Ok(Watch(others.iter().map(|other| other.pid).collect()))
+    }
+
+    /// Waits until Halter asks for something over `line`, and returns true when one of the processes
+    /// was not stopped any more before that.
+    pub(super) fn waits(&self, line: &Line) -> bool {
+        while line.wait_for_request(BETWEEN_WATCHES.into()) != Ok(true) {
+            let is_stopped = |&pid| state_of(pid) == Some(State::Stopped);
+            if !self.0.iter().all(is_stopped) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// What the process `pid` does, or none when it has ended and nobody has asked how.

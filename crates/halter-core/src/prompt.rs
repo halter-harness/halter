@@ -109,9 +109,10 @@ mod tests {
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::job_texts::{
-        CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, NO_LIMIT_LINE, NOT_PAUSED_TEXT,
-        OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE, SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
-        SEVERAL_STILL_RUNNING_TEXT, STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
+        CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_REASON, NO_LIMIT_LINE,
+        NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
+        SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
+        STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
     };
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE,
@@ -282,6 +283,7 @@ mod tests {
                 "Result when nobody can hold a job still",
                 CANNOT_BE_PAUSED_TEXT,
             ),
+            ("Reason when a paused job moved", MOVED_REASON),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()));
         [("Tool specs with the job tool", specs)]

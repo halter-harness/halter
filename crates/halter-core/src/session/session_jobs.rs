@@ -118,6 +118,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.jobs.pause().await.map(|_| ())
     }
 
+    /// Waits until something in a paused job moves all the same, and gives the job's number.
+    pub(super) fn moved(&self) -> impl Future<Output = u32> + Send + use<C> {
+        self.jobs.moved()
+    }
+
     /// Lets the paused jobs go on, and returns their numbers.
     pub(super) fn go_on(&mut self) -> Vec<u32> {
         let paused = self.jobs.paused().collect();

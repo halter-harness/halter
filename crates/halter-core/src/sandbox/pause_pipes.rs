@@ -4,11 +4,12 @@
 //! pipe, no command holds either end or can look into the program.
 
 use std::ffi::OsString;
-use std::io::{self, PipeReader, PipeWriter, Write};
+use std::future::pending;
+use std::io::{self, ErrorKind, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 
 /// The flag that gives the program inside the file number of the pipe with Halter's requests.
@@ -26,6 +27,10 @@ pub const PAUSE: u8 = b'p';
 /// Asks to let those processes go on that a pause stopped. Nothing follows.
 pub const GO_ON: u8 = b'g';
 
+/// What the program inside says when something moved in a pause that Halter had not ended. It is no
+/// answer to a request.
+pub const MOVED: u8 = b'm';
+
 /// What the program inside answers to [`PAUSE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseAnswer {
@@ -33,7 +38,7 @@ pub enum PauseAnswer {
     Paused,
     /// One of them did not stop in time, and all of them go on.
     NotPaused,
-    /// The system lets nobody hold one of them still, and all of them go on.
+    /// One of them can't be held still, and all of them go on.
     CannotBeHeld,
 }
 
@@ -80,7 +85,7 @@ impl PauseNumbers {
 #[derive(Debug)]
 pub(crate) struct PauseLine {
     requests: PipeWriter,
-    answers: Receiver,
+    answers: Arc<Receiver>,
     /// How many answers have not been read yet.
     owed: u32,
 }
@@ -98,7 +103,7 @@ pub(crate) fn pause_pipes() -> io::Result<(PauseLine, PausePipes)> {
     let (answers, answers_inside) = io::pipe()?;
     let line = PauseLine {
         requests,
-        answers: Receiver::from_owned_fd(answers.into())?,
+        answers: Arc::new(Receiver::from_owned_fd(answers.into())?),
         owed: 0,
     };
     let pipes = PausePipes {
@@ -130,10 +135,43 @@ impl PauseLine {
     pub(crate) async fn answer(&mut self) -> Option<PauseAnswer> {
         let mut last = None;
         while self.owed > 0 {
-            last = PauseAnswer::read(self.answers.read_u8().await.ok()?);
-            self.owed -= 1;
+            // One about a move is from an earlier pause.
+            let said = next_byte(&self.answers).await.ok()?;
+            if said != MOVED {
+                last = PauseAnswer::read(said);
+                self.owed -= 1;
+            }
         }
         last
+    }
+
+    /// Waits until something moves in the pause that is on, which was answered with
+    /// [`PauseAnswer::Paused`]. It never resolves when the program inside ends without a word, since
+    /// then nothing is left to move.
+    pub(crate) fn moved(&self) -> impl Future<Output = ()> + Send + use<> {
+        let answers = Arc::clone(&self.answers);
+        async move {
+            while let Ok(said) = next_byte(&answers).await {
+                if said == MOVED {
+                    return;
+                }
+            }
+            pending::<()>().await;
+        }
+    }
+}
+
+/// Waits for the next byte in `pipe`. Fails once nobody can write to it.
+async fn next_byte(pipe: &Receiver) -> io::Result<u8> {
+    let mut byte = [0];
+    loop {
+        pipe.readable().await?;
+        match pipe.try_read(&mut byte) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(_) => return Ok(byte[0]),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
     }
 }
 

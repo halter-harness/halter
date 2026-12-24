@@ -117,7 +117,8 @@ one for a job that took too long to stop, and one for a job that the system lets
 | Line after a time limit about the job tool | 96 | not measured yet | 721c273272cc41ac9f077f7d602d97ad6b8bcc34edcd127a4579daa10c067ffb |
 | Line after a command that paused jobs | 117 | not measured yet | 3846fbcfa768bf6662a00c69a0f5d0e1cfeedfb487ef5e67c0e84df4b5096863 |
 | Result when a job could not be paused | 185 | not measured yet | 8e6b3c5ae63db7480afcbad441efe07eb9b0010c524a658ed46101c8a78b22a0 |
-| Result when nobody can hold a job still | 195 | not measured yet | 7c1ffb4831d7f47f56fe2011eeab46031cdea2bd5c9518c5c3b725bf4e519a37 |
+| Result when nobody can hold a job still | 261 | not measured yet | f5a8e07e1b7f635f270eae580ae51f5564a29d095e173b55f07ff525538f1712 |
+| Reason when a paused job moved | 87 | not measured yet | 6c7235e126d47591d4d8b139b7b91c802e6c74b67f8a4dbcaec6c22cf8822813 |
 
 ## 2026-12-24, background jobs, system prompt version 1
 

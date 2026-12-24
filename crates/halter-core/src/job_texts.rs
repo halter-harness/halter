@@ -54,13 +54,19 @@ pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs whil
     runs, and {job} did not stop within 2 seconds. So the command did not run, and every job runs \
     on. Stop that job first, or try again.";
 
+/// Why a command was killed, or another job was, when something moved in a paused job. `{job}` is
+/// filled in with the job that moved.
+pub(crate) const MOVED_REASON: &str = "{job} was paused for it and moved all the same, so a file \
+    that it uses may have changed";
+
 /// How much of a command names a job.
 const NAME_CHARS: usize = 80;
 
-/// The same when the system lets nobody hold a process of that job still.
+/// The same when a process of that job can't be held still.
 pub(crate) const CANNOT_BE_PAUSED_TEXT: &str = "Halter pauses the background jobs while this \
-    command runs, and {job} has a process that this system lets nobody hold still. So the command \
-    did not run, and every job runs on. Stop that job first.";
+    command runs, and {job} has a process that it can't hold still. Either the system does not \
+    allow that, or a debugger in the job has the process. So the command did not run, and every \
+    job runs on. Stop that job first.";
 
 /// How much of the words about its end the line about a job holds.
 const ENDED_CHARS: usize = 1_000;
@@ -111,6 +117,11 @@ pub(crate) fn still_running(jobs: &[String], stays_open: bool) -> String {
 /// [`PAUSED_LINE`] for the jobs with these names.
 pub(crate) fn paused_line(jobs: &[String]) -> String {
     PAUSED_LINE.replace("{jobs}", &jobs.join(" and "))
+}
+
+/// [`MOVED_REASON`] for the job with this name.
+pub(crate) fn moved_reason(job: &str) -> String {
+    MOVED_REASON.replace("{job}", job)
 }
 
 /// What the model reads when the job with this name could not be paused.

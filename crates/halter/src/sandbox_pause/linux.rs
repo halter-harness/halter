@@ -3,15 +3,18 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::thread;
 
 use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::ptrace;
 use nix::sys::signal::Signal;
 use nix::unistd::Pid;
+use rustix::process::{PidfdFlags, pidfd_open};
 
-use super::{BETWEEN_LOOKS, EVERY_PROCESS, Kept, Other, State, signal};
+use super::{BETWEEN_LOOKS, EVERY_PROCESS, Kept, Line, Other, State, signal};
 
 /// bubblewrap's first process inside a sandbox. It runs nothing of the command's, and no signal from
 /// inside stops it.
@@ -55,32 +58,35 @@ pub(super) fn stop_all(_seen: &[Other]) {
 pub(super) struct Holds(BTreeSet<i32>);
 
 impl Holds {
-    /// Holds each thread of `stopped` that nothing holds yet. They are all kept when there was none.
+    /// Holds each thread of `stopped` that this one doesn't hold yet. They are all kept when there
+    /// was none.
     ///
     /// The system refuses it for a program that hides from debuggers, and on some machines for every
-    /// program.
+    /// program. It refuses it too for one that has a debugger in the sandbox. That one stands still
+    /// only for as long as its debugger lives, which can arrange to be killed.
     pub(super) fn keep_stopped(&mut self, stopped: &[Other]) -> Kept {
         let mut kept = Kept::All;
-        for other in stopped.iter().filter(|other| other.state != State::Held) {
-            if matches!(kept, Kept::All) {
+        for other in stopped {
+            if other.state != State::Held && matches!(kept, Kept::All) {
                 kept = Kept::NotYet;
             }
             let tasks = fs::read_dir(format!("/proc/{}/task", other.pid));
             for task in tasks.into_iter().flatten().flatten() {
                 let number = task.file_name().to_str().and_then(|name| name.parse().ok());
-                let Some(thread) = number else {
+                let Some(thread) = number.filter(|thread| !self.0.contains(thread)) else {
                     continue;
                 };
-                match ptrace::seize(Pid::from_raw(thread), ptrace::Options::empty()) {
+                // What this holds dies with it, and never runs on without it.
+                let options = ptrace::Options::PTRACE_O_EXITKILL;
+                match ptrace::seize(Pid::from_raw(thread), options) {
                     Ok(()) => {
                         self.0.insert(thread);
+                        if matches!(kept, Kept::All) {
+                            kept = Kept::NotYet;
+                        }
                     }
-                    // It is held already when a thread beside it was not.
-                    Err(Errno::EPERM) if self.0.contains(&thread) => {}
-                    Err(Errno::ENOSYS) => kept = Kept::Refused,
-                    Err(Errno::EPERM) if is_free(thread) => kept = Kept::Refused,
-                    // It has ended, or another process holds it.
-                    Err(_) => {}
+                    Err(_) if thread_has_ended(thread) => {}
+                    Err(_) => kept = Kept::Refused,
                 }
             }
         }
@@ -109,13 +115,33 @@ impl Holds {
     }
 }
 
-/// Whether the thread with this number runs on and nobody holds it, as far as anybody can tell.
-fn is_free(thread: i32) -> bool {
-    match fs::read_to_string(format!("/proc/{thread}/status")) {
-        Ok(status) => {
-            status.lines().any(|line| line == "TracerPid:\t0") && !thread_has_ended(thread)
-        }
-        Err(error) => !has_ended(&error),
+/// Tells when a process ends. A held one can do nothing else, since only `SIGKILL` reaches it.
+pub(super) struct Watch(Vec<OwnedFd>);
+
+impl Watch {
+    /// Watches these processes. Fails when one has ended already.
+    pub(super) fn new(others: &[Other]) -> io::Result<Watch> {
+        let open = |other: &Other| {
+            let pid = rustix::process::Pid::from_raw(other.pid.as_raw()).ok_or(Errno::ESRCH)?;
+            Ok(pidfd_open(pid, PidfdFlags::empty())?)
+        };
+        others
+            .iter()
+            .map(open)
+            .collect::<io::Result<_>>()
+            .map(Watch)
+    }
+
+    /// Waits until Halter asks for something over `line`, and returns true when one of the processes
+    /// ended before that.
+    pub(super) fn waits(&self, line: &Line) -> bool {
+        let processes = self.0.iter();
+        let mut watched: Vec<PollFd<'_>> = processes
+            .map(|process| PollFd::new(process.as_fd(), PollFlags::POLLIN))
+            .collect();
+        watched.push(line.request_to_poll());
+        while poll(&mut watched, PollTimeout::NONE) == Err(Errno::EINTR) {}
+        !line.has_request()
     }
 }
 
@@ -194,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_ended_or_that_another_one_holds_is_not_refused() {
+    fn only_a_process_that_ended_can_be_passed_over() {
         let state = State::Stopped;
         let mut ended = Command::new("true").spawn().unwrap();
         let ended_pid = Pid::from_raw(i32::try_from(ended.id()).unwrap());
@@ -219,7 +245,7 @@ mod tests {
         held.wait().unwrap();
         ended.wait().unwrap();
 
-        assert!(kept.iter().all(|kept| matches!(kept, Kept::NotYet)));
+        assert!(matches!(kept, [Kept::NotYet, Kept::Refused]));
     }
 
     #[test]

@@ -14,7 +14,9 @@ use crate::server::Place;
 use crate::support::{clock, within_3_seconds};
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// A bash function that writes to the file named after its first argument without end, each time
 /// from a new process.

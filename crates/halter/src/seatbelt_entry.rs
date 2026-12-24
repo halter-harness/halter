@@ -22,7 +22,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
-use crate::sandbox_pause::{PauseNumbers, PausePipes, Requests};
+use crate::sandbox_pause::{Line, PauseNumbers, PausePipes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -62,6 +62,7 @@ pub(crate) fn seatbelt_entry(
             return could_not_run(&problem);
         }
     };
+    let line_to_halter = pause.as_ref().map(PausePipes::line);
     let ended = run(bash_arguments, grace, stop, &mut status, pause);
     let line = match &ended {
         Ok(ended) => ended.line(),
@@ -70,7 +71,12 @@ pub(crate) fn seatbelt_entry(
     // Halter falls back on this process's exit if the status never arrives.
     let _ = status.write_all(line.as_bytes());
     drop(status);
-    end_everything();
+    if line_to_halter.is_some_and(|line| line.close_since_bash_ended()) {
+        // Those that are left are all stopped, and would run again before the end.
+        kill_everything();
+    } else {
+        end_everything();
+    }
     match ended {
         Ok(EntryStatus::Exited(code)) => ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
         Ok(EntryStatus::Signalled(signal)) => {
@@ -137,8 +143,8 @@ fn run(
         .args(bash_arguments)
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
-    let requests = pause.as_ref().map(PausePipes::requests);
-    thread::spawn(move || stop_when_asked(stop, grace, requests.as_deref()));
+    let line = pause.as_ref().map(PausePipes::line);
+    thread::spawn(move || stop_when_asked(stop, grace, line.as_deref()));
     if let Some(pause) = pause {
         thread::spawn(move || pause.serve());
     }
@@ -168,14 +174,14 @@ fn check_signals_stay_inside() -> Result<(), String> {
 }
 
 /// Waits for SIGTERM, then stops every process in the sandbox. Those that are paused end without
-/// running again, unless Halter had asked over `requests` for the end of the pause.
+/// running again, unless Halter had asked over `line` for the end of the pause.
 ///
 /// This process exits as soon as bash has ended, which ends this thread with it.
-fn stop_when_asked(stop: StopSignal, grace: Duration, requests: Option<&Requests>) {
+fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
     if !stop.wait() {
         return;
     }
-    if requests.is_some_and(|requests| requests.keep_everything_paused(grace / 4)) {
+    if line.is_some_and(|line| line.close_if_paused(grace / 4)) {
         // Each has stopped, so none is in the middle of starting a program.
         kill_everything();
         return;

@@ -130,10 +130,15 @@ fn run(
     }
     let bash = start_bash(command)?;
     thread::spawn(move || stop_when_asked(stop, grace));
+    let line = pause.as_ref().map(PausePipes::line);
     if let Some(pause) = pause {
         thread::spawn(move || pause.serve());
     }
-    wait_for(&bash).map_err(|error| format!("waiting for bash failed: {error}"))
+    let ended = wait_for(&bash).map_err(|error| format!("waiting for bash failed: {error}"));
+    if let Some(line) = line {
+        line.close_since_bash_ended();
+    }
+    ended
 }
 
 /// Waits until `bash` has ended, and until then for every other child that ends, since a process

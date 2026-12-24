@@ -1,6 +1,12 @@
 //! Programs that get in the way of a pause on Linux, by plan or not.
 
+use std::fs;
+use std::future::ready;
+use std::time::Duration;
+
+use halter_core::job_ending::JobEnding;
 use halter_core::jobs::{NotPaused, Obstacle};
+use nix::sys::signal::Signal;
 
 use super::Running;
 use crate::support::within_3_seconds;
@@ -39,7 +45,7 @@ const CALLS: Calls = Calls {
 
 /// A command that runs `program` in Perl, which can call the kernel itself. `note` there adds a
 /// letter to the file it names.
-fn perl(program: &str) -> String {
+pub(crate) fn perl(program: &str) -> String {
     format!(
         "exec perl -MPOSIX -e '\
          sub note {{ open(F, \">>\", $_[0]) or die; syswrite(F, \"x\"); close(F) }} {program}'"
@@ -87,17 +93,96 @@ async fn a_job_that_blinds_the_program_that_pauses_it_is_not_taken_for_paused() 
          note(\"other\") while 1"
     ));
     let mut running = Running::new(&[&program], &["other"]).await;
-    let paused = within_3_seconds(running.jobs.pause()).await;
+    let clock = running.clock.clone();
+    let (paused, ()) = within_3_seconds(async {
+        // Nobody answers. Halter waits for this long.
+        tokio::join!(
+            running.jobs.pause(),
+            clock.advance_through_sleep(Duration::from_secs(3))
+        )
+    })
+    .await;
     let obstacle = Obstacle::TooSlow;
     assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
     running.all_grow(&["other"]).await;
     within_3_seconds(running.jobs.close()).await;
 }
 
+/// Perl code after which the kernel kills the process as soon as somebody writes to the named pipe
+/// `bell`. Only `SIGKILL` reaches a process that is held.
+pub(crate) const DIES_AT_THE_BELL: &str = "open(BELL, \"+<\", \"bell\") or die; \
+    fcntl(BELL, 8, $$ + 0) or die; fcntl(BELL, 10, SIGKILL) or die; \
+    fcntl(BELL, F_SETFL, O_RDWR | 020000) or die; note(\"armed\");";
+
+/// Perl code that writes to the file `woken` without end, and that has the kernel send SIGCONT when
+/// the parent process dies.
+fn woken_by_its_parents_death() -> String {
+    let prctl = CALLS.prctl;
+    format!(
+        "syscall({prctl}, 1, SIGCONT, 0, 0, 0) == 0 or die; $SIG{{CONT}} = sub {{}}; \
+         note(\"woken\") while 1"
+    )
+}
+
+/// Starts `program` in Perl beside a named pipe `bell`, and waits until each of `files` is written
+/// to.
+async fn beside_a_bell(program: &str, files: &[&str]) -> Running {
+    Running::new(&[&format!("mkfifo bell; {}", perl(program))], files).await
+}
+
 #[tokio::test]
-async fn a_process_under_a_debugger_stands_still_during_a_pause_and_goes_on_after_it() {
+async fn halter_hears_of_a_process_that_is_killed_in_a_pause_and_nothing_else_moves() {
+    let woken = woken_by_its_parents_death();
+    let program = format!(
+        "if (!fork) {{ if (!fork) {{ {woken} }} {DIES_AT_THE_BELL} sleep while 1 }} \
+         note(\"other\") while 1"
+    );
+    let files = ["woken", "other"];
+    let mut running = beside_a_bell(&program, &["woken", "other", "armed"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    let moved = running.jobs.moved();
+
+    fs::write(running.file("bell"), "x").unwrap();
+
+    assert_eq!(within_3_seconds(moved).await, 1);
+    running.none_grows(&files);
+    running.jobs.go_on();
+    running.all_grow(&files).await;
+    // What was said of that pause doesn't count for the next.
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    running.none_grows(&files);
+    tokio::select! {
+        biased;
+        job = running.jobs.moved() => panic!("job {job} did not move again"),
+        () = ready(()) => {}
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn nothing_runs_on_when_the_first_process_of_a_paused_job_is_killed() {
+    let woken = woken_by_its_parents_death();
+    let program = format!("if (!fork) {{ {woken} }} {DIES_AT_THE_BELL} sleep while 1");
+    let mut running = beside_a_bell(&program, &["woken", "armed"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    let moved = running.jobs.moved();
+    let written = running.size("woken");
+
+    fs::write(running.file("bell"), "x").unwrap();
+
+    assert_eq!(within_3_seconds(moved).await, 1);
+    let ended = within_3_seconds(running.jobs.next_ended()).await.unwrap();
+    let signal = Some(Signal::SIGKILL as i32);
+    let exit_code = None;
+    assert_eq!(ended.ending, JobEnding::Exited { exit_code, signal });
+    assert_eq!(running.size("woken"), written);
+}
+
+#[tokio::test]
+async fn a_pause_fails_for_a_process_that_a_debugger_has() {
     let Calls { ptrace, wait4, .. } = CALLS;
-    // The first process runs the second one as a debugger does, and passes on every signal.
+    // The first process runs the second one as a debugger does, and passes on every signal. When it
+    // dies, the kernel lets the second one go.
     let program = perl(&format!(
         "my $traced = fork; \
          if (!$traced) {{ \
@@ -110,7 +195,16 @@ async fn a_process_under_a_debugger_stands_still_during_a_pause_and_goes_on_afte
          }}"
     ));
     let mut running = Running::new(&[&program], &["traced"]).await;
-    stands_still_in_each_pause(&mut running, "traced").await;
+    can_not_be_held(&mut running, "traced").await;
+}
+
+/// Checks that the one job can't be paused, and that it runs on after that.
+async fn can_not_be_held(running: &mut Running, file: &str) {
+    let paused = within_3_seconds(running.jobs.pause()).await;
+    let obstacle = Obstacle::CannotBeHeld;
+    assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
+    running.all_grow(&[file]).await;
+    within_3_seconds(running.jobs.close()).await;
 }
 
 #[tokio::test]
@@ -137,9 +231,5 @@ async fn a_pause_fails_for_a_process_that_hides_from_debuggers() {
          note(\"other\") while 1"
     ));
     let mut running = Running::new(&[&program], &["other"]).await;
-    let paused = within_3_seconds(running.jobs.pause()).await;
-    let obstacle = Obstacle::CannotBeHeld;
-    assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
-    running.all_grow(&["other"]).await;
-    within_3_seconds(running.jobs.close()).await;
+    can_not_be_held(&mut running, "other").await;
 }
