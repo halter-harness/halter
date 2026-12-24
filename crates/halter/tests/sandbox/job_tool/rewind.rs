@@ -26,7 +26,7 @@ use crate::store::halter;
 use crate::support::{within_3_seconds, write_program};
 
 /// A job that changes the file `log.txt`, prints `up` and runs until it is stopped.
-pub(super) const CHANGES_A_FILE: &str = "echo job > log.txt; echo up; exec sleep 1000";
+const CHANGES_A_FILE: &str = "echo job > log.txt; echo up; exec sleep 1000";
 
 const ALL: RewindTo = RewindTo {
     target: 0,
@@ -38,20 +38,12 @@ const ALL: RewindTo = RewindTo {
 };
 
 /// A setup with jobs whose checkpoints go into a real store.
-pub(super) async fn with_checkpoints(scratch: &Scratch) -> SessionSetup<ManualClock> {
+async fn with_checkpoints(scratch: &Scratch) -> SessionSetup<ManualClock> {
     with_checkpoints_by(scratch, halter().to_owned()).await
 }
 
 /// The same, with a store that `program` keeps in the place of Halter.
 async fn with_checkpoints_by(scratch: &Scratch, program: PathBuf) -> SessionSetup<ManualClock> {
-    SessionSetup {
-        checkpoints: checkpoints_by(scratch, program).await,
-        ..with_jobs(scratch.setup(Policy::default()))
-    }
-}
-
-/// Checkpoints in a real store that `program` keeps.
-pub(super) async fn checkpoints_by(scratch: &Scratch, program: PathBuf) -> CheckpointSetup {
     let store = scratch.0.join("store");
     fs::create_dir_all(&store).expect("the scratch folder is writable");
     let paths = StorePaths {
@@ -64,7 +56,10 @@ pub(super) async fn checkpoints_by(scratch: &Scratch, program: PathBuf) -> Check
     let clock = clock();
     let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &clock);
     let store = within_3_seconds(store).await.expect("the store opens");
-    CheckpointSetup::On(Box::new(store))
+    SessionSetup {
+        checkpoints: CheckpointSetup::On(Box::new(store)),
+        ..with_jobs(scratch.setup(Policy::default()))
+    }
 }
 
 /// A session that takes checkpoints, whose model gives these replies.
