@@ -4,7 +4,7 @@ mod add_key;
 mod get_model;
 mod local_list;
 mod looked;
-mod offer_page;
+pub(crate) mod offer_page;
 mod question;
 pub(crate) mod switch;
 
@@ -201,6 +201,18 @@ impl ModelPage {
             search.look();
         }
         Named::Page(Box::new(self))
+    }
+
+    /// Whether a question about a model is shown.
+    pub(crate) fn asks_first(&self) -> bool {
+        self.question.is_some()
+    }
+
+    /// The names of the models that the search shows.
+    pub(crate) fn found(&self) -> Vec<&str> {
+        let search = self.search.iter();
+        let found = search.flat_map(|search| search.found.iter().map(|at| &search.models[*at]));
+        found.map(|model| model.profile.model.id.as_str()).collect()
     }
 
     /// Takes a key.
@@ -1124,7 +1136,28 @@ struct Drawn<'a> {
     theme: &'a Theme,
 }
 
-impl Drawn<'_> {
+impl<'a> Drawn<'a> {
+    fn empty(width: usize, theme: &'a Theme) -> Drawn<'a> {
+        Drawn {
+            lines: Vec::new(),
+            chosen: 0..0,
+            width,
+            theme,
+        }
+    }
+
+    /// The rows as plain text, without the space at their start and end.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        for line in &self.lines {
+            let line = line.to_string();
+            let start = line.len() - line.trim_start().len();
+            text.push_str(line[start.min(TEXT_START)..].trim_end());
+            text.push('\n');
+        }
+        text
+    }
+
     fn room(&self) -> usize {
         self.width.saturating_sub(TEXT_START + MARGIN).max(1)
     }
@@ -1874,6 +1907,7 @@ mod tests {
         let Named::Page(mut page) = page_with_servers().named("example-cloud:397b") else {
             panic!("it has a question first");
         };
+        assert!(page.asks_first());
         page.drawn_at(at(0), true);
         let Asked::Use(picked) = page.take_key(Char('y')) else {
             panic!("a yes uses the model");
