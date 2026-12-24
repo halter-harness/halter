@@ -817,6 +817,27 @@ fn a_digest_says_which_results_are_not_saved_whole() {
 }
 
 #[test]
+fn only_the_calls_that_leave_and_ran_decide_whether_results_could_be_saved() {
+    let mut record = Record::new();
+    record.run("one", 0, "");
+    let after_seq = record.lines.len() as u64 - 1;
+    record.asks_for("shell", &json!({"command": "two"}));
+    let through_seq = record.ends("not_run", None, "not run");
+    record.run("three", 0, "");
+    let text = record.digest(&Given {
+        after_seq,
+        through_seq: Some(through_seq),
+        ..Given::default()
+    });
+    assert!(!text.contains("could not be saved"), "{text}");
+    let text = record.digest(&Given {
+        after_seq,
+        ..Given::default()
+    });
+    assert!(text.contains("could not be saved"), "{text}");
+}
+
+#[test]
 fn a_digest_covers_only_the_turns_that_leave_with_it() {
     let mut record = Record::new();
     record.run("make one", 1, "");
