@@ -7,6 +7,7 @@ use agent_client_protocol::v1::schema::{
     ToolCallUpdateFields, ToolKind,
 };
 use halter_core::event::ToolStatus;
+use halter_core::job_input::{self, JOB};
 use halter_core::tool::edit::EditInput;
 use halter_core::view_tool::{self, VIEW};
 use halter_core::web_tools::WebTool;
@@ -51,6 +52,11 @@ pub(crate) fn asked(id: &str, name: &str, input: &Value, workspace: &Path) -> To
             }
             _ => shown,
         };
+    }
+    if name == JOB
+        && let Some(title) = job_input::asked_for(input)
+    {
+        return call(title, ToolKind::Execute);
     }
     if WebTool::named(name) == Some(WebTool::Search)
         && let Some(query) = input["query"].as_str()
@@ -171,6 +177,24 @@ mod tests {
     }
 
     #[test]
+    fn a_call_about_a_background_job_is_titled_with_what_it_asks_for() {
+        for (input, title) in [
+            (
+                json!({"action": "start", "command": "npm run dev"}),
+                "Start job: npm run dev",
+            ),
+            (json!({"action": "wait", "job": 2}), "Wait for job 2"),
+            (json!({"action": "stop", "job": 2}), "Stop job 2"),
+        ] {
+            let call = json_of!(asked("call_1", "job", &input, Path::new("/work")));
+            assert_eq!(
+                (&call["title"], &call["kind"]),
+                (&json!(title), &json!("execute"))
+            );
+        }
+    }
+
+    #[test]
     fn a_look_at_a_file_is_titled_with_what_it_shows_and_leads_to_the_file() {
         let work = Path::new("/work/shop");
         let input = json!({"path": "docs/scan.pdf", "page": 3});
@@ -195,6 +219,7 @@ mod tests {
             ("shell", json!("x")),
             ("web_search", json!({})),
             ("web_fetch", json!({"address": 3})),
+            ("job", json!({"action": "stop"})),
             ("tracker__look", json!({})),
         ] {
             let call = json_of!(asked("call_1", name, &input, Path::new("/work")));

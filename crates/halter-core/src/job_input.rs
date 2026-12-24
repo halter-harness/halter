@@ -51,6 +51,24 @@ pub(crate) fn job_spec() -> ToolSpec {
     }
 }
 
+/// What a call with `input` asks for, for a screen, such as `Wait for job 2`. None when the tool
+/// refuses that input.
+pub fn asked_for(input: &Value) -> Option<String> {
+    let words = match JobInput::read(input).ok()? {
+        JobInput::Start { command } => format!("Start job: {command}"),
+        JobInput::Wait {
+            job,
+            until: Some(text),
+            ..
+        } => format!("Wait for job {job} to print {text:?}"),
+        JobInput::Wait {
+            job, until: None, ..
+        } => format!("Wait for job {job}"),
+        JobInput::Stop { job } => format!("Stop job {job}"),
+    };
+    Some(words)
+}
+
 /// What a call asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JobInput {
@@ -239,6 +257,25 @@ mod tests {
         ] {
             let refusal = JobInput::read(&input).unwrap_err();
             assert!(refusal.starts_with(why), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_screen_says_what_a_call_asks_for() {
+        for (input, words) in [
+            (
+                json!({"action": "start", "command": "npm run dev"}),
+                Some("Start job: npm run dev"),
+            ),
+            (json!({"action": "wait", "job": 2}), Some("Wait for job 2")),
+            (
+                json!({"action": "wait", "job": 2, "until": "ready", "seconds": 5}),
+                Some("Wait for job 2 to print \"ready\""),
+            ),
+            (json!({"action": "stop", "job": 2}), Some("Stop job 2")),
+            (json!({"action": "stop"}), None),
+        ] {
+            assert_eq!(asked_for(&input).as_deref(), words);
         }
     }
 }
