@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use halter_core::clock::SystemClock;
 use halter_core::key_store::KeyStore;
-use halter_core::model_list::{ModelList, UnfinishedModel};
+use halter_core::model::ModelFailure;
+use halter_core::model_list::{ModelList, ModelTest, ToolCalls, UnfinishedModel};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{
     DownloadProgress, DownloadStage, FoundModels, HubError, KNOWN_PROVIDERS, Machine, ModelLink,
-    ModelPage,
+    ModelPage, NO_TOOL_CALLS,
 };
 use jiff::Timestamp;
 use tokio::runtime::Handle;
@@ -17,9 +18,11 @@ use tokio::task::JoinHandle;
 
 use crate::halter_home::halter_home;
 use crate::key_test::owner_of;
+use crate::local_run::model_to_test;
 use crate::open_models::{NoOffer, Offer, OpenModels, Wanted};
 use crate::pasted_key::PastedKey;
 use crate::stored_keys::stored_keys;
+use crate::ui::item_lines::plain;
 
 /// How long a search may take.
 const SEARCH_WAIT: Duration = Duration::from_secs(30);
@@ -72,9 +75,65 @@ struct Running<T>(JoinHandle<T>);
 struct Download {
     model: UnfinishedModel,
     progress: watch::Receiver<DownloadProgress>,
-    task: Running<Result<(), String>>,
+    /// Whether the test has begun.
+    tests: watch::Receiver<bool>,
+    task: Running<Result<Came, String>>,
     /// How many bytes were here at some moments of the last seconds, the oldest first.
     noted: Vec<(Timestamp, u64)>,
+}
+
+/// What is done for a model that is being downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Download(DownloadProgress),
+    /// It is here, and makes its test tool call.
+    Test,
+}
+
+/// A model that came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Came {
+    /// What Halter calls it.
+    pub(crate) id: String,
+    /// What its test told, or why there was none, as the end of a sentence.
+    pub(crate) test: Result<ModelTest, String>,
+}
+
+impl Came {
+    /// What the user is told, in few words.
+    pub(crate) fn in_short(&self) -> String {
+        let id = &self.id;
+        match &self.test {
+            Ok(ModelTest {
+                tool_calls: ToolCalls::Fail,
+                ..
+            }) => format!("{id} can't be used: {NO_TOOL_CALLS}."),
+            Ok(_) => format!("{id} is ready."),
+            Err(why) => format!("{id} is here and not tested yet: {why}."),
+        }
+    }
+
+    /// What the user is told where nothing else shows it.
+    pub(crate) fn in_full(&self) -> String {
+        let short = self.in_short();
+        let test = match &self.test {
+            Ok(ModelTest {
+                tool_calls: ToolCalls::Fail,
+                ..
+            }) => return short,
+            Ok(ModelTest {
+                speed: Some(speed), ..
+            }) => format!(
+                "It processes {} tokens/s of a prompt here and generates {} tokens/s.",
+                speed.prompt_processing, speed.generation
+            ),
+            Ok(ModelTest { speed: None, .. }) => {
+                "Its test did not show whether it can call tools.".to_owned()
+            }
+            Err(_) => "Halter tests it before its first use.".to_owned(),
+        };
+        format!("{short} {test} /model changes to it.")
+    }
 }
 
 /// How far the download is that runs.
@@ -84,7 +143,7 @@ pub(crate) struct Loading {
     pub(crate) id: String,
     /// The checksum of its first file.
     pub(crate) file_sha256: String,
-    pub(crate) progress: DownloadProgress,
+    pub(crate) step: Step,
     /// How many bytes came each second, once that can be told.
     pub(crate) per_second: Option<u64>,
 }
@@ -145,7 +204,7 @@ impl HubWork {
         ask: DownloadAsk,
     ) -> Result<(), String> {
         if ask == DownloadAsk::Stop {
-            self.download = None;
+            self.download = self.download.take().and_then(|it| it.stopped(runtime));
             return Ok(());
         }
         if let Some(running) = &self.download {
@@ -174,13 +233,13 @@ impl HubWork {
         self.download.as_mut().map(|download| download.loading(now))
     }
 
-    /// What the user is told once the download has ended, and whether the model is ready.
-    pub(crate) fn ended(&mut self, runtime: &Handle) -> Option<Result<String, String>> {
+    /// The model once the download and the test have ended, or what the user is told when it did not
+    /// come.
+    pub(crate) fn ended(&mut self, runtime: &Handle) -> Option<Result<Came, String>> {
         let done = |download: &mut Download| download.task.0.is_finished();
         let Download { model, task, .. } = self.download.take_if(done)?;
         Some(match task.ended(runtime) {
-            Ok(Ok(())) => Ok(model.id),
-            Ok(Err(why)) => Err(why),
+            Ok(ended) => ended,
             Err(why) => Err(format!("The download of {} stopped: {why}.", model.id)),
         })
     }
@@ -208,25 +267,67 @@ impl Download {
             stage: DownloadStage::Downloading,
         });
         let wanted = model.clone();
-        let task = runtime.spawn(async move { models.get(&wanted, &SystemClock, &tell).await });
+        let (begins, tests) = watch::channel(false);
+        let task = runtime.spawn(async move {
+            models.get(&wanted, &SystemClock, &tell).await?;
+            begins.send_replace(true);
+            Ok(Came {
+                test: tested(&wanted).await,
+                id: wanted.id,
+            })
+        });
         Download {
             model,
             progress,
+            tests,
             task: Running(task),
             noted: Vec::new(),
         }
     }
 
+    /// What is left once the user has stopped it: nothing, or the model that is here already, without
+    /// its test.
+    fn stopped(self, runtime: &Handle) -> Option<Download> {
+        if !*self.tests.borrow() {
+            return None;
+        }
+        let came = Came {
+            id: self.model.id.clone(),
+            test: Err("you stopped the test".to_owned()),
+        };
+        Some(Download {
+            task: Running(runtime.spawn(async { Ok(came) })),
+            ..self
+        })
+    }
+
     fn loading(&mut self, now: Timestamp) -> Loading {
-        let progress = *self.progress.borrow();
-        note(&mut self.noted, now, progress);
+        let step = if *self.tests.borrow() {
+            Step::Test
+        } else {
+            let progress = *self.progress.borrow();
+            note(&mut self.noted, now, progress);
+            Step::Download(progress)
+        };
         Loading {
             id: self.model.id.clone(),
             file_sha256: self.model.file_sha256().unwrap_or_default().to_owned(),
-            progress,
+            step,
             per_second: per_second(&self.noted),
         }
     }
+}
+
+/// Runs `model`, which has come, for its test. It fails while another session runs a model, and then the
+/// test waits until the model is first used.
+async fn tested(model: &UnfinishedModel) -> Result<ModelTest, String> {
+    let file = model.file_sha256().unwrap_or_default();
+    let runs = model_to_test(file)?;
+    let test = runs.test().await;
+    test.map_err(|why| match why {
+        ModelFailure::LocalModelStopped { message } => plain(&message),
+        why => why.to_string(),
+    })
 }
 
 /// Adds how far the download is at `now` to `noted`, and drops what is too old to count. Time in
@@ -305,6 +406,7 @@ fn hub_key(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use halter_core::model_list::ModelSpeed;
     use tokio::runtime::{Builder, Runtime};
 
     use super::*;
@@ -316,14 +418,15 @@ pub(crate) mod tests {
         pub(crate) fn that_is_done(
             runtime: &Runtime,
             answer: Option<HubAnswer>,
-            ended: Option<Result<(), String>>,
+            ended: Option<Result<Came, String>>,
         ) -> HubWork {
             let offer = made_up_offer().to_get(&ModelList::default());
             let work = HubWork {
                 asked: answer.map(|answer| Running(runtime.spawn(async { answer }))),
                 download: ended.map(|ended| Download {
                     model: offer,
-                    progress: watch::channel(made_up_loading().progress).1,
+                    progress: watch::channel(at(1, DownloadStage::Downloading)).1,
+                    tests: watch::channel(false).1,
                     task: Running(runtime.spawn(async { ended })),
                     noted: Vec::new(),
                 }),
@@ -361,11 +464,12 @@ pub(crate) mod tests {
     fn an_answer_and_an_end_are_told_once() {
         let runtime = Builder::new_current_thread().build().unwrap();
         let answer = HubAnswer::Looked(Err(NoOffer::NoModelFile("someone/none".to_owned())));
-        let mut work = HubWork::that_is_done(&runtime, Some(answer.clone()), Some(Ok(())));
+        let mut work =
+            HubWork::that_is_done(&runtime, Some(answer.clone()), Some(Ok(made_up_came())));
         assert_eq!(work.answer(runtime.handle()), Some(answer));
         assert_eq!(work.answer(runtime.handle()), None);
         assert!(work.loading(second(1)).is_some());
-        let ready = Some(Ok("Example-Coder-30B".to_owned()));
+        let ready = Some(Ok(made_up_came()));
         assert_eq!(work.ended(runtime.handle()), ready);
         assert_eq!(work.ended(runtime.handle()), None);
         assert_eq!(work.loading(second(2)), None);
@@ -392,7 +496,7 @@ pub(crate) mod tests {
         assert!(runtime.block_on(asked.changed()).is_err());
 
         let ask = DownloadAsk::Begin(Box::new(made_up_offer()));
-        let mut work = HubWork::that_is_done(&runtime, None, Some(Ok(())));
+        let mut work = HubWork::that_is_done(&runtime, None, Some(Ok(made_up_came())));
         let refused = work.download(runtime.handle(), SandboxSetting::Os, ask);
         assert!(refused.unwrap_err().contains("one model at a time"));
         let stopped = work.download(runtime.handle(), SandboxSetting::Os, DownloadAsk::Stop);
@@ -400,11 +504,85 @@ pub(crate) mod tests {
         assert!(!work.is_loading());
     }
 
+    pub(crate) fn made_up_came() -> Came {
+        Came {
+            id: "Example-Coder-30B".to_owned(),
+            test: Ok(ModelTest {
+                tool_calls: ToolCalls::Work,
+                speed: Some(ModelSpeed {
+                    prompt_processing: 290,
+                    generation: 38,
+                }),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_model_that_came_says_what_its_test_told() {
+        let says = |tool_calls, speed| {
+            let came = Came {
+                test: Ok(ModelTest { tool_calls, speed }),
+                ..made_up_came()
+            };
+            came.in_full()
+        };
+        let speed = made_up_came().test.unwrap().speed;
+        assert_eq!(
+            says(ToolCalls::Work, speed),
+            "Example-Coder-30B is ready. It processes 290 tokens/s of a prompt here and generates \
+             38 tokens/s. /model changes to it."
+        );
+        assert_eq!(
+            says(ToolCalls::Unclear, None),
+            "Example-Coder-30B is ready. Its test did not show whether it can call tools. /model \
+             changes to it."
+        );
+        let fails = "Example-Coder-30B can't be used: it made no correct tool call in Halter's \
+                     test.";
+        assert_eq!(says(ToolCalls::Fail, speed), fails);
+        let untested = Came {
+            test: Err("session 1 runs a model".to_owned()),
+            ..made_up_came()
+        };
+        assert_eq!(
+            untested.in_full(),
+            "Example-Coder-30B is here and not tested yet: session 1 runs a model. Halter tests it \
+             before its first use. /model changes to it."
+        );
+    }
+
+    #[test]
+    fn stopping_the_test_of_a_model_leaves_the_model() {
+        let runtime = Builder::new_current_thread().build().unwrap();
+        let sandbox = SandboxSetting::Os;
+        let stopped = |begins: bool| {
+            let mut work = HubWork::that_is_done(&runtime, None, Some(Ok(made_up_came())));
+            work.download.as_mut().unwrap().tests = watch::channel(begins).1;
+            work.download(runtime.handle(), sandbox, DownloadAsk::Stop)
+                .unwrap();
+            runtime.block_on(tokio::task::yield_now());
+            work.ended(runtime.handle())
+        };
+        assert_eq!(stopped(false), None);
+        let came = stopped(true).unwrap().unwrap();
+        assert_eq!(came.test, Err("you stopped the test".to_owned()));
+    }
+
+    #[test]
+    fn a_model_that_is_here_shows_its_test() {
+        let runtime = Builder::new_current_thread().build().unwrap();
+        let mut work = HubWork::that_is_done(&runtime, None, Some(Ok(made_up_came())));
+        let step = |work: &mut HubWork| work.loading(second(1)).unwrap().step;
+        assert!(matches!(step(&mut work), Step::Download(_)));
+        work.download.as_mut().unwrap().tests = watch::channel(true).1;
+        assert_eq!(step(&mut work), Step::Test);
+    }
+
     pub(crate) fn made_up_loading() -> Loading {
         Loading {
             id: "Example-Coder-30B".to_owned(),
             file_sha256: "ab".repeat(32),
-            progress: at(9_200_000_000, DownloadStage::Downloading),
+            step: Step::Download(at(9_200_000_000, DownloadStage::Downloading)),
             per_second: Some(35_000_000),
         }
     }

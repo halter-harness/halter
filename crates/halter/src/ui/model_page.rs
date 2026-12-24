@@ -10,7 +10,10 @@ pub(crate) mod switch;
 
 use std::ops::Range;
 
+use halter_core::model::Provider;
+use halter_core::model_list::ToolCalls;
 use halter_core::profile::{ModelSettings, Prices, Profile};
+use halter_models::NO_TOOL_CALLS;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::crossterm::event::KeyCode;
@@ -333,6 +336,30 @@ impl ModelPage {
     /// Takes in what is known of downloads now.
     pub(crate) fn set_downloads(&mut self, downloads: DownloadsHere) {
         self.choices.downloads = Some(downloads);
+    }
+
+    /// The row that the user is on.
+    pub(crate) fn place(&self) -> Place {
+        match self.choices.used.get(self.chosen) {
+            Some(choice) => Place::Model(choice.profile.model.clone()),
+            None => Place::Below(self.chosen - self.choices.used.len()),
+        }
+    }
+
+    /// Puts the user back on the row they were on before the page was made anew, so that a key they
+    /// are about to press does what they expect.
+    pub(crate) fn go_back_to(&mut self, place: &Place) {
+        match place {
+            Place::Model(model) => {
+                let mut used = self.choices.used.iter_mut();
+                let at = used.position(|it| is_one_model(&it.profile.model, model));
+                self.chosen = at.unwrap_or_default();
+                if let Some(choice) = at.and_then(|at| self.choices.used.get_mut(at)) {
+                    choice.profile.model.effort = model.effort;
+                }
+            }
+            Place::Below(rows) => self.chosen = self.choices.used.len() + rows,
+        }
     }
 
     /// Notes that a model came which the lists lack. Returns whether the page can be made anew at
@@ -770,6 +797,10 @@ impl ModelPage {
             page.gap(1);
             page.sentence(&local_list::says(choice, here)[0]);
         }
+        if let Some(says) = on.and_then(tested_words) {
+            page.gap(1);
+            page.sentence(&says);
+        }
         let rows: Vec<Vec<Value>> = self
             .choices
             .used
@@ -1029,6 +1060,35 @@ fn price_words(price: f64) -> String {
     format!("${}{rest}", &exact[..cents])
 }
 
+/// A row of the page, however many models are listed.
+pub(crate) enum Place {
+    Model(ModelSettings),
+    /// So many rows below the last model.
+    Below(usize),
+}
+
+/// What the test of a model told that Halter runs itself, or none for any other model.
+fn tested_words(choice: &ModelChoice) -> Option<String> {
+    if choice.profile.model.provider != Provider::Local {
+        return None;
+    }
+    let id = plain(&choice.profile.model.id);
+    let Some(test) = choice.test else {
+        return Some(format!(
+            "Halter makes a test tool call with {id} before its first use."
+        ));
+    };
+    if test.tool_calls == ToolCalls::Fail {
+        return Some(format!("{id} can't be used: {NO_TOOL_CALLS}."));
+    }
+    test.speed.map(|speed| {
+        format!(
+            "{id} processes {} tokens/s of a prompt here and generates {} tokens/s.",
+            speed.prompt_processing, speed.generation
+        )
+    })
+}
+
 fn last_used(
     last_used: Option<LastUsed>,
     now: Timestamp,
@@ -1214,6 +1274,7 @@ fn filled(mut line: Line<'static>, width: usize) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use halter_core::model::Effort;
+    use halter_core::model_list::{ModelSpeed, ModelTest};
     use halter_core::policy::OnlyLocal;
     use halter_models::KNOWN_PROVIDERS;
 
@@ -1272,6 +1333,68 @@ mod tests {
     }
 
     use KeyCode::{Backspace, Char, Down, Enter, Esc, Left, Right, Up};
+
+    #[test]
+    fn a_page_made_anew_has_the_user_on_the_row_they_were_on() {
+        let mut page = page();
+        press(&mut page, &[Right]);
+        let on = page.choices.used[0].profile.model.clone();
+        let mut choices = made_up_choices();
+        assert_ne!(choices.used[0].profile.model.effort, on.effort);
+        let came = choices.used[0].clone();
+        choices.used.insert(0, came);
+        choices.used[0].profile.model.id = "example-8b".to_owned();
+        let anew = || ModelPage::new(choices.used[1].profile.clone(), choices.clone());
+        let mut after = anew();
+        after.go_back_to(&page.place());
+        assert_eq!(after.choices.used[after.chosen].profile.model, on);
+        page.chosen = page.choices.used.len() + 1;
+        let mut after = anew();
+        after.go_back_to(&page.place());
+        assert_eq!(after.chosen, page.chosen + 1);
+    }
+
+    #[test]
+    fn a_model_that_halter_runs_says_what_its_test_told() {
+        let mut choices = made_up_choices();
+        let mut came = choices.used[0].clone();
+        came.profile.model.provider = Provider::Local;
+        came.profile.model.id = "example-8b".to_owned();
+        choices.used.push(came);
+        let last = choices.used.len() - 1;
+        let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        assert!(!shown(&page).contains("example-8b before its first use"));
+        page.chosen = last;
+        let speed = ModelSpeed {
+            prompt_processing: 290,
+            generation: 38,
+        };
+        let fast = "example-8b processes 290 tokens/s of a prompt here and generates 38 tokens/s.";
+        for (tool_calls, says) in [
+            (
+                None,
+                "Halter makes a test tool call with example-8b before its first use.",
+            ),
+            (Some(ToolCalls::Work), fast),
+            (Some(ToolCalls::Unclear), fast),
+            (
+                Some(ToolCalls::Fail),
+                "example-8b can't be used: it made no correct tool call in Halter's test.",
+            ),
+        ] {
+            page.choices.used[last].test = tool_calls.map(|tool_calls| ModelTest {
+                tool_calls,
+                speed: Some(speed),
+            });
+            assert!(shown(&page).contains(says), "{}", shown(&page));
+            let can_be_used = tool_calls != Some(ToolCalls::Fail);
+            assert_eq!(
+                picked(&press(&mut page, &[Enter])).is_some(),
+                can_be_used,
+                "{tool_calls:?}"
+            );
+        }
+    }
 
     #[test]
     fn return_uses_the_model_the_user_is_on_at_the_effort_they_chose() {
