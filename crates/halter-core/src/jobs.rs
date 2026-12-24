@@ -142,7 +142,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             stop: Some(stop),
         };
         self.running.insert(job, running);
-        let printed = output.clone();
+        let all_of_it = output.clone();
         self.tasks.spawn(async move {
             let mut asked = None;
             let stop = async {
@@ -165,7 +165,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 command,
                 ending: job_ending(ending, asked),
                 ran: started.then_some(ran),
-                output: printed,
+                output: all_of_it,
                 network,
             }
         });

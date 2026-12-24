@@ -267,7 +267,7 @@ mod tests {
             .push(format!("key {}", &TOKEN[..9]).as_bytes())
             .await;
         let first = output.take_unseen().text;
-        printer.push(TOKEN[9..].as_bytes()).await;
+        printer.push(&TOKEN.as_bytes()[9..]).await;
         printer.push(b" and made").await;
         let second = output.take_unseen().text;
         printer.finish().await;

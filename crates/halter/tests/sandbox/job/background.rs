@@ -1,0 +1,150 @@
+//! What becomes of the processes of background jobs in their sandboxes when they are stopped, when
+//! their session closes and when Halter is killed.
+//!
+//! Each process holds a named pipe open, whose reader sees its end once the last one is gone.
+
+use std::io::{BufRead, BufReader};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::Duration;
+
+use halter_core::clock::SystemClock;
+use halter_core::job_ending::JobEnding;
+use halter_core::jobs::Jobs;
+
+use super::numbered_job_shell;
+use crate::server::Place;
+use crate::support::{Scratch, within_3_seconds};
+
+/// Tells this program that it stands in for a Halter that is to be killed.
+const STAND_IN: &str = "HALTER_TEST_STANDS_IN";
+
+/// Starts a process that leaves the job's session, so no signal to its group reaches it.
+const LEAVES_THE_SESSION: &str = "exec 3> held; \
+    perl -MPOSIX -e 'fork and exit; setsid(); print STDERR \"left\\n\"; \
+        sleep 600' 2>&3; \
+    sleep 600";
+
+/// Starts a process that is stopped, which takes no signal but SIGKILL and SIGCONT.
+const HOLDS_A_STOPPED_PROCESS: &str = "exec 3> held; \
+    sleep 600 & kill -STOP $!; echo stopped >&3; sleep 600";
+
+/// Makes the named pipe at `path`, and passes on each line that is written to it. The channel
+/// closes once every process that held the pipe open is gone.
+fn lines_of_pipe(path: &Path) -> Receiver<String> {
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.expect("mkfifo is installed").success());
+    let (send, lines) = channel();
+    let path = path.to_owned();
+    // It ends with the pipe's last writer.
+    thread::spawn(move || {
+        let pipe = std::fs::File::open(path).expect("the named pipe is there");
+        for line in BufReader::new(pipe).lines() {
+            if send.send(line.expect("the line is text")).is_err() {
+                return;
+            }
+        }
+    });
+    lines
+}
+
+/// Waits until both jobs hold the pipe with the process they are named after.
+fn both_hold_it(lines: &Receiver<String>) {
+    let mut said = [(); 2].map(|()| {
+        lines
+            .recv_timeout(Duration::from_secs(3))
+            .expect("both jobs come up within 3 seconds")
+    });
+    said.sort();
+    assert_eq!(said, ["left", "stopped"]);
+}
+
+/// Waits until no process holds the pipe any more.
+fn nothing_holds_it(lines: &Receiver<String>) {
+    let next = lines.recv_timeout(Duration::from_secs(3));
+    assert_eq!(
+        next,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        "a process of a job is left"
+    );
+}
+
+fn jobs_in(place: &Place) -> Jobs<SystemClock> {
+    let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
+    for (job, command) in [(1, LEAVES_THE_SESSION), (2, HOLDS_A_STOPPED_PROCESS)] {
+        jobs.start(job, command.to_owned(), numbered_job_shell(place, job))
+            .expect("there is room for two jobs");
+    }
+    jobs
+}
+
+/// Kills the stand-in for Halter when the test ends early.
+struct StandIn(Child);
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        // It fails when the process is gone already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Runs the jobs in the folder that the test made, until it is killed.
+#[tokio::main(flavor = "current_thread")]
+async fn stand_in_for_halter(root: PathBuf) {
+    let place = Place::in_scratch(Scratch::of_another_process(root));
+    let mut jobs = jobs_in(&place);
+    let ended = jobs.next_ended().await;
+    panic!("a job ended by itself: {ended:?}");
+}
+
+#[test]
+fn no_process_of_a_job_is_left_when_halter_is_killed() {
+    if let Some(root) = std::env::var_os(STAND_IN) {
+        return stand_in_for_halter(root.into());
+    }
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let name = "job::background::no_process_of_a_job_is_left_when_halter_is_killed";
+    let halter = Command::new(std::env::current_exe().expect("the test is a program"))
+        .args(["--exact", name, "--nocapture"])
+        .env(STAND_IN, place.path(""))
+        .stdout(Stdio::null())
+        .spawn();
+    let mut halter = StandIn(halter.expect("the test's program starts"));
+    both_hold_it(&lines);
+
+    halter.0.kill().unwrap();
+
+    let status = halter.0.wait().unwrap();
+    assert_eq!(status.signal(), Some(9));
+    nothing_holds_it(&lines);
+}
+
+#[tokio::test]
+async fn no_process_of_a_job_is_left_once_it_was_stopped_or_its_session_closed() {
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let mut jobs = jobs_in(&place);
+    let lines = tokio::task::spawn_blocking(|| {
+        both_hold_it(&lines);
+        lines
+    });
+    // The jobs need this thread, so the pipe is read on another one.
+    let lines = lines.await.unwrap();
+
+    assert!(jobs.stop(1, JobEnding::StoppedByUser));
+    let stopped = within_3_seconds(jobs.next_ended()).await.unwrap();
+    let closed = within_3_seconds(jobs.close()).await;
+
+    assert_eq!((stopped.job, stopped.ending), (1, JobEnding::StoppedByUser));
+    let closed: Vec<_> = closed
+        .into_iter()
+        .map(|job| (job.job, job.ending))
+        .collect();
+    assert_eq!(closed, [(2, JobEnding::SessionClosed)]);
+    nothing_holds_it(&lines);
+}

@@ -200,7 +200,7 @@ impl Running {
                     // limit counts as an end, and a busy output cannot hide the limit.
                     tokio::select! {
                         biased;
-                        status = self.sandbox.bubblewrap.wait() => break Err(status),
+                        status = bubblewrap.wait() => break Err(status),
                         ending = &mut stop => break Ok(ending),
                         result = &mut read, if reading.is_open() => reading = Reading::Ended(result),
                     }
