@@ -67,6 +67,7 @@ mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
 mod reader_entry;
+mod recall_answers;
 mod receipt_text;
 mod restore_entry;
 mod resume;
@@ -246,6 +247,11 @@ enum Command {
     /// names, and print its answer. For measuring reviewers; it calls the model.
     #[command(hide = true)]
     ReviewVerdicts(ReviewVerdictsArgs),
+    /// Put each question read from standard input, one per line, to a model that sees a recorded
+    /// session whole or compacted, and print its answer. For measuring what a compaction keeps; it
+    /// calls the model.
+    #[command(hide = true)]
+    RecallAnswers(RecallAnswersArgs),
     /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
     /// never does.
     #[command(hide = true)]
@@ -307,6 +313,18 @@ struct ReviewVerdictsArgs {
         requires_if("reason", "instructions")
     )]
     request_form: review_verdicts::RequestFormChoice,
+}
+
+/// What the hidden mode that measures compaction takes.
+#[derive(Debug, Args)]
+struct RecallAnswersArgs {
+    /// The profile of the model that answers. Its `[compaction]` table sets the limit.
+    #[arg(long, value_name = "FILE")]
+    profile: PathBuf,
+    /// The folder with a folder for each recorded session. The results that leave the view are
+    /// saved there.
+    #[arg(long, value_name = "FOLDER")]
+    sessions: PathBuf,
 }
 
 /// What the hidden sandbox mode takes.
@@ -598,6 +616,9 @@ fn main() -> ExitCode {
                 args.instructions.as_deref(),
                 args.request_form.into(),
             ),
+            Some(Command::RecallAnswers(args)) => {
+                recall_answers::recall_answers(&args.profile, &args.sessions)
+            }
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
             }
