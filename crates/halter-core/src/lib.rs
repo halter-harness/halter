@@ -39,6 +39,7 @@ pub mod file_lock;
 pub mod file_reader;
 mod file_swap;
 mod finish_check;
+mod free_bytes;
 pub mod gate;
 pub mod gate_environment;
 pub mod grant;
