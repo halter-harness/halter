@@ -338,13 +338,27 @@ impl ModelPage {
         self.choices.downloads = Some(downloads);
     }
 
-    /// Puts the user on the model `id` that Halter runs itself, when it is listed.
-    pub(crate) fn go_to_local(&mut self, id: &str) {
-        let is_it = |choice: &ModelChoice| {
-            choice.profile.model.provider == Provider::Local && choice.profile.model.id == id
-        };
-        if let Some(at) = self.choices.used.iter().position(is_it) {
-            self.chosen = at;
+    /// The row that the user is on.
+    pub(crate) fn place(&self) -> Place {
+        match self.choices.used.get(self.chosen) {
+            Some(choice) => Place::Model(choice.profile.model.clone()),
+            None => Place::Below(self.chosen - self.choices.used.len()),
+        }
+    }
+
+    /// Puts the user back on the row they were on before the page was made anew, so that a key they
+    /// are about to press does what they expect.
+    pub(crate) fn go_back_to(&mut self, place: &Place) {
+        match place {
+            Place::Model(model) => {
+                let mut used = self.choices.used.iter_mut();
+                let at = used.position(|it| is_one_model(&it.profile.model, model));
+                self.chosen = at.unwrap_or_default();
+                if let Some(choice) = at.and_then(|at| self.choices.used.get_mut(at)) {
+                    choice.profile.model.effort = model.effort;
+                }
+            }
+            Place::Below(rows) => self.chosen = self.choices.used.len() + rows,
         }
     }
 
@@ -1046,6 +1060,13 @@ fn price_words(price: f64) -> String {
     format!("${}{rest}", &exact[..cents])
 }
 
+/// A row of the page, however many models are listed.
+pub(crate) enum Place {
+    Model(ModelSettings),
+    /// So many rows below the last model.
+    Below(usize),
+}
+
 /// What the test of a model told that Halter runs itself, or none for any other model.
 fn tested_words(choice: &ModelChoice) -> Option<String> {
     if choice.profile.model.provider != Provider::Local {
@@ -1314,7 +1335,27 @@ mod tests {
     use KeyCode::{Backspace, Char, Down, Enter, Esc, Left, Right, Up};
 
     #[test]
-    fn the_page_stands_on_a_model_that_came_and_says_what_its_test_told() {
+    fn a_page_made_anew_has_the_user_on_the_row_they_were_on() {
+        let mut page = page();
+        press(&mut page, &[Right]);
+        let on = page.choices.used[0].profile.model.clone();
+        let mut choices = made_up_choices();
+        assert_ne!(choices.used[0].profile.model.effort, on.effort);
+        let came = choices.used[0].clone();
+        choices.used.insert(0, came);
+        choices.used[0].profile.model.id = "example-8b".to_owned();
+        let anew = || ModelPage::new(choices.used[1].profile.clone(), choices.clone());
+        let mut after = anew();
+        after.go_back_to(&page.place());
+        assert_eq!(after.choices.used[after.chosen].profile.model, on);
+        page.chosen = page.choices.used.len() + 1;
+        let mut after = anew();
+        after.go_back_to(&page.place());
+        assert_eq!(after.chosen, page.chosen + 1);
+    }
+
+    #[test]
+    fn a_model_that_halter_runs_says_what_its_test_told() {
         let mut choices = made_up_choices();
         let mut came = choices.used[0].clone();
         came.profile.model.provider = Provider::Local;
@@ -1323,10 +1364,7 @@ mod tests {
         let last = choices.used.len() - 1;
         let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
         assert!(!shown(&page).contains("example-8b before its first use"));
-        page.go_to_local("example-9b");
-        assert_eq!(page.chosen, 0);
-        page.go_to_local("example-8b");
-        assert_eq!(page.chosen, last);
+        page.chosen = last;
         let speed = ModelSpeed {
             prompt_processing: 290,
             generation: 38,

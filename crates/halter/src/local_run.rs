@@ -79,18 +79,14 @@ pub(crate) fn local_model(
 }
 
 /// Sets up the model on this machine whose first file is `file_sha256`, with the window it gets here,
-/// outside any session. Another one is told that the session `user` runs a model. It fails as
-/// `local_model` does.
-pub(crate) fn model_with_file(
-    file_sha256: &str,
-    user: &str,
-) -> Result<LlamaModel<SystemClock>, String> {
+/// outside any session, for its test. It fails as `local_model` does.
+pub(crate) fn model_to_test(file_sha256: &str) -> Result<LlamaModel<SystemClock>, String> {
     let home = halter_home()?;
     let list = ModelList::read(&home).map_err(|error| error.to_string())?;
     let known = list.local_model(file_sha256);
     let known = known.ok_or("Halter no longer has it in its list")?.clone();
     let window_tokens = known.window_tokens;
-    set_up(known, window_tokens, home, user)
+    set_up(known, window_tokens, home, LlamaSetup::TESTER)
 }
 
 /// Whether the test of `model` told that it can't call tools.

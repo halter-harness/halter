@@ -227,8 +227,9 @@ impl FirstStart {
         match ended {
             Ok(came) => {
                 if self.page.a_model_came() {
+                    let place = self.page.place();
                     self.look_again(machine);
-                    self.page.go_to_local(&came.id);
+                    self.page.go_back_to(&place);
                 }
                 self.note.get_or_insert(came.in_short());
             }

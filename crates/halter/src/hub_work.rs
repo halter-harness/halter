@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 
 use crate::halter_home::halter_home;
 use crate::key_test::owner_of;
-use crate::local_run::model_with_file;
+use crate::local_run::model_to_test;
 use crate::open_models::{NoOffer, Offer, OpenModels, Wanted};
 use crate::pasted_key::PastedKey;
 use crate::stored_keys::stored_keys;
@@ -101,10 +101,14 @@ pub(crate) struct Came {
 impl Came {
     /// What the user is told, in few words.
     pub(crate) fn in_short(&self) -> String {
-        if self.can_be_used() {
-            format!("{} is ready.", self.id)
-        } else {
-            format!("{} can't be used: {NO_TOOL_CALLS}.", self.id)
+        let id = &self.id;
+        match &self.test {
+            Ok(ModelTest {
+                tool_calls: ToolCalls::Fail,
+                ..
+            }) => format!("{id} can't be used: {NO_TOOL_CALLS}."),
+            Ok(_) => format!("{id} is ready."),
+            Err(why) => format!("{id} is here and not tested yet: {why}."),
         }
     }
 
@@ -122,15 +126,12 @@ impl Came {
                 "It processes {} tokens/s of a prompt here and generates {} tokens/s.",
                 speed.prompt_processing, speed.generation
             ),
-            Ok(ModelTest { speed: None, .. }) => "Its test did not end in time.".to_owned(),
-            Err(why) => format!("It is tested before its first use, not now: {why}."),
+            Ok(ModelTest { speed: None, .. }) => {
+                "Its test did not show whether it can call tools.".to_owned()
+            }
+            Err(_) => "Halter tests it before its first use.".to_owned(),
         };
         format!("{short} {test} /model changes to it.")
-    }
-
-    fn can_be_used(&self) -> bool {
-        let fails = |test: &ModelTest| test.tool_calls == ToolCalls::Fail;
-        !self.test.as_ref().is_ok_and(fails)
     }
 }
 
@@ -202,7 +203,7 @@ impl HubWork {
         ask: DownloadAsk,
     ) -> Result<(), String> {
         if ask == DownloadAsk::Stop {
-            self.download = None;
+            self.download = self.download.take().and_then(|it| it.stopped(runtime));
             return Ok(());
         }
         if let Some(running) = &self.download {
@@ -283,6 +284,22 @@ impl Download {
         }
     }
 
+    /// What is left once the user has stopped it: nothing, or the model that is here already, without
+    /// its test.
+    fn stopped(self, runtime: &Handle) -> Option<Download> {
+        if !*self.tests.borrow() {
+            return None;
+        }
+        let came = Came {
+            id: self.model.id.clone(),
+            test: Err("you stopped the test".to_owned()),
+        };
+        Some(Download {
+            task: Running(runtime.spawn(async { Ok(came) })),
+            ..self
+        })
+    }
+
     fn loading(&mut self, now: Timestamp) -> Loading {
         let step = if *self.tests.borrow() {
             Step::Test
@@ -304,7 +321,7 @@ impl Download {
 /// test waits until the model is first used.
 async fn tested(model: &UnfinishedModel) -> Result<ModelTest, String> {
     let file = model.file_sha256().unwrap_or_default();
-    let runs = model_with_file(file, "that tests a new model")?;
+    let runs = model_to_test(file)?;
     let test = runs.test().await;
     test.map_err(|why| match why {
         ModelFailure::LocalModelStopped { message } => plain(&message),
@@ -487,7 +504,8 @@ pub(crate) mod tests {
         );
         assert_eq!(
             says(ToolCalls::Unclear, None),
-            "Example-Coder-30B is ready. Its test did not end in time. /model changes to it."
+            "Example-Coder-30B is ready. Its test did not show whether it can call tools. /model \
+             changes to it."
         );
         let fails = "Example-Coder-30B can't be used: it made no correct tool call in Halter's \
                      test.";
@@ -498,9 +516,26 @@ pub(crate) mod tests {
         };
         assert_eq!(
             untested.in_full(),
-            "Example-Coder-30B is ready. It is tested before its first use, not now: session 1 runs \
-             a model. /model changes to it."
+            "Example-Coder-30B is here and not tested yet: session 1 runs a model. Halter tests it \
+             before its first use. /model changes to it."
         );
+    }
+
+    #[test]
+    fn stopping_the_test_of_a_model_leaves_the_model() {
+        let runtime = Builder::new_current_thread().build().unwrap();
+        let sandbox = SandboxSetting::Os;
+        let stopped = |begins: bool| {
+            let mut work = HubWork::that_is_done(&runtime, None, Some(Ok(made_up_came())));
+            work.download.as_mut().unwrap().tests = watch::channel(begins).1;
+            work.download(runtime.handle(), sandbox, DownloadAsk::Stop)
+                .unwrap();
+            runtime.block_on(tokio::task::yield_now());
+            work.ended(runtime.handle())
+        };
+        assert_eq!(stopped(false), None);
+        let came = stopped(true).unwrap().unwrap();
+        assert_eq!(came.test, Err("you stopped the test".to_owned()));
     }
 
     #[test]

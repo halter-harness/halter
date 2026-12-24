@@ -59,7 +59,8 @@ while (accept(my $client, $server)) {
             open(my $tests, ">>", "$run/tests") or die "no folder"; syswrite($tests, "test\n"); close($tests);
             my $tries = -s "$run/tests";
             my $path = $does eq "no tools" || ($does eq "second try" && $tries < 9) ? "" : "notes/july.txt";
-            $status = "500 Error" if $does eq "no template";
+            $status = "400 Bad Request" if $does eq "no template";
+            $status = "500 Error" if $does eq "no memory";
             $answer = qq({"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[)
                 . qq({"function":{"name":"read_file","arguments":"{\\"path\\":\\"$path\\"}"}}]}}],)
                 . qq("timings":{"prompt_per_second":290.4,"predicted_per_second":37.6}});
@@ -184,6 +185,22 @@ async fn ask(
     ask_with(&deltas, model, clock, scratch).await
 }
 
+/// Does what [`ask`] does, with a tool that the model may call.
+async fn ask_for_tools(
+    model: &LlamaModel<ManualClock>,
+    clock: &ManualClock,
+    scratch: &Scratch,
+) -> Result<String, ModelFailure> {
+    let (deltas, _text) = DeltaSink::channel();
+    let mut request = request();
+    request.tools.push(halter_core::tool::ToolSpec {
+        name: "look".to_owned(),
+        description: "Looks.".to_owned(),
+        input_schema: serde_json::json!({"type": "object"}),
+    });
+    ask_this(&request, &deltas, model, clock, scratch).await
+}
+
 /// Does what [`ask`] does, with the live part of the reply in `deltas`.
 async fn ask_with(
     deltas: &DeltaSink,
@@ -191,7 +208,16 @@ async fn ask_with(
     clock: &ManualClock,
     scratch: &Scratch,
 ) -> Result<String, ModelFailure> {
-    let request = request();
+    ask_this(&request(), deltas, model, clock, scratch).await
+}
+
+async fn ask_this(
+    request: &ModelRequest,
+    deltas: &DeltaSink,
+    model: &LlamaModel<ManualClock>,
+    clock: &ManualClock,
+    scratch: &Scratch,
+) -> Result<String, ModelFailure> {
     let time_goes_on = async {
         loop {
             listens(scratch).await;
@@ -202,7 +228,7 @@ async fn ask_with(
     };
     let asked = async {
         tokio::select! {
-            reply = model.call(&request, deltas) => reply,
+            reply = model.call(request, deltas) => reply,
             () = time_goes_on => unreachable!(),
         }
     };
@@ -611,7 +637,7 @@ async fn a_model_that_was_never_tested_is_tested_once_before_its_first_call() {
         let clock = clock();
         let setup = set_up_untested(&scratch, does).await;
         let model = LlamaModel::new(setup, clock.clone());
-        ask(&model, &clock, &scratch).await.unwrap();
+        ask_for_tools(&model, &clock, &scratch).await.unwrap();
         let works = ModelTest {
             tool_calls: ToolCalls::Work,
             speed: Some(SPEED),
@@ -619,7 +645,7 @@ async fn a_model_that_was_never_tested_is_tested_once_before_its_first_call() {
         assert_eq!(noted_test(&scratch), Some(works));
         let tests = home(&scratch).join("llama.cpp/run/tests");
         let tried = fs::read_to_string(&tests).unwrap();
-        ask(&model, &clock, &scratch).await.unwrap();
+        ask_for_tools(&model, &clock, &scratch).await.unwrap();
         assert_eq!(model.test().await, Ok(works));
         assert_eq!(fs::read_to_string(&tests).unwrap(), tried);
     }
@@ -639,8 +665,53 @@ async fn a_model_that_cannot_call_tools_answers_nothing() {
         assert_eq!(test(&model, &clock, &scratch).await, Ok(fails));
         assert_eq!(noted_test(&scratch), Some(fails));
         let told = stopped("it made no correct tool call in Halter's test");
-        assert_eq!(ask(&model, &clock, &scratch).await, told);
+        assert_eq!(ask_for_tools(&model, &clock, &scratch).await, told);
     }
+}
+
+#[tokio::test]
+async fn a_failure_of_the_program_is_no_verdict_on_the_model() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let setup = set_up_untested(&scratch, "no memory").await;
+    let model = LlamaModel::new(setup, clock.clone());
+    let unclear = ModelTest {
+        tool_calls: ToolCalls::Unclear,
+        speed: None,
+    };
+    assert_eq!(test(&model, &clock, &scratch).await, Ok(unclear));
+    ask_for_tools(&model, &clock, &scratch).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_request_without_tools_needs_no_test() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let setup = set_up_untested(&scratch, "no tools").await;
+    let model = LlamaModel::new(setup, clock.clone());
+    ask(&model, &clock, &scratch).await.unwrap();
+    assert_eq!(noted_test(&scratch), None);
+    test(&model, &clock, &scratch).await.unwrap();
+    ask(&model, &clock, &scratch).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_call_waits_for_the_test_of_another_model() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let setup = set_up(&scratch, "serve");
+    let mut for_its_test = setup.clone();
+    for_its_test.session = LlamaSetup::TESTER.to_owned();
+    let tested = LlamaModel::new(for_its_test, clock.clone());
+    ask(&tested, &clock, &scratch).await.unwrap();
+    let model = LlamaModel::new(setup, clock.clone());
+    let test_ends = async {
+        clock.advance_through_sleep(Duration::from_secs(1)).await;
+        // Before the start of the other model looks again.
+        drop(tested);
+    };
+    let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), test_ends);
+    reply.unwrap();
 }
 
 #[tokio::test]
@@ -649,7 +720,8 @@ async fn a_model_that_cannot_run_has_no_test() {
     let clock = clock();
     let setup = set_up_untested(&scratch, "crash").await;
     let model = LlamaModel::new(setup, clock.clone());
-    let lost = Err(ModelFailure::ConnectionLost);
-    assert_eq!(test(&model, &clock, &scratch).await, lost);
+    let told = stopped("it ended twice, the last time with: it is out of memory");
+    let tested = test(&model, &clock, &scratch).await;
+    assert_eq!(tested.map(|_| String::new()), told);
     assert_eq!(noted_test(&scratch), None);
 }

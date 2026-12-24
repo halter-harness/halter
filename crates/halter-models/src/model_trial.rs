@@ -6,8 +6,8 @@ use std::time::Duration;
 use halter_core::clock::Clock;
 use halter_core::model::ModelFailure;
 use halter_core::model_list::{ModelSpeed, ModelTest, ToolCalls};
-use reqwest::Client;
 use reqwest::header::CONTENT_TYPE;
+use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 
 /// How long the test may take on a slow machine.
@@ -37,15 +37,17 @@ struct Answer {
 pub(crate) async fn tried(client: &Client, clock: &impl Clock) -> Result<ModelTest, ModelFailure> {
     let mut speed = None;
     let trying = async {
+        let mut told = ToolCalls::Fail;
         for _ in 0..TRIES {
             let answer = answer(client).await?;
             speed = speed.or(answer.speed);
             match answer.tool_calls {
+                ToolCalls::Work => return Ok(ToolCalls::Work),
+                ToolCalls::Unclear => told = ToolCalls::Unclear,
                 ToolCalls::Fail => {}
-                known @ (ToolCalls::Work | ToolCalls::Unclear) => return Ok(known),
             }
         }
-        Ok(ToolCalls::Fail)
+        Ok(told)
     };
     let tool_calls = tokio::select! {
         tool_calls = trying => tool_calls?,
@@ -62,9 +64,14 @@ async fn answer(client: &Client) -> Result<Answer, ModelFailure> {
     let lost = |_| ModelFailure::ConnectionLost;
     let answer = asked.send().await.map_err(lost)?;
     if !answer.status().is_success() {
-        // The template can't put a tool into words, or the program can't read the answer.
+        // It refuses a request with tools when the template can't put them into words. Any other
+        // failure, such as too little memory, tells nothing about the model.
+        let tool_calls = match answer.status() {
+            StatusCode::BAD_REQUEST => ToolCalls::Fail,
+            _ => ToolCalls::Unclear,
+        };
         return Ok(Answer {
-            tool_calls: ToolCalls::Fail,
+            tool_calls,
             speed: None,
         });
     }

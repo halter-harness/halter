@@ -36,6 +36,9 @@ const LOAD_LIMIT: Duration = Duration::from_mins(10);
 /// How long a program that dropped its connection has to end, before it counts as running.
 const END_LIMIT: Duration = Duration::from_secs(1);
 
+/// How often a start looks whether the test of another model has ended.
+const TEST_ENDED_EVERY: Duration = Duration::from_secs(1);
+
 /// What a failure says of a model whose test found no working tool calls.
 pub const NO_TOOL_CALLS: &str = "it made no correct tool call in Halter's test";
 
@@ -62,6 +65,8 @@ pub struct LlamaSetup {
 }
 
 impl LlamaSetup {
+    /// The `session` of a model that runs for its test alone. Any other start waits for the end of it.
+    pub const TESTER: &str = "that tests a new model";
     /// The folder with llama.cpp and all that belongs to it.
     fn programs(&self) -> PathBuf {
         self.home.join("llama.cpp")
@@ -84,7 +89,8 @@ impl LlamaSetup {
         Ok(())
     }
 
-    /// Starts the program in an empty folder of its own, once no other session runs a model.
+    /// Starts the program in an empty folder of its own, once no other session runs a model. It waits
+    /// for the end of a test, and fails while a session runs one.
     async fn start(&self, clock: &impl Clock) -> Result<Running, ModelFailure> {
         let folder = &self.folder();
         let failed = |error: io::Error| stopped(error.to_string());
@@ -92,13 +98,19 @@ impl LlamaSetup {
         if let Some(parent) = folder.parent() {
             make_folder(parent).map_err(failed)?;
         }
-        let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
-        let Some(lock) = lock else {
+        let lock = loop {
+            let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
+            if let Some(lock) = lock {
+                break lock;
+            }
             // It can be missing for the moment before its session has written it.
-            let session = fs::read_to_string(holder).unwrap_or_default();
-            return Err(stopped(format!(
-                "session {session} runs a model, and one runs at a time"
-            )));
+            let session = fs::read_to_string(&holder).unwrap_or_default();
+            if session != LlamaSetup::TESTER {
+                return Err(stopped(format!(
+                    "session {session} runs a model, and one runs at a time"
+                )));
+            }
+            clock.sleep(TEST_ENDED_EVERY).await;
         };
         fs::write(&holder, &self.session).map_err(failed)?;
         let program = self.program.get(&self.programs(), clock).await;
@@ -224,7 +236,11 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
             return Ok(test);
         }
         let (deltas, _nobody) = DeltaSink::channel();
-        let made = self.call_in(&mut self.held(), None, &deltas).await;
+        let mut made = self.call_in(&mut self.held(), None, &deltas).await;
+        if made == Err(ModelFailure::ConnectionLost) {
+            // The second end of the program tells why it ends.
+            made = self.call_in(&mut self.held(), None, &deltas).await;
+        }
         match (self.known_test(), made) {
             // For a model that can't call tools it fails, and the test is there all the same.
             (Some(test), _) => Ok(test),
@@ -278,6 +294,12 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
         request: Option<&ModelRequest>,
         deltas: &DeltaSink,
     ) -> Result<Option<ModelReply>, ModelFailure> {
+        // A request without tools, such as one for a review, needs no tool call.
+        let needs_tools = request.is_none_or(|request| !request.tools.is_empty());
+        let told = self.known_test().map(|test| test.tool_calls);
+        if needs_tools && told == Some(ToolCalls::Fail) {
+            return Err(stopped(NO_TOOL_CALLS.to_owned()));
+        }
         if held.running.as_ref().is_none_or(|it| !it.is_ready) {
             deltas.report_progress(ModelProgress::Loading);
         }
@@ -297,7 +319,9 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
                     self.wait_until_ready().await?;
                     *is_ready = true;
                 }
-                self.make_sure_of_tools().await?;
+                if needs_tools {
+                    self.make_sure_of_tools().await?;
+                }
                 match request {
                     Some(request) => model.call(request, deltas).await.map(Some),
                     None => Ok(None),
