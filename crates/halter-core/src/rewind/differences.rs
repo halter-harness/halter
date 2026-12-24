@@ -254,6 +254,7 @@ mod tests {
         then: impl Into<Option<Stored>>,
     ) -> PathToRestore {
         PathToRestore {
+            beside_jobs: Vec::new(),
             path: WorkspacePath::new(name).unwrap(),
             now: now.into(),
             then: then.into(),

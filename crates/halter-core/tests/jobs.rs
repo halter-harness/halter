@@ -179,7 +179,7 @@ async fn a_close_that_was_given_up_loses_no_job() {
         while jobs.running().count() == 2 {
             tokio::select! {
                 biased;
-                _ = jobs.close() => panic!("job 1 ends only when it is killed"),
+                _ = jobs.stop_all(JobEnding::SessionClosed) => panic!("job 1 ends only when it is killed"),
                 () = tokio::task::yield_now() => {}
             }
         }
@@ -188,7 +188,9 @@ async fn a_close_that_was_given_up_loses_no_job() {
     assert_eq!(next_ended(&mut jobs).await.job, 2);
 
     let time = place.clock.advance_through_sleep(Duration::from_secs(2));
-    let (rest, ()) = within_3_seconds(async { tokio::join!(jobs.close(), time) }).await;
+    let (rest, ()) =
+        within_3_seconds(async { tokio::join!(jobs.stop_all(JobEnding::SessionClosed), time) })
+            .await;
     let rest: Vec<u32> = rest.iter().map(|ended| ended.job).collect();
     assert_eq!(rest, [1]);
 }
@@ -238,7 +240,7 @@ async fn a_job_too_many_is_refused_with_those_that_run() {
     jobs.stop(2, JobEnding::StoppedByUser);
     assert_eq!(next_ended(&mut jobs).await.job, 2);
     assert_eq!(jobs.check_room(), Ok(()));
-    within_3_seconds(jobs.close()).await;
+    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]
@@ -250,11 +252,12 @@ async fn closing_stops_every_job_and_tells_of_each() {
         within_3_seconds(output.printed()).await;
     }
 
-    let mut ended: Vec<(u32, JobEnding)> = within_3_seconds(jobs.close())
-        .await
-        .into_iter()
-        .map(|ended| (ended.job, ended.ending))
-        .collect();
+    let mut ended: Vec<(u32, JobEnding)> =
+        within_3_seconds(jobs.stop_all(JobEnding::SessionClosed))
+            .await
+            .into_iter()
+            .map(|ended| (ended.job, ended.ending))
+            .collect();
 
     ended.sort_by_key(|(job, _)| *job);
     let closed = JobEnding::SessionClosed;
