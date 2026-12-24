@@ -96,7 +96,7 @@ const LIGHT_THEME_FILL: &str = "48;2;243;245;242m";
 /// How many milliseconds to wait between two returns that lead to a choice. Halter takes one
 /// only after a second without an early one, counted from the frame it drew after that. The rest
 /// is for a slow machine, where that frame comes late.
-const RETURN_PAUSE: u16 = 1500;
+pub(crate) const RETURN_PAUSE: u16 = 1500;
 
 /// What the test writes to mark the end of halter's output.
 const END_MARK: &str = "[end of the test's output]";
@@ -359,7 +359,7 @@ impl OnTerminal {
     }
 
     /// Presses `keys` every `pause` milliseconds until `done` holds. Fails after 6 seconds.
-    fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
+    pub(crate) fn press_every(&mut self, pause: u16, keys: &str, done: impl Fn() -> bool) {
         self.press_until_seen(pause, keys, |_| done());
     }
 

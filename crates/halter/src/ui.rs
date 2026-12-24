@@ -85,6 +85,7 @@ use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::saved_model::Saved;
 use halter_core::session::{
     Command, OpenSessionHandle, SessionError, open as open_session, switched_since_opened,
 };
@@ -104,10 +105,11 @@ use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
-use crate::halter_home::{halter_home, profile_path, sessions_dir, ui_settings_path};
+use crate::halter_home::{ProfilePlace, halter_home, home_folder, sessions_dir, ui_settings_path};
+use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, effort_words, make_change};
-use crate::model_choices::Picked;
+use crate::model_choices::{Picked, PickedFor};
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
 use crate::policy_settings::PolicySettings;
@@ -217,6 +219,9 @@ impl Opening {
                     .start_notices
                     .retain(|warning| !shown.warned.contains(warning));
                 shown.warned.extend_from_slice(&begins.start_notices);
+                if matches!(begins.before, Before::Nothing) {
+                    shown.began_with.clone_from(&begins.in_place_of);
+                }
                 Ok(Started {
                     handle,
                     shown,
@@ -284,6 +289,8 @@ struct Shown {
     read_only: bool,
     /// The warnings it was shown with, which are not given again when it is given more.
     warned: Vec<String>,
+    /// What a new session said first, which it says again when it opens again before a prompt.
+    began_with: Vec<String>,
     /// The model it goes by.
     model: ModelSettings,
 }
@@ -606,6 +613,7 @@ fn ready_again(
             session_dir: args.session.session_dir.clone(),
             read_only,
             warned: Vec::new(),
+            began_with: Vec::new(),
             model: settings,
         },
         begins: Begins {
@@ -770,6 +778,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             session_dir,
             read_only: args.session.read_only,
             warned: Vec::new(),
+            began_with: Vec::new(),
             model: settings,
         },
         begins: Begins {
@@ -869,8 +878,32 @@ fn another_model_for(
                     Outcome::CannotRun(format!("your yes could not be saved, since {why}"))
                 })?;
         }
-        Ok(Ready::Same(Anew::OnAnotherModel(Box::new(change))))
+        let place = ProfilePlace::of(&args.session);
+        let mut other = OtherModel {
+            change,
+            model_from: "Chosen with /model.".to_owned(),
+            says: Vec::new(),
+        };
+        if let Some(file) = place.as_ref().ok().and_then(ProfilePlace::saves_to) {
+            keep_model(&mut other, file, picked.counts);
+        }
+        Ok(Ready::Same(Anew::OnAnotherModel(Box::new(other))))
     })
+}
+
+/// Keeps the model of `other` for new sessions in the profile `file`, where it `counts` there too.
+/// A failure is said once the session is on its model.
+fn keep_model(other: &mut OtherModel, file: &Path, counts: PickedFor) {
+    if counts == PickedFor::NewSessionsToo {
+        match keep_for_new_sessions(&Handle::current(), &other.change, file) {
+            Ok(Saved::Changed | Saved::AsItWas) => {
+                let home = home_folder();
+                let file = with_home_as_tilde(file, home.as_deref());
+                other.model_from = format!("Set in {file}.");
+            }
+            Err(why) => other.says.push(why),
+        }
+    }
 }
 
 /// The command that opens the session on the screen from a shell, with the sessions folder when
@@ -985,7 +1018,16 @@ enum Anew {
     /// It is given these.
     WithMore(BTreeSet<Addition>),
     /// It goes on with another model, or with its own at another effort.
-    OnAnotherModel(Box<ChangedProfile>),
+    OnAnotherModel(Box<OtherModel>),
+}
+
+/// The model that a session goes on with.
+struct OtherModel {
+    change: ChangedProfile,
+    /// Where the choice came from, as in `Set in ~/.halter/profile.toml.`
+    model_from: String,
+    /// What the user is told once the session is open again.
+    says: Vec<String>,
 }
 
 /// A session that has closed to be opened again, with the screen it was shown on.
@@ -1029,18 +1071,20 @@ async fn started_again(
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
         let granted = granted_in_both(&args.session.grant, &manifest);
-        let (additions, model_from, effort) = match &anew {
-            Anew::WithMore(additions) => (additions.clone(), model_from, None),
-            Anew::OnAnotherModel(change) => {
-                make_change(change, &sessions_folder, &session_id)?;
-                let effort = effort_words(change, &before);
-                (BTreeSet::new(), "Chosen with /model.".to_owned(), effort)
+        let (additions, model_from, says) = match anew {
+            Anew::WithMore(additions) => (additions, model_from, Vec::new()),
+            Anew::OnAnotherModel(other) => {
+                make_change(&other.change, &sessions_folder, &session_id)?;
+                let mut says: Vec<String> = Vec::new();
+                says.extend(effort_words(&other.change, &before));
+                says.extend(other.says);
+                (BTreeSet::new(), other.model_from, says)
             }
         };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
         let freer = limits.lifted_in(opening.shown.limits()).map(str::to_owned);
         let given = now_here(&additions, &opening.shown.facts.in_force);
-        opening.begins.in_place_of = given.into_iter().chain(effort).chain(freer).collect();
+        opening.begins.in_place_of = given.into_iter().chain(says).chain(freer).collect();
         opening.shown.facts.model_from = model_from;
         Ok::<_, Outcome>(opening)
     });
@@ -1054,7 +1098,14 @@ async fn started_again(
     let mut switched = switched_since_opened(&lines);
     let tools = &opening.shown.facts.in_force.tools;
     switched.tools.retain(|name, _| tools.contains_key(name));
-    opening.shown.warned.clone_from(&shown.warned);
+    opening.shown.began_with.clone_from(&shown.began_with);
+    if last_prompt(&lines).is_some() {
+        opening.shown.warned.clone_from(&shown.warned);
+    } else {
+        // The screen that showed them is gone, and nobody has gone on from there yet.
+        let new = std::mem::replace(&mut opening.begins.in_place_of, shown.began_with.clone());
+        opening.begins.in_place_of.extend(new);
+    }
     opening.begins.before = Before::Same(lines);
     let started = opening.start()?;
     if switched != SessionChange::default() {
@@ -1369,7 +1420,7 @@ fn show_session(
         }),
         notes: begins.notes,
         runtime: Handle::current(),
-        profile_file: profile_path(args.session.profile.clone()).ok(),
+        profile: ProfilePlace::of(&args.session),
         policy: PolicySettings::new(&facts.workspace, facts.in_force.sandbox),
         public_hosts: begins.public_hosts,
         skills: begins.skills,
@@ -1470,7 +1521,7 @@ async fn run_both(
             },
             // What the user asks for after a message waits until its files are saved.
             mut action = actions.recv(), if !files.is_keeping() => {
-                note_first_use(&mut used, action.as_ref(), &shown).await;
+                note_first_use(&mut used, action.as_ref(), &shown, args).await;
                 if files.starts(&mut action, &handle.files) {
                     continue;
                 }
@@ -1535,13 +1586,17 @@ async fn run_both(
 }
 
 /// Keeps the model of the session `shown` as the last one used, for the list of `/model`, when
-/// `action` sends the first message to it. From then on it is `used`.
-async fn note_first_use(used: &mut bool, action: Option<&Action>, shown: &Shown) {
+/// `action` sends the first message to it. From then on it is `used`. A session that `--profile`
+/// gave its model leaves no trace there.
+async fn note_first_use(used: &mut bool, action: Option<&Action>, shown: &Shown, args: &OpenArgs) {
     let sends = matches!(action, Some(Action::Send(_) | Action::SendWithFiles(..)));
     if *used || !sends {
         return;
     }
     *used = true;
+    if args.session.profile.is_some() {
+        return;
+    }
     if let Ok(home) = halter_home() {
         let model = shown.used_model(SystemClock.now());
         // Only the order of the list depends on it, and the page says when the file is damaged.

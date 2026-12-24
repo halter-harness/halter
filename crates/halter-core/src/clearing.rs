@@ -164,6 +164,15 @@ fn retry_promised(path: &[&Line]) -> bool {
     false
 }
 
+/// How many tokens the conversation that `lines` are on puts into the next request, as
+/// `batch_before_turn` estimates them, or none when no call on it has a count yet.
+pub fn conversation_tokens(lines: &[Line]) -> Option<u64> {
+    let path = active_path(lines);
+    path.iter()
+        .any(|line| reported_tokens(line).is_some())
+        .then(|| estimated_tokens(&path))
+}
+
 /// The next request's size in tokens, estimated as `batch_before_turn` says.
 fn estimated_tokens(path: &[&Line]) -> u64 {
     let reported = path
