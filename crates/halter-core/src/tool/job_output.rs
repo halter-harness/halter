@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use crate::clock::Clock;
 use crate::grant::Mask;
 use crate::tool::job_file::JobFile;
-use crate::tool::kept_ends::{KeptEnds, Shown};
+use crate::tool::kept_ends::{KeptEnds, Shown, whole_chars_end};
 use crate::tool::output_file::{NotSaved, OutputFolder};
 use crate::tool::shell::OutputSink;
 
@@ -97,6 +97,8 @@ impl JobOutput {
 pub(crate) struct JobPrinter<C> {
     mask: Mask,
     output: JobOutput,
+    /// The start of a character whose other bytes have not arrived.
+    partial: Vec<u8>,
     file: Option<JobFile>,
     /// Whether bytes were lost on the way to the file.
     lost: bool,
@@ -118,6 +120,7 @@ impl<C: Clock + Clone + 'static> JobPrinter<C> {
         JobPrinter {
             mask,
             output,
+            partial: Vec::new(),
             file: file.ok(),
             lost: false,
             clock,
@@ -129,10 +132,19 @@ impl<C: Clock + Clone + 'static> JobPrinter<C> {
         self.output.clone()
     }
 
-    /// Ends the output: passes on what the mask held back, and waits for the files.
+    /// Lets the readers see `bytes`, up to the last whole character.
+    fn show(&mut self, bytes: &[u8]) {
+        self.partial.extend_from_slice(bytes);
+        let end = whole_chars_end(&self.partial);
+        self.output.take(&self.partial[..end]);
+        self.partial.drain(..end);
+    }
+
+    /// Ends the output: passes on what was held back, and waits for the files.
     pub(crate) async fn finish(mut self) {
         let held = self.mask.end();
-        self.output.take(&held);
+        self.partial.extend_from_slice(&held);
+        self.output.take(&self.partial);
         let Some(file) = self.file.take() else {
             return;
         };
@@ -180,7 +192,7 @@ impl JobOutput {
 impl<C: Clock + Clone + 'static> OutputSink for JobPrinter<C> {
     async fn push(&mut self, bytes: &[u8]) {
         let shown = self.mask.push(bytes);
-        self.output.take(&shown);
+        self.show(&shown);
         if let Some(file) = &self.file
             && !shown.is_empty()
         {
@@ -189,6 +201,13 @@ impl<C: Clock + Clone + 'static> OutputSink for JobPrinter<C> {
             file.push(shown).await;
             self.lost = false;
         }
+    }
+
+    fn push_last(&mut self, bytes: &[u8]) {
+        let shown = self.mask.push(bytes);
+        self.show(&shown);
+        // The files are behind already, or the rest would not have been left in the pipe.
+        self.lost |= !shown.is_empty();
     }
 
     fn note_read_error(&mut self, error: &io::Error) {
@@ -210,6 +229,7 @@ mod tests {
     use crate::clock::ManualClock;
     use crate::grant::mask_for;
     use crate::tool::output_file::OutputLimits;
+    use crate::tool::shell::Shell;
 
     /// A session folder, removed when the test ends.
     struct Session(PathBuf);
@@ -298,6 +318,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_newest_output_keeps_its_name_when_no_new_file_can_begin() {
+        let session = Session::new();
+        let mut printer = session.printer(limits(4, 4));
+        let output = printer.output();
+        printer.push(b"1234").await;
+        printer.push(b"5").await;
+        printer.finish().await;
+
+        assert_eq!(session.file("job-1.txt").unwrap(), "1234");
+        assert_eq!(session.file("job-1.old.txt"), None);
+        assert!(output.incomplete().is_some());
+    }
+
+    #[tokio::test]
     async fn a_job_prints_on_when_the_session_has_no_room_for_its_file() {
         let session = Session::new();
         let mut printer = session.printer(limits(100, 5));
@@ -353,6 +387,46 @@ mod tests {
             output.incomplete().unwrap().why,
             "the disk could not keep up with the output"
         );
+    }
+
+    #[tokio::test]
+    async fn the_last_words_of_a_job_are_read_while_the_disk_hangs() {
+        let session = Session::new();
+        let mut printer = session.printer(OutputLimits::DEFAULT);
+        let (time, output) = (printer.clock.clone(), printer.output());
+        // Nothing takes from this queue, so the second read of the pipe waits.
+        let (queue, _pieces) = mpsc::channel(1);
+        let (_, ended) = oneshot::channel();
+        printer.file = Some(JobFile { queue, ended });
+        let folder = OutputFolder::new(&session.0, OutputLimits::DEFAULT);
+        let mut shell = Shell::new(session.0.clone(), Vec::new(), folder);
+        // More than two reads and less than a pipe holds.
+        let command = "printf '%030000d\\n' 7; echo the error";
+
+        let drained = time.advance_through_sleep(Duration::from_millis(250));
+        let run = shell.run_job(command, &time, std::future::pending(), &mut printer);
+        tokio::join!(run, drained);
+        printer.finish().await;
+
+        let unseen = output.take_unseen();
+        assert!(unseen.end.ends_with("7\nthe error\n"), "{unseen:?}");
+        assert_eq!(output.bytes(), 30_001 + 10);
+        assert!(output.incomplete().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_character_that_arrives_in_two_parts_is_shown_whole() {
+        let session = Session::new();
+        let mut printer = session.printer(OutputLimits::DEFAULT);
+        let output = printer.output();
+        printer.push(b"caf\xC3").await;
+        assert_eq!(output.take_unseen().text, "caf");
+        printer.push(b"\xA9 \xE2\x82").await;
+        assert_eq!(output.take_unseen().text, "\u{e9} ");
+        printer.finish().await;
+        // The rest of the last one never came.
+        assert_eq!(output.take_unseen().text, "\u{fffd}");
+        assert_eq!(output.bytes(), 8);
     }
 
     #[tokio::test]

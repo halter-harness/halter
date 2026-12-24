@@ -1,6 +1,6 @@
 //! The background jobs of a session: starts them, stops them, and tells how each one ended.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::panic::resume_unwind;
 use std::time::Duration;
@@ -27,8 +27,10 @@ pub const MOST_AT_ONCE: usize = 5;
 ///   [`Jobs::start`].
 /// - A job that ended has no process left, except where its shell has no sandbox: there a process
 ///   that the command left behind runs on.
-/// - Dropping this kills every job at once, and nobody hears how it ended. Halter's own death
-///   stops them too, as [`Shell::run`] says of a command.
+/// - Dropping this kills every job at once, and nobody hears how it ended. The empty files that a
+///   job's sandbox keeps in the workspace on Linux then stay there, so a session that Halter
+///   outlives has to be ended with [`Jobs::close`]. Halter's own death stops the jobs too, as
+///   [`Shell::run`] says of a command.
 #[derive(Debug)]
 pub struct Jobs<C> {
     outputs: OutputFolder,
@@ -36,6 +38,8 @@ pub struct Jobs<C> {
     running: BTreeMap<u32, RunningJob>,
     // One task for each job. It returns once the job has ended.
     tasks: JoinSet<EndedJob>,
+    /// The jobs that a dropped [`Jobs::close`] saw the end of.
+    untold: VecDeque<EndedJob>,
 }
 
 /// A job that is running.
@@ -97,6 +101,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             clock,
             running: BTreeMap::new(),
             tasks: JoinSet::new(),
+            untold: VecDeque::new(),
         }
     }
 
@@ -204,6 +209,13 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     ///
     /// Each job is told of once. Dropping the future loses none.
     pub async fn next_ended(&mut self) -> Option<EndedJob> {
+        if let Some(ended) = self.untold.pop_front() {
+            return Some(ended);
+        }
+        self.join_next().await
+    }
+
+    async fn join_next(&mut self) -> Option<EndedJob> {
         let ended = match self.tasks.join_next().await? {
             Ok(ended) => ended,
             // Nothing cancels a task while this value is there, so it panicked.
@@ -215,16 +227,17 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
 
     /// Stops every job because the session closes, and returns how each one ended, once none of
     /// their processes is left.
+    ///
+    /// Dropping the future loses no job: they still stop, and [`Jobs::next_ended`] tells of each.
     pub async fn close(&mut self) -> Vec<EndedJob> {
         let running: Vec<u32> = self.running().collect();
         for job in running {
             self.stop(job, JobEnding::SessionClosed);
         }
-        let mut all = Vec::new();
-        while let Some(ended) = self.next_ended().await {
-            all.push(ended);
+        while let Some(ended) = self.join_next().await {
+            self.untold.push_back(ended);
         }
-        all
+        std::mem::take(&mut self.untold).into()
     }
 }
 

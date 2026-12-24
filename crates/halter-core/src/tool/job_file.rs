@@ -93,31 +93,44 @@ struct Newest {
 }
 
 impl Writer {
-    /// Writes each piece until the queue closes.
+    /// Writes each piece until the queue closes. After a failure too, `job-N.txt` is the file with
+    /// the newest output.
     fn write_all(mut self, mut pieces: mpsc::Receiver<Vec<u8>>) -> Result<(), NotSaved> {
         while let Some(piece) = pieces.blocking_recv() {
             let mut left = piece.as_slice();
             while !left.is_empty() {
-                let written = self.write_some(left)?;
-                left = &left[written..];
+                match self.write_some(left) {
+                    Ok(written) => left = &left[written..],
+                    Err(why) => {
+                        self.bring_back();
+                        return Err(why);
+                    }
+                }
             }
         }
         Ok(())
+    }
+
+    /// Gives the older file the name of the newest when a new one was not begun.
+    fn bring_back(&self) {
+        if self.newest.is_none() && self.older_bytes > 0 {
+            let folder = self.folder.path();
+            // Without it the file is there under its older name, and the model is told that the
+            // saving stopped.
+            let _ = fs::rename(
+                folder.join(older_job_file(self.job)),
+                folder.join(job_file(self.job)),
+            );
+        }
     }
 
     /// Writes as much of `bytes` as the newest file still takes, and returns how many that were.
     fn write_some(&mut self, bytes: &[u8]) -> Result<usize, NotSaved> {
         let failed = |error: io::Error| NotSaved::WriteFailed(error.to_string());
         let most = self.folder.most_per_file();
-        if self
-            .newest
-            .as_ref()
-            .is_some_and(|newest| newest.bytes >= most)
-        {
-            self.set_aside().map_err(failed)?;
-        }
         let held = self.newest.as_ref().map_or(0, |newest| newest.bytes);
-        let room = usize::try_from(most - held).unwrap_or(usize::MAX);
+        let is_full = held >= most;
+        let room = usize::try_from(if is_full { most } else { most - held }).unwrap_or(usize::MAX);
         let piece = &bytes[..bytes.len().min(room)];
         let size = piece.len() as u64;
         if !self
@@ -126,6 +139,9 @@ impl Writer {
             .map_err(NotSaved::WriteFailed)?
         {
             return Err(NotSaved::DiskNearlyFull);
+        }
+        if is_full {
+            self.set_aside().map_err(failed)?;
         }
         if size == 0 || !self.folder.take_room(size) {
             return Err(NotSaved::SessionLimitReached);

@@ -82,12 +82,11 @@ impl OutputFolder {
     /// A saver for the output of the command whose `tool_call_started` line has record number
     /// `seq`.
     pub(crate) fn saver(&self, seq: u64) -> OutputSaver {
-        let room = self.limits.per_call.min(self.room());
         OutputSaver {
-            folder: self.folder.clone(),
+            outputs: self.clone(),
             seq,
             keep_in_memory: 0,
-            room,
+            room: self.limits.per_call,
             total: 0,
             sent: 0,
             pending: Vec::new(),
@@ -99,23 +98,30 @@ impl OutputFolder {
     /// Saves `bytes` whole as the new file `name`, or not at all when the session's limit or the
     /// disk has no room for them. It waits for the disk.
     pub(crate) fn save_file(&self, name: &str, bytes: &[u8]) -> Result<(), NotSaved> {
-        let failed = |error: io::Error| NotSaved::WriteFailed(error.to_string());
         let size = bytes.len() as u64;
-        if size > self.room() {
-            return Err(NotSaved::SessionLimitReached);
-        }
         if !self.disk_takes(size).map_err(NotSaved::WriteFailed)? {
             return Err(NotSaved::DiskNearlyFull);
         }
+        if !self.take_room(size) {
+            return Err(NotSaved::SessionLimitReached);
+        }
+        let saved = self.write_whole(name, bytes);
+        if saved.is_err() {
+            self.give_back(size);
+        }
+        saved.map_err(|error| NotSaved::WriteFailed(error.to_string()))
+    }
+
+    /// Makes the new file `name` with all of `bytes`, or leaves none.
+    fn write_whole(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.folder.join(name);
-        let mut file = open(&self.folder, &path).map_err(failed)?;
-        if let Err(error) = file.write_all(bytes) {
+        let mut file = open(&self.folder, &path)?;
+        let written = file.write_all(bytes);
+        if written.is_err() {
             // Part of a file would read as all of it.
             let _ = fs::remove_file(&path);
-            return Err(failed(error));
         }
-        self.used.fetch_add(size, Ordering::Relaxed);
-        Ok(())
+        written
     }
 
     /// Saves `bytes` as `save_file` does, unless the file `name` holds them already. A file of that
@@ -142,7 +148,21 @@ impl OutputFolder {
             .is_ok()
     }
 
-    /// Gives back the room of `bytes` that were saved and are gone.
+    /// Counts as many of `bytes` against the session's limit as it has room for, and returns how
+    /// many those are.
+    fn take_room_up_to(&self, bytes: u64) -> u64 {
+        let most = self.limits.per_session;
+        let taken = |used: u64| Some(used.saturating_add(bytes).min(most.max(used)));
+        let before = match self
+            .used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, taken)
+        {
+            Ok(before) | Err(before) => before,
+        };
+        bytes.min(most.saturating_sub(before))
+    }
+
+    /// Gives back the room of `bytes` that were not saved after all, or are gone.
     pub(crate) fn give_back(&self, bytes: u64) {
         self.used.fetch_sub(bytes, Ordering::Relaxed);
     }
@@ -163,16 +183,9 @@ impl OutputFolder {
         Ok(bytes <= free.saturating_sub(SPACE_KEPT_FREE))
     }
 
-    /// How many more bytes the session may save.
-    fn room(&self) -> u64 {
-        let used = self.used.load(Ordering::Relaxed);
-        self.limits.per_session.saturating_sub(used)
-    }
-
-    /// Counts what a saver wrote against the session's limit.
-    pub(crate) fn count(&self, saved: &Saved) {
-        self.used
-            .fetch_add(saved.bytes_on_disk(), Ordering::Relaxed);
+    /// Whether the session's limit takes no more bytes.
+    fn is_full(&self) -> bool {
+        self.used.load(Ordering::Relaxed) >= self.limits.per_session
     }
 }
 
@@ -201,15 +214,15 @@ fn bytes_in(folder: &Path) -> io::Result<u64> {
 /// no flush: the record, not this file, is the truth about the session.
 #[derive(Debug)]
 pub(crate) struct OutputSaver {
-    folder: PathBuf,
+    outputs: OutputFolder,
     seq: u64,
     /// How many bytes the model is shown whole. An output no longer than this gets no file.
     keep_in_memory: usize,
-    /// How many bytes this file may take, by both limits.
+    /// How many bytes this file may take, by the limit of one call and the space on the disk.
     room: u64,
     /// How many bytes of output came, saved or not.
     total: u64,
-    /// How many bytes went to the writer.
+    /// How many bytes went to the writer. They count against the session's limit.
     sent: u64,
     /// The output so far, until it is long enough to need a file.
     pending: Vec<u8>,
@@ -274,35 +287,41 @@ impl OutputSaver {
 
     /// Hands the writer what fits in the room left.
     fn send(&mut self, bytes: &[u8]) {
-        let room = usize::try_from(self.room - self.sent).unwrap_or(usize::MAX);
-        let fits = &bytes[..bytes.len().min(room)];
-        if fits.is_empty() {
-            return;
-        }
         let Some(writer) = self.writer.as_ref() else {
             return;
         };
+        let wanted = (bytes.len() as u64).min(self.room - self.sent);
+        let taken = self.outputs.take_room_up_to(wanted);
+        // It is no more than `bytes.len()`.
+        let fits = &bytes[..usize::try_from(taken).unwrap_or(bytes.len())];
+        if fits.is_empty() {
+            return;
+        }
         match writer.queue.try_send(fits.to_vec()) {
-            Ok(()) => self.sent += fits.len() as u64,
+            Ok(()) => {
+                self.sent += taken;
+                return;
+            }
             Err(TrySendError::Full(_)) => self.failure = Some(NotSaved::DiskTooSlow),
             // The writer stopped on an error, which `finish` reads from it.
             Err(TrySendError::Disconnected(_)) => {}
         }
+        self.outputs.give_back(taken);
     }
 
     /// Starts the writer thread, once the limits and the free space leave room for a file.
     fn start_writer(&mut self) -> Result<Writer, NotSaved> {
-        if self.room == 0 {
+        if self.outputs.is_full() || self.room == 0 {
             return Err(NotSaved::SessionLimitReached);
         }
-        let free = free_space(&self.folder).map_err(NotSaved::WriteFailed)?;
+        let folder = self.outputs.folder.clone();
+        let free = free_space(&folder).map_err(NotSaved::WriteFailed)?;
         self.room = self.room.min(free.saturating_sub(SPACE_KEPT_FREE));
         if self.room == 0 {
             return Err(NotSaved::DiskNearlyFull);
         }
         let (queue, pieces) = sync_channel(QUEUE_PIECES);
-        let path = self.folder.join(file_name(self.seq));
-        let folder = self.folder.clone();
+        let path = folder.join(file_name(self.seq));
         let thread = std::thread::Builder::new()
             .name("halter-output-file".to_owned())
             .spawn(move || write_file(&folder, &path, &pieces))
@@ -334,10 +353,12 @@ impl OutputSaver {
             // cannot be removed, the line still tells the model not to trust it. A name that
             // was already taken is left alone: this saver did not make it.
             if written.created {
-                let _ = fs::remove_file(self.folder.join(file_name(self.seq)));
+                let _ = fs::remove_file(self.outputs.folder.join(file_name(self.seq)));
             }
+            self.outputs.give_back(self.sent);
             return Saved::Not(failure);
         }
+        self.outputs.give_back(self.sent - written.bytes);
         Saved::File {
             name: file_name(self.seq),
             bytes: written.bytes,
@@ -454,15 +475,6 @@ pub(crate) enum Saved {
     Not(NotSaved),
 }
 
-impl Saved {
-    fn bytes_on_disk(&self) -> u64 {
-        match self {
-            Saved::File { bytes, .. } => *bytes,
-            Saved::NoNeed | Saved::Not(_) => 0,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +486,65 @@ mod tests {
 
         assert!(folder.path().is_absolute(), "{}", folder.path().display());
         assert!(folder.path().ends_with("sessions/example/outputs"));
+    }
+
+    /// A session folder of its own for the test `name`, where 10 bytes can be saved.
+    fn small_session(name: &str) -> (PathBuf, OutputFolder) {
+        let session = std::env::temp_dir().join(format!("halter-{name}-{}", std::process::id()));
+        fs::create_dir_all(&session).unwrap();
+        let limits = OutputLimits {
+            per_call: 8,
+            per_session: 10,
+        };
+        let folder = OutputFolder::new(&session, limits);
+        (session, folder)
+    }
+
+    #[test]
+    fn what_a_running_command_saves_is_no_room_for_a_job() {
+        let (session, folder) = small_session("shared-room");
+        let mut first = folder.saver(1);
+        first.push(b"12345678 is all that one call may save");
+
+        assert!(!folder.take_room(3));
+        assert!(folder.take_room(1));
+        let first = first.finish();
+        let mut second = folder.saver(2);
+        second.push(b"ab");
+        let second = second.finish();
+        fs::remove_dir_all(session).unwrap();
+
+        assert_eq!(
+            first,
+            Saved::File {
+                name: "1.txt".to_owned(),
+                bytes: 8,
+                whole: false
+            }
+        );
+        assert_eq!(
+            second,
+            Saved::File {
+                name: "2.txt".to_owned(),
+                bytes: 1,
+                whole: false
+            }
+        );
+        assert!(folder.is_full());
+    }
+
+    #[test]
+    fn output_that_was_not_saved_gives_its_room_back() {
+        let (session, folder) = small_session("room-back");
+        fs::create_dir(session.join("outputs")).unwrap();
+        fs::write(session.join("outputs/1.txt"), "").unwrap();
+        let mut saver = folder.saver(1);
+        saver.push(b"1234");
+        assert!(matches!(saver.finish(), Saved::Not(_)));
+        assert!(folder.save_file("1.txt", b"1234").is_err());
+        let all_is_free = folder.take_room(10);
+        fs::remove_dir_all(session).unwrap();
+
+        assert!(all_is_free);
     }
 }

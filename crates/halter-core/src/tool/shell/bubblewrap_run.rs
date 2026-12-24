@@ -19,6 +19,7 @@ use tokio::process::{Child, Command};
 
 use super::{
     DRAIN, Ending, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
+    take_last,
 };
 use crate::clock::Clock;
 use crate::sandbox::bubblewrap::{Bubblewrap, BubblewrapStart, PassedPipes};
@@ -224,6 +225,9 @@ impl Running {
         };
         if let Reading::Ended(Err(error)) = &reading {
             output.note_read_error(error);
+        }
+        if reading.is_open() {
+            take_last(&self.output, output);
         }
         ending
     }

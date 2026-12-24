@@ -126,18 +126,51 @@ async fn a_job_that_ignores_a_stop_is_killed_two_seconds_later() {
     let output = place.start(
         &mut jobs,
         1,
-        "trap 'echo asked' TERM; echo up; while :; do :; done",
+        "trap 'echo asked; : > asked' TERM; echo up; while :; do :; done",
     );
     within_3_seconds(output.printed()).await;
 
     jobs.stop(1, JobEnding::StoppedByUser);
-    let (ended, ()) = tokio::join!(
-        next_ended(&mut jobs),
-        place.clock.advance_through_sleep(Duration::from_secs(2))
-    );
+    let (ended, ()) = tokio::join!(next_ended(&mut jobs), async {
+        // The time runs only once the job has had its chance to answer.
+        while !place.root.join("asked").exists() {
+            tokio::task::yield_now().await;
+        }
+        place
+            .clock
+            .advance_through_sleep(Duration::from_secs(2))
+            .await;
+    });
 
     assert_eq!(ended.ending, JobEnding::StoppedByUser);
     assert_eq!(output.take_unseen().text, "up\nasked\n");
+}
+
+#[tokio::test]
+async fn a_close_that_was_given_up_loses_no_job() {
+    let place = Place::new();
+    let mut jobs = place.jobs();
+    let stubborn = "trap '' TERM; echo up; while :; do :; done";
+    let output = place.start(&mut jobs, 1, stubborn);
+    place.start(&mut jobs, 2, "sleep 1000");
+    within_3_seconds(output.printed()).await;
+
+    within_3_seconds(async {
+        while jobs.running().count() == 2 {
+            tokio::select! {
+                biased;
+                _ = jobs.close() => panic!("job 1 ends only when it is killed"),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(next_ended(&mut jobs).await.job, 2);
+
+    let time = place.clock.advance_through_sleep(Duration::from_secs(2));
+    let (rest, ()) = within_3_seconds(async { tokio::join!(jobs.close(), time) }).await;
+    let rest: Vec<u32> = rest.iter().map(|ended| ended.job).collect();
+    assert_eq!(rest, [1]);
 }
 
 #[tokio::test]

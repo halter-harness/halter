@@ -84,6 +84,9 @@ pub(crate) const GRACE: Duration = Duration::from_secs(2);
 /// open, and its last lines may still be on the way.
 const DRAIN: Duration = Duration::from_millis(250);
 
+/// The most bytes that a pipe holds which nobody has read.
+const MOST_IN_A_PIPE: usize = 64 * 1024;
+
 /// How long Halter waits between two looks at the paths that a long command's sandbox closes.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
@@ -493,7 +496,6 @@ impl Shell {
         cap.end(&mut live);
         let capped = cap.finish();
         live.finish();
-        self.outputs.count(&capped.saved);
         let output_file = path_in_session(&capped.saved);
         let network = self.take_network_use();
         let mut output = model_text(&ending, &capped.text);
@@ -651,7 +653,6 @@ impl Shell {
         let held = cap.mask.end();
         cap.keep(&held);
         let capped = cap.finish();
-        self.outputs.count(&capped.saved);
         KeptAnswer {
             output_file: path_in_session(&capped.saved),
             text: capped.text,
@@ -1013,6 +1014,9 @@ impl Running {
         if let Reading::Ended(Err(error)) = &reading {
             output.note_read_error(error);
         }
+        if reading.is_open() {
+            take_last(&self.output, output);
+        }
         (ending, reading.is_open().then_some(self.output))
     }
 }
@@ -1109,6 +1113,10 @@ pub(crate) trait OutputSink: Send {
     /// waits.
     fn push(&mut self, bytes: &[u8]) -> impl Future<Output = ()> + Send;
 
+    /// Takes what was left in the pipe when the command had ended and a wait in `push` was given
+    /// up. It waits for nothing.
+    fn push_last(&mut self, bytes: &[u8]);
+
     /// Hears that the rest of the output is lost.
     fn note_read_error(&mut self, error: &io::Error);
 }
@@ -1121,6 +1129,10 @@ struct CommandOutput {
 
 impl OutputSink for CommandOutput {
     async fn push(&mut self, bytes: &[u8]) {
+        self.push_last(bytes);
+    }
+
+    fn push_last(&mut self, bytes: &[u8]) {
         let shown = self.cap.push(bytes);
         self.live.push(&shown);
     }
@@ -1141,6 +1153,20 @@ async fn read_into(pipe: &mut Receiver, output: &mut impl OutputSink) -> io::Res
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Takes what is in the pipe now, once the wait for its end is over. A process that the command left
+/// may still write, so it takes no more than a pipe holds.
+fn take_last(pipe: &Receiver, output: &mut impl OutputSink) {
+    let mut buffer = vec![0; MOST_IN_A_PIPE];
+    let mut taken = 0;
+    // An error means that the pipe is empty for now or can't be read.
+    while taken < MOST_IN_A_PIPE
+        && let Ok(count @ 1..) = pipe.try_read(&mut buffer[taken..])
+    {
+        taken += count;
+    }
+    output.push_last(&buffer[..taken]);
 }
 
 /// Reads a pipe that a background job still holds and throws the bytes away, until the job
