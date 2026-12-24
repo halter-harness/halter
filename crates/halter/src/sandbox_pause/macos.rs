@@ -12,7 +12,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use proc_pidinfo::{ProcBSDShortInfo, proc_pidinfo};
+use proc_pidinfo::{ProcBSDShortInfo, ProcTaskInfo, proc_pidinfo};
 
 use super::{Kept, Line, Other, State, signal};
 use crate::inherited_files::take_pipe;
@@ -129,7 +129,7 @@ impl Processes {
     }
 }
 
-/// Whether there are no others than `seen`.
+/// Whether there are no others than `seen`, and those have done nothing since.
 ///
 /// A list is a few milliseconds old when it comes. So a program that starts its successor and
 /// ends, again and again, is in none that this process can still find it by. Asking for each
@@ -148,13 +148,7 @@ pub(super) fn are_all(seen: &[Other]) -> bool {
 fn those_inside(everyone: impl Iterator<Item = Pid>) -> Vec<Other> {
     let me = Pid::this();
     let inside = everyone.filter(|&pid| pid != me && kill(pid, None).is_ok());
-    let others = inside.filter_map(|pid| {
-        Some(Other {
-            pid,
-            state: state_of(pid)?,
-        })
-    });
-    let mut others: Vec<Other> = others.collect();
+    let mut others: Vec<Other> = inside.filter_map(look_at).collect();
     others.sort_unstable_by_key(|other| other.pid);
     others
 }
@@ -190,7 +184,7 @@ impl Holds {
 }
 
 /// Tells when a stopped process runs or ends.
-pub(super) struct Watch(Vec<Pid>);
+pub(super) struct Watch(Vec<Other>);
 
 impl Watch {
     /// Watches these processes, which are all stopped.
@@ -199,11 +193,11 @@ impl Watch {
         reason = "on Linux it can fail, and both have one caller"
     )]
     pub(super) fn new(others: &[Other]) -> io::Result<Watch> {
-        Ok(Watch(others.iter().map(|other| other.pid).collect()))
+        Ok(Watch(others.to_vec()))
     }
 
     /// Waits until Halter asks for something over `line`, and returns true when one of the processes
-    /// was not stopped any more before that.
+    /// moved before that.
     pub(super) fn waits(&self, line: &Line) -> bool {
         while line.wait_for_request(BETWEEN_WATCHES.into()) != Ok(true) {
             if self.has_moved() {
@@ -213,23 +207,33 @@ impl Watch {
         false
     }
 
-    /// Whether one of the processes is not stopped any more.
+    /// Whether one of the processes is not stopped any more, or was not for a while.
     pub(super) fn has_moved(&self) -> bool {
-        let is_stopped = |&pid| state_of(pid) == Some(State::Stopped);
-        !self.0.iter().all(is_stopped)
+        self.0
+            .iter()
+            .any(|other| look_at(other.pid) != Some(*other))
     }
 }
 
 /// What the process `pid` does, or none when it has ended and nobody has asked how.
-fn state_of(pid: Pid) -> Option<State> {
+fn look_at(pid: Pid) -> Option<Other> {
     let number = proc_pidinfo::Pid(pid.as_raw().unsigned_abs());
-    match proc_pidinfo::<ProcBSDShortInfo>(number) {
-        Ok(Some(info)) if info.pbsi_status == STOPPED => Some(State::Stopped),
+    let state = match proc_pidinfo::<ProcBSDShortInfo>(number) {
+        Ok(Some(info)) if info.pbsi_status == STOPPED => State::Stopped,
         // The library leaves the reason in the thread's last error.
-        Ok(None) if Errno::last() == Errno::ESRCH => None,
+        Ok(None) if Errno::last() == Errno::ESRCH => return None,
         // One that can't be seen may run.
-        Ok(_) | Err(_) => Some(State::Running),
-    }
+        Ok(_) | Err(_) => State::Running,
+    };
+    let (state, system_calls) = match proc_pidinfo::<ProcTaskInfo>(number) {
+        Ok(Some(info)) => (state, info.pti_syscalls_unix),
+        Ok(None) | Err(_) => (State::Running, 0),
+    };
+    Some(Other {
+        pid,
+        state,
+        system_calls,
+    })
 }
 
 #[cfg(test)]
@@ -239,6 +243,8 @@ mod tests {
     use std::process::Command;
     use std::thread;
     use std::time::Duration;
+
+    use nix::sys::wait::{WaitPidFlag, waitpid};
 
     use super::super::{Phase, first_look, tests::line};
     use super::*;
@@ -287,9 +293,36 @@ mod tests {
         child.wait().unwrap();
         halter.join().unwrap();
 
-        let pid = Pid::from_raw(sleeps.cast_signed());
-        let state = State::Running;
-        assert_eq!(seen, Some(vec![Other { pid, state }]));
+        let seen = seen.unwrap();
+        let seen: Vec<_> = seen.iter().map(|other| (other.pid, other.state)).collect();
+        let sleeps = Pid::from_raw(sleeps.cast_signed());
+        assert_eq!(seen, [(sleeps, State::Running)]);
+    }
+
+    #[test]
+    fn a_process_that_ran_and_stopped_again_has_moved() {
+        let script = "kill -STOP $$; kill -STOP $$";
+        let mut child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+        let pid = Pid::from_raw(child.id().cast_signed());
+        let has_stopped = || waitpid(pid, Some(WaitPidFlag::WUNTRACED)).unwrap();
+
+        has_stopped();
+        let before = look_at(pid).unwrap();
+        let watch = Watch::new(&[before]).unwrap();
+        let moved_at_first = watch.has_moved();
+        kill(pid, Signal::SIGCONT).unwrap();
+        has_stopped();
+        let after = look_at(pid).unwrap();
+        let moved = watch.has_moved();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        assert_eq!(
+            (before.state, after.state),
+            (State::Stopped, State::Stopped)
+        );
+        assert!(!moved_at_first);
+        assert!(moved);
     }
 
     #[test]
