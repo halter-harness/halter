@@ -47,6 +47,9 @@ mod run;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;
 mod scratch;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../sandbox/scratch_folder.rs"]
+mod scratch_folder;
 mod screen;
 mod server_added_here;
 mod server_review_here;
