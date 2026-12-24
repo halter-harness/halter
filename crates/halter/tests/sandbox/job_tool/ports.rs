@@ -12,14 +12,15 @@ mod macos;
 
 /// A server that sends back all it got, with `page ` before it, once a client has sent a line `hi`
 /// or its last byte. It takes its address and its port, and how many clients it serves before it
-/// ends, if not all.
+/// ends, if not all. When it can't have the port it says why in one line.
 const SERVER: &str = "\
 import os, socket, sys, threading
 address, port = sys.argv[1], int(sys.argv[2])
 kind = socket.AF_INET6 if ':' in address else socket.AF_INET
 server = socket.socket(kind)
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind((address, port))
+try: server.bind((address, port))
+except OSError as error: sys.exit(error)
 server.listen(64)
 def answer(client):
     with client:
@@ -366,7 +367,7 @@ async fn another_job_reaches_the_port_and_a_command_can_not_take_it() {
         "until {} > got; do :; done; echo up; exec sleep 1000",
         ask(port)
     );
-    let own_server = format!("python3 serve.py 127.0.0.1 {port} 2>&1 | tail -n 1");
+    let own_server = format!("python3 serve.py 127.0.0.1 {port}");
     let replies = vec![
         start_job(&format!("echo up; {asks}")),
         start_serving(&serve("127.0.0.1", port), &[port]),
@@ -379,10 +380,9 @@ async fn another_job_reaches_the_port_and_a_command_can_not_take_it() {
     let mut open = Open::new(&scratch, replies);
     assert_eq!(open.prompt(1).await, EndReason::Completed);
     open.close().await;
-    let taken = "OSError: [Errno 98] Address already in use";
     assert_eq!(
         completed(&scratch)[3],
-        format!("exit code 0\npage hi\n{taken}\n")
+        "exit code 1\npage hi\n[Errno 98] Address already in use\n"
     );
 }
 

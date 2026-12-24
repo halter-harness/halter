@@ -18,9 +18,7 @@ async fn a_job_that_starts_later_reaches_the_port_and_a_command_can_not_take_it(
             &format!("{} > got; {}", ask(first), serve("127.0.0.1", second)),
             &[second],
         ),
-        shell(&format!(
-            "cat got; python3 serve.py 127.0.0.1 {first} 2>&1 | tail -n 1"
-        )),
+        shell(&format!("cat got; python3 serve.py 127.0.0.1 {first}")),
         done(),
     ];
     let mut open = Open::new(&scratch, replies);
@@ -28,7 +26,7 @@ async fn a_job_that_starts_later_reaches_the_port_and_a_command_can_not_take_it(
     open.close().await;
     assert_eq!(
         completed(&scratch)[2],
-        "exit code 0\npage hi\nPermissionError: [Errno 1] Operation not permitted\n"
+        "exit code 1\npage hi\n[Errno 1] Operation not permitted\n"
     );
 }
 
