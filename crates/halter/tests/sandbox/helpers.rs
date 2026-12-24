@@ -27,11 +27,13 @@ use halter_core::session::{Command, Event, SessionSetup, open};
 use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
-use crate::host_question::{SESSION, Scratch, decide_hosts, done, port, prompt_end, reply, send};
+use crate::free_port::port;
+use crate::host_question::{SESSION, Scratch, decide_hosts, done, prompt_end, reply, send};
+use crate::job_tool::ports::while_halter_looks;
 use crate::server::NOT_WRITTEN;
 use crate::support::within_3_seconds;
 
-type Reply = Result<ModelReply, ModelFailure>;
+pub(crate) type Reply = Result<ModelReply, ModelFailure>;
 
 fn calls(id: &str, tool: &str, input: Value) -> Reply {
     let call = Block::ToolCall {
@@ -372,8 +374,23 @@ impl RunHook for Refusing {
     }
 }
 
+/// A hook that lets every call go on.
+#[derive(Debug)]
+pub(crate) struct Allowing;
+
+impl RunHook for Allowing {
+    fn run<'a>(&'a self, _: &'a str, _: Duration, _: StopCall<'a>) -> RunningHook<'a> {
+        let run = HookRun::silent(HookEnding::Exited { code: 0 });
+        Box::pin(std::future::ready(run))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// A hook that runs at this time of each shell call and refuses it.
-fn hook(when: HookTime, is_on: bool) -> Hook {
+pub(crate) fn hook(when: HookTime, is_on: bool) -> Hook {
     Hook {
         set: SetHook {
             when,
@@ -479,14 +496,25 @@ async fn the_users_hooks_see_a_helpers_commands() {
     .await;
 }
 
+/// Serves a page to one client after another on the port that it is given.
+const SERVER: &str = "\
+import socket, sys
+server = socket.create_server(('127.0.0.1', int(sys.argv[1])))
+while True:
+    client = server.accept()[0]
+    client.recv(4096)
+    client.sendall(b'HTTP/1.0 200 OK\\r\\n\\r\\nhi')
+    client.close()
+";
+
 /// A server can do for a helper what the helper itself may not, such as change a file.
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_helper_does_not_reach_the_port_of_a_job() {
     within_3_seconds(async {
         let scratch = Scratch::new();
         let port = port();
-        let serve = format!("exec python3 -m http.server --bind 127.0.0.1 {port}");
+        fs::write(scratch.0.join("work/serve.py"), SERVER).unwrap();
+        let serve = format!("exec python3 serve.py {port}");
         let start = json!({"action": "start", "command": serve, "ports": [port]});
         let ask = format!("curl -sS -o page http://localhost:{port}/ 2> why; echo $?");
         let own_folder = format!("cd \"$TMPDIR\"; {ask}");
@@ -504,7 +532,9 @@ async fn a_helper_does_not_reach_the_port_of_a_job() {
             done(),
         ];
 
-        run(setup, script, 0).await;
+        let clock = setup.clock.clone();
+
+        while_halter_looks(&clock, Box::pin(run(setup, script, 0))).await;
 
         // curl's own number for a port on which nobody listens.
         assert_eq!(helper_results(&scratch)[0].output, "exit code 0\n7\n");

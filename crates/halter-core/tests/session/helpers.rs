@@ -331,7 +331,7 @@ async fn a_helper_stops_when_the_session_has_spent_all_it_may() {
     assert_eq!(model.requests().len(), 2);
     let ends = helper_ends(&session.lines);
     assert_eq!((&ends[0].0, ends[0].1), (&ended(EndReason::CostCap), 2));
-    let expected = "The helper stopped before it was done: the session has spent all it may.";
+    let expected = "The helper stopped before it was done: it has spent all it may.";
     assert_eq!(session.results()[0].1, ToolStatus::Failed);
     assert_eq!(session.results()[0].2, expected);
     assert_eq!(session.end, EndReason::CostCap);
