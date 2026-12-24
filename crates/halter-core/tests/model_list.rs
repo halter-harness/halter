@@ -176,6 +176,7 @@ fn local(home: &Home, id: &str, digits: &[&str]) -> LocalModel {
     LocalModel {
         id: id.to_owned(),
         files: digits.iter().map(file).collect(),
+        window_tokens: 65_536,
         template: None,
     }
 }

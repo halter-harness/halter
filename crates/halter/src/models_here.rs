@@ -16,6 +16,7 @@ use tokio::runtime::Handle;
 use crate::halter_home::{ProfilePlace, halter_home};
 use crate::key_test::{KeyToAdd, owner_of};
 use crate::local_models::program_name;
+use crate::local_run::ready_here;
 use crate::model_catalog::listed_model;
 use crate::model_choices::{
     KeyPlace, KeysToAdd, ModelChoices, OfNewSessions, Sources, WithKey, model_choices,
@@ -117,6 +118,7 @@ pub(crate) fn models_here(
     let of_new_sessions = profile
         .and_then(|place| std::fs::read_to_string(place.path()).ok())
         .and_then(|text| Profile::from_toml(&text).ok());
+    let local = ready_here(&list, setting);
     let session: Vec<_> = profiles_so_far(lines).collect();
     let today = utc_day(now);
     let sources = Sources {
@@ -126,6 +128,7 @@ pub(crate) fn models_here(
         providers: &providers,
         servers: &servers,
         agreed: &list.servers,
+        local: &local,
         machine: MACHINE,
         listed: &|profile| listed_model(profile, price_list::at_hand_in_home, &today),
     };

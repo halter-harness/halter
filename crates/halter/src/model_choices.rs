@@ -3,7 +3,7 @@
 
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
-use halter_core::model_list::{AddedServer, UsedModel};
+use halter_core::model_list::{AddedServer, LocalModel, UsedModel};
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::{DEFAULT_MAX_OUTPUT_TOKENS, ModelSettings, Prices, Profile};
 use halter_core::server_url::ServerUrl;
@@ -13,6 +13,7 @@ use url::Url;
 
 use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
+use crate::local_run::fill_local;
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
 use crate::models_here::{Looked, MACHINE};
 use crate::only_local::is_reached_here;
@@ -71,7 +72,8 @@ pub(crate) struct ProviderChoice {
 /// Everything the user can choose from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ModelChoices {
-    /// The model in use, then those used before, the last one first.
+    /// The model in use, those used before, the last one first, and then those that Halter can run
+    /// itself and never did.
     pub(crate) used: Vec<ModelChoice>,
     /// The providers with a key, and then the servers on this machine.
     pub(crate) providers: Vec<ProviderChoice>,
@@ -261,6 +263,8 @@ pub(crate) struct Sources<'a> {
     pub(crate) servers: &'a [LocalServer],
     /// The servers that the user agreed to send conversations to.
     pub(crate) agreed: &'a [AddedServer],
+    /// The models that Halter can run itself.
+    pub(crate) local: &'a [LocalModel],
     /// What a screen calls this machine.
     pub(crate) machine: &'static str,
     /// What a catalog says of the model of a profile, whether or not a key for it was found.
@@ -288,6 +292,10 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         .iter()
         .map(|server| provider_on_this_machine(server, sources.agreed, first, sources.machine));
     let providers: Vec<ProviderChoice> = hosted.chain(here).collect();
+    let local = sources.local.iter();
+    let local: Vec<ModelChoice> = local
+        .filter_map(|model| local_choice(model, first, sources.machine))
+        .collect();
     let mut lately: Vec<ModelChoice> = Vec::new();
     let own = sources.of_new_sessions.map(|profile| (profile, None));
     for (profile, filled) in sources.session.iter().rev().copied().chain(own) {
@@ -299,7 +307,8 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
             let mut here = providers
                 .iter()
                 .filter(|provider| provider.key == KeyPlace::NotNeeded)
-                .flat_map(|provider| &provider.models);
+                .flat_map(|provider| &provider.models)
+                .chain(&local);
             let here = here.find(|choice| is_one_model(&choice.profile.model, &profile.model));
             lately.push(ModelChoice {
                 last_used: last_used.map(|used| LastUsed::At(used.last_used)),
@@ -317,13 +326,20 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         {
             continue;
         }
-        let mut models = providers.iter().flat_map(ProviderChoice::usable);
+        let models = providers.iter().flat_map(ProviderChoice::usable);
+        let mut models = models.chain(&local);
         if let Some(found) = models.find(|choice| is_used(used, &choice.profile.model)) {
             let mut choice = found.clone();
             choice.last_used = Some(LastUsed::At(used.last_used));
             if known_effort(used.effort, &choice.efforts).is_some() {
                 choice.profile.model.effort = used.effort;
             }
+            lately.push(choice);
+        }
+    }
+    for choice in local {
+        let mut listed = lately.iter();
+        if !listed.any(|it| is_one_model(&it.profile.model, &choice.profile.model)) {
             lately.push(choice);
         }
     }
@@ -386,6 +402,40 @@ fn provider_choice(
         key: key.clone(),
         models: models.collect(),
     }
+}
+
+/// The choice of `model`, which Halter runs itself, for a session that began with the profile
+/// `first`. None when it has no file.
+fn local_choice(model: &LocalModel, first: &Profile, machine: &'static str) -> Option<ModelChoice> {
+    let settings = ModelSettings {
+        provider: Provider::Local,
+        id: model.id.clone(),
+        base_url: None,
+        api_key_env: None,
+        effort: None,
+        max_output_tokens: DEFAULT_MAX_OUTPUT_TOKENS,
+        window_tokens: Some(model.window_tokens),
+        max_turns: first.model.max_turns,
+        reads_pictures: None,
+        file_sha256: Some(model.file_sha256()?.to_owned()),
+    };
+    let mut profile = Profile {
+        model: settings,
+        price_usd_per_million_tokens: None,
+        context: first.context,
+        guards: first.guards,
+        schema_version: first.schema_version,
+    };
+    fill_local(&mut profile);
+    Some(ModelChoice {
+        prices: profile.price_usd_per_million_tokens.take(),
+        profile,
+        runs_on: machine.to_owned(),
+        window_tokens: Some(model.window_tokens),
+        efforts: Vec::new(),
+        last_used: None,
+        on_this_machine: None,
+    })
 }
 
 /// The settings for `model` of `provider`, with `effort` when it has that level.
@@ -543,6 +593,8 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     use halter_models::CannotUse;
+
+    use halter_core::model_list::{LocalFile, LocalModel as RunByHalter};
 
     use crate::models_here::FoundServer;
 
@@ -771,6 +823,7 @@ pub(crate) mod tests {
             providers: &providers(),
             servers,
             agreed,
+            local: &[],
             machine: "this Mac",
             listed: &on_the_lists,
         };
@@ -789,6 +842,7 @@ pub(crate) mod tests {
             providers: &providers(),
             servers: &servers(),
             agreed: &[],
+            local: &[],
             machine: "this Mac",
             listed: &on_the_lists,
         };
@@ -826,6 +880,71 @@ pub(crate) mod tests {
             choices.used[0].last_used,
             Some(LastUsed::At(used[0].last_used))
         );
+    }
+
+    /// A model that Halter runs itself, with a file whose checksum repeats `digit`.
+    fn run_by_halter(id: &str, digit: &str) -> RunByHalter {
+        RunByHalter {
+            id: id.to_owned(),
+            files: vec![LocalFile {
+                path: format!("/models/{digit}.gguf").into(),
+                bytes: 1,
+                sha256: digit.repeat(64),
+                changed: at("2026-12-20T10:00:00Z"),
+            }],
+            window_tokens: 65_536,
+            template: None,
+        }
+    }
+
+    #[test]
+    fn a_model_that_halter_runs_is_listed_once_with_the_window_it_has_now() {
+        let local = [
+            run_by_halter("example-8b", "a"),
+            run_by_halter("example-8b", "b"),
+            run_by_halter("example-30b", "c"),
+        ];
+        let text = format!(
+            "provider = \"local\"\nid = \"example-8b\"\nfile_sha256 = \"{}\"\n\
+             window_tokens = 131072\nmax_turns = 9",
+            "b".repeat(64)
+        );
+        let now = profile(&text);
+        let mut before = used("example-30b", Provider::Local, None, "2026-12-19T10:00:00Z");
+        before.file_sha256 = Some("c".repeat(64));
+        let sources = Sources {
+            session: &[(&now, None)],
+            of_new_sessions: None,
+            used: &[before],
+            providers: &[],
+            servers: &[],
+            agreed: &[],
+            local: &local,
+            machine: "this Mac",
+            listed: &on_the_lists,
+        };
+        let choices = model_choices(&sources, TODAY);
+        let facts = choices.used.iter().map(|choice| {
+            let file = choice.profile.model.file_sha256.as_deref().unwrap();
+            (&file[..1], choice.last_used)
+        });
+        assert_eq!(
+            facts.collect::<Vec<_>>(),
+            [
+                ("b", Some(LastUsed::Now)),
+                ("c", Some(LastUsed::At(at("2026-12-19T10:00:00Z")))),
+                ("a", None),
+            ]
+        );
+        for choice in choices.all() {
+            assert_eq!(choice.window_tokens, Some(65_536));
+            assert_eq!(choice.profile.model.window_tokens, Some(65_536));
+            assert_eq!(choice.profile.model.max_turns, Some(9));
+            assert_eq!(choice.runs_on, "this Mac");
+            assert_eq!(choice.prices.unwrap().output, 0.0);
+            let checked = choice.profile.check().map_err(|why| why.to_string());
+            assert_eq!(checked, Ok(()));
+        }
     }
 
     #[test]
@@ -934,6 +1053,7 @@ pub(crate) mod tests {
                 providers: &providers(),
                 servers: &[],
                 agreed: &[],
+                local: &[],
                 machine: "this Mac",
                 listed: &on_the_lists,
             };
@@ -974,6 +1094,7 @@ pub(crate) mod tests {
                 providers: &[],
                 servers: &[],
                 agreed: &[],
+                local: &[],
                 machine: "this Mac",
                 listed: &on_the_lists,
             };
@@ -1007,6 +1128,7 @@ pub(crate) mod tests {
                 providers: &[],
                 servers: &[],
                 agreed: &[],
+                local: &[],
                 machine: "this Mac",
                 listed: &on_the_lists,
             };
@@ -1048,6 +1170,7 @@ pub(crate) mod tests {
             providers: &[],
             servers: &[],
             agreed: &[],
+            local: &[],
             machine: "this Mac",
             listed: &on_the_lists,
         };
@@ -1069,6 +1192,7 @@ pub(crate) mod tests {
                 providers: &[],
                 servers: &[],
                 agreed: &[],
+                local: &[],
                 machine: "this Mac",
                 listed: &on_the_lists,
             };
@@ -1182,6 +1306,7 @@ pub(crate) mod tests {
             providers: &[],
             servers: &servers(),
             agreed: &[],
+            local: &[],
             machine: "this Mac",
             listed: &on_the_lists,
         };
@@ -1211,6 +1336,7 @@ pub(crate) mod tests {
             providers: &[],
             servers: &servers(),
             agreed: &[],
+            local: &[],
             machine: "this Mac",
             listed: &on_the_lists,
         };

@@ -51,6 +51,8 @@ pub struct LocalModel {
     /// Its files, the first part first. The checksum of the first is the one in a profile, and no
     /// two models in the list share it.
     pub files: Vec<LocalFile>,
+    /// The context window it gets on this machine, in tokens.
+    pub window_tokens: u64,
     /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,

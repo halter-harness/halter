@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use halter_core::model_list::{LocalFile, LocalModel, ModelList};
 use halter_core::sha256::sha256_hex;
 
+use crate::model_change::start_without_a_profile;
 use crate::scratch::Scratch;
 use crate::screen::{Last, OnTerminal};
 
@@ -26,6 +27,7 @@ fn know_of(scratch: &Scratch, ids: &[&str]) {
         list.local.push(LocalModel {
             id: (*id).to_owned(),
             files: vec![LocalFile::at(path, sha256_hex(id.as_bytes())).unwrap()],
+            window_tokens: 65_536,
             template: None,
         });
     }
@@ -116,6 +118,23 @@ fn a_reviewer_that_is_another_local_model_stops_neither_new_sessions_nor_the_ope
     halter
         .written
         .wait_for_a_row("This session goes on without what you turned on");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_model_that_halter_can_run_is_picked_without_a_key_or_a_server() {
+    let scratch = Scratch::on_disk("http://127.0.0.1:9/v1");
+    know_of(&scratch, &["example-8b"]);
+    let profile = home(&scratch).join("profile.toml");
+
+    let mut halter = start_without_a_profile(&scratch, &[]);
+    halter.written.wait_for_a_row("example-8b");
+    halter.press("\r");
+    halter.written.wait_for_a_row("Type what you want done");
+    let saved = fs::read_to_string(&profile).unwrap();
+    assert!(saved.contains("provider = \"local\""), "{saved}");
+    assert!(saved.contains(&sha256_hex(b"example-8b")), "{saved}");
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }

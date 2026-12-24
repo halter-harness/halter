@@ -210,6 +210,7 @@ mod tests {
                     sha256: digit.repeat(64),
                     changed: "2026-01-02T03:04:05Z".parse().unwrap(),
                 }],
+                window_tokens: 65_536,
                 template: None,
             },
             program: ProgramSource::new(archive).unwrap(),
