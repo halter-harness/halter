@@ -56,9 +56,8 @@ pub struct HelperTool {
 }
 
 impl HelperTool {
-    /// The tool that asks `helper`. Its input is a `question`.
-    #[must_use]
-    pub fn asking(self, helper: Helper) -> AddedTool {
+    /// What the session's model is told of the tool. Its input is a `question`.
+    pub(crate) fn spec(&self) -> ToolSpec {
         let mut input_schema = json!({
             "type": "object",
             "properties": {
@@ -72,12 +71,18 @@ impl HelperTool {
             "additionalProperties": false
         });
         input_schema.sort_all_objects();
+        ToolSpec {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            input_schema,
+        }
+    }
+
+    /// The tool that asks `helper`.
+    #[must_use]
+    pub fn asking(self, helper: Helper) -> AddedTool {
         AddedTool {
-            spec: ToolSpec {
-                name: self.name,
-                description: self.description,
-                input_schema,
-            },
+            spec: self.spec(),
             server: None,
             own: Some(OwnTool::Helper),
             // What the helper runs meets the gate itself.
