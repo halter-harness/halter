@@ -29,9 +29,8 @@ const STARTS_IN_A_MS: u128 = 40;
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
 
-/// How long the search for processes that are left may take. Halter gives a job that has to end two
-/// seconds, and the wait for one that takes no `SIGTERM` uses one of them.
-const SEARCH_LIMIT: Duration = Duration::from_millis(800);
+/// How long to wait for killed processes to be gone when none goes, before all are searched for again.
+const NONE_GOES: Duration = Duration::from_millis(10);
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -155,77 +154,76 @@ impl Processes {
     }
 }
 
-/// Kills all other processes that are in the sandbox now at one moment, since a stopped one can run
-/// again when another ends. The caller has made sure that this process's signals can't leave the
-/// sandbox.
-pub(crate) fn kill_all_at_once() {
-    let others: Vec<Other> = every_other().collect();
-    for other in others {
-        signal(other.pid, Signal::SIGKILL);
-    }
-}
-
-/// Kills every other process in the sandbox until it finds none, or for [`SEARCH_LIMIT`]. The caller
-/// has made sure that this process's signals can't leave the sandbox.
+/// Kills every other process in the sandbox until it finds none, or until `end`. The caller has made
+/// sure that this process's signals can't leave the sandbox.
 ///
 /// One signal to all of them would end this process too, and it misses a process that is just being
 /// made. A program that starts its successor and ends, again and again, could so outlive it.
-pub(crate) fn kill_every_other() {
-    // This runs in its own process, outside the clock Halter passes around.
-    let end = Instant::now() + SEARCH_LIMIT;
+pub(crate) fn kill_every_other(end: Instant) {
     loop {
-        let mut found = false;
-        for other in every_other() {
-            found = true;
-            kill_with_successors(other.pid, end);
+        // Each with the moment at which it was there.
+        let all = every_other(end).map(|other| (other.pid, Instant::now()));
+        let mut left: Vec<(Pid, Instant)> = all.collect();
+        // All get it at one moment, since a stopped one can run again when another ends, and one that
+        // can't end yet may wait for another.
+        for &(pid, _) in &left {
+            signal(pid, Signal::SIGKILL);
         }
-        if !found || Instant::now() >= end {
+        if left.is_empty() {
             return;
         }
-    }
-}
-
-/// Kills the process `pid`, and each that one of those killed here was starting then.
-///
-/// A killed process first finishes the system call that it is in. So one that was starting another
-/// is gone only once the other shows, with one of the next numbers.
-fn kill_with_successors(pid: Pid, end: Instant) {
-    let mut left = vec![pid];
-    while let Some(pid) = left.pop() {
         // This runs in its own process, outside the clock Halter passes around.
-        let killed = Instant::now();
-        signal(pid, Signal::SIGKILL);
-        while look_inside(pid).is_some() {
+        let mut last_gone = Instant::now();
+        while !left.is_empty() && last_gone.elapsed() < NONE_GOES {
             if Instant::now() >= end {
                 return;
             }
-            thread::yield_now();
+            if kill_successors(&mut left) {
+                last_gone = Instant::now();
+            } else {
+                thread::yield_now();
+            }
         }
-        let number = pid.as_raw().unsigned_abs();
-        left.extend(started_since((number, killed)).map(|other| other.pid));
     }
 }
 
-/// Every other process in the sandbox, found by asking for each number there is.
+/// Takes those of the killed processes in `left` out that are gone, and puts in what they had started
+/// last, killed too. Returns whether any was gone.
+///
+/// A killed process first finishes the system call that it is in. So one that was starting another is
+/// gone only once the other shows, with one of the next numbers.
+fn kill_successors(left: &mut Vec<(Pid, Instant)>) -> bool {
+    let gone = left.extract_if(.., |(pid, _)| look_inside(*pid).is_none());
+    let gone: Vec<_> = gone.collect();
+    for &(pid, was_there) in &gone {
+        for other in started_since((pid.as_raw().unsigned_abs(), was_there)) {
+            // This runs in its own process, outside the clock Halter passes around.
+            let now = Instant::now();
+            if !left.iter().any(|&(pid, _)| pid == other.pid) {
+                signal(other.pid, Signal::SIGKILL);
+                left.push((other.pid, now));
+            }
+        }
+    }
+    !gone.is_empty()
+}
+
+/// Every other process in the sandbox, found by asking for each number there is until `end`.
 ///
 /// Each new process gets the next free number, and this goes through them faster than programs can
 /// start others. A process shows before the one that made it can end. So this finds one of a row of
 /// programs that start one another. It goes on past the number that it began with, for those that
 /// started meanwhile.
-fn every_other() -> impl Iterator<Item = Other> {
+fn every_other(end: Instant) -> impl Iterator<Item = Other> {
     // This runs in its own process, outside the clock Halter passes around.
     let began = Instant::now();
     let me = Pid::this().as_raw().cast_unsigned();
-    let count = usize::try_from(LAST_PID).unwrap_or(usize::MAX);
+    let started_meanwhile = numbers_after(me)
+        .zip(1..)
+        .take_while(move |&(_, count)| count <= most_started_since(began));
     numbers_after(me)
-        .take(count)
-        .chain(
-            numbers_after(me)
-                .zip(1..)
-                .map_while(move |(number, count)| {
-                    (count <= most_started_since(began)).then_some(number)
-                }),
-        )
+        .chain(started_meanwhile.map(|(number, _)| number))
+        .take_while(move |_| Instant::now() < end)
         .filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())))
 }
 

@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
@@ -23,7 +23,7 @@ use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
 use crate::sandbox_pause::{
-    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_all_at_once, kill_every_other,
+    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_every_other,
 };
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
@@ -77,8 +77,12 @@ pub(crate) fn seatbelt_entry(
     let _ = status.write_all(line.as_bytes());
     drop(status);
     match line_to_halter {
-        Some(line) if line.close_since_bash_ended() => kill_the_paused(),
-        Some(_) => end_a_job(),
+        Some(line) => {
+            if !line.close_since_bash_ended() {
+                ask_everything_to_end();
+            }
+            kill_a_job(grace);
+        }
         None => end_everything(),
     }
     match ended {
@@ -186,16 +190,18 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
     if !stop.wait() {
         return;
     }
+    // This runs in its own process, outside the clock Halter passes around. Halter kills this
+    // process's group after the whole grace, so the kill here comes first.
+    let time_to_kill = Instant::now() + grace / 2;
     if line.is_some_and(|line| line.close_if_paused(grace / 4)) {
-        kill_the_paused();
+        kill_a_job(grace);
         return;
     }
     ask_everything_to_end();
-    // This runs in its own process, outside the clock Halter passes around. Halter kills this
-    // process's group after the whole grace, so the kill here comes first.
-    thread::sleep(grace / 2);
+    thread::sleep(time_to_kill.saturating_duration_since(Instant::now()));
     if line.is_some() {
-        end_a_job();
+        ask_everything_to_end();
+        kill_a_job(grace);
     } else {
         end_everything();
     }
@@ -216,28 +222,17 @@ pub(crate) fn end_everything() {
     kill_everything();
 }
 
-/// Ends every process of a job as [`end_everything`] does, and one that is just being made too.
+/// Kills every process of a job, one that is just being made too. A paused one does not run again.
+/// This may not return, as with [`end_everything`].
 ///
-/// The search for those takes tens of milliseconds, which a job can spend and each short command
-/// should not.
-fn end_a_job() {
-    ask_everything_to_end();
+/// A process can be in the middle of starting a program, in a pause too when it moved there, so it is
+/// given the same time to finish. The search for those just being made takes tens of milliseconds,
+/// which a job can spend and each short command should not.
+fn kill_a_job(grace: Duration) {
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
-    kill_every_other();
-    kill_everything();
-}
-
-/// Kills every process of a paused job without having it run again. This may not return, as with
-/// [`end_everything`].
-///
-/// One that moved in the pause can be in the middle of starting a program, so it is given the same
-/// time to finish.
-fn kill_the_paused() {
-    // This runs in its own process, outside the clock Halter passes around.
-    thread::sleep(STARTING_PAUSE);
-    kill_all_at_once();
-    kill_every_other();
+    // It begins when half of the grace is over at most, and ends before Halter's own kill.
+    kill_every_other(Instant::now() + grace * 3 / 8);
     kill_everything();
 }
 
