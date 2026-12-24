@@ -535,6 +535,7 @@ mod tests {
         CheckThatNeverEnded(&'static str),
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
+        RewindWithNoSnapshotAfter(u64, &'static str),
         RewindOfTheConversation(u64),
     }
 
@@ -599,6 +600,9 @@ mod tests {
             }
             Did::CutOffRewind(target, before, after) => {
                 rewind(target, both, Some(before), Some(after), true)
+            }
+            Did::RewindWithNoSnapshotAfter(target, before) => {
+                rewind(target, both, Some(before), None, false)
             }
             Did::RewindOfTheConversation(target) => {
                 rewind(target, "conversation", None, None, false)
@@ -896,11 +900,15 @@ mod tests {
             assert_eq!(left_alone(&plan), [left("x", reason)]);
             assert_eq!(plan.calls_without_checkpoint, 1 + without);
         }
-        // A rewind of the conversation alone needs no snapshot and is no call.
-        let did = vec![Did::Call("a", "b"), Did::RewindOfTheConversation(0)];
-        let plan = Story::new(disk, did).plan("b");
-        assert_eq!(restored(&plan), [put_back("x", "2", "1")]);
-        assert_eq!(plan.calls_without_checkpoint, 0);
+        // A rewind is no call, whether it needs no snapshot or could not take its last one.
+        for rewind in [
+            Did::RewindOfTheConversation(0),
+            Did::RewindWithNoSnapshotAfter(0, "b"),
+        ] {
+            let plan = Story::new(disk, vec![Did::Call("a", "b"), rewind]).plan("b");
+            assert_eq!(restored(&plan), [put_back("x", "2", "1")]);
+            assert_eq!(plan.calls_without_checkpoint, 0);
+        }
     }
 
     #[test]
