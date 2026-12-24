@@ -221,10 +221,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     pub(super) fn go_on(&mut self) -> Vec<u32> {
         self.moved_too_late = None;
         let paused = self.jobs.paused().collect();
-        self.jobs.go_on();
+        // First the ports, so that a job that goes on finds those of the others.
         if let Some(sandbox) = &self.sandbox {
             sandbox.open_job_ports();
         }
+        self.jobs.go_on();
         paused
     }
 
