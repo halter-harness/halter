@@ -24,6 +24,13 @@ pub(crate) fn copy_code(text: &str) -> String {
     format!("\u{1b}]52;c;{}\u{7}", base64(text.as_bytes()))
 }
 
+/// Whether the user came to this machine over SSH, so its clipboard and its windows are not the ones
+/// they see. `variable` reads the environment.
+pub(crate) fn is_over_ssh(variable: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| variable(name).is_some_and(|value| !value.is_empty());
+    set("SSH_CONNECTION") || set("SSH_TTY")
+}
+
 /// Where Halter's copies go besides the terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Clipboard {
@@ -56,9 +63,8 @@ impl Clipboard {
         variable: impl Fn(&str) -> Option<String>,
     ) -> Clipboard {
         let set = |name: &str| variable(name).is_some_and(|value| !value.is_empty());
-        let over_ssh = set("SSH_CONNECTION") || set("SSH_TTY");
         let tool: Option<&[&str]> = match os {
-            _ if over_ssh => None,
+            _ if is_over_ssh(&variable) => None,
             "macos" => Some(&["pbcopy"]),
             _ if set("WAYLAND_DISPLAY") => Some(&["wl-copy"]),
             _ if set("DISPLAY") => Some(&["xclip", "-selection", "clipboard"]),

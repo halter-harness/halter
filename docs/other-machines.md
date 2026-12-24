@@ -12,7 +12,7 @@ The model's key has to be in the environment of that machine. When Halter doesn'
 
 ## Files and pictures
 
-A file you drop on the window gives a path on your own machine, which says nothing over SSH. Copy the file over and name it with `@`:
+Ctrl+V takes a picture from the clipboard of the machine Halter runs on, and a file you drop on the window gives a path on your own machine. Neither works over SSH. Copy the file over and name it with `@`:
 
 ```sh
 scp error.png buildbox:/tmp/
