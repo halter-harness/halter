@@ -1,6 +1,5 @@
 //! The processes of a macOS sandbox, found among all of the computer's, which Halter lists.
 
-use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
@@ -27,15 +26,11 @@ const LAST_PID: u32 = 99_999;
 /// the search would otherwise go through all numbers.
 const STARTS_IN_A_MS: u128 = 40;
 
-/// The same while programs start others as fast as they can. To ask for as many takes longer.
-const MOST_STARTS_IN_A_MS: u128 = 300;
-
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
 
-/// How long to wait for killed processes when none goes and none comes, before all are searched for
-/// again.
-const NOTHING_CHANGES: Duration = Duration::from_millis(10);
+/// How long to wait for killed processes to be gone when none goes, before all are searched for again.
+const NONE_GOES: Duration = Duration::from_millis(10);
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -104,8 +99,7 @@ impl Processes {
         // A list leaves out a process that is still being made, though it has its number already. So
         // this goes back to the list before, and a pause takes two looks.
         let last_reader = self.last_reader.replace((reader, asked));
-        let last_reader = last_reader.unwrap_or((reader, asked));
-        for other in started_since(last_reader, STARTS_IN_A_MS) {
+        for other in started_since(last_reader.unwrap_or((reader, asked))) {
             if !others.iter().any(|seen| seen.pid == other.pid) {
                 others.push(other);
             }
@@ -160,95 +154,75 @@ impl Processes {
     }
 }
 
-/// Kills every other process in the sandbox until two searches in a row find none, or until `end`. The
-/// caller has made sure that this process's signals can't leave the sandbox.
+/// Kills every other process in the sandbox until it finds none, or until `end`. The caller has made
+/// sure that this process's signals can't leave the sandbox.
 ///
 /// One signal to all of them would end this process too, and it misses a process that is just being
 /// made. A program that starts its successor and ends, again and again, could so outlive it.
 pub(crate) fn kill_every_other(end: Instant) {
-    let mut found_none = false;
-    let (began, mut searches, mut follows, mut found) = (Instant::now(), 0, 0, 0);
-    // This runs in its own process, outside the clock Halter passes around.
-    while Instant::now() < end {
-        // Each with the last moment at which it was there.
+    loop {
+        // Each with the moment at which it was there.
         let all = every_other(end).map(|other| (other.pid, Instant::now()));
         let mut left: Vec<(Pid, Instant)> = all.collect();
-        searches += 1;
-        found += left.len();
         // All get it at one moment, since a stopped one can run again when another ends, and one that
         // can't end yet may wait for another.
         for &(pid, _) in &left {
             signal(pid, Signal::SIGKILL);
         }
-        // A search can be passed by a program that starts its first successor during it.
-        if left.is_empty() && found_none {
-            eprintln!(
-                "NOTES done: {searches} searches, {found} found, {follows} follows, {:?}",
-                began.elapsed()
-            );
+        if left.is_empty() {
             return;
         }
-        found_none = left.is_empty();
-        let mut last_change = Instant::now();
-        while !left.is_empty() && last_change.elapsed() < NOTHING_CHANGES && Instant::now() < end {
-            if kill_successors(&mut left, end) {
-                follows += 1;
-                last_change = Instant::now();
+        // This runs in its own process, outside the clock Halter passes around.
+        let mut last_gone = Instant::now();
+        while !left.is_empty() && last_gone.elapsed() < NONE_GOES {
+            if Instant::now() >= end {
+                return;
+            }
+            if kill_successors(&mut left) {
+                last_gone = Instant::now();
             } else {
                 thread::yield_now();
             }
         }
     }
-    eprintln!(
-        "NOTES time is up: {searches} searches, {found} found, {follows} follows, {:?}",
-        began.elapsed()
-    );
 }
 
-/// Kills what the killed processes in `left` were starting, and puts it in. Takes those out that are
-/// gone. Returns whether it did any of that. It looks for none after `end`.
+/// Takes those of the killed processes in `left` out that are gone, and puts in what they had started
+/// last, killed too. Returns whether any was gone.
 ///
-/// A killed process first finishes the system call that it is in. So one that was starting another
-/// dies only once the other runs, which has one of the next numbers. The other can be killed before it
-/// does the same only for a moment, so this doesn't wait until the first one is gone.
-fn kill_successors(left: &mut Vec<(Pid, Instant)>, end: Instant) -> bool {
-    let mut seen: BTreeSet<i32> = left.iter().map(|(pid, _)| pid.as_raw()).collect();
-    let mut successors = Vec::new();
-    let mut one_is_gone = false;
-    left.retain_mut(|(pid, was_there)| {
-        // This runs in its own process, outside the clock Halter passes around.
-        let now = Instant::now();
-        let is_gone = look_inside(*pid).is_none();
-        let starts_in_a_ms = if is_gone {
-            one_is_gone = true;
-            MOST_STARTS_IN_A_MS
-        } else {
-            *was_there = now;
-            STARTS_IN_A_MS
-        };
-        let known = (pid.as_raw().unsigned_abs(), *was_there);
-        let started = started_since(known, starts_in_a_ms).take_while(|_| Instant::now() < end);
-        for other in started {
-            if seen.insert(other.pid.as_raw()) {
+/// A killed process first finishes the system call that it is in. So one that was starting another is
+/// gone only once the other shows, with one of the next numbers.
+fn kill_successors(left: &mut Vec<(Pid, Instant)>) -> bool {
+    let gone = left.extract_if(.., |(pid, _)| look_inside(*pid).is_none());
+    let gone: Vec<_> = gone.collect();
+    for &(pid, was_there) in &gone {
+        for other in started_since((pid.as_raw().unsigned_abs(), was_there)) {
+            // This runs in its own process, outside the clock Halter passes around.
+            let now = Instant::now();
+            if !left.iter().any(|&(pid, _)| pid == other.pid) {
                 signal(other.pid, Signal::SIGKILL);
-                successors.push((other.pid, Instant::now()));
+                left.push((other.pid, now));
             }
         }
-        !is_gone
-    });
-    let found_one = !successors.is_empty();
-    left.append(&mut successors);
-    one_is_gone || found_one
+    }
+    !gone.is_empty()
 }
 
 /// Every other process in the sandbox, found by asking for each number there is until `end`.
 ///
 /// Each new process gets the next free number, and this goes through them faster than programs can
-/// start others. A process shows before the one that made it can end. So this overtakes a row of
-/// programs that start one another, and finds one of them.
+/// start others. A process shows before the one that made it can end. So this finds one of a row of
+/// programs that start one another. It goes on past the number that it began with, for those that
+/// started meanwhile.
 fn every_other(end: Instant) -> impl Iterator<Item = Other> {
-    numbers_after(Pid::this().as_raw().unsigned_abs())
-        // This runs in its own process, outside the clock Halter passes around.
+    // This runs in its own process, outside the clock Halter passes around.
+    let began = Instant::now();
+    let me = Pid::this().as_raw().cast_unsigned();
+    let started_meanwhile = numbers_after(me)
+        .zip(1..)
+        .take_while(move |&(_, count)| count <= most_started_since(began));
+    numbers_after(me)
+        .chain(started_meanwhile.map(|(number, _)| number))
         .take_while(move |_| Instant::now() < end)
         .filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())))
 }
@@ -256,6 +230,11 @@ fn every_other(end: Instant) -> impl Iterator<Item = Other> {
 /// All numbers that a process can have, in the order in which macOS gives them after `number`.
 fn numbers_after(number: u32) -> impl Iterator<Item = u32> {
     (number + 1..=LAST_PID).chain(1..=number.min(LAST_PID))
+}
+
+/// More processes than can have started since `then`.
+fn most_started_since(then: Instant) -> u128 {
+    (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS
 }
 
 /// What the process `pid` does when it is in the sandbox, has not ended and is not this one.
@@ -274,19 +253,16 @@ fn look_inside(pid: Pid) -> Option<Other> {
     Some(Other { state, ..seen })
 }
 
-/// Those in the sandbox that started since the process `known` did, which was there at `then`.
+/// Those in the sandbox that started since the process `reader` did, which was asked for at `asked`.
 ///
-/// A program that starts its successor and ends, again and again, has a new number each time this
-/// process can look. But each successor gets the next free one, so to ask for the numbers after
-/// `known` one by one overtakes it. This asks for more of them than can have been given out by the time
-/// it ends, when no more than `starts_in_a_ms` are given out in a millisecond.
-fn started_since(
-    (known, then): (u32, Instant),
-    starts_in_a_ms: u128,
-) -> impl Iterator<Item = Other> {
-    numbers_after(known)
+/// A list is a few milliseconds old when it comes. So a program that starts its successor and ends,
+/// again and again, is in none that this process can still find it by. But each successor gets the
+/// next free number, so to ask for the numbers after `reader` one by one overtakes it. This asks for
+/// more of them than can have been given out by the time it ends.
+fn started_since((reader, asked): (u32, Instant)) -> impl Iterator<Item = Other> {
+    numbers_after(reader)
         .zip(1..)
-        .take_while(move |&(_, count)| count <= (then.elapsed().as_millis() + 1) * starts_in_a_ms)
+        .take_while(move |&(_, count)| count <= most_started_since(asked))
         .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
 }
 

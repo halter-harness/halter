@@ -179,20 +179,21 @@ async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
     let place = Place::new();
     let lines = lines_of_pipe(&place.path("work/held"));
     let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
-    let shell = numbered_job_shell(&place, 1);
-    jobs.start(1, STARTS_SUCCESSORS.to_owned(), shell)
-        .expect("there is room");
+    for job in 1..=5 {
+        let shell = numbered_job_shell(&place, job);
+        jobs.start(job, STARTS_SUCCESSORS.to_owned(), shell)
+            .expect("there is room for five jobs");
+    }
     let lines = tokio::task::spawn_blocking(|| {
-        let said = lines.recv_timeout(Duration::from_secs(3));
-        assert_eq!(said.as_deref(), Ok("left"));
+        for _ in 1..=5 {
+            let said = lines.recv_timeout(Duration::from_secs(3));
+            assert_eq!(said.as_deref(), Ok("left"));
+        }
         lines
     });
     let lines = lines.await.unwrap();
 
-    let ended = within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
-    for ended in ended {
-        println!("job {}: {}", ended.job, ended.output.take_unseen().text);
-    }
+    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
 
     nothing_holds_it(&lines);
 }
