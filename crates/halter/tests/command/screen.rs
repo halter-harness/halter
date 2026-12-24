@@ -84,6 +84,9 @@ const FOCUS_LOST: &str = "\u{1b}[O";
 /// The terminal's bell.
 const BELL: &str = "\u{7}";
 
+/// What the terminal shows while the first session is made ready.
+const GETTING_READY: &str = "Getting the session ready";
+
 /// Halter's question for the terminal's background colour.
 const ASK_BACKGROUND: &str = "\u{1b}]11;?";
 
@@ -423,9 +426,15 @@ impl OnTerminal {
     /// no early press, and waits until a row says `wanted`.
     pub(crate) fn press_once_in_sight(&mut self, keys: &str, wanted: &str) {
         for _ in 0..3 {
+            let before = self.written.text().len();
             self.press(keys);
             while self.written.read_within(1050) {
                 if self.written.has_a_row(wanted) {
+                    return;
+                }
+                // The key was taken, and another one would go to the session's own screen.
+                if self.written.text()[before..].contains(GETTING_READY) {
+                    self.written.wait_for_a_row(wanted);
                     return;
                 }
             }
@@ -609,6 +618,29 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
             ..
         }
     ));
+}
+
+#[test]
+fn the_terminal_says_that_the_session_is_made_ready_until_the_screen_opens() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let said = format!("\u{1b}7{GETTING_READY}");
+    let wiped = "\u{1b}8\u{1b}[J";
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let before_the_screen = written.split(ASK_BACKGROUND).next().unwrap();
+    assert_eq!(before_the_screen, format!("{said}{wiped}"));
+
+    // A start that fails takes the words away too, and then says why.
+    let refused = OnTerminal::run(&scratch, &["--profile", "no-such-profile.toml"], &[]);
+    let (ended, written) = refused.end_with(Last::Keys(""));
+    assert_ne!(ended.status.code(), Some(0));
+    assert!(
+        written.starts_with(&format!("{said}{wiped}halter: ")),
+        "{written:?}"
+    );
 }
 
 #[test]
