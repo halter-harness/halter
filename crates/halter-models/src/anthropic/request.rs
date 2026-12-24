@@ -181,7 +181,7 @@ fn assistant_from_blocks(blocks: &[Block]) -> Value {
 mod tests {
     use super::*;
     use crate::picture_data::made_up_picture;
-    use crate::turn_requests::{turn_requests, with_clears_of};
+    use crate::turn_requests::{compacted_request, turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
     use halter_core::model::Effort;
 
@@ -497,5 +497,33 @@ mod tests {
                 {"type": "text", "text": "next"},
             ]}])
         );
+    }
+
+    #[test]
+    fn a_compaction_leaves_calls_and_results_and_no_thinking_from_before_it() {
+        let call = |id: &str| json!({"type": "tool_use", "id": id, "name": "shell", "input": {}});
+        let thinking = json!({"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"});
+        let reply = |id: &str| ProviderContent {
+            provider: Provider::Anthropic,
+            message: json!({"role": "assistant", "content": [thinking, call(id)]}),
+        };
+        let written = body("m", &compacted_request(&reply("call_2"), &reply("call_3")));
+        let messages = written["messages"].as_array().expect("a body has messages");
+        let texts = ["Fix it.", "Digest 1.", "The words."];
+        assert_eq!(
+            messages[0],
+            json!({"role": "user", "content": texts.map(|text| json!({"type": "text", "text": text}))})
+        );
+        assert_eq!(
+            messages[1],
+            json!({"role": "assistant", "content": [call("call_2")]})
+        );
+        assert_eq!(messages[2]["content"][0]["tool_use_id"], "call_2");
+        assert_eq!(
+            messages[3],
+            json!({"role": "assistant", "content": [thinking, call("call_3")]})
+        );
+        assert_eq!(messages[4]["content"][0]["tool_use_id"], "call_3");
+        assert_eq!(messages.len(), 5);
     }
 }

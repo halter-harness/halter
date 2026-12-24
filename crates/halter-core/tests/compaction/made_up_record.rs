@@ -8,7 +8,7 @@ use halter_core::event::Line;
 use halter_core::user_check::check_now;
 use serde_json::{Value, json};
 
-const LONG_RUN_RECORD: &str = include_str!("../fixtures/long_run_record.jsonl");
+pub(crate) const LONG_RUN_RECORD: &str = include_str!("../fixtures/long_run_record.jsonl");
 
 /// A record in a workspace at `/work/shop`, built line by line.
 pub(crate) struct Record {
@@ -111,6 +111,21 @@ impl Record {
             "duration_ms": 5, "bytes_left_out": 0});
         self.add("check_finished", finished);
         number
+    }
+
+    /// Takes the conversation back to the line `target`, with nothing said about it.
+    pub(crate) fn rewind_conversation(&mut self, target: u64) {
+        let nothing = json!({"ignored_folders": [], "changed_large_files": [],
+            "unreadable_files": [], "nested_repositories": [], "outside_folders": [],
+            "more_paths": 0});
+        let receipt = json!({"restored": [], "more_restored": 0, "left_alone": [],
+            "more_left_alone": 0, "not_tracked": nothing, "repository": null, "outside": [],
+            "network_known": true, "calls_without_checkpoint": 0, "files_untouched": null});
+        let rewound = json!({"target": target, "kind": "conversation", "receipt": receipt,
+            "message": null, "workspace_after": null, "closed_late": false});
+        self.add("rewound", rewound);
+        let line = self.lines.last_mut().expect("the line was added");
+        line.parent = Some(target);
     }
 
     pub(crate) fn digest(&self, given: &Given) -> String {
