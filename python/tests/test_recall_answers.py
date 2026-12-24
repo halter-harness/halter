@@ -3,7 +3,6 @@
 import json
 import sys
 from pathlib import Path
-from random import Random
 from typing import Any
 
 import pytest
@@ -15,11 +14,11 @@ from halter_harness.recall_answers import (
     count,
     decide,
     decisions,
+    good_questions,
     grade,
     groups,
     main,
     opened,
-    written_questions,
 )
 
 # Stands in for `halter recall-answers`. It answers every question with option B at $1, and does
@@ -362,83 +361,121 @@ WRITTEN = [
 ]
 
 
-def test_written_questions_keep_their_right_answer_when_the_options_move() -> None:
-    questions = written_questions(f"Here:\n{json.dumps(WRITTEN)}\nDone.", Random("made up"))
-    rights = [one["options"][one["right"]] for one in questions]
-    assert rights == ["a0", "b1", "c2", "d3", "a4"]
-    assert [one["right"] for one in questions] != [0, 1, 2, 3, 0]
-    assert {one["kind"] for one in questions} == {"decision"}
-    assert [one["id"] for one in questions] == [f"decision-{n}" for n in range(1, 6)]
+def test_only_good_questions_are_taken_from_a_reply() -> None:
+    bad = [
+        "why?",
+        {"text": "why?"},
+        {**WRITTEN[0], "text": "five options?", "options": ["a", "b", "c", "d", "e"]},
+        {**WRITTEN[0], "text": "two alike?", "options": ["a", "a", "b", "c"]},
+        {**WRITTEN[0], "text": "past the end?", "right": 4},
+        {**WRITTEN[0], "text": "before the start?", "right": -1},
+    ]
+    text = f"Here:\n{json.dumps([*bad, *WRITTEN, WRITTEN[1]])}\nDone."
+    assert good_questions(text) == WRITTEN
+    assert good_questions(text, {"why 0?", "why 3?"}) == [WRITTEN[1], WRITTEN[2], WRITTEN[4]]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        None,
-        "I can't.",
-        "[1, 2]",
-        "[{]",
-        json.dumps(WRITTEN[:4]),
-        json.dumps([*WRITTEN, WRITTEN[0]]),
-        json.dumps([*WRITTEN[:4], {**WRITTEN[4], "options": ["a", "b", "c", "d", "e"]}]),
-        json.dumps([*WRITTEN[:4], {**WRITTEN[4], "right": 4}]),
-        json.dumps([*WRITTEN[:4], {**WRITTEN[4], "right": -1}]),
-        json.dumps([*WRITTEN[:4], {**WRITTEN[4], "options": ["a", "a", "b", "c"]}]),
-        json.dumps([*WRITTEN[:4], {"text": "why?"}]),
-    ],
-)
-def test_a_reply_without_five_good_questions_gives_none(text: str | None) -> None:
-    assert written_questions(text, Random("made up")) == []
+@pytest.mark.parametrize("text", [None, "I can't.", "[1, 2]", "[{]", "[]"])
+def test_a_reply_without_a_list_of_questions_gives_none(text: str | None) -> None:
+    assert good_questions(text) == []
+
+
+def replies(first: str, later: str = "no") -> dict[str, Any]:
+    """What the stand-in says at first, and once some questions are there already."""
+    return {"Write seven": {"text": first}, "written already": {"text": later}}
+
+
+def decided(setup: Setup) -> list[dict[str, Any]]:
+    lines = (setup.folder / "decisions.jsonl").read_text().splitlines()
+    return [json.loads(line) for line in lines]
 
 
 def test_questions_on_decisions_are_written_from_the_sessions_with_their_reasoning(
     setup: Setup,
 ) -> None:
     (setup.folder / "decisions.jsonl").unlink()
-    setup.script({"s0": {"text": json.dumps(WRITTEN)}, "s1": {"text": "no"}})
-    assert setup.main("decide") == 1
-    assert setup.main("run") == 1, "a session has no questions on decisions"
-    setup.script({"s1": {"text": json.dumps(WRITTEN)}})
+    setup.script(replies(json.dumps([*WRITTEN, {**WRITTEN[0], "text": "one more?"}])))
     assert setup.main("decide") == 0
-    assert [one["session"] for one in setup.asked()] == ["s0", "s1", "s1"]
+    assert [one["session"] for one in setup.asked()] == ["s0", "s1"]
     argv = json.loads(setup.halter.with_name("argv.json").read_text())
     assert argv[-1] == str(setup.folder / "with-reasons")
+    questions = decided(setup)[0]["questions"]
+    rights = [one["options"][one["right"]] for one in questions]
+    assert rights == ["a0", "b1", "c2", "d3", "a4"], "the right answer stays right"
+    assert [one["right"] for one in questions] != [0, 1, 2, 3, 0], "the options were moved"
+    assert {one["kind"] for one in questions} == {"decision"}
+    assert [one["id"] for one in questions] == [f"decision-{n}" for n in range(1, 6)]
     assert setup.main("run") == 0
 
 
-def test_writing_questions_stops_at_its_cap_and_names_it(setup: Setup) -> None:
+def test_a_session_with_too_few_questions_is_asked_for_others(setup: Setup) -> None:
     (setup.folder / "decisions.jsonl").unlink()
-    setup.script({"s": {"text": json.dumps(WRITTEN)}})
-    profile = setup.root / "profile.toml"
-    done = decide(setup.halter, profile, setup.folder, 0.5, "made up")
-    assert (done["complete"], done["cost_usd"]) == (False, 1.0)
-    assert "cap of $0.5" in done["stopped"]
-    assert len(setup.asked()) == 1
-    assert decide(setup.halter, profile, setup.folder, 1.5, "made up") == {
-        "complete": True,
-        "stopped": None,
-        "cost_usd": 2.0,
-    }
+    setup.script(replies(json.dumps(WRITTEN[:4]), json.dumps(WRITTEN[3:])))
+    assert setup.main("decide") == 0
+    first, second = [one["asked"]["message"] for one in setup.asked()][:2]
+    assert "why 0?" not in first
+    assert "- why 0?\n- why 1?\n- why 2?\n- why 3?\n" in second
+    lines = decided(setup)
+    assert [len(line["questions"]) for line in lines] == [0, 5, 0, 5]
+    assert [one["text"] for one in lines[1]["questions"]] == [f"why {n}?" for n in range(5)]
 
 
-def test_two_replies_in_a_row_without_questions_stop_the_writing_and_are_kept(
+def test_two_sessions_without_questions_stop_the_writing_and_the_next_run_asks_others_first(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     setup = Setup(tmp_path, sessions=6)
     (setup.folder / "decisions.jsonl").unlink()
+    call = {"text": None, "calls": [{"command": "true"}]}
     good = {"text": json.dumps(WRITTEN)}
-    call = {"text": None, "calls": [{"command": "ls"}]}
     setup.script({"s0": {"text": "no"}, "s1": good, "s2": call, "s3": FAILED})
     assert setup.main("decide") == 1
-    assert "2 replies in a row" in json.loads(capsys.readouterr().out)["stopped"]
-    assert [one["session"] for one in setup.asked()] == ["s0", "s1", "s2", "s3"]
-    lines = (setup.folder / "decisions.jsonl").read_text().splitlines()
-    assert [json.loads(line).get("unusable") for line in lines] == [
+    shown = capsys.readouterr()
+    assert shown.err.splitlines()[2:4] == [
+        "0 of 6 sessions have five questions, $3.00 spent",
+        "1 of 6 sessions have five questions, $4.00 spent",
+    ]
+    ended = json.loads(shown.out)
+    assert ended["stopped"] == "2 sessions in a row gave no five good questions"
+    assert (ended["complete"], ended["cost_usd"]) == (False, 10.0)
+    asked = [one["session"] for one in setup.asked()]
+    assert asked == [*["s0"] * 3, "s1", *["s2"] * 3, *["s3"] * 3]
+    assert [decided(setup)[at]["reply"] for at in (0, 4, 7)] == [
         {"text": "no", "calls": [], "failure": None},
-        None,
-        {"text": None, "calls": [{"command": "ls"}], "failure": None},
+        {"text": None, "calls": [{"command": "true"}], "failure": None},
         {"text": None, "calls": [], "failure": {"kind": "timed_out"}},
     ]
+    setup.script({"s": good})
+    assert setup.main("decide") == 0
+    assert [one["session"] for one in setup.asked()][10:] == ["s4", "s5", "s0", "s2", "s3"]
+
+
+def test_writing_questions_stops_at_its_cap_and_goes_on_with_what_is_there(setup: Setup) -> None:
+    (setup.folder / "decisions.jsonl").unlink()
+    setup.script(replies(json.dumps(WRITTEN[:4]), json.dumps(WRITTEN[4:])))
+    profile = setup.root / "profile.toml"
+    done = decide(setup.halter, profile, setup.folder, 0.5, "made up")
+    assert done == {
+        "complete": False,
+        "stopped": "the cap of $0.5 is spent, earlier runs included",
+        "cost_usd": 1.0,
+    }
+    assert len(setup.asked()) == 1
+    done = decide(setup.halter, profile, setup.folder, 4.5, "made up")
+    assert done == {"complete": True, "stopped": None, "cost_usd": 4.0}
+    of_s0 = [line for line in decided(setup) if line["session"] == "s0"]
+    assert [len(line["questions"]) for line in of_s0] == [0, 5]
+
+
+def test_questions_of_another_model_are_not_mixed_in(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (setup.folder / "decisions.jsonl").unlink()
+    setup.script(replies(json.dumps(WRITTEN)))
+    assert setup.main("decide") == 0
+    (setup.root / "profile.toml").write_text("another model")
+    assert setup.main("decide") == 1
+    assert "another model or prompt" in capsys.readouterr().out
+    assert len(setup.asked()) == 2
 
 
 def test_a_model_with_no_right_answer_to_a_kind_of_question_counts_as_none_right() -> None:

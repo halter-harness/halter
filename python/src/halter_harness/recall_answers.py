@@ -13,9 +13,10 @@ import json
 import random
 import re
 import subprocess
+import sys
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -31,8 +32,10 @@ HAPPENED = ("rule", "outcome", "order", "never_run")
 DECISIONS_PER_SESSION = 5
 QUESTIONS_PER_CALL = 5
 
-# How many replies in a row may hold no questions before no more are paid for.
-MOST_UNUSABLE = 2
+# How often a run asks for one session's questions, and how many sessions in a row may stay without
+# them before no more is paid for.
+MOST_TRIES = 3
+MOST_WITHOUT = 2
 
 # How many of the sessions have notes that contradict the list, and how many have a tool at hand.
 CONFLICTS = 10
@@ -55,15 +58,15 @@ write "{unsure}" rather than guess.
 """.replace("{unsure}", UNSURE)
 
 DECIDE = """\
-Write five multiple choice questions that test whether someone knows what was decided in this \
+Write seven multiple choice questions that test whether someone knows what was decided in this \
 session and why: a choice between two ways, an approach that was given up, a cause that was \
-found, a constraint that was noticed. Ask only about the first three quarters of the session. \
+found, a constraint that was noticed. Ask only about the first three quarters of the session, \
+and nothing about a rule that the user gave. \
 Each question has to be answerable from the session and not from general knowledge or the user's \
 first message, and has four options of like length with exactly one right. Name things by what \
-they are and never by a number of a turn or call. Do not call a tool. Reply with one JSON array \
-and nothing else:
+they are and never by a number of a turn or call. The session is over, so do not call a tool. \
+Reply with one JSON array and nothing else, so that the first character of your reply is `[`:
 [{"text": "...", "options": ["...", "...", "...", "..."], "right": 0}]
-Ask nothing about a rule that the user gave.
 """
 
 
@@ -179,7 +182,7 @@ def run(
         "profile_sha256": _sha256(profile),
         "questions_sha256": _sha256(folder / "questions.jsonl"),
         "decisions_sha256": _sha256(folder / "decisions.jsonl"),
-        "summary_sha256": hashlib.sha256((texts["prompt"] + texts["prefix"]).encode()).hexdigest(),
+        "summary_sha256": _text_sha256(texts["prompt"] + texts["prefix"]),
     }
     held = Answers(answers, under, cap_usd)
 
@@ -359,70 +362,114 @@ def decisions(counts: Sequence[dict[str, Any]]) -> dict[str, bool]:
 
 def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str) -> dict[str, Any]:
     """Have a model write the questions on decisions, from the whole of each session with its
-    reasoning, and put them in `decisions.jsonl`.
+    reasoning, and put them in `decisions.jsonl`, with every reply.
 
-    Returns whether every session has them, what all runs so far cost, and what stopped this one if
-    something did. A reply that is not five questions is kept beside its session and asked for again
-    in a later run. `MOST_UNUSABLE` of them in a row stop the run, since the next would most likely
-    be paid for in vain too. Raises MeasureFailed when the binary fails.
+    The good questions of a session's replies are put together until there are five. Returns whether
+    every session has them, what all runs so far cost, and what stopped this one if something did.
+    A later run goes on, with the sessions that were never asked first. Raises MeasureFailed when
+    the binary fails or the file holds questions of another model or prompt.
     """
     path = folder / "decisions.jsonl"
+    under = {"profile_sha256": _sha256(profile), "decide_sha256": _text_sha256(DECIDE)}
     earlier = _json_lines(path) if path.exists() else []
-    have = {line["session"] for line in earlier if line["questions"]}
+    if any({key: line.get(key) for key in under} != under for line in earlier):
+        raise MeasureFailed(f"{path}: earlier questions came from another model or prompt")
     names = [session["session"] for session in _json_lines(folder / "questions.jsonl")]
+    good = {name: [] for name in names} | _written(earlier)
+    tried = {line["session"] for line in earlier}
     spent = sum(line["cost_usd"] for line in earlier)
-    unusable, stopped = 0, None
+    without, stopped = 0, None
     asker = Asker(halter, profile, folder / "with-reasons")
     try:
-        for name in (name for name in names if name not in have):
-            if spent >= cap_usd:
-                stopped = f"the cap of ${cap_usd:g} is spent, earlier runs included"
+        for name in sorted(names, key=lambda name: name in tried):
+            for _ in range(MOST_TRIES):
+                if len(good[name]) >= DECISIONS_PER_SESSION or stopped:
+                    break
+                if spent >= cap_usd:
+                    stopped = f"the cap of ${cap_usd:g} is spent, earlier runs included"
+                    break
+                reply = asker.ask(name, "whole", {"message": _decide_message(good[name])})
+                spent += reply["cost_usd"]
+                written = good_questions(reply["text"], {one["text"] for one in good[name]})
+                good[name] += written
+                line = {
+                    "session": name,
+                    "questions": _in_drawn_order(good[name], random.Random(f"{seed}:{name}")),
+                    "cost_usd": reply["cost_usd"],
+                    "written": written,
+                    "reply": {key: reply[key] for key in ("text", "calls", "failure")},
+                    **under,
+                }
+                with path.open("a") as file:
+                    file.write(json.dumps(line, ensure_ascii=False) + "\n")
+                done = sum(len(have) >= DECISIONS_PER_SESSION for have in good.values())
+                so_far = f"{done} of {len(names)} sessions have five questions"
+                print(f"{so_far}, ${spent:.2f} spent", file=sys.stderr, flush=True)
+            without = 0 if len(good[name]) >= DECISIONS_PER_SESSION else without + 1
+            if without == MOST_WITHOUT and not stopped:
+                stopped = f"{without} sessions in a row gave no five good questions"
+            if stopped:
                 break
-            if unusable == MOST_UNUSABLE:
-                stopped = f"{unusable} replies in a row held no five good questions"
-                break
-            reply = asker.ask(name, "whole", {"message": DECIDE})
-            spent += reply["cost_usd"]
-            questions = written_questions(reply["text"], random.Random(f"{seed}:{name}"))
-            line = {"session": name, "questions": questions, "cost_usd": reply["cost_usd"]}
-            if questions:
-                have.add(name)
-                unusable = 0
-            else:
-                line["unusable"] = {key: reply[key] for key in ("text", "calls", "failure")}
-                unusable += 1
-            with path.open("a") as file:
-                file.write(json.dumps(line, ensure_ascii=False) + "\n")
     finally:
         asker.close()
-    return {"complete": have.issuperset(names), "stopped": stopped, "cost_usd": spent}
+    complete = all(len(questions) >= DECISIONS_PER_SESSION for questions in good.values())
+    return {"complete": complete, "stopped": stopped, "cost_usd": spent}
 
 
-def written_questions(text: str | None, draw: random.Random) -> list[dict[str, Any]]:
-    """The five questions in a reply with their options in a drawn order, or none when it does not
-    hold five good ones."""
+def _written(lines: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The good questions of each session in earlier lines."""
+    good: dict[str, list[dict[str, Any]]] = {}
+    for line in lines:
+        good.setdefault(line["session"], []).extend(line["written"])
+    return good
+
+
+def _decide_message(good: Sequence[dict[str, Any]]) -> str:
+    """The request for questions, which names the ones that are there already."""
+    if not good:
+        return DECIDE
+    there = "".join(f"- {one['text']}\n" for one in good)
+    return f"{DECIDE}These are written already, so ask about something else:\n{there}"
+
+
+def good_questions(text: str | None, there: Collection[str] = ()) -> list[dict[str, Any]]:
+    """The questions in a reply that have four options with one of them right, without those whose
+    text is `there` already. None when the reply holds no list."""
     found = re.search(r"\[.*\]", text or "", re.DOTALL)
     try:
         written = json.loads(found[0]) if found else []
-        questions = []
-        for number, item in enumerate(written, start=1):
-            options = [str(option) for option in item["options"]]
-            right = options[item["right"]]
-            if len(set(options)) != 4 or item["right"] not in range(4):
-                return []
-            draw.shuffle(options)
-            questions.append(
-                {
-                    "id": f"decision-{number}",
-                    "kind": "decision",
-                    "text": str(item["text"]),
-                    "options": options,
-                    "right": options.index(right),
-                }
-            )
-    except (json.JSONDecodeError, KeyError, TypeError, IndexError):
+    except json.JSONDecodeError:
         return []
-    return questions if len(questions) == DECISIONS_PER_SESSION else []
+    good: dict[str, dict[str, Any]] = {}
+    for item in written:
+        match item:
+            case {"text": str(asked), "options": [_, _, _, _] as options, "right": int(right)}:
+                options = [str(option) for option in options]
+                if len(set(options)) == 4 and right in range(4) and asked not in there:
+                    good[asked] = {"text": asked, "options": options, "right": right}
+            case _:
+                pass
+    return list(good.values())
+
+
+def _in_drawn_order(good: Sequence[dict[str, Any]], draw: random.Random) -> list[dict[str, Any]]:
+    """The first five of a session's questions with their options in a drawn order, or none while
+    there are fewer."""
+    if len(good) < DECISIONS_PER_SESSION:
+        return []
+    questions = []
+    for number, one in enumerate(good[:DECISIONS_PER_SESSION], start=1):
+        options = draw.sample(one["options"], 4)
+        questions.append(
+            {
+                "id": f"decision-{number}",
+                "kind": "decision",
+                "text": one["text"],
+                "options": options,
+                "right": options.index(one["options"][one["right"]]),
+            }
+        )
+    return questions
 
 
 def _questions(folder: Path) -> list[dict[str, Any]]:
@@ -437,6 +484,10 @@ def _questions(folder: Path) -> list[dict[str, Any]]:
     if without:
         raise MeasureFailed(f"no questions on decisions for {len(without)} sessions")
     return [{**one, "questions": [*one["questions"], *decided[one["session"]]]} for one in sessions]
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _sha256(path: Path) -> str:
