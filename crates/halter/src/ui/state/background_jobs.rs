@@ -458,6 +458,20 @@ mod tests {
     }
 
     #[test]
+    fn a_jobs_output_scrolls_with_the_keys_from_its_top() {
+        let mut state = with_two_jobs();
+        run(&mut state, "/jobs");
+        state.page_top = 7;
+        state.take_key(key(KeyCode::Enter));
+        let mut tops = vec![state.page_top];
+        for code in [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Up] {
+            state.take_key(key(code));
+            tops.push(state.page_top);
+        }
+        assert_eq!(tops, [0, 1, 2, 3, 2]);
+    }
+
+    #[test]
     fn a_job_is_stopped_from_the_list_and_from_its_output() {
         let mut state = with_two_jobs();
         assert_eq!(run(&mut state, "/jobs"), None);
