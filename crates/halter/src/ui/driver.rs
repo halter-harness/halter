@@ -1428,8 +1428,8 @@ fn why_this_one_waits(
     in_force: &InForce,
     state: &State,
 ) -> Option<HeldPrompts> {
-    if let Some(key) = &in_force.no_key {
-        return Some(HeldPrompts::NoKey(key.clone()));
+    if let Some(why) = &in_force.missing {
+        return Some(why.clone());
     }
     match profile_now(state.lines()) {
         Some(now) => HeldPrompts::of(&now.model, None, only_local),
@@ -1443,7 +1443,7 @@ fn why_this_one_waits(
 /// Whether the key that the session had to open without is there by now, as when another Halter
 /// saved it.
 fn key_came(in_force: &InForce, state: &State) -> bool {
-    in_force.no_key.is_some()
+    matches!(in_force.missing, Some(HeldPrompts::NoKey(_)))
         && profile_now(state.lines())
             .is_some_and(|now| key_for(&now.model, stored_keys(in_force.sandbox).as_ref()).is_ok())
 }
@@ -2077,13 +2077,13 @@ mod tests {
         );
     }
 
-    fn missing_key(can_be_added: bool) -> MissingKey {
-        MissingKey {
+    fn missing_key(can_be_added: bool) -> HeldPrompts {
+        HeldPrompts::NoKey(MissingKey {
             model: "example-1".to_owned(),
             variable: "MADE_UP".to_owned(),
             why: "the profile's key variable MADE_UP is not set".to_owned(),
             can_be_added,
-        }
+        })
     }
 
     #[test]
@@ -2103,13 +2103,13 @@ mod tests {
                  another model, or set MADE_UP and start Halter again.",
             ),
         ] {
-            session.no_key = Some(missing_key(can_be_added));
+            session.missing = Some(missing_key(can_be_added));
             // Also before the session's first line is here.
             let held = why_this_one_waits(OnlyLocal::default(), &session, &State::new()).unwrap();
             assert_eq!(held.note(), note);
             assert_eq!(held.on_the_page(), page);
         }
-        session.no_key = None;
+        session.missing = None;
         let mut state = State::new();
         state.take_event(session_started());
         assert_eq!(
@@ -2132,7 +2132,7 @@ mod tests {
         session.sandbox = SandboxSetting::Outside;
         // Every process of a test has this one.
         assert!(!key_came(&session, &state("PATH")));
-        session.no_key = Some(missing_key(true));
+        session.missing = Some(missing_key(true));
         assert!(key_came(&session, &state("PATH")));
         assert!(!key_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
         assert!(!key_came(&session, &State::new()));

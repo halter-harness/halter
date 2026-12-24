@@ -11,12 +11,15 @@ use std::time::Duration;
 use halter_core::clock::Clock;
 use halter_core::file_lock::FileLock;
 use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest};
+use halter_core::model_list::{LocalModel, ModelList};
 use halter_core::model_process::{ModelProcess, ModelRun};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use reqwest::StatusCode;
 use tokio::sync::Semaphore;
 
 use crate::client::socket_client;
+use crate::file_check::still_the_same;
+use crate::llama_program::ProgramSource;
 use crate::openai_compatible::OpenaiCompatibleModel;
 
 /// How often the program is asked whether it has read its model.
@@ -34,21 +37,18 @@ const MOST_WORDS: usize = 300;
 /// What it takes to run a model.
 #[derive(Debug, Clone)]
 pub struct LlamaSetup {
-    /// The model's name, which the program is told.
-    pub id: String,
-    /// The program, llama.cpp's server.
-    pub program: PathBuf,
-    /// The model's files, the first part first.
-    pub files: Vec<PathBuf>,
+    /// The model and its files, as Halter last checked them.
+    pub model: LocalModel,
+    /// Where the program, llama.cpp's server, comes from when it isn't there yet.
+    pub program: ProgramSource,
     /// The size of the context window in tokens.
     pub window_tokens: u64,
     /// The chat template to use in place of the file's own.
     pub template: Option<String>,
-    /// The one folder the program may write to. It holds nothing else: each start empties it. One
-    /// model runs at a time in all sessions that share it.
-    pub folder: PathBuf,
-    /// A file that Halter can read and the program must not.
-    pub outside: PathBuf,
+    /// Halter's home folder, with the list that has the model. The program and the one folder it
+    /// may write to are in a folder of their own there. One model runs at a time in all sessions
+    /// that share this home.
+    pub home: PathBuf,
     /// What builds the program's sandbox.
     pub sandbox: SandboxProgram,
     /// The session's id, which another session is told while this one has the model.
@@ -57,13 +57,14 @@ pub struct LlamaSetup {
 
 /// A model that runs on this machine.
 ///
-/// The first call starts the program and waits until it has read the model. It then runs until
+/// The first call gets the program when it isn't there, checks that the files are still the ones in
+/// `LlamaSetup`, starts the program and waits until it has read the model. It then runs until
 /// this value is dropped, and ends with Halter however Halter ends. Calls take turns.
 ///
 /// When the program ends during a call, the call fails with `ConnectionLost`, and the next one
 /// starts it again. When it ends once more before it gave a whole reply, the call fails with
-/// `LocalModelStopped`, as it does at once when the program can't be started or another session
-/// runs a model.
+/// `LocalModelStopped`, as it does at once when the program can't be started, a file is another one
+/// or another session runs a model.
 #[derive(Debug)]
 pub struct LlamaModel<C> {
     setup: LlamaSetup,
@@ -101,6 +102,11 @@ impl<C: Clock> LlamaModel<C> {
             turns: Semaphore::new(1),
             state: Mutex::default(),
         }
+    }
+
+    /// The checksum of the model's first file, which tells it from any other.
+    pub fn file_sha256(&self) -> Option<&str> {
+        self.setup.model.file_sha256()
     }
 
     /// Takes the program out of the state for the call whose turn it is.
@@ -195,9 +201,35 @@ impl<C: Clock> LlamaModel<C> {
         })
     }
 
+    /// The folder with llama.cpp and all that belongs to it.
+    fn programs(&self) -> PathBuf {
+        self.setup.home.join("llama.cpp")
+    }
+
+    /// The one folder the program may write to. It holds nothing else: each start empties it.
+    fn folder(&self) -> PathBuf {
+        self.programs().join("run")
+    }
+
+    /// Checks that the model's files are still the same, and notes their dates when they have others
+    /// now.
+    async fn check_files(&self) -> Result<(), ModelFailure> {
+        let known = &self.setup.model;
+        let files = still_the_same(&known.files).await.map_err(stopped)?;
+        if files != known.files {
+            let now = LocalModel {
+                files,
+                ..known.clone()
+            };
+            // Safe to drop: with the old dates the next start only reads the files again.
+            let _ = ModelList::add_local_model(&self.setup.home, now, &self.clock).await;
+        }
+        Ok(())
+    }
+
     /// Starts the program in an empty folder of its own, once no other session runs a model.
     async fn start(&self) -> Result<Running, ModelFailure> {
-        let folder = &self.setup.folder;
+        let folder = &self.folder();
         let failed = |error: io::Error| stopped(error.to_string());
         let holder = folder.with_added_extension("session");
         if let Some(parent) = folder.parent() {
@@ -212,13 +244,17 @@ impl<C: Clock> LlamaModel<C> {
             )));
         };
         fs::write(&holder, &self.setup.session).map_err(failed)?;
+        self.check_files().await?;
+        let program = self.setup.program.get(&self.programs(), &self.clock).await;
+        let program = program.map_err(|error| stopped(format!("no llama.cpp: {error}")))?;
         // What an earlier run left there, its socket included.
         empty(folder).map_err(failed)?;
-        let run = self.run().map_err(failed)?;
-        let model = OpenaiCompatibleModel::on_socket(&self.setup.id, &run.socket())
+        let run = self.run(&program).map_err(failed)?;
+        let model = OpenaiCompatibleModel::on_socket(&self.setup.model.id, &run.socket())
             .map_err(|error| stopped(error.to_string()))?;
-        let (sandbox, outside) = (&self.setup.sandbox, &self.setup.outside);
-        let process = ModelProcess::start(sandbox, &run, outside, &self.clock).await;
+        // The list of models is there, and it is nothing the program may read.
+        let outside = ModelList::file_in(&self.setup.home);
+        let process = ModelProcess::start(&self.setup.sandbox, &run, &outside, &self.clock).await;
         Ok(Running {
             process: process.map_err(|error| stopped(error.to_string()))?,
             model,
@@ -229,13 +265,14 @@ impl<C: Clock> LlamaModel<C> {
 
     /// The program with its arguments. Everything that would reach out of its sandbox or serve
     /// somebody else is off.
-    fn run(&self) -> io::Result<ModelRun> {
+    fn run(&self, program: &Path) -> io::Result<ModelRun> {
         let setup = &self.setup;
-        let run = ModelRun::new(&setup.program, &setup.files, &setup.folder)?;
+        let files: Vec<PathBuf> = setup.model.files.iter().map(|it| it.path.clone()).collect();
+        let run = ModelRun::new(program, &files, &self.folder())?;
         let first = run.first_file().ok_or(io::ErrorKind::InvalidInput)?;
         let mut arguments: Vec<OsString> = vec!["-m".into(), first.into()];
         arguments.extend(["--host".into(), run.socket().into()]);
-        arguments.extend(["--alias".into(), OsString::from(&setup.id)]);
+        arguments.extend(["--alias".into(), OsString::from(&setup.model.id)]);
         arguments.extend(["-c".into(), setup.window_tokens.to_string().into()]);
         // One conversation gets the whole window.
         arguments
@@ -250,7 +287,7 @@ impl<C: Clock> LlamaModel<C> {
 
     /// Waits until the program says that it has read its model.
     async fn wait_until_ready(&self) -> Result<(), ModelFailure> {
-        let socket = self.setup.folder.join(ModelRun::SOCKET);
+        let socket = self.folder().join(ModelRun::SOCKET);
         let client = socket_client(&socket).map_err(|error| stopped(error.to_string()))?;
         let ready = async {
             loop {

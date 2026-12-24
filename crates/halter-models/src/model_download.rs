@@ -466,7 +466,7 @@ fn make_folder(path: &Path) -> io::Result<()> {
 
 /// The SHA-256 checksum of the file at `path`. It is read piece by piece, so that dropping the future
 /// stops the work.
-async fn checksum(path: &Path) -> io::Result<String> {
+pub(crate) async fn checksum(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     loop {

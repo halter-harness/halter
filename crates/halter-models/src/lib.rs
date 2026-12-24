@@ -7,6 +7,7 @@ mod api_key;
 mod client;
 mod download;
 mod error_response;
+mod file_check;
 mod hugging_face;
 mod key_check;
 mod limited_body;

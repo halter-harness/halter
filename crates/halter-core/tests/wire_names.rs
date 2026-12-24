@@ -198,9 +198,13 @@ fn stop_reasons_efforts_and_providers_have_their_written_names() {
         (Provider::Anthropic, "anthropic"),
         (Provider::OpenaiCompatible, "openai-compatible"),
         (Provider::OpenaiResponses, "openai-responses"),
+        (Provider::Local, "local"),
     ] {
         match provider {
-            Provider::Anthropic | Provider::OpenaiCompatible | Provider::OpenaiResponses => {}
+            Provider::Anthropic
+            | Provider::OpenaiCompatible
+            | Provider::OpenaiResponses
+            | Provider::Local => {}
         }
         assert_eq!(written(&provider), json!(name));
     }

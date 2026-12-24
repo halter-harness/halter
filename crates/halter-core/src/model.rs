@@ -23,6 +23,8 @@ pub enum Provider {
     OpenaiCompatible,
     /// Any server that speaks OpenAI's Responses format, OpenAI's own API included.
     OpenaiResponses,
+    /// A model file on this machine, which Halter runs itself.
+    Local,
 }
 
 /// How hard the model is asked to think before it answers.

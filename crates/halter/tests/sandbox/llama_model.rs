@@ -1,17 +1,20 @@
 //! A model that Halter runs: started at the first call, asked over its socket, started again once
 //! after a crash, and one at a time. A small perl script in the real sandbox stands in for
-//! llama.cpp, and the text of the model file says what it does.
+//! llama.cpp, and a file beside it says what it does.
 //!
 //! The script needs perl in its sandbox, which only Linux's lets a test add.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::model::{Block, DeltaSink, Message, ModelClient, ModelFailure, ModelRequest};
+use halter_core::model_list::{LocalFile, LocalModel, ModelList};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
-use halter_models::{LlamaModel, LlamaSetup};
+use halter_core::server_url::ServerUrl;
+use halter_core::sha256::sha256_hex;
+use halter_models::{LlamaModel, LlamaSetup, ProgramArchive, ProgramSource};
 
 use crate::support::{Scratch, clock, within_3_seconds, write_program};
 
@@ -19,7 +22,9 @@ use crate::support::{Scratch, clock, within_3_seconds, write_program};
 const SERVER: &str = r#"#!/usr/bin/perl
 use strict; use Socket;
 my %given = @ARGV[0..7];
-open(my $file, "<", $given{"-m"}) or die "no model";
+open(my $model, "<", $given{"-m"}) or die "no model";
+my ($here) = $0 =~ m{(.*)/};
+open(my $file, "<", "$here/does") or die "nothing to do";
 my $does = <$file>;
 die "the file is broken\n" if $does eq "broken";
 my $template = "none";
@@ -54,6 +59,9 @@ while (accept(my $client, $server)) {
 }
 "#;
 
+/// What the model file holds.
+const MODEL: &[u8] = b"made-up weights";
+
 /// bubblewrap with the system's programs added to what a sandbox shows.
 fn sandbox_with_perl(scratch: &Scratch) -> SandboxProgram {
     let program = scratch.path("outside/bwrap-with-perl");
@@ -68,21 +76,37 @@ fn sandbox_with_perl(scratch: &Scratch) -> SandboxProgram {
     }
 }
 
-/// The model whose file says that the program `does` this.
+/// Halter's home folder.
+fn home(scratch: &Scratch) -> PathBuf {
+    scratch.path("home/.halter")
+}
+
+/// The setup for a program that `does` this.
 fn set_up(scratch: &Scratch, does: &str) -> LlamaSetup {
-    let program = scratch.path("outside/llama/llama-server");
-    if !program.exists() {
-        fs::create_dir(scratch.path("outside/llama")).expect("the scratch folder is writable");
-        write_program(&program, SERVER);
-    }
+    let program = ProgramSource::program_in(&home(scratch).join("llama.cpp"));
+    let its_folder = program.parent().expect("it is in a folder");
+    fs::create_dir_all(its_folder).expect("the scratch folder is writable");
+    write_program(&program, SERVER);
+    let model = scratch.path("outside/model.gguf");
+    fs::write(&model, MODEL).expect("the scratch folder is writable");
+    fs::write(home(scratch).join("models.toml"), "version = 1\n").expect("so is the home folder");
+    let file = LocalFile::at(model, sha256_hex(MODEL)).expect("it was just written");
+    // It is there, so nobody is asked for it.
+    let nowhere = ServerUrl::parse("http://127.0.0.1:9").expect("it is an address");
+    let archive = ProgramArchive {
+        name: "made-up.tar.gz".to_owned(),
+        bytes: 1,
+        sha256: String::new(),
+    };
     let setup = LlamaSetup {
-        id: "example-8b".to_owned(),
-        program,
-        files: vec![scratch.path("outside/model.gguf")],
+        model: LocalModel {
+            id: "example-8b".to_owned(),
+            files: vec![file],
+        },
+        program: ProgramSource::at(&nowhere, archive).expect("it is a site"),
         window_tokens: 65_536,
         template: None,
-        folder: scratch.path("temp/run"),
-        outside: scratch.path("home/.ssh/id_test"),
+        home: home(scratch),
         sandbox: sandbox_with_perl(scratch),
         session: "made-up-session".to_owned(),
     };
@@ -91,8 +115,8 @@ fn set_up(scratch: &Scratch, does: &str) -> LlamaSetup {
 }
 
 fn now_does(scratch: &Scratch, does: &str) {
-    let model = scratch.path("outside/model.gguf");
-    fs::write(model, does).expect("the scratch folder is writable");
+    let program = ProgramSource::program_in(&home(scratch).join("llama.cpp"));
+    fs::write(program.with_file_name("does"), does).expect("the scratch folder is writable");
 }
 
 fn request() -> ModelRequest {
@@ -108,9 +132,14 @@ fn request() -> ModelRequest {
     }
 }
 
-/// Ends when the program of this test's model listens. It has read its model file by then.
+/// Where the program listens.
+fn socket(scratch: &Scratch) -> PathBuf {
+    home(scratch).join("llama.cpp/run/model.sock")
+}
+
+/// Ends when the program of this test's model listens. It has read what it does by then.
 async fn listens(scratch: &Scratch) {
-    while !scratch.path("temp/run/model.sock").exists() {
+    while !socket(scratch).exists() {
         tokio::task::yield_now().await;
     }
 }
@@ -159,8 +188,8 @@ async fn the_first_call_starts_the_model_and_the_next_ones_use_it() {
     let mut setup = set_up(&scratch, "serve");
     setup.template = Some("a template".to_owned());
     // What a killed session left behind.
-    fs::create_dir(&setup.folder).unwrap();
-    fs::write(setup.folder.join("model.sock"), "").unwrap();
+    fs::create_dir(home(&scratch).join("llama.cpp/run")).unwrap();
+    fs::write(socket(&scratch), "").unwrap();
     let model = LlamaModel::new(setup, clock.clone());
     let reply = ask(&model, &clock, &scratch).await;
     assert_eq!(reply.unwrap(), "example-8b 65536 a template");
@@ -215,7 +244,7 @@ async fn a_whole_reply_makes_the_next_crash_the_first_again() {
 
 /// Kills the program of this test's model.
 fn end_the_program(scratch: &Scratch) {
-    let socket = scratch.path("temp/run/model.sock");
+    let socket = socket(scratch);
     let ended = std::process::Command::new("pkill")
         .args(["-9", "-f"])
         .arg(format!("^/usr/bin/perl .*{}", socket.display()))
@@ -294,4 +323,120 @@ async fn a_call_that_is_dropped_while_the_model_loads_leaves_it_to_the_next() {
     within_3_seconds(loads).await;
     now_does(&scratch, "broken");
     ask(&model, &clock, &scratch).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_file_that_changed_is_not_used() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let setup = set_up(&scratch, "serve");
+    let file = setup.model.files[0].path.clone();
+    let told = stopped(&format!(
+        "{} has changed since Halter checked it",
+        file.display()
+    ));
+    // As long as before, and shorter.
+    for other in [&b"other   weights"[..], b"other"] {
+        write_later(&file, other);
+        let model = LlamaModel::new(setup.clone(), clock.clone());
+        assert_eq!(ask(&model, &clock, &scratch).await, told);
+    }
+    fs::remove_file(&file).unwrap();
+    let model = LlamaModel::new(setup, clock.clone());
+    let gone = ask(&model, &clock, &scratch).await.unwrap_err().to_string();
+    assert!(gone.contains("cannot read"), "{gone}");
+}
+
+#[tokio::test]
+async fn a_file_with_only_another_date_is_used_and_its_date_is_noted() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let setup = set_up(&scratch, "serve");
+    let known = setup.model.clone();
+    write_later(&known.files[0].path, MODEL);
+    let model = LlamaModel::new(setup, clock.clone());
+    ask(&model, &clock, &scratch).await.unwrap();
+    let list = ModelList::read(&home(&scratch)).unwrap();
+    let noted = list.local_model(&sha256_hex(MODEL)).unwrap();
+    assert_eq!(noted.files[0].bytes, known.files[0].bytes);
+    assert!(noted.files[0].changed > known.files[0].changed);
+}
+
+/// Writes `bytes` to `file` as if an hour later.
+fn write_later(file: &Path, bytes: &[u8]) {
+    let before = fs::metadata(file).and_then(|it| it.modified());
+    fs::write(file, bytes).expect("the scratch folder is writable");
+    let later = before.expect("it has a date") + Duration::from_hours(1);
+    let file = fs::File::options().write(true).open(file);
+    let dated = file.and_then(|file| file.set_modified(later));
+    dated.expect("its date can be set");
+}
+
+/// Runs one prompt with the model of [`set_up`], after `change` to its profile, and returns what
+/// Halter printed and whether the run went well.
+fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
+    let model = scratch.path("outside/model.gguf");
+    let known = LocalFile::at(model, sha256_hex(MODEL)).expect("the setup wrote it");
+    let mut list = ModelList::default();
+    list.local.push(LocalModel {
+        id: "example-8b".to_owned(),
+        files: vec![known],
+    });
+    let list = toml::to_string(&list).expect("it is written as Halter writes it");
+    fs::write(home(scratch).join("models.toml"), list).expect("the home folder is writable");
+    let profile = format!(
+        "schema_version = 1\n[model]\nprovider = \"local\"\nid = \"example-8b\"\n\
+         file_sha256 = \"{}\"\nwindow_tokens = 65536\nmax_output_tokens = 1000\n",
+        sha256_hex(MODEL)
+    );
+    let profile = profile.replace(change.0, change.1);
+    let profile_file = scratch.path("outside/profile.toml");
+    fs::write(&profile_file, profile).expect("the scratch folder is writable");
+    let policy = "[checkpoints]\nenabled = false\n[rules]\nlocal_only = true\n";
+    fs::write(home(scratch).join("policy.toml"), policy).expect("the home folder is writable");
+    let run = std::process::Command::new(env!("CARGO_BIN_EXE_halter"))
+        .args(["run", "Say hello.", "--max-cost-usd", "1", "--profile"])
+        .arg(profile_file)
+        .arg("--workspace")
+        .arg(scratch.path("work"))
+        .arg("--session-dir")
+        .arg(scratch.path("outside/sessions"))
+        .env("HOME", scratch.path("home"))
+        .env("HALTER_HOME", home(scratch))
+        .env("HALTER_BWRAP", scratch.path("outside/bwrap-with-perl"))
+        .output()
+        .expect("halter starts");
+    let mut printed = String::from_utf8_lossy(&run.stdout).into_owned();
+    printed.push_str(&String::from_utf8_lossy(&run.stderr));
+    (printed, run.status.success())
+}
+
+#[test]
+fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
+    let scratch = Scratch::new();
+    set_up(&scratch, "serve");
+    // It costs nothing and runs here, so neither the cost cap nor the policy file stops it.
+    let (printed, went_well) = run_a_prompt(&scratch, ("", ""));
+    assert!(went_well, "{printed}");
+    assert!(printed.contains("example-8b 65536 none"), "{printed}");
+    let left = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(format!("^/usr/bin/perl .*{}", socket(&scratch).display()))
+        .status();
+    assert!(!left.expect("pgrep starts").success());
+}
+
+#[test]
+fn a_run_says_which_part_of_a_local_model_is_missing() {
+    let scratch = Scratch::new();
+    set_up(&scratch, "serve");
+    let unknown = "has no model example-9b with the file that the profile names";
+    let (printed, went_well) = run_a_prompt(&scratch, ("example-8b", "example-9b"));
+    assert!(!went_well && printed.contains(unknown), "{printed}");
+    let checksum = sha256_hex(MODEL);
+    let (printed, went_well) = run_a_prompt(&scratch, (&checksum, &"0".repeat(64)));
+    assert!(
+        !went_well && printed.contains("has no model example-8b"),
+        "{printed}"
+    );
 }

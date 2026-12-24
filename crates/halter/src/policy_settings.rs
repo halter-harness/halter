@@ -1,5 +1,6 @@
 //! The settings page's side of the user's policy file: reading it, and changing one setting in it.
 
+use crate::adapter::ForSession;
 use std::path::{Path, PathBuf};
 
 use halter_core::clock::Clock;
@@ -17,7 +18,6 @@ use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::reviewer_choice::reviewer;
 use crate::run::utc_day;
-use crate::stored_keys::stored_keys;
 use crate::ui::with_home_as_tilde;
 
 /// The user's policy file, as a session in one workspace reads it.
@@ -124,9 +124,8 @@ impl PolicySettings {
         clock: &impl Clock,
     ) -> Result<(), String> {
         let today = utc_day(clock.now());
-        let stored = stored_keys(self.sandbox);
-        let stored = stored.as_ref();
-        reviewer(who, policy, Fallback::Person, &today, stored, built_in)
+        let session = ForSession::of("of the settings page", self.sandbox);
+        reviewer(who, policy, Fallback::Person, &today, &session, built_in)
             .map(|_| ())
             .map_err(|outcome| outcome.status_and_last_line().1)
     }

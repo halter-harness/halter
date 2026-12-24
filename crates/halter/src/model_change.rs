@@ -13,7 +13,7 @@ use halter_core::resume::StoppedSession;
 use halter_core::session::SessionError;
 use jiff::Timestamp;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::additions::on_trial;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
@@ -24,7 +24,6 @@ use crate::price_list;
 use crate::resume::recorded_sandbox;
 use crate::run::utc_day;
 use crate::sandbox_choice::setting_of;
-use crate::stored_keys::stored_keys;
 use crate::when_asked_choice::WhenAskedChoice;
 
 /// How Halter opens the session again after the change.
@@ -68,12 +67,12 @@ pub(crate) fn check_change(
         granted,
         &Credentials::of_this_user(),
         when_asked,
-        |policy, sandbox| {
+        |policy, sandbox, reviewer| {
             check_is_local(policy.only_local, &change.settings.model)?;
-            let stored = stored_keys(setting_of(sandbox));
-            Adapter::new(&change.settings.model, stored.as_ref())
-                .map(|_| ())
-                .map_err(Outcome::CannotRun)
+            let session = ForSession::of(session_id, setting_of(sandbox));
+            Adapter::new(&change.settings.model, &session)
+                .map_err(Outcome::CannotRun)?
+                .share_with(reviewer)
         },
     )?;
     Ok(change)

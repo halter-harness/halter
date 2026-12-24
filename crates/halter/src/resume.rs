@@ -23,7 +23,7 @@ use jiff::Timestamp;
 
 use halter_core::reviewer::Reviewer;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::additions::{Addition, given};
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::credentials::Credentials;
@@ -52,7 +52,7 @@ use crate::sandbox_choice::{setting_of, unapplied_settings_warning, warn_of_unap
 use crate::session_hooks::hooks_for_a_session;
 use crate::skill_commands::offered_skills;
 use crate::start_warnings::warn_before_the_start;
-use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_resume;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_resume};
 use crate::when_asked_choice::{WhenAskedChoice, warn_of_allow, when_asked_setting};
@@ -214,7 +214,8 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let prepared = prepare_before_opening(sessions_dir, session_id, granted, &prepare_to_run)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
-        who_answers(when_asked, policy, setting_of(sandbox), &person, now)
+        let session = ForSession::of(session_id, setting_of(sandbox));
+        who_answers(when_asked, policy, &session, &person, now)
     };
     let (who, hooks) = match &prepared {
         Some((policy, sandbox)) => (
@@ -238,7 +239,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     if sandbox.is_some() {
         make_session_temp(session_id)?;
     }
-    let (when_asked, reviewer) = match who {
+    let (when_asked, mut reviewer) = match who {
         Some(who) => who,
         None => who_answers(&policy, sandbox)?,
     };
@@ -246,7 +247,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         Some(hooks) => hooks,
         None => hooks_for_a_session(&policy, sandbox)?,
     };
-    let model = recorded_model(stopped.manifest(), sandbox, &person)?;
+    let model = recorded_model(stopped.manifest(), sandbox, &person, &mut reviewer)?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(no_checkpoints, &policy, workspace, sandbox);
@@ -319,14 +320,18 @@ fn prepare_where(
 }
 
 /// The model that line 0 names, at the endpoint it names, so the session carries on as it began.
+/// `reviewer` gets the same one when both go by one file.
 fn recorded_model(
     manifest: &Manifest,
     sandbox: Option<&SessionSandbox>,
     person: &PersonAt,
+    reviewer: &mut Option<Reviewer<Adapter>>,
 ) -> Result<Adapter, Outcome> {
-    let stored = stored_keys(setting_of(sandbox));
-    Adapter::for_a_person(&manifest.profile.model, stored.as_ref(), person)
-        .map_err(Outcome::CannotRun)
+    let session = ForSession::of(&manifest.session_id, setting_of(sandbox));
+    let model = Adapter::for_a_person(&manifest.profile.model, &session, person)
+        .map_err(Outcome::CannotRun)?;
+    model.share_with(reviewer)?;
+    Ok(model)
 }
 
 /// Halter's own tools that the session can still use, but for those of the web.
@@ -350,7 +355,7 @@ fn own_tools(
 pub(crate) fn who_answers(
     when_asked: Option<WhenAskedChoice>,
     policy: &Policy,
-    sandbox: SandboxSetting,
+    session: &ForSession<'_>,
     person: &PersonAt,
     now: Timestamp,
 ) -> Result<(WhenAsked, Option<Reviewer<Adapter>>), Outcome> {
@@ -360,7 +365,7 @@ pub(crate) fn who_answers(
         policy,
         fallback(when_asked, person),
         &utc_day(now),
-        stored_keys(sandbox).as_ref(),
+        session,
         |provider| price_list::newest_in_home(provider, now),
     )?;
     Ok((setting, reviewer))

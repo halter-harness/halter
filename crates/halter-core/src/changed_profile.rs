@@ -93,11 +93,14 @@ pub fn key_variables(lines: &[Line]) -> Vec<String> {
     names
 }
 
-/// Whether two profiles name the same model at the same address, so what one gave is the other's
+/// Whether two profiles name the same model at the same address or in the same file, so what one gave is the other's
 /// own: its cache and its reasoning.
 pub fn is_same_model(one: &Profile, other: &Profile) -> bool {
     let (one, other) = (&one.model, &other.model);
-    (one.provider, &one.id, &one.base_url) == (other.provider, &other.id, &other.base_url)
+    one.provider == other.provider
+        && one.id == other.id
+        && one.base_url == other.base_url
+        && one.file_sha256 == other.file_sha256
 }
 
 /// How the replies of a record stand to the profile in force after it.

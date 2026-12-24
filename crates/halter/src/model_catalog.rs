@@ -307,6 +307,7 @@ fn catalog_provider(profile: &Profile) -> Option<&'static str> {
         Provider::Anthropic => Some("anthropic"),
         Provider::OpenaiResponses if base_url.is_none() => Some("openai"),
         Provider::OpenaiCompatible | Provider::OpenaiResponses => host_provider(base_url?),
+        Provider::Local => None,
     }
 }
 

@@ -41,7 +41,7 @@ impl PictureLimits {
     fn of_the_conversation(provider: Provider) -> PictureLimits {
         match provider {
             Provider::Anthropic => WITH_CLAUDE,
-            Provider::OpenaiCompatible | Provider::OpenaiResponses => IN_ONE_STEP,
+            Provider::OpenaiCompatible | Provider::OpenaiResponses | Provider::Local => IN_ONE_STEP,
         }
     }
 
@@ -168,7 +168,9 @@ fn held_by_line(path: &[&Line], provider: Provider) -> Vec<(u64, Held)> {
     // Claude's server clears an old result itself, so its picture still goes out with each request.
     let cleared_results = match provider {
         Provider::Anthropic => None,
-        Provider::OpenaiCompatible | Provider::OpenaiResponses => results_cleared_through(path),
+        Provider::OpenaiCompatible | Provider::OpenaiResponses | Provider::Local => {
+            results_cleared_through(path)
+        }
     };
     // The last line that says that a file is missing. A picture that came after it was saved again.
     let mut missing: HashMap<&str, u64> = HashMap::new();
