@@ -794,19 +794,6 @@ fn the_users_file_sets_what_checkpoints_keep_and_leaves_the_rest_at_halters_own(
 }
 
 #[test]
-fn the_users_file_says_how_long_to_wait_for_a_model_and_an_hour_is_the_rule() {
-    let scratch = Scratch::new();
-    for (text, minutes) in [
-        ("when_asked = \"ask\"\n", 60),
-        ("wait_for_model_minutes = 0\n", 0),
-        ("wait_for_model_minutes = 480\n", 480),
-    ] {
-        scratch.write_user(text);
-        assert_eq!(scratch.read().unwrap().wait_for_model(), minutes, "{text}");
-    }
-}
-
-#[test]
 fn either_file_allows_only_local_models_and_the_project_never_lifts_it() {
     let on = "[rules]\nlocal_only = true\n";
     let off = "[rules]\nlocal_only = false\n";

@@ -78,10 +78,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// workspace that it takes first.
     pub(super) async fn tell_changes(&mut self) -> Result<(), SessionError> {
         let now = self.snapshot_now().await?;
-        let changes = self
-            .rewound_session()
-            .changes(now, self.clock.now(), &self.clock)
-            .await;
+        let changes = self.rewound_session().changes(now, &self.clock).await;
         send(&self.log.events, Event::Changes(changes.map(Box::new))).await;
         Ok(())
     }
