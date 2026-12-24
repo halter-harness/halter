@@ -578,7 +578,7 @@ fn a_run_says_which_part_of_a_local_model_is_missing() {
 
 #[test]
 fn a_run_with_a_model_that_cannot_call_tools_says_so() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     set_up(&scratch, "serve");
     let (printed, went_well) = run_a_prompt(&scratch, ("", ""), ToolCalls::Fail);
     let told = "it made no correct tool call in Halter's test";
@@ -635,7 +635,7 @@ const SPEED: ModelSpeed = ModelSpeed {
 #[tokio::test]
 async fn a_model_that_was_never_tested_is_tested_once_before_its_first_call() {
     for does in ["serve", "second try"] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::for_a_socket();
         let clock = clock();
         let setup = set_up_untested(&scratch, does).await;
         let model = LlamaModel::new(setup, clock.clone());
@@ -656,7 +656,7 @@ async fn a_model_that_was_never_tested_is_tested_once_before_its_first_call() {
 #[tokio::test]
 async fn a_model_that_cannot_call_tools_answers_nothing() {
     for (does, speed) in [("no tools", Some(SPEED)), ("no template", None)] {
-        let scratch = Scratch::new();
+        let scratch = Scratch::for_a_socket();
         let clock = clock();
         let setup = set_up_untested(&scratch, does).await;
         let model = LlamaModel::new(setup, clock.clone());
@@ -673,7 +673,7 @@ async fn a_model_that_cannot_call_tools_answers_nothing() {
 
 #[tokio::test]
 async fn a_failure_of_the_program_is_no_verdict_on_the_model() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up_untested(&scratch, "no memory").await;
     let model = LlamaModel::new(setup, clock.clone());
@@ -687,7 +687,7 @@ async fn a_failure_of_the_program_is_no_verdict_on_the_model() {
 
 #[tokio::test]
 async fn a_request_without_tools_needs_no_test() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up_untested(&scratch, "no tools").await;
     let model = LlamaModel::new(setup, clock.clone());
@@ -699,7 +699,7 @@ async fn a_request_without_tools_needs_no_test() {
 
 #[tokio::test]
 async fn a_call_waits_for_the_test_of_another_model() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up(&scratch, "serve");
     let mut for_its_test = setup.clone();
@@ -718,7 +718,7 @@ async fn a_call_waits_for_the_test_of_another_model() {
 
 #[tokio::test]
 async fn a_model_that_cannot_run_has_no_test() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up_untested(&scratch, "crash").await;
     let model = LlamaModel::new(setup, clock.clone());
