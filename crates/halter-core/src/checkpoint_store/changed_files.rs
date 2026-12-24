@@ -11,10 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::below_paths::{BelowPaths, lies_in, list_below, outside_gits_own};
 use crate::checkpoint_store::fast_import::{NewSnapshot, OBJECTS_FOR_A_PACK, import};
+use crate::checkpoint_store::file_ledger::FileLook;
 use crate::checkpoint_store::file_names::{Beside, FileNames};
 use crate::checkpoint_store::index_file::IndexFile;
 use crate::checkpoint_store::index_update::next_batch;
 use crate::checkpoint_store::letter_case::same_file;
+use crate::checkpoint_store::linked_files::LinkedFiles;
 use crate::checkpoint_store::listing::Listing;
 use crate::checkpoint_store::names_alike::loose_spelling;
 use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
@@ -47,17 +49,23 @@ pub struct ToSnapshot {
     /// Files that the snapshot tells of even where nobody has looked yet, such as one that is
     /// about to be edited. One that is not there is known to be missing. A folder is passed over.
     pub wanted: Vec<WorkspacePath>,
+    /// Folders in which a change is never told of. The snapshot does not know them, except for the
+    /// files that were wanted in one, which are looked at each time.
+    pub never_told: Vec<WorkspacePath>,
     /// Where something may have changed since the session's own last snapshot. None when that
     /// cannot be told, as when it is from another run of Halter. It decides only what the snapshot
     /// says of places that its last one did not know.
     pub since_last: Option<Vec<WorkspacePath>>,
+    /// Whether anything else can have changed too. Then only a snapshot of the whole workspace will
+    /// do.
+    pub lost_track: bool,
 }
 
 /// Takes a snapshot for the session `session` that holds what `base` holds, except at the changed
 /// and the wanted paths and below them, where it holds what the workspace holds now. Returns its
-/// id. Returns none when only a snapshot of the whole workspace will do: no session of the store
-/// holds the snapshot `base` any more, or a change at one of the paths can change what is ignored
-/// in the whole workspace.
+/// id. Returns none when only a snapshot of the whole workspace will do: the caller lost track of
+/// what changed, no session of the store holds the snapshot `base` any more, or a change at one of
+/// the paths can change what is ignored in the whole workspace.
 ///
 /// A folder that `base` does not know stays not known, except for the wanted files in it. Later
 /// snapshots on this one go on to know those, and look at them again when they or a folder above
@@ -69,7 +77,9 @@ pub struct ToSnapshot {
 /// It costs time for what is at the paths and not for the rest of the workspace, which it does not
 /// look at. So a change at a path that is not among them is missed. Only the other names of a file
 /// that is or was at one of them are looked at too, as far as a copy or an earlier call came by
-/// them. A name in a folder that is left out counts from when its file is known under another one.
+/// them. So is each file that had another name when it was last stored, since a change through one
+/// outside the workspace, or in a folder of git's own, is told of nowhere. Of a file that gets its
+/// first such name later, a change through that name is missed. A name in a folder that is left out counts from when its file is known under another one.
 /// An ignore file among them stands for the folder it lies in. `base` has to be taken with
 /// the same limits, and while the same rules outside the workspace held.
 ///
@@ -88,60 +98,57 @@ pub fn take_snapshot_of_changes(
     git: &WorkspaceGit,
     session: &str,
     base: &str,
-    ToSnapshot {
-        changed,
-        permissions,
-        wanted,
-        since_last,
-    }: &ToSnapshot,
+    paths: &ToSnapshot,
     coverage: &Coverage,
     now: Timestamp,
     progress: &mut dyn FnMut(SnapshotProgress),
 ) -> Result<Option<String>, CheckpointFailure> {
+    if paths.lost_track {
+        return Ok(None);
+    }
     let reference = session_reference(session)?;
     let store = git.store_git().store();
     remove_leftovers(store)?;
     remove_half_packs(store).map_err(|error| cannot_pack(&error))?;
     let mut reader = ObjectReader::start(git.store_git())?;
     let last = last_snapshot(store, &reference, &mut reader)?;
-    let is_last = last.as_ref().is_some_and(|last| last.id == base);
-    let Some(base) = reader.read_snapshot(base)? else {
+    let Some(base) = whole_base(git, base, last.as_ref(), &mut reader)? else {
         return Ok(None);
     };
-    if !is_last && !is_held(git, &base.id) {
-        return Ok(None);
-    }
-    let note = base.note()?;
-    let cannot = |error| failure(&format!("keeping the names of files failed: {error}"));
-    let mut file_names = FileNames::new(store);
-    // One whose note cannot be read can be compared with no other, so nothing is told of it.
-    let last_note = last.as_ref().and_then(|last| last.note().ok());
-    let not_known_last = last_note.map_or_default(|last| last.not_known);
-    // Another session's snapshot can have taken in some of what this session has not seen yet.
-    let since = since_last.iter().flatten();
-    let since = since.filter(|_| !not_known_last.is_empty());
-    let with_names: Vec<_> = changed.iter().chain(since).cloned().collect();
-    let Beside { others, linked } = file_names
-        .beside(git, &with_names, &note.not_known)
-        .map_err(cannot)?;
-    let told = changed.iter().chain(&others);
-    let Some(paths_changed) = all_that_changes(git, told, permissions, &note) else {
-        return Ok(None);
-    };
+    let mut note = base.note()?;
+    let never_told = could_be_held(git, &paths.never_told, &note);
+    let places = note.not_known.places().iter().chain(&never_told);
+    note.not_known = NotKnown::new(places, note.not_known.known());
     let mut stored = StoredTree::new(&mut reader, &base.tree);
-    let since_last = since_last.as_ref().map(|paths| paths.iter().chain(&others));
-    let changed_unknown = changed_unknown(git, not_known_last, since_last, &mut stored)?;
+    let (mut file_names, mut linked_files) = (FileNames::new(store), LinkedFiles::new(store));
+    let names = (&mut file_names, &mut linked_files);
+    let Told {
+        changed: told,
+        linked,
+        changed_unknown,
+    } = all_told(
+        git,
+        paths,
+        &never_told,
+        &note,
+        last.as_ref(),
+        names,
+        &mut stored,
+    )?;
+    let Some(paths_changed) = all_that_changes(git, told.iter(), &paths.permissions, &note) else {
+        return Ok(None);
+    };
     let hidden = &coverage.hidden;
+    let mut to_add = files_at(git, &paths.wanted, &mut stored)?;
     let ToLookAt {
         mut paths,
         noted_as,
     } = paths_to_look_at(git, &paths_changed, &note, hidden, &mut stored)?;
-    let mut to_add = files_at(git, wanted, &mut stored)?;
     let known = note.not_known.known();
     let not_known = NotKnown::new(note.not_known.places(), known.iter().chain(&to_add));
     // A change of a folder that is not known can be one of a known path in it.
     let changed = paths.iter().filter_map(|path| outside_gits_own(git, path));
-    let changed: BTreeSet<_> = changed.collect();
+    let changed: BTreeSet<_> = changed.chain(never_told.iter().cloned()).collect();
     to_add.extend(known.iter().filter(|path| lies_in(path, &changed)).cloned());
     paths.retain(|path| {
         let folder = path.folder();
@@ -167,6 +174,7 @@ pub fn take_snapshot_of_changes(
     import(git.store_git(), |import| {
         let limit = coverage.limits.file_bytes;
         let stored = store_files(import, git, &sorted.store, limit, None, &mut report)?;
+        stored.add_linked(&mut linked_files, import, now)?;
         let left_out = [sorted.left_out, stored.left_out].concat();
         file_names.add(git.workspace(), linked, stored.seen, &left_out)?;
         let is_looked_at = |path: &WorkspacePath| {
@@ -196,6 +204,66 @@ pub fn take_snapshot_of_changes(
             return Ok(Some(last.id));
         }
         Ok(Some(written.id))
+    })
+}
+
+/// Those of the paths `never_told` at which a snapshot with this `note` could hold something. What
+/// it leaves out and what is git's own is in none.
+fn could_be_held(
+    git: &WorkspaceGit,
+    never_told: &[WorkspacePath],
+    note: &SnapshotNote,
+) -> Vec<WorkspacePath> {
+    let could_be = |path: &&WorkspacePath| {
+        outside_gits_own(git, path).as_ref() == Some(*path) && !note.names_above(path)
+    };
+    never_told.iter().filter(could_be).cloned().collect()
+}
+
+/// What there is to know of the changes before a snapshot looks at them.
+struct Told {
+    /// The changed paths, those among them that nobody told of too.
+    changed: Vec<WorkspacePath>,
+    /// The changed files with other names, for [`FileNames::add`].
+    linked: Vec<(WorkspacePath, FileLook)>,
+    /// Where something may have changed since the session's last snapshot in what that one did not
+    /// know.
+    changed_unknown: NotKnown,
+}
+
+/// Adds to the changes in `paths` those that show only under another name of a file. The snapshot
+/// goes on from one with this `note` that is `stored`, and `last` is the session's last one.
+fn all_told(
+    git: &WorkspaceGit,
+    paths: &ToSnapshot,
+    never_told: &[WorkspacePath],
+    note: &SnapshotNote,
+    last: Option<&StoredSnapshot>,
+    (file_names, linked_files): (&mut FileNames, &mut LinkedFiles),
+    stored: &mut StoredTree<'_, '_>,
+) -> Result<Told, CheckpointFailure> {
+    // One whose note cannot be read can be compared with no other, so nothing is told of it.
+    let last_note = last.and_then(|last| last.note().ok());
+    let not_known_last = last_note.map_or_default(|last| last.not_known);
+    let elsewhere = linked_files.changed(git.workspace(), stored, &note.not_known)?;
+    // Another session's snapshot can have taken in some of what this session has not seen yet.
+    let since = paths.since_last.iter().flatten();
+    let since = since.filter(|_| !not_known_last.is_empty());
+    let with_names = paths.changed.iter().chain(&elsewhere).chain(since);
+    let with_names: Vec<_> = with_names.cloned().collect();
+    let Beside { others, linked } = file_names
+        .beside(git, &with_names, &note.not_known)
+        .map_err(|error| failure(&format!("keeping the names of files failed: {error}")))?;
+    let since_last = paths.since_last.as_ref().map(|since| {
+        let untold = others.iter().chain(&elsewhere);
+        since.iter().chain(untold).chain(never_told)
+    });
+    let changed_unknown = changed_unknown(git, not_known_last, since_last, stored)?;
+    let changed = paths.changed.iter().chain(&elsewhere).chain(&others);
+    Ok(Told {
+        changed: changed.cloned().collect(),
+        linked,
+        changed_unknown,
     })
 }
 
@@ -283,6 +351,19 @@ pub(crate) fn last_snapshot(
     Ok(last)
 }
 
+/// The snapshot `base`, or none when the store may have lost a part of it. `last` is the session's
+/// last one, which is whole.
+fn whole_base(
+    git: &WorkspaceGit,
+    base: &str,
+    last: Option<&StoredSnapshot>,
+    reader: &mut ObjectReader<'_>,
+) -> Result<Option<StoredSnapshot>, CheckpointFailure> {
+    let is_last = last.is_some_and(|last| last.id == base);
+    let base = reader.read_snapshot(base)?;
+    Ok(base.filter(|base| is_last || is_held(git, &base.id)))
+}
+
 /// Whether a session's reference leads to the snapshot `id`. Of any other the tidying may have
 /// removed a part, also when the snapshot itself can still be read. False when git cannot tell,
 /// and then a snapshot of the whole workspace is right too.
@@ -334,7 +415,10 @@ fn what_it_changes(
         name == other.as_bytes()
             || (git.ignores_letter_case() && name.eq_ignore_ascii_case(other.as_bytes()))
     };
-    if TOP_RULES.iter().any(|rules| is(path.as_bytes(), rules)) {
+    // A sandbox makes a file in the place of a `.git` that is not there and takes it away again,
+    // which changes no rule.
+    let has_other_rules = || note.outside_rules != Some(git.outside_rules());
+    if TOP_RULES.iter().any(|rules| is(path.as_bytes(), rules)) && has_other_rules() {
         return None;
     }
     if is(path.as_bytes(), ".git/HEAD") && !is_as_much_a_repository(git.workspace(), note) {

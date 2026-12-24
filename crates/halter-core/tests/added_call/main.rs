@@ -154,9 +154,11 @@ impl Scratch {
             },
         );
         let settings = Policy::default().checkpoints;
-        let store = CheckpointStore::open(jobs, "workspace-1".to_owned(), &settings, &clock())
-            .await
-            .unwrap();
+        let program = "program-1".to_owned();
+        let name = "workspace-1".to_owned();
+        let clock = clock();
+        let store = CheckpointStore::open(jobs, name, program, &settings, &clock);
+        let store = store.await.unwrap();
         CheckpointSetup::On(Box::new(store))
     }
 

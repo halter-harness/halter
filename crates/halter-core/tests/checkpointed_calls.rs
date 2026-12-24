@@ -10,6 +10,8 @@
 mod checking;
 #[path = "checkpointed_calls/compacting.rs"]
 mod compacting;
+#[path = "checkpointed_calls/on_a_copy.rs"]
+mod on_a_copy;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,7 +66,16 @@ const MAX_SECONDS: u64 = 600;
 struct Scratch(PathBuf);
 
 impl Scratch {
+    /// One whose store has no place for the watch's markers. So each snapshot is of the whole
+    /// workspace, and tells how far it is.
     fn new() -> Scratch {
+        let scratch = Scratch::watched();
+        fs::write(scratch.path("store/markers"), "").unwrap();
+        scratch
+    }
+
+    /// One whose workspace is watched, so that snapshots go on top of a copy.
+    fn watched() -> Scratch {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "halter-checkpointed-calls-{}-{}",
@@ -124,6 +135,7 @@ impl Scratch {
     }
 
     async fn store(&self, settings: &CheckpointSettings) -> CheckpointSetup {
+        static PROGRAMS: AtomicU32 = AtomicU32::new(0);
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store_stand_in.sh");
         let jobs = StoreJobs::new(
             StorePlace::Outside(entry),
@@ -133,9 +145,11 @@ impl Scratch {
                 workspace: self.path("workspace"),
             },
         );
-        let store = CheckpointStore::open(jobs, "workspace-1".to_owned(), settings, &clock())
-            .await
-            .unwrap();
+        let program = format!("program-{}", PROGRAMS.fetch_add(1, Ordering::Relaxed));
+        let name = "workspace-1".to_owned();
+        let clock = clock();
+        let store = CheckpointStore::open(jobs, name, program, settings, &clock);
+        let store = store.await.unwrap();
         CheckpointSetup::On(Box::new(store))
     }
 

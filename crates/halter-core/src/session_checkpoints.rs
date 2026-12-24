@@ -2,9 +2,13 @@
 //! before and just after every call and every background job that can change a file.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt;
+use std::future::pending;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use jiff::Timestamp;
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
@@ -20,6 +24,7 @@ use crate::checkpoints::{CheckpointFailure, Checkpoints, CheckpointsOff};
 use crate::clock::Clock;
 use crate::event::FIRST_VERSION_WITH_CHECKPOINTS;
 use crate::grant::Mask;
+use crate::live_copy::{LiveCopy, NoSnapshot, SnapshotNeeds};
 use crate::policy::CheckpointSettings;
 use crate::rewind::{masked_failure, masked_summary};
 use crate::rewind_plan::PAIRS_AT_ONCE;
@@ -28,8 +33,13 @@ use crate::workspace_path::WorkspacePath;
 
 const MEBIBYTE: u64 = 1024 * 1024;
 
+/// How long after a session's start its first command waits for the copy of the workspace. A small
+/// one is whole by then, and most commands come later than that anyway. A large one goes on being
+/// copied, and the command's snapshot leaves out by name what is still missing.
+const WAIT_FOR_THE_COPY: Duration = Duration::from_millis(500);
+
 /// Whether a session's process takes checkpoints of the workspace, settled before it starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum CheckpointSetup {
     /// It takes them, into this store.
     On(Box<CheckpointStore>),
@@ -38,9 +48,10 @@ pub enum CheckpointSetup {
 }
 
 /// A project's checkpoint store, opened and ready for snapshots.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CheckpointStore {
     jobs: StoreJobs,
+    copy: LiveCopy,
     name: String,
     git_version: String,
     limits: SnapshotLimits,
@@ -49,26 +60,39 @@ pub struct CheckpointStore {
 
 impl CheckpointStore {
     /// Opens the store that `jobs` works on, or makes it in its folder, which exists. `name` is
-    /// the folder's name, for the record, and `settings` say what the store keeps.
+    /// the folder's name, for the record, `program` is the id of the running program, which no
+    /// other one has, and `settings` say what the store keeps.
     pub async fn open(
         jobs: StoreJobs,
         name: String,
+        program: String,
         settings: &CheckpointSettings,
         clock: &impl Clock,
     ) -> Result<CheckpointStore, StoreError> {
         let git_version = jobs.open(clock).await?;
         let own = SnapshotLimits::DEFAULT;
+        let limits = SnapshotLimits {
+            file_bytes: u64::from(settings.max_file_mb) * MEBIBYTE,
+            ignored_file_bytes: own.ignored_file_bytes.filter(|_| settings.ignored_files),
+            ..own
+        };
         Ok(CheckpointStore {
+            copy: LiveCopy::new(jobs.clone(), program, limits),
             jobs,
             name,
             git_version,
-            limits: SnapshotLimits {
-                file_bytes: u64::from(settings.max_file_mb) * MEBIBYTE,
-                ignored_file_bytes: own.ignored_file_bytes.filter(|_| settings.ignored_files),
-                ..own
-            },
+            limits,
             keep_days: settings.keep_days,
         })
+    }
+
+    /// Has this store go on with the copy of the workspace that `earlier` has, when both cover the
+    /// same files of one workspace. Otherwise it makes a copy of its own, and this returns false.
+    pub fn share_the_copy_of(&mut self, earlier: &CheckpointStore) -> bool {
+        let shared = self.copy.shared_with(&earlier.copy);
+        let is_the_same = shared.is_some();
+        self.copy = shared.unwrap_or_else(|| self.copy.clone());
+        is_the_same
     }
 }
 
@@ -115,7 +139,10 @@ impl CheckpointSetup {
         };
         // Nobody hears how far it is.
         let (events, _) = mpsc::channel(1);
-        Some(store.snapshot(session, clock, &events).await)
+        Some(tokio::select! {
+            taken = store.first_snapshot(session, clock, &events) => taken,
+            never = store.keep_the_copy() => match never {},
+        })
     }
 
     /// What works on the store, or none when the process takes no checkpoints.
@@ -197,17 +224,19 @@ pub(crate) struct SessionCheckpoints {
     snapshots: Option<Snapshots>,
     /// Whether a person is asked before a command loses files that no checkpoint can bring back.
     pub(crate) asks_before_loss: bool,
+    started: Timestamp,
     /// How the first snapshot ended, until somebody has asked.
     first: Option<oneshot::Receiver<Result<String, CheckpointFailure>>>,
-    /// Holds the task that takes the first snapshot and then tidies the store, and the one that
-    /// tells the client of the store. Dropping the set stops them.
+    /// Holds the task that copies the workspace, the one that takes the first snapshot and then
+    /// tidies the store, and the one that tells the client of the store. Dropping the set stops
+    /// them.
     background: JoinSet<()>,
 }
 
 impl SessionCheckpoints {
-    /// Starts the first snapshot of `session`'s workspace in the background, and the tidying of
-    /// the store after it. The first snapshot of a project stores every file, so it runs while
-    /// the model works on its first reply.
+    /// Starts to copy `session`'s workspace in the background, and has the first snapshot and the
+    /// tidying of the store follow. The first copy of a project stores every file, so it begins
+    /// while the model works on its first reply.
     pub(crate) fn start<C: Clock + Clone + 'static>(
         setup: CheckpointSetup,
         session: String,
@@ -234,8 +263,10 @@ impl SessionCheckpoints {
                 events,
                 ..
             } = snapshots;
+            let copying = store.clone();
+            background.spawn(async move { match copying.keep_the_copy().await {} });
             background.spawn(async move {
-                let taken = store.snapshot(&session, &clock, &events).await;
+                let taken = store.first_snapshot(&session, &clock, &events).await;
                 // Before the next snapshot can end, since that one is told of in its place.
                 told.send_replace(Some(taken.clone()));
                 // The session may have ended meanwhile, and then nobody asks.
@@ -251,6 +282,7 @@ impl SessionCheckpoints {
         SessionCheckpoints {
             snapshots,
             asks_before_loss,
+            started: clock.now(),
             first,
             background,
         }
@@ -306,18 +338,36 @@ impl SessionCheckpoints {
         self.snapshots.is_some()
     }
 
-    /// Waits for the first snapshot, and returns why it could not be taken, the first time this
-    /// is asked. When the workspace is over the store's limit, no snapshot is taken from then on.
+    /// Waits until snapshots can be taken, and returns why the first one could not be, once that is
+    /// known and the first time this is asked. For a project whose copy takes longer than
+    /// [`WAIT_FOR_THE_COPY`] it waits no longer than until the copy has begun. When the workspace
+    /// is over the store's limit, no snapshot is taken from then on.
     ///
     /// Dropping the future loses nothing: the snapshot goes on, and the next caller waits for it.
-    pub(crate) async fn first_failure(&mut self) -> Option<CheckpointFailure> {
-        let ended = self.first.as_mut()?.await;
+    pub(crate) async fn first_failure(&mut self, clock: &impl Clock) -> Option<CheckpointFailure> {
+        let first = self.first.as_mut()?;
+        let copy = &self.snapshots.as_ref()?.store.copy;
+        let waited = clock.now().duration_since(self.started);
+        let left = WAIT_FOR_THE_COPY.saturating_sub(waited.unsigned_abs());
+        let is_usable = async {
+            clock.sleep(left).await;
+            // Without one, the first snapshot is of the whole workspace, and no other can be taken
+            // before it.
+            if !copy.is_watched().await || copy.has_begun().await.is_err() {
+                pending::<()>().await;
+            }
+        };
+        let ended = tokio::select! {
+            biased;
+            ended = first => ended,
+            () = is_usable => return None,
+        };
         self.first = None;
         // The sender goes away unused only when the task panicked, which the task's own message
         // reports. The next snapshot then stands in for the first.
         let failure = ended.ok()?.err()?;
         if let Some(snapshots) = &self.snapshots {
-            snapshots.end_when_too_large(&failure);
+            snapshots.end_when_too_large(&failure).await;
         }
         Some(failure)
     }
@@ -422,30 +472,34 @@ impl SessionCheckpoints {
     }
 
     /// Takes a snapshot as [`Snapshots::take`] does, or returns none when the process takes no
-    /// checkpoints. The first snapshot has ended before this is called.
+    /// checkpoints. [`SessionCheckpoints::first_failure`] has returned before this is called.
     pub(crate) async fn take(
         &self,
+        needs: SnapshotNeeds<'_>,
         clock: &impl Clock,
     ) -> Option<Result<String, CheckpointFailure>> {
-        self.snapshots.as_ref()?.take(clock).await
+        self.snapshots.as_ref()?.take(needs, clock).await
     }
 }
 
 impl Snapshots {
     /// Takes a snapshot of the workspace as it is now and returns its id, or none when no more are
-    /// taken. It waits for one that is being taken. When the workspace has grown over the store's
-    /// limit, no snapshot is taken from then on.
+    /// taken. It waits for one that is being taken. The wanted files that it `needs` are in it even when
+    /// the workspace is still being copied. When the workspace is over the limit on a snapshot of the
+    /// whole of it and nobody can tell what changes in it, no snapshot is taken from then on.
     ///
     /// Dropping the future stops the snapshot.
     pub(crate) async fn take(
         &self,
+        needs: SnapshotNeeds<'_>,
         clock: &impl Clock,
     ) -> Option<Result<String, CheckpointFailure>> {
         let _turn = self.turn.lock().await;
         if self.known().ended.is_some() {
             return None;
         }
-        let taken = self.store.snapshot(&self.session, clock, &self.events);
+        let store = &self.store;
+        let taken = store.snapshot(&self.session, needs, clock, &self.events);
         let taken = taken.await;
         match &taken {
             Ok(snapshot) => {
@@ -460,7 +514,7 @@ impl Snapshots {
             }
             Err(failure) => {
                 self.tell_of_failure(failure.clone());
-                self.end_when_too_large(failure);
+                self.end_when_too_large(failure).await;
             }
         }
         Some(taken)
@@ -488,8 +542,11 @@ impl Snapshots {
         }
     }
 
-    fn end_when_too_large(&self, failure: &CheckpointFailure) {
-        if matches!(failure, CheckpointFailure::OverLimit { .. }) {
+    async fn end_when_too_large(&self, failure: &CheckpointFailure) {
+        // The copy has no such limit, so while it is watched a later snapshot on it can succeed.
+        if matches!(failure, CheckpointFailure::OverLimit { .. })
+            && !self.store.copy.is_watched().await
+        {
             self.known().ended = Some(failure.clone());
         }
     }
@@ -522,9 +579,34 @@ impl CheckpointStore {
             .await;
     }
 
+    /// Keeps the copy of the workspace going, for the snapshots to go on top of.
+    async fn keep_the_copy(&self) -> Infallible {
+        self.copy.keep().await;
+        // Nobody can tell what changes in the workspace, so each snapshot is of the whole of it.
+        pending().await
+    }
+
+    /// Takes a snapshot for `session` once all the workspace is copied. Somebody has to call
+    /// [`CheckpointStore::keep_the_copy`] meanwhile.
+    async fn first_snapshot(
+        &self,
+        session: &str,
+        clock: &impl Clock,
+        events: &Sender<Event>,
+    ) -> Result<String, CheckpointFailure> {
+        if self.copy.is_watched().await {
+            self.copy.is_whole().await?;
+        }
+        self.snapshot(session, SnapshotNeeds::of_a_call(&[]), clock, events)
+            .await
+    }
+
+    /// Takes a snapshot on the copy, or one of the whole workspace when nobody can tell what
+    /// changes in it.
     async fn snapshot(
         &self,
         session: &str,
+        needs: SnapshotNeeds<'_>,
         clock: &impl Clock,
         events: &Sender<Event>,
     ) -> Result<String, CheckpointFailure> {
@@ -532,6 +614,15 @@ impl CheckpointStore {
             // A client that is behind misses this number and hears the next one.
             let _ = events.try_send(Event::CheckpointProgress(done));
         };
+        let taken = self
+            .copy
+            .snapshot(session, needs, clock, &mut progress)
+            .await;
+        match taken {
+            Ok(snapshot) => return Ok(snapshot),
+            Err(NoSnapshot::Failed(failure)) => return Err(failure),
+            Err(NoSnapshot::NotWatched) => {}
+        }
         self.jobs
             .snapshot(session, &self.limits, clock, &mut progress)
             .await
@@ -544,22 +635,31 @@ mod tests {
     use crate::checkpoint_store::serve_job::StorePaths;
     use crate::checkpoint_store::store_jobs::StorePlace;
 
-    /// Checkpoints whose last snapshot was `newest`, in a store that is never asked for anything.
-    fn checkpoints(newest: &str) -> SessionCheckpoints {
+    /// The jobs of a store for `workspace` that is never asked for anything.
+    fn jobs(workspace: &str) -> StoreJobs {
         let paths = StorePaths {
             git: "/no/git".into(),
             store: "/no/store".into(),
-            workspace: "/no/workspace".into(),
+            workspace: workspace.into(),
         };
-        let store = CheckpointStore {
-            jobs: StoreJobs::new(StorePlace::Outside("/no/halter".into()), paths),
+        StoreJobs::new(StorePlace::Outside("/no/halter".into()), paths)
+    }
+
+    fn store(jobs: StoreJobs, limits: SnapshotLimits) -> CheckpointStore {
+        CheckpointStore {
+            copy: LiveCopy::new(jobs.clone(), "run-1".to_owned(), limits),
+            jobs,
             name: "work-1".to_owned(),
             git_version: "2.43.0".to_owned(),
-            limits: SnapshotLimits::DEFAULT,
+            limits,
             keep_days: 1,
-        };
+        }
+    }
+
+    /// Checkpoints whose last snapshot was `newest`, in a store that is never asked for anything.
+    fn checkpoints(newest: &str) -> SessionCheckpoints {
         let snapshots = Snapshots {
-            store,
+            store: store(jobs("/no/workspace"), SnapshotLimits::DEFAULT),
             session: "s1".to_owned(),
             turn: Arc::default(),
             known: Arc::default(),
@@ -570,9 +670,26 @@ mod tests {
         SessionCheckpoints {
             snapshots: Some(snapshots),
             asks_before_loss: true,
+            started: Timestamp::UNIX_EPOCH,
             first: None,
             background: JoinSet::new(),
         }
+    }
+
+    #[test]
+    fn a_session_shares_a_copy_only_when_it_covers_the_same_files() {
+        let limits = SnapshotLimits::DEFAULT;
+        let earlier = store(jobs("/no/workspace"), limits);
+        let shares = |jobs, limits| store(jobs, limits).share_the_copy_of(&earlier);
+        assert!(shares(jobs("/no/workspace"), limits));
+        assert!(!shares(jobs("/no/other"), limits));
+        let hidden = vec![WorkspacePath::new("key").unwrap()];
+        assert!(!shares(jobs("/no/workspace").hiding(hidden), limits));
+        let smaller = SnapshotLimits {
+            file_bytes: 1,
+            ..limits
+        };
+        assert!(!shares(jobs("/no/workspace"), smaller));
     }
 
     #[test]

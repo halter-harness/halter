@@ -163,7 +163,14 @@ async fn a_credential_is_hidden_in_what_a_rewind_would_change_and_in_why_that_ca
     );
     let jobs = StoreJobs::new(StorePlace::Outside(program), paths);
     let settings = CheckpointSettings::default();
-    let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &setup.clock).await;
+    let store = CheckpointStore::open(
+        jobs,
+        "work-1".to_owned(),
+        "program-1".to_owned(),
+        &settings,
+        &setup.clock,
+    )
+    .await;
     setup.checkpoints = CheckpointSetup::On(Box::new(store.expect("the store opens")));
     let call = Block::ToolCall {
         id: "call_1".to_owned(),

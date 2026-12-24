@@ -29,17 +29,22 @@ use crate::checkpoint_store::workspace_copy::{
     CopiedGroup, GroupSize, WorkspaceCopy, take_snapshot_on_copy,
 };
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
-use crate::checkpoints::CheckpointFailure;
+use crate::checkpoints::{CheckpointFailure, KEPT_FREE};
 use crate::clock::Clock;
 use crate::free_bytes::free_bytes;
 use crate::workspace_path::WorkspacePath;
 
-/// How much of a disk the copy leaves free.
-pub const KEPT_FREE: u64 = 2 * 1024 * 1024 * 1024;
-
 /// How long the copy leaves the store to others between two groups. Whoever waits for the store
-/// asks for it several times in that time.
-const BETWEEN_GROUPS: Duration = Duration::from_millis(50);
+/// asks for it at least once in that time.
+const BETWEEN_GROUPS: Duration = Duration::from_millis(40);
+
+/// How soon after one command the next one often comes. A copy leaves the store alone for so long
+/// after each, since commands that come one right after another would each wait for a group of it.
+const COMMANDS_FOLLOW: Duration = Duration::from_millis(300);
+
+/// The longest pause for that between two groups, so that a copy goes on also while commands never
+/// stop.
+const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 /// How long the copy waits to look at the disk again when it is nearly full.
 const UNTIL_THE_NEXT_LOOK: Duration = Duration::from_secs(30);
@@ -93,6 +98,8 @@ pub enum StoreJob {
         paths: ToSnapshot,
         /// What it covers, the same as for the copy.
         coverage: Coverage,
+        /// How many bytes the disk has to have free.
+        least_free: u64,
     },
     /// Drops the snapshots of old sessions, and packs the store when it needs it. The answer is
     /// what was done, a [`Tidied`](super::tidying::Tidied), or a [`CheckpointFailure`].
@@ -204,6 +211,7 @@ pub async fn serve_job(
                 paths,
                 clock,
                 (&program, &coverage),
+                GroupSize::FIRST,
                 free_bytes,
                 PACKS_TO_JOIN,
                 output,
@@ -216,11 +224,18 @@ pub async fn serve_job(
             program,
             paths: changed,
             coverage,
+            least_free,
         } => {
             let answer = async {
+                let free = free_on_disk(paths, free_bytes)?;
+                if free < least_free {
+                    return Err(CheckpointFailure::LowDisk { free });
+                }
                 let lock = take_lock(paths, clock).await?;
                 let git = workspace_git(paths, &lock)?;
                 let now = clock.now();
+                // Without the note, the next command only waits for a group of the copy.
+                let _ = lock.note_a_command(now);
                 let mut report = |progress| {
                     // It only informs. A Halter that has gone away is noticed when the answer is
                     // written.
@@ -348,24 +363,22 @@ async fn snapshot(
 /// How many groups of a copy leave a pack of their own before these are joined.
 const PACKS_TO_JOIN: usize = 100;
 
-/// Copies the workspace to its end, while `free_bytes` says that the store's disk has room. It joins
-/// the packs that this leaves each time there are `packs_to_join`.
+/// Copies the workspace to its end, while `free_bytes` says that the store's disk has room. The
+/// first group is as large as `enough`, and the next ones as large as is quick on this machine. The
+/// packs that they leave are joined each time there are `packs_to_join`.
 async fn copy(
     paths: &StorePaths,
     clock: &impl Clock,
     (program, coverage): (&str, &Coverage),
+    mut enough: GroupSize,
     free_bytes: impl Fn(&Path) -> io::Result<u64>,
     packs_to_join: usize,
     output: &mut impl Write,
 ) -> Result<(), CheckpointFailure> {
     let mut packs = 0;
-    let mut copy = WorkspaceCopy::new(&paths.store, program, coverage, GroupSize::DEFAULT);
+    let mut copy = WorkspaceCopy::new(&paths.store, program, coverage, enough);
     loop {
-        let free = free_bytes(&paths.store).map_err(|error| {
-            failure(&format!(
-                "asking how much room the disk has failed: {error}"
-            ))
-        })?;
+        let free = free_on_disk(paths, &free_bytes)?;
         let progress = if free < KEPT_FREE {
             // What a killed git had written of a pack can be what fills the disk.
             let _lock = take_lock(paths, clock).await?;
@@ -374,7 +387,13 @@ async fn copy(
         } else {
             let lock = take_lock(paths, clock).await?;
             let git = workspace_git(paths, &lock)?;
-            CopyProgress::Copied(copy.add_group(&git, clock.now())?)
+            let began = clock.now();
+            let group = copy.add_group(&git, began)?;
+            // One that was over before it began, by a clock that was set back, counts as quick.
+            let took = clock.now().duration_since(began);
+            enough = enough.after(took.try_into().unwrap_or_default());
+            copy.go_on_with(enough);
+            CopyProgress::Copied(group)
         };
         // Whoever started this can be gone, and then nobody would end it.
         write_line(output, &JobLine::<(), _>::Progress(progress))
@@ -389,11 +408,34 @@ async fn copy(
                     let room = free.saturating_sub(KEPT_FREE);
                     let _ = join_small_packs(paths, room, clock).await;
                 }
-                clock.sleep(BETWEEN_GROUPS).await;
+                let mut waited = Duration::ZERO;
+                while waited < BETWEEN_GROUPS || waited < LONGEST_PAUSE && is_busy(paths, clock) {
+                    clock.sleep(BETWEEN_GROUPS).await;
+                    waited += BETWEEN_GROUPS;
+                }
             }
             CopyProgress::LowDisk { .. } => clock.sleep(UNTIL_THE_NEXT_LOOK).await,
         }
     }
+}
+
+/// Whether a command waited for the store so short ago that the next one is likely to come soon.
+fn is_busy(paths: &StorePaths, clock: &impl Clock) -> bool {
+    // Without that time, the next command only waits for a group.
+    StoreLock::last_command(&paths.store)
+        .is_ok_and(|last| clock.now().duration_since(last).unsigned_abs() < COMMANDS_FOLLOW)
+}
+
+/// How many bytes `free_bytes` says are free on the store's disk.
+fn free_on_disk(
+    paths: &StorePaths,
+    free_bytes: impl Fn(&Path) -> io::Result<u64>,
+) -> Result<u64, CheckpointFailure> {
+    free_bytes(&paths.store).map_err(|error| {
+        failure(&format!(
+            "asking how much room the disk has failed: {error}"
+        ))
+    })
 }
 
 /// Git for the workspace, which keeps a copy of `lock` for as long as it runs.
@@ -438,7 +480,12 @@ mod tests {
         hidden: Vec::new(),
     };
 
-    /// A store and a workspace with files for two groups, in a new scratch folder.
+    const ONE_FILE: GroupSize = GroupSize {
+        files: 1,
+        bytes: 1_000,
+    };
+
+    /// A store and a workspace with files in three folders, in a new scratch folder.
     fn project(name: &str) -> StorePaths {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
@@ -448,7 +495,7 @@ mod tests {
             store: root.join("store"),
             workspace: root.join("work"),
         };
-        for (folder, files) in [("a/deep", 1), ("b", 5_000)] {
+        for (folder, files) in [("a/deep", 1), ("a/more", 1), ("b", 2)] {
             let folder = paths.workspace.join(folder);
             fs::create_dir_all(&folder).expect("the scratch folder is writable");
             for number in 0..files {
@@ -518,6 +565,7 @@ mod tests {
             &paths,
             &clock,
             ("one", &EVERYTHING),
+            ONE_FILE,
             free,
             PACKS_TO_JOIN,
             &mut output,
@@ -552,7 +600,67 @@ mod tests {
         let low = CopyProgress::LowDisk {
             free: KEPT_FREE - 1,
         };
-        assert_eq!(progress, [group(5_000, false), low, group(1, true)]);
+        // The second group is larger, since the first took no time.
+        assert_eq!(progress, [group(2, false), low, group(2, true)]);
+        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
+    }
+
+    /// Enough groups that no packs are joined, and enough free bytes on the disk.
+    const PLENTY: (usize, u64) = (PACKS_TO_JOIN, 2 * KEPT_FREE);
+
+    /// Runs the copy of `program` to its end with that many packs to join and free bytes.
+    /// `at_pause` runs in each pause that it makes. Returns how many those were.
+    async fn copy_with_pauses(
+        paths: &StorePaths,
+        clock: &ManualClock,
+        program: &str,
+        (packs_to_join, free): (usize, u64),
+        at_pause: impl Fn(u32),
+    ) -> u32 {
+        let mut output = Vec::new();
+        let whose = (program, &EVERYTHING);
+        let free = |_: &Path| Ok(free);
+        let copied = copy(
+            paths,
+            clock,
+            whose,
+            ONE_FILE,
+            free,
+            packs_to_join,
+            &mut output,
+        );
+        let mut copied = std::pin::pin!(copied);
+        let mut pauses = 0;
+        loop {
+            tokio::select! {
+                biased;
+                ended = &mut copied => {
+                    ended.unwrap();
+                    break pauses;
+                }
+                () = clock.sleep_begins(BETWEEN_GROUPS) => {}
+            }
+            pauses += 1;
+            at_pause(pauses);
+            clock.advance(BETWEEN_GROUPS);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_stays_out_of_the_way_of_commands_but_goes_on() {
+        let paths = project("copy-commands");
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let command = || {
+            let lock = StoreLock::try_take(&paths.store).unwrap().unwrap();
+            lock.note_a_command(clock.now()).unwrap();
+        };
+        let quiet = copy_with_pauses(&paths, &clock, "quiet", PLENTY, |_| ());
+        assert_eq!(quiet.await, 1);
+        let first = |pause| (pause == 1).then(command).unwrap_or_default();
+        let after_one = copy_with_pauses(&paths, &clock, "one", PLENTY, first);
+        assert_eq!(BETWEEN_GROUPS * after_one.await, Duration::from_millis(320));
+        let busy = copy_with_pauses(&paths, &clock, "busy", PLENTY, |_| command());
+        assert_eq!(BETWEEN_GROUPS * busy.await, LONGEST_PAUSE);
         fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
     }
 
@@ -560,15 +668,6 @@ mod tests {
     async fn a_copy_joins_the_small_packs_once_they_are_many() {
         let paths = project("copy-packs");
         let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        for name in ["one", "two"] {
-            for number in 0..150 {
-                let file = paths.workspace.join(format!("a/{name}-{number}"));
-                fs::write(file, format!("{name} {number}")).unwrap();
-            }
-            let mut output = Vec::new();
-            let taken = snapshot(&paths, &clock, name, &EVERYTHING, &mut output);
-            taken.await.unwrap();
-        }
         let packs = || {
             let files = fs::read_dir(paths.store.join("objects/pack")).unwrap();
             let names = files.map(|file| file.unwrap().path());
@@ -576,25 +675,23 @@ mod tests {
                 .filter(|name| name.extension().unwrap() == "idx")
                 .count()
         };
-        let copy_joining = async |packs_to_join, program, room| {
-            let mut output = Vec::new();
-            let whose = (program, &EVERYTHING);
-            let free = |_: &Path| Ok(KEPT_FREE + room);
-            let copied = copy(&paths, &clock, whose, free, packs_to_join, &mut output);
-            let pause = clock.advance_through_sleep(BETWEEN_GROUPS);
-            tokio::join!(copied, pause).0.unwrap();
-        };
-
-        // Two groups, and nothing is joined after the last one.
-        copy_joining(2, "first", KEPT_FREE).await;
-        assert_eq!(packs(), 2);
-        // The disk has no room for a second copy of them.
-        fs::remove_file(paths.store.join("file-ledger")).unwrap();
-        copy_joining(1, "second", 1_000).await;
-        assert_eq!(packs(), 2);
-        fs::remove_file(paths.store.join("file-ledger")).unwrap();
-        copy_joining(1, "third", KEPT_FREE).await;
-        assert_eq!(packs(), 1);
+        // The first group of each copy finds a new folder, and the ledger knows the rest.
+        let rounds = [
+            ("0-d", 2, 2 * KEPT_FREE, 1),
+            ("0-c", 2, 2 * KEPT_FREE, 2),
+            // The disk has no room for a second copy of the packs.
+            ("0-b", 1, KEPT_FREE + 1_000, 3),
+            ("0-a", 1, 2 * KEPT_FREE, 1),
+        ];
+        for (folder, packs_to_join, free, left) in rounds {
+            fs::create_dir(paths.workspace.join(folder)).unwrap();
+            for number in 0..150 {
+                let file = paths.workspace.join(folder).join(number.to_string());
+                fs::write(file, format!("{folder} {number}")).unwrap();
+            }
+            copy_with_pauses(&paths, &clock, folder, (packs_to_join, free), |_| ()).await;
+            assert_eq!(packs(), left, "{folder}");
+        }
 
         let lock = StoreLock::try_take(&paths.store).unwrap().unwrap();
         let mut check = locked_git(&paths, &lock).unwrap().command().unwrap();
@@ -673,6 +770,7 @@ mod tests {
             &paths,
             &clock,
             ("one", &EVERYTHING),
+            ONE_FILE,
             free,
             PACKS_TO_JOIN,
             &mut Closed,

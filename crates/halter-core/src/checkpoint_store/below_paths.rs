@@ -175,7 +175,7 @@ pub(crate) fn list_group(
 }
 
 /// The most folders that are opened for one question about their files to git.
-const FOLDERS_AT_ONCE: usize = 32;
+const FOLDERS_AT_ONCE: usize = 8;
 
 /// What `place` lists, each below `folder`.
 fn names_below(place: &Path, folder: Option<&WorkspacePath>) -> io::Result<Vec<WorkspacePath>> {

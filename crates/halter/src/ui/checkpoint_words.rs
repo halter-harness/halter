@@ -57,6 +57,7 @@ impl Checkpoints<'_> {
                         format!("Halter can't save your files, because {why}. {NO_FILES_BACK}"),
                     ),
                     CheckpointFailure::DiskFull
+                    | CheckpointFailure::LowDisk { .. }
                     | CheckpointFailure::LockBusy
                     | CheckpointFailure::TimedOut
                     | CheckpointFailure::Stopped

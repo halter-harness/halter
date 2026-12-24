@@ -1,6 +1,7 @@
 //! Settles whether a session takes checkpoints of its workspace, and opens their store.
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use halter_core::checkpoint_store::StoreError;
 use halter_core::checkpoint_store::git_program::find_git;
@@ -12,10 +13,15 @@ use halter_core::clock::SystemClock;
 use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
+use uuid::Uuid;
 
 use crate::halter_home::{halter_home, home_folder};
 use crate::os_sandbox::project_name;
 use crate::own_runtime::wait_here;
+
+/// The stores that the program's sessions have opened. A session that opens one again, as after a
+/// change of the model, goes on with its copy of the workspace.
+static OPENED: Mutex<Vec<CheckpointStore>> = Mutex::new(Vec::new());
 
 /// Whether the session takes checkpoints of `workspace`, and into which store: none when the
 /// user switched them off, with `flag`, which is `--no-checkpoints`, or in their policy. Git runs
@@ -82,7 +88,17 @@ fn open_store(
         })
         .map_err(failed)?,
     };
-    wait_here(CheckpointStore::open(jobs, name, settings, &SystemClock)).map_err(failed)?
+    let program = Uuid::new_v4().to_string();
+    let opened = CheckpointStore::open(jobs, name, program, settings, &SystemClock);
+    let mut store = wait_here(opened).map_err(failed)??;
+    let mut earlier = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !earlier
+        .iter()
+        .any(|earlier| store.share_the_copy_of(earlier))
+    {
+        earlier.push(store.clone());
+    }
+    Ok(store)
 }
 
 /// The jobs on the store in `paths` for a session whose commands run without a sandbox too.

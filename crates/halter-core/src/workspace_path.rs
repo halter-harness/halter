@@ -27,6 +27,13 @@ impl WorkspacePath {
         sound.then_some(WorkspacePath(bytes))
     }
 
+    /// The path in `workspace` of what is at the absolute path `place`. None for the workspace
+    /// itself and for what lies elsewhere.
+    pub(crate) fn of(place: &Path, workspace: &Path) -> Option<WorkspacePath> {
+        let below = place.strip_prefix(workspace).ok()?;
+        WorkspacePath::new(below.as_os_str().as_bytes())
+    }
+
     /// The path's bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0

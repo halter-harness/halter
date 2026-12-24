@@ -62,7 +62,13 @@ pub(super) async fn checkpoints_by(scratch: &Scratch, program: PathBuf) -> Check
     let jobs = StoreJobs::new(StorePlace::Outside(program), paths);
     let settings = CheckpointSettings::default();
     let clock = clock();
-    let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &clock);
+    let store = CheckpointStore::open(
+        jobs,
+        "work-1".to_owned(),
+        "run-1".to_owned(),
+        &settings,
+        &clock,
+    );
     let store = within_3_seconds(store).await.expect("the store opens");
     CheckpointSetup::On(Box::new(store))
 }
@@ -491,7 +497,11 @@ async fn a_command_with_a_credential_does_not_wait_for_the_snapshot_after_a_job(
         r#"#!/bin/sh
 case $(cat) in
 *'"job":"open"'*) echo '{"answer":{"Ok":"2.43.0"}}' ;;
-*'"job":"snapshot"'*)
+*'"job":"copy"'*)
+    echo '{"progress":{"copied":{"files":1,"read":1,"is_whole":true}}}'
+    echo '{"answer":{"Ok":null}}'
+    ;;
+*'"job":"snapshot'*)
     echo taken >> count
     number=$(($(wc -l < count)))
     if [ "$number" = 3 ]; then

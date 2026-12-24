@@ -177,7 +177,13 @@ async fn a_rewind_puts_back_what_a_cut_off_command_changed_when_it_is_asked_to()
     let [jobs, _] = both_places(&scratch, &find_git().expect("git is installed"), halter());
     let clock = ManualClock::new("2027-01-12T10:00:00Z".parse().expect("the time is valid"));
     let settings = CheckpointSettings::default();
-    let store = CheckpointStore::open(jobs.clone(), "work-1".to_owned(), &settings, &clock);
+    let store = CheckpointStore::open(
+        jobs.clone(),
+        "work-1".to_owned(),
+        "program-1".to_owned(),
+        &settings,
+        &clock,
+    );
     let store = within_3_seconds(store).await.expect("the store opens");
     let limits = SnapshotLimits::DEFAULT;
     let mut progress = |_| ();

@@ -50,6 +50,16 @@ impl SnapshotNote {
                 .any(|folder| reason(&folder).is_some_and(LeftOutReason::can_be_a_folders))
     }
 
+    /// Whether the snapshot leaves `path` out by name, or a folder above it.
+    pub(crate) fn names_above(&self, path: &WorkspacePath) -> bool {
+        iter::successors(Some(path.clone()), WorkspacePath::folder).any(|path| {
+            let found = self
+                .left_out
+                .binary_search_by(|entry| entry.path.cmp(&path));
+            found.is_ok()
+        })
+    }
+
     /// Adds what a `later` snapshot leaves out in the places that this one did not know, and from
     /// then on counts as not known only what neither knew.
     pub(crate) fn learn(&mut self, later: SnapshotNote) {

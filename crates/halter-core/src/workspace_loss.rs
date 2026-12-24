@@ -4,7 +4,6 @@
 //! A checkpoint can undo what they do to the files it holds, so they matter only for the others.
 
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::approval::{Effect, Finding};
@@ -58,9 +57,7 @@ fn holds_unknown(name: &Path, not_known: &NotKnown, workspace: &Path) -> bool {
     if workspace.starts_with(name) {
         return !not_known.is_empty();
     }
-    let below = name.strip_prefix(workspace).ok();
-    let Some(path) = below.and_then(|below| WorkspacePath::new(below.as_os_str().as_bytes()))
-    else {
+    let Some(path) = WorkspacePath::of(name, workspace) else {
         return false;
     };
     let mut places = not_known.places().iter();

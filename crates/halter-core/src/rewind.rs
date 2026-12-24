@@ -29,6 +29,7 @@ use crate::receipt::{
 use crate::rewind_plan::other_calls::calls_of_other_sessions;
 use crate::rewind_plan::{
     ChangedBySession, Include, RewindPlan, RewindRequest, changed_by_session, plan_rewind,
+    touched_by_session,
 };
 use crate::rewind_targets::{rewind_targets, unfinished_rewind};
 use crate::workspace_path::WorkspacePath;
@@ -150,6 +151,16 @@ impl RewoundSession<'_> {
             Ok(planned) => Ok(FilesPart::Planned(planned)),
             Err(reason) => Err(RewindRefused::Files(masked_reason(reason, self.mask))),
         }
+    }
+
+    /// The files that the rewind of all since the line `target` may be about, as far as the record
+    /// and the store tell. None when they don't: then the plan of the rewind says why.
+    pub(crate) async fn touched(self, target: u64, clock: &impl Clock) -> Vec<WorkspacePath> {
+        let Some(jobs) = self.jobs else {
+            return Vec::new();
+        };
+        let touched = touched_by_session(self.lines, target, jobs, clock).await;
+        touched.unwrap_or_default()
     }
 
     /// The plan of the rewind `to`, from the snapshot `now` and the time it was taken.

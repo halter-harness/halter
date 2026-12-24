@@ -1,9 +1,11 @@
 //! The lock that lets one session at a time work on a store.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+
+use jiff::Timestamp;
 
 use crate::clock::Clock;
 use crate::file_lock::FileLock;
@@ -59,6 +61,21 @@ impl StoreLock {
     /// or returns none while another session has it. It keeps nobody from taking snapshots.
     pub(crate) fn try_take_tidying(store: &Path) -> io::Result<Option<StoreLock>> {
         Ok(FileLock::try_take(&store.join(TIDYING_LOCK_FILE))?.map(StoreLock))
+    }
+
+    /// Notes that a command waited at `now` for what is done under this lock, so that work which
+    /// nobody waits for can stay out of the way of the next one.
+    pub(crate) fn note_a_command(&self, now: Timestamp) -> io::Result<()> {
+        let since_1970 = now.duration_since(Timestamp::UNIX_EPOCH).unsigned_abs();
+        self.file()
+            .set_modified(SystemTime::UNIX_EPOCH + since_1970)
+    }
+
+    /// When a command last waited for the store in the folder `store`, or a little before that when
+    /// the lock's file is new.
+    pub(crate) fn last_command(store: &Path) -> io::Result<Timestamp> {
+        let noted = fs::metadata(store.join(LOCK_FILE))?.modified()?;
+        Timestamp::try_from(noted).map_err(io::Error::other)
     }
 
     /// The file whose copies keep the store locked, for passing to a child process.
