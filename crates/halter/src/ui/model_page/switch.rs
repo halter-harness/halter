@@ -10,19 +10,16 @@ use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::request_estimate::conversation_tokens;
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
-use halter_core::rewind_plan::Include;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::job_numbers::job_numbers;
 use crate::model_choices::Picked;
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, cost_of, dollars, plain, token_count, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::model_page::{Drawn, filled};
-use crate::ui::running_jobs::running_jobs;
 use crate::ui::theme::{Theme, marks};
 
 /// The bytes of old output that count as one token, as Halter estimates when it clears some.
@@ -46,8 +43,6 @@ pub(crate) struct SwitchPage {
     chosen: usize,
     /// The last prompt, which can be tried again.
     last: Option<LastPrompt>,
-    /// The background jobs that run, which every choice stops.
-    jobs: Vec<u32>,
     /// Since when it is in sight.
     shown_at: Option<Timestamp>,
 }
@@ -122,7 +117,6 @@ impl SwitchPage {
             choices,
             chosen: 0,
             last: fits.then_some(last),
-            jobs: running_jobs(lines),
             shown_at: None,
         })
     }
@@ -226,7 +220,7 @@ impl SwitchPage {
         for (index, choice) in self.choices.iter().enumerate() {
             let is_chosen = index == self.chosen;
             page.choice(choice.name(), is_chosen);
-            if is_chosen && (*choice != Choice::Keep || !self.jobs.is_empty()) {
+            if is_chosen && *choice != Choice::Keep {
                 page.sentence(&self.explained(*choice));
                 page.chosen.end = page.lines.len();
             }
@@ -352,20 +346,6 @@ impl SwitchPage {
     }
 
     fn explained(&self, choice: Choice) -> String {
-        let words = self.explained_without_jobs(choice);
-        let does_nothing = choice == Choice::TryAgain
-            && self
-                .last
-                .as_ref()
-                .is_none_or(|last| last.rewind().is_none());
-        if self.jobs.is_empty() || does_nothing {
-            return words;
-        }
-        // Halter opens the session again for another model, and no job outlives that.
-        format!("{words} Halter stops {} first.", job_numbers(&self.jobs))
-    }
-
-    fn explained_without_jobs(&self, choice: Choice) -> String {
         match (choice, &self.last) {
             (Choice::Keep, _) if self.leaves.is_some() => format!(
                 "All of it is too long for {after}. A digest takes the place of the older turns, and \
@@ -497,7 +477,7 @@ fn last_prompt(lines: &[RecordLine]) -> Option<LastPrompt> {
         to: RewindTo {
             target: path[at].parent?,
             kind: RewindKind::FilesAndConversation,
-            include: Include::default(),
+            include_interrupted: false,
         },
         turns: turns.count(),
         undoes: Undoes::NotAsked,
@@ -607,34 +587,6 @@ mod tests {
         picked.window_tokens = Some(2_000);
         let words = page(picked, &record(9_820)).short_length();
         assert_eq!(words, "10K tokens don't fit its 2K context window.");
-    }
-
-    #[test]
-    fn each_choice_says_which_jobs_it_stops() {
-        let mut lines = record(0);
-        let mut job = lines.last().unwrap().clone();
-        job.entry = Entry::JobStarted {
-            job: 2,
-            call_id: "call_1".to_owned(),
-            command: "npm run dev".to_owned(),
-            ports: Vec::new(),
-            output_file: "outputs/job-2.txt".to_owned(),
-            workspace_before: None,
-        };
-        lines.push(job);
-        let mut page = page(picked(), &lines);
-        let stops = " Halter stops job 2 first.";
-        assert!(page.explained(Choice::Keep).ends_with(stops));
-        assert!(page.explained(Choice::NewSession).ends_with(stops));
-        assert!(!page.explained(Choice::TryAgain).contains("job 2"));
-        let to = page.asks_about().unwrap();
-        page.cannot(to, RewindRefused::Files(FilesUntouched::SnapshotGone));
-        assert!(page.explained(Choice::TryAgain).ends_with(stops));
-        page.cannot(to, RewindRefused::OlderRecord);
-        assert!(!page.explained(Choice::TryAgain).contains("job 2"));
-        let (tight, _, _) = page.tight_lines(200, &crate::ui::theme::DARK);
-        let tight: Vec<String> = tight.iter().map(ToString::to_string).collect();
-        assert!(tight.join("\n").contains(stops), "{tight:?}");
     }
 
     #[test]

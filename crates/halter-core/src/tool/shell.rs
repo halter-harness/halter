@@ -28,7 +28,6 @@ use tokio::task::JoinSet;
 
 use crate::added_tool::AnsweredFile;
 use crate::clock::Clock;
-use crate::disk_room::{DiskFilled, filled, free_space};
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
@@ -42,9 +41,11 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::job_ports::{AnsweringPorts, JobPorts};
+use crate::sandbox::own_ports::MemberPipes;
 use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
-use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::sandbox::seatbelt::{PassedPipes, SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
@@ -94,8 +95,7 @@ const DRAIN: Duration = Duration::from_millis(250);
 /// The most bytes that a pipe holds which nobody has read.
 const MOST_IN_A_PIPE: usize = 64 * 1024;
 
-/// How long Halter waits between two looks at the paths that a long command's sandbox closes, and
-/// at the free space of the disk.
+/// How long Halter waits between two looks at the paths that a long command's sandbox closes.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
 /// Waits for Halter to die, which closes this script's input, then stops the command's group the
@@ -154,8 +154,6 @@ pub enum Ending {
     /// close it, and the command was stopped. It could have read or written what is there for up
     /// to a second, and on a Mac for the 2 seconds more that a command has to stop in.
     ClosedFileOpened(PathBuf),
-    /// The project's disk was nearly full, and the command's group was stopped.
-    DiskFilled(DiskFilled),
 }
 
 /// What one command did, ready for its result line.
@@ -197,10 +195,9 @@ impl ShellRun {
             Ending::Exited(_) | Ending::Signalled(_) => ToolStatus::Completed,
             Ending::TimedOut(_) => ToolStatus::TimedOut,
             Ending::Cancelled => ToolStatus::Cancelled,
-            Ending::CouldNotStart(_)
-            | Ending::Abandoned(_)
-            | Ending::ClosedFileOpened(_)
-            | Ending::DiskFilled(_) => ToolStatus::Failed,
+            Ending::CouldNotStart(_) | Ending::Abandoned(_) | Ending::ClosedFileOpened(_) => {
+                ToolStatus::Failed
+            }
         }
     }
 
@@ -213,8 +210,7 @@ impl ShellRun {
             | Ending::Cancelled
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_)
-            | Ending::ClosedFileOpened(_)
-            | Ending::DiskFilled(_) => None,
+            | Ending::ClosedFileOpened(_) => None,
         }
     }
 }
@@ -243,12 +239,21 @@ pub struct Shell {
     /// The paths that are looked at once a second while a command runs, since it can run for
     /// hours. None for a shell whose commands are over too soon for that to matter.
     watched: Option<Vec<PathBuf>>,
-    /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
-    free_space: FreeSpace,
+    /// The ports that a job in this shell serves, until it starts.
+    ports: Option<JobPorts>,
+    /// The ports of background jobs that the next command, and only that one, reaches on macOS.
+    job_ports_open_next: Vec<u16>,
 }
 
-/// How a shell learns the free space of a disk.
-type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
+/// What the program inside a job's sandbox gets besides what it gets for a command.
+struct ForAJob {
+    pause: PausePipes,
+    /// The listeners for the ports that the job serves on Linux.
+    listeners: Option<OwnedFd>,
+    /// The pipes with Halter's questions about who is in the job's sandbox, for one that serves
+    /// ports on macOS.
+    members: Option<MemberPipes>,
+}
 
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
 impl fmt::Debug for Shell {
@@ -266,7 +271,9 @@ impl fmt::Debug for Shell {
             .field("granted_next", &granted_next)
             .field("writable", &self.writable)
             .field("watched", &self.watched)
-            .finish_non_exhaustive()
+            .field("ports", &self.ports)
+            .field("job_ports_open_next", &self.job_ports_open_next)
+            .finish()
     }
 }
 
@@ -307,7 +314,8 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
-            free_space: Arc::new(free_space),
+            ports: None,
+            job_ports_open_next: Vec::new(),
         }
     }
 
@@ -334,7 +342,8 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
-            free_space: Arc::new(free_space),
+            ports: None,
+            job_ports_open_next: Vec::new(),
         }
     }
 
@@ -349,6 +358,25 @@ impl Shell {
     /// starts and to no later one.
     pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
         self.granted_next = variables;
+    }
+
+    /// Lets the next command that `run` starts, and no later one, reach these `ports` that background
+    /// jobs serve on macOS. On Linux a command reaches them without this.
+    pub(crate) fn open_job_ports_next(&mut self, ports: Vec<u16>) {
+        self.job_ports_open_next = ports;
+    }
+
+    /// This shell, for a job that serves `ports`.
+    #[must_use]
+    pub(crate) fn serving(mut self, ports: Option<JobPorts>) -> Shell {
+        self.ports = ports;
+        self
+    }
+
+    /// The way to learn which of the ports that the job in this shell serves answer, or none when it
+    /// serves none. Call it before [`Shell::run_job`].
+    pub(crate) fn answering_ports(&self) -> Option<AnsweringPorts> {
+        self.ports.as_ref().map(JobPorts::answering)
     }
 
     /// This shell, whose commands may write only in `folders`.
@@ -370,16 +398,6 @@ impl Shell {
                 .cloned()
                 .collect(),
         );
-        self
-    }
-
-    /// This shell, which goes by what `free` says is free on the disk that holds a folder.
-    #[must_use]
-    pub fn told_of_free_space(
-        mut self,
-        free: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
-    ) -> Shell {
-        self.free_space = Arc::new(free);
         self
     }
 
@@ -460,7 +478,8 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
-            free_space: Arc::new(free_space),
+            ports: None,
+            job_ports_open_next: Vec::new(),
         }
     }
 
@@ -485,10 +504,6 @@ impl Shell {
     ///   as at a limit on macOS.
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
-    /// - Once nine tenths of what was free on the workspace's disk when the command started is
-    ///   gone, or less than 1 GB is left where there was more, the command is stopped as at a
-    ///   limit and ends as `Ending::DiskFilled`. Halter looks once a second, and can't tell whether
-    ///   it was this command or another program that filled the disk.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
     ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
@@ -577,26 +592,17 @@ impl Shell {
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        pause: Option<PausePipes>,
+        job: Option<ForAJob>,
         output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
         while self.leftover_output.try_join_next().is_some() {}
         let started = clock.now();
-        let stop = {
-            let disk = disk_filled(self.free_space.clone(), self.workspace.clone(), clock);
-            async move {
-                tokio::select! {
-                    biased;
-                    ending = stop => ending,
-                    filled = disk => Ending::DiskFilled(filled),
-                }
-            }
-        };
         if let Some(proxy) = &self.proxy {
             proxy.start_command();
         }
         let granted = std::mem::take(&mut self.granted_next);
+        let job_ports = std::mem::take(&mut self.job_ports_open_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
@@ -607,7 +613,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted, pause) {
+                match self.start(command, &granted, &job_ports, job) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -640,7 +646,7 @@ impl Shell {
                     // The lock guards no data, so one a panicking thread left poisoned is still
                     // sound.
                     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-                    bubblewrap_run::Pipes::new(pause).and_then(|pipes| {
+                    bubblewrap_run::Pipes::new(job).and_then(|pipes| {
                         bubblewrap
                             .start(GRACE.as_millis(), pipes.passed())
                             .map_err(Ending::CouldNotStart)
@@ -678,8 +684,9 @@ impl Shell {
     /// The same holds as for [`Shell::run`], with these differences:
     ///
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
-    ///   `Ending::Cancelled`, a path that its sandbox closes may be open, or the disk is nearly full.
+    ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
     /// - Its output goes to `output`, with the granted credentials masked.
+    /// - Commands reach each port that it serves for as long as it answers there.
     /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
     ///   those pipes could not be made, nothing runs.
     pub(crate) async fn run_job(
@@ -704,8 +711,28 @@ impl Shell {
             stop.await;
             Ending::Cancelled
         };
+        let (mut served, listeners, members) = match self.ports.take() {
+            Some(JobPorts::LedThrough(led)) => (Some(led.served), Some(led.inside), None),
+            Some(JobPorts::OnTheComputer(_, members)) => (None, None, Some(members)),
+            None => (None, None, None),
+        };
+        let job = ForAJob {
+            pause,
+            listeners,
+            members,
+        };
         // On the heap, so the future that holds it stays small.
-        let (ending, ran) = Box::pin(self.launch(command, clock, stop, Some(pause), output)).await;
+        let run = Box::pin(self.launch(command, clock, stop, Some(job), output));
+        let show_ports = async {
+            match &mut served {
+                Some(served) => served.follow().await,
+                None => pending().await,
+            }
+        };
+        let (ending, ran) = tokio::select! {
+            ended = run => ended,
+            never = show_ports => match never {},
+        };
         JobRun {
             ending,
             ran,
@@ -919,9 +946,9 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on. That mode gets `pause` too, and with it a way to ask for the
-    /// system's processes.
-    fn bash(&self, pause: Option<PausePipes>) -> Result<Bash, Ending> {
+    /// writes how bash ended on. That mode gets the pipes of `job` too, and with them a way to ask
+    /// for the system's processes.
+    fn bash(&self, job_ports: &[u16], job: Option<ForAJob>) -> Result<Bash, Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -934,20 +961,28 @@ impl Shell {
                 // Each is passed at the number it has here, which the arguments name, so nothing is
                 // moved onto a number in the new process that the standard library may be using
                 // there.
-                let (lister, lists) = match &pause {
+                let (lister, lists) = match &job {
                     Some(_) => list_pipes().map(|(lister, lists)| (Some(lister), Some(lists))),
                     None => Ok((None, None)),
                 }
                 .map_err(could_not_start)?;
-                let arguments = seatbelt.arguments(
-                    GRACE.as_millis(),
-                    writer.as_raw_fd(),
-                    pause.as_ref().map(PausePipes::numbers),
-                    lists.as_ref().map(ListPipes::numbers),
-                );
+                let (pause, members) = match job {
+                    Some(job) => (Some(job.pause), job.members),
+                    None => (None, None),
+                };
+                let numbers = PassedPipes {
+                    status: writer.as_raw_fd(),
+                    pause: pause.as_ref().map(PausePipes::numbers),
+                    lists: lists.as_ref().map(ListPipes::numbers),
+                    members: members.as_ref().map(MemberPipes::numbers),
+                };
+                let arguments = seatbelt
+                    .reaching(job_ports)
+                    .arguments(GRACE.as_millis(), numbers);
                 let mut passed: Vec<OwnedFd> = vec![writer.into()];
                 passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
                 passed.extend(lists.into_iter().flat_map(ListPipes::into_files));
+                passed.extend(members.into_iter().flat_map(MemberPipes::into_files));
                 bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
@@ -977,7 +1012,8 @@ impl Shell {
         &self,
         command: &str,
         granted: &[(OsString, OsString)],
-        pause: Option<PausePipes>,
+        job_ports: &[u16],
+        job: Option<ForAJob>,
     ) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -990,7 +1026,7 @@ impl Shell {
             command: mut bash,
             status,
             lister,
-        } = self.bash(pause)?;
+        } = self.bash(job_ports, job)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -1169,36 +1205,6 @@ async fn first_opened<'a>(look: impl Fn() -> Option<&'a Path>, clock: &impl Cloc
             return path.to_owned();
         }
         clock.sleep(LOOK_PAUSE).await;
-    }
-}
-
-/// How little is left on the disk that holds `workspace`, once that is too little. The first look
-/// starts with the call and the others follow a second apart.
-///
-/// A network disk that stopped answering holds a look for as long as that lasts. So each is on a
-/// thread of its own, where it keeps nothing else waiting.
-fn disk_filled(
-    free_space: FreeSpace,
-    workspace: PathBuf,
-    clock: &impl Clock,
-) -> impl Future<Output = DiskFilled> {
-    let look = move || {
-        let (free_space, workspace) = (free_space.clone(), workspace.clone());
-        tokio::task::spawn_blocking(move || free_space(&workspace))
-    };
-    let first = look();
-    async move {
-        let Ok(Some(before)) = first.await else {
-            return pending().await;
-        };
-        loop {
-            clock.sleep(LOOK_PAUSE).await;
-            if let Ok(Some(left)) = look().await
-                && let Some(filled) = filled(before, left)
-            {
-                return filled;
-            }
-        }
     }
 }
 
@@ -1711,7 +1717,6 @@ impl fmt::Display for Headline<'_> {
                 "stopped because something else is at {} now, which the sandbox had closed",
                 path.display()
             ),
-            Ending::DiskFilled(filled) => write!(f, "stopped because {filled}"),
         }
     }
 }

@@ -12,7 +12,6 @@ mod code_colours;
 mod columns;
 mod credential_question;
 mod cut_off_bar;
-mod download_words;
 mod driver;
 mod dropped_files;
 mod edit_diff;
@@ -47,7 +46,6 @@ mod reply_text;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
-mod running_jobs;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;
@@ -127,7 +125,6 @@ use crate::halter_home::{
     ProfilePlace, halter_home, home_folder, profile_path, sessions_dir, ui_settings_path,
 };
 use crate::held_prompts::HeldPrompts;
-use crate::hub_work::HubWork;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
@@ -201,7 +198,7 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
         None => {
             let first = match pick_first_model(&args, &runtime)? {
                 FirstModel::IsSet => None,
-                FirstModel::Picked(taken) => Some(*taken),
+                FirstModel::Picked(taken) => Some(taken),
                 FirstModel::Missing => return Ok(Outcome::Shown(NOTHING_OPENED.to_owned())),
             };
             let mut taken = ask_about_credentials(&args, &runtime, first)?;
@@ -440,8 +437,6 @@ struct Taken {
     signals: Signals,
     /// What the terminal can show.
     looks: Looks,
-    /// The download that the user began there, and what else runs of such work.
-    hub: HubWork,
 }
 
 /// What the terminal can show, and its background.
@@ -514,7 +509,7 @@ enum FirstModel {
     /// Its profile file, or a flag.
     IsSet,
     /// The profile file that was made for the model the user picked.
-    Picked(Box<Taken>),
+    Picked(Taken),
     /// Nothing, since the user picked none.
     Missing,
 }
@@ -541,20 +536,17 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
                 models_here(&handle, &[], setting, Some(&place), only_local, now)
             },
             store: stored_keys(setting),
-            setting,
             has_cost_cap,
             runtime: &handle,
         };
         let found = (machine.find)();
-        let mut start = FirstStart::new(folder, found);
-        let picked = start.run(screen, look, &SystemClock, &machine, &stopping.stop)?;
-        Ok(picked.map(|picked| (picked, start.into_downloads())))
+        FirstStart::new(folder, found).run(screen, look, &SystemClock, &machine, &stopping.stop)
     })?;
-    let Some((picked, hub)) = picked else {
+    let Some(picked) = picked else {
         return Ok(FirstModel::Missing);
     };
     runtime.block_on(start_with(*picked, &file))?;
-    Ok(FirstModel::Picked(Box::new(Taken { hub, ..taken })))
+    Ok(FirstModel::Picked(taken))
 }
 
 /// Whether there is no `file`. One that can't be looked at is there for a session to complain of.
@@ -695,16 +687,11 @@ fn before_the_session<Picked: Send + 'static>(
         Err(_) => (settings::Settings::default(), None),
     };
     runtime.block_on(async move {
-        let Taken {
-            mut signals,
-            looks,
-            hub,
-        } = match taken {
+        let Taken { mut signals, looks } = match taken {
             Some(taken) => taken,
             None => Taken {
                 signals: Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?,
                 looks: Looks::ask(),
-                hub: HubWork::new(),
             },
         };
         let mut screen = take_the_screen(NO_MOUSE)?;
@@ -746,12 +733,7 @@ fn before_the_session<Picked: Send + 'static>(
         match shown {
             Ok(Ok(shown)) => {
                 let picked = unless_stopped(shown, &stopping.stop);
-                let taken = Taken {
-                    signals,
-                    looks,
-                    hub,
-                };
-                Ok((picked, taken))
+                Ok((picked, Taken { signals, looks }))
             }
             Ok(Err(error)) => Err(Outcome::Shown(format!(
                 "no session opened, since the terminal could no longer be used: {error}"
@@ -1276,12 +1258,11 @@ fn show(
     let mouse = mouse(args.no_mouse);
     let args = Arc::new(args);
     let outcome = runtime.block_on(async move {
-        let (mut signals, looks, hub) = match taken {
-            Some(taken) => (taken.signals, Some(taken.looks), taken.hub),
+        let (mut signals, looks) = match taken {
+            Some(Taken { signals, looks }) => (signals, Some(looks)),
             None => (
                 Signals::listen_with_hang_up().map_err(Outcome::CannotRun)?,
                 None,
-                HubWork::new(),
             ),
         };
         let mut session = opening.start()?;
@@ -1289,7 +1270,7 @@ fn show(
         let mut drawn = match take_the_screen(mouse) {
             Ok(screen) => Drawn {
                 screen: ManuallyDrop::new(screen),
-                state: first_state(looks, mouse, hub),
+                state: first_state(looks, mouse),
             },
             Err(outcome) => {
                 session.close().await;
@@ -1642,7 +1623,7 @@ impl Drawn {
 }
 
 /// The state the first session begins with: the user's look, on this terminal.
-fn first_state(looks: Looks, mouse: Mouse, hub: HubWork) -> State {
+fn first_state(looks: Looks, mouse: Mouse) -> State {
     let (settings, problem) = match ui_settings_path() {
         Ok(path) => settings::read(&path),
         Err(_) => (settings::Settings::default(), None),
@@ -1653,7 +1634,6 @@ fn first_state(looks: Looks, mouse: Mouse, hub: HubWork) -> State {
     state.background = looks.background;
     state.glyphs = looks.glyphs;
     state.clicks = mouse == Mouse::Taken;
-    state.hub = hub;
     state
 }
 
@@ -2160,7 +2140,6 @@ mod tests {
         use halter_core::event::SessionChange;
         use halter_core::receipt::RewindKind;
         use halter_core::rewind::RewindTo;
-        use halter_core::rewind_plan::Include;
 
         for decision in [Decision::Allowed, Decision::Refused] {
             assert_eq!(
@@ -2181,10 +2160,7 @@ mod tests {
         let to = RewindTo {
             target: 8,
             kind: RewindKind::Files,
-            include: Include {
-                interrupted: true,
-                job_changes: false,
-            },
+            include_interrupted: true,
         };
         let change = SessionChange {
             hosts_taken_back: vec!["files.example".to_owned()],

@@ -7,7 +7,6 @@ use crate::approval::{Decision, Question};
 use crate::boundary::Boundary;
 use crate::event::{CalledServer, Entry, Line, SessionChange, ToolStatus};
 use crate::extensions::OfferedServer;
-use crate::job_ending::JobEnding;
 use crate::network_log::HOSTS_KEPT;
 use crate::network_use::NetworkUse;
 use crate::receipt::{CallOutcome, OutsideAction, OutsideCall};
@@ -19,10 +18,9 @@ use crate::tool_word::ToolWord;
 /// What a session did after one of its lines that reaches further than its workspace's files.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct OutsideReach {
-    /// How many calls and runs of the user's check there were. A background job that was running at
-    /// the line counts as one more.
+    /// How many calls and runs of the user's check there were.
     pub(crate) calls: u32,
-    /// How many of them were commands, the check's runs and the calls that started a job among them.
+    /// How many of them were commands, the check's runs among them.
     pub(crate) commands: u32,
     /// The commands that reached a host, held a credential, ran after a question or were cut
     /// off, in the record's order.
@@ -56,11 +54,10 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
     let mut boundary = first;
     let extensions = manifest.and_then(|manifest| manifest.extensions.as_ref());
     let mut words = Words::at_start(extensions.map_or(&[], |extensions| &extensions.servers));
-    let mut questions = Questions::default();
+    let mut asked = None;
+    let mut allowed = None;
     let mut running = None;
     let mut calling: Option<(&str, OutsideCall)> = None;
-    let mut last_call = (0, false);
-    let mut jobs = RunningJobs::default();
     for line in lines {
         match &line.entry {
             Entry::SessionResumed {
@@ -72,8 +69,18 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 words.start_again(own_servers.as_deref());
             }
             Entry::SessionChanged(change) => words.change(change),
-            Entry::ApprovalRequested { .. } | Entry::ApprovalDecided { .. } => {
-                questions.read(&line.entry);
+            Entry::ApprovalRequested {
+                call_id, question, ..
+            } => {
+                asked = match question {
+                    Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
+                    Question::Hosts { .. } => None,
+                };
+            }
+            Entry::ApprovalDecided {
+                call_id, decision, ..
+            } if asked == Some(call_id) => {
+                allowed = (*decision == Decision::Allowed).then_some(call_id);
             }
             Entry::ToolCallStarted {
                 call_id,
@@ -83,8 +90,7 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 ..
             } => {
                 // A later call can have the same id, and its own question.
-                let allowed_when_asked = questions.allowed.take() == Some(call_id);
-                last_call = (line.seq, allowed_when_asked);
+                let allowed_when_asked = allowed.take() == Some(call_id);
                 if line.seq <= target {
                     continue;
                 }
@@ -111,18 +117,14 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                 ..
             } => {
                 // A call that was allowed can still end before it starts.
-                questions.allowed = None;
-                let ended = calling.take_if(|(id, _)| id == call_id);
-                let named = ended.and_then(|(_, call)| answered(call, *status, *duration_ms));
-                reach.outside_calls.extend(named);
+                allowed = None;
+                if let Some((_, call)) = calling.take_if(|(id, _)| id == call_id) {
+                    let named = outcome(*status, *duration_ms)
+                        .map(|outcome| OutsideCall { outcome, ..call });
+                    reach.outside_calls.extend(named);
+                }
                 let used = network.as_deref();
                 end(&mut reach, &mut running, Some(call_id), *status, used);
-            }
-            Entry::JobStarted { .. } | Entry::JobEnded { .. } => {
-                let ended = jobs.read(line, last_call, boundary);
-                if let Some(job) = ended.filter(|_| line.seq > target) {
-                    add_job(&mut reach, job, target, workspace, session);
-                }
             }
             Entry::CheckStarted { command, .. } if line.seq > target => {
                 reach.calls += 1;
@@ -136,109 +138,10 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
             _ => {}
         }
     }
-    for job in jobs.0.into_values() {
-        add_job(&mut reach, job, target, workspace, session);
-    }
     reach.actions.extend(running.map(|(_, action)| action));
-    // A job that ended is named with the call that started it.
-    reach.actions.sort_by_key(|action| action.call_seq);
     reach.outside_calls.extend(calling.map(|(_, call)| call));
     reach.folders.sort();
     reach
-}
-
-/// A background job that has started, with nothing known yet of how it ended.
-struct RunningJob<'a> {
-    action: OutsideAction,
-    /// The boundary it started under.
-    boundary: Option<&'a Boundary>,
-}
-
-/// The questions about whole calls, each with its call's id.
-#[derive(Default)]
-struct Questions<'a> {
-    /// The last one asked.
-    asked: Option<&'a String>,
-    /// The one that was allowed, until its call has begun.
-    allowed: Option<&'a String>,
-}
-
-impl<'a> Questions<'a> {
-    fn read(&mut self, entry: &'a Entry) {
-        match entry {
-            Entry::ApprovalRequested {
-                call_id, question, ..
-            } => {
-                self.asked = match question {
-                    Question::Command { .. } | Question::ToolCall { .. } => Some(call_id),
-                    Question::Hosts { .. } => None,
-                };
-            }
-            Entry::ApprovalDecided {
-                call_id, decision, ..
-            } if self.asked == Some(call_id) => {
-                self.allowed = (*decision == Decision::Allowed).then_some(call_id);
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The jobs that have started and not ended, each by its number.
-#[derive(Default)]
-struct RunningJobs<'a>(BTreeMap<u32, RunningJob<'a>>);
-
-impl<'a> RunningJobs<'a> {
-    /// Reads the `line` about a job, and returns the job when the line says how it ended. The
-    /// `last_call` is where the last call began and whether its question was allowed: the line of
-    /// a start comes while the call that starts the job runs.
-    fn read(
-        &mut self,
-        line: &Line,
-        last_call: (u64, bool),
-        boundary: Option<&'a Boundary>,
-    ) -> Option<RunningJob<'a>> {
-        match &line.entry {
-            Entry::JobStarted { job, command, .. } => {
-                let (call_seq, allowed_when_asked) = last_call;
-                let action = OutsideAction {
-                    job: Some(*job),
-                    ..started(call_seq, command.clone(), Vec::new(), allowed_when_asked)
-                };
-                self.0.insert(*job, RunningJob { action, boundary });
-                None
-            }
-            Entry::JobEnded {
-                job,
-                ending,
-                network,
-                ..
-            } => {
-                let mut job = self.0.remove(job)?;
-                job.action = with_network(job.action, network.as_deref());
-                job.action.cut_off = *ending == JobEnding::CutOff;
-                let started = !matches!(ending, JobEnding::FailedToStart { .. });
-                started.then_some(job)
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Adds what a job did that ran at some moment after the line `target`.
-fn add_job(
-    reach: &mut OutsideReach,
-    job: RunningJob<'_>,
-    target: u64,
-    workspace: &Path,
-    session: &str,
-) {
-    // The call that started a later one is counted already.
-    reach.calls += u32::from(job.action.call_seq <= target);
-    reach.commands += 1;
-    reach.network_known &= goes_through_the_proxy(job.boundary);
-    add_folders(reach, job.boundary, workspace, session);
-    reach.actions.extend(worth_naming(job.action));
 }
 
 /// The command that runs: its call's id, or none for a run of the user's check, and what is known of
@@ -281,7 +184,6 @@ fn started(
     OutsideAction {
         call_seq,
         command,
-        job: None,
         hosts: Vec::new(),
         requests_unnamed: 0,
         credentials,
@@ -300,16 +202,6 @@ fn sent(call_seq: u64, server: &CalledServer, allowed_when_asked: bool) -> Outsi
     }
 }
 
-/// `call` with how it came out, or none when it was never sent.
-fn answered(
-    call: OutsideCall,
-    status: ToolStatus,
-    duration_ms: Option<u64>,
-) -> Option<OutsideCall> {
-    let outcome = outcome(status, duration_ms)?;
-    Some(OutsideCall { outcome, ..call })
-}
-
 /// `action` with what the line that ends its call says.
 fn finished(
     mut action: OutsideAction,
@@ -317,11 +209,6 @@ fn finished(
     network: Option<&NetworkUse>,
 ) -> OutsideAction {
     action.cut_off = status == ToolStatus::Unknown;
-    with_network(action, network)
-}
-
-/// `action` with the hosts that `network` says it reached.
-fn with_network(mut action: OutsideAction, network: Option<&NetworkUse>) -> OutsideAction {
     if let Some(network) = network {
         action.hosts.clone_from(&network.reached);
         // Requests that were refused are among those left out. With room for more hosts, every
@@ -533,7 +420,6 @@ mod tests {
         OutsideAction {
             call_seq,
             command: command.to_owned(),
-            job: None,
             hosts: Vec::new(),
             requests_unnamed: 0,
             credentials: Vec::new(),
@@ -767,123 +653,6 @@ mod tests {
         assert_eq!(crawl(&hosts), [crawled]);
         assert_eq!(crawl(&hosts[1..])[0].requests_unnamed, 0);
         assert_eq!(crawl(&[]), []);
-    }
-
-    fn job_started(job: u32, id: &str, command: &str) -> Value {
-        json!({"type": "job_started", "job": job, "call_id": id, "command": command, "ports": [],
-            "output_file": format!("outputs/job-{job}.txt")})
-    }
-
-    fn job_ended(job: u32, ending: &str, reached: &[&str]) -> Value {
-        json!({"type": "job_ended", "job": job, "ending": ending, "reason": "no shell",
-            "ran_ms": 1, "output_bytes": 0, "network": {"reached": reached, "refused": []}})
-    }
-
-    /// A call that starts a job, with the line about the job.
-    fn starts(job: u32, id: &str, command: &str) -> Value {
-        let mut call = started(id, &json!({"action": "start", "command": command}));
-        call["name"] = json!("job");
-        json!([
-            call,
-            job_started(job, id, command),
-            finished(id, "completed", &[])
-        ])
-    }
-
-    fn by_job(job: u32, call_seq: u64, command: &str) -> OutsideAction {
-        OutsideAction {
-            job: Some(job),
-            ..action(call_seq, command)
-        }
-    }
-
-    #[test]
-    fn a_job_is_named_like_a_command_with_the_call_that_started_it() {
-        let reach = reach(vec![
-            starts(1, "c1", "npm run dev"),
-            starts(2, "c2", "make test"),
-            decided("c3", &command_question(), "allowed"),
-            starts(3, "c3", "npm publish"),
-            starts(4, "c4", "make watch"),
-            starts(5, "c5", "make docs"),
-            ran("c6", "pip install x", &["pypi.org"]),
-            job_ended(3, "stopped_by_model", &[]),
-            job_ended(1, "stopped_by_user", &["a.example"]),
-            job_ended(2, "stopped_by_model", &[]),
-            job_ended(4, "cut_off", &[]),
-            job_ended(5, "rewound", &[]),
-        ]);
-        let hosts = |host: &str| vec![host.to_owned()];
-        let expected = [
-            OutsideAction {
-                hosts: hosts("a.example"),
-                ..by_job(1, 1, "npm run dev")
-            },
-            OutsideAction {
-                allowed_when_asked: true,
-                ..by_job(3, 9, "npm publish")
-            },
-            OutsideAction {
-                cut_off: true,
-                ..by_job(4, 12, "make watch")
-            },
-            OutsideAction {
-                hosts: hosts("pypi.org"),
-                ..action(18, "pip install x")
-            },
-        ];
-        assert_eq!(reach.actions, expected);
-        assert_eq!((reach.calls, reach.commands), (6, 6));
-        assert_eq!(reach.folders.last().unwrap(), "/var/cache");
-    }
-
-    #[test]
-    fn a_job_counts_when_it_ran_after_the_line_though_it_started_before() {
-        let lines = record(vec![
-            starts(1, "c1", "npm run dev"),
-            starts(2, "c2", "make"),
-            job_ended(2, "stopped_by_model", &["b.example"]),
-            job_ended(1, "stopped_by_user", &["a.example"]),
-        ]);
-        let after = |target| outside_reach(&lines, target, Path::new("/work/project"));
-        let dev = OutsideAction {
-            hosts: vec!["a.example".to_owned()],
-            ..by_job(1, 1, "npm run dev")
-        };
-        let reach = after(7);
-        assert_eq!(reach.actions, [dev]);
-        assert_eq!((reach.calls, reach.commands), (1, 1));
-        assert_eq!(reach.folders.last().unwrap(), "/var/cache");
-        assert_eq!((after(8).calls, after(8).commands), (0, 0));
-    }
-
-    #[test]
-    fn a_job_that_never_started_did_nothing() {
-        let reach = reach(vec![
-            starts(1, "c1", "npm run dev"),
-            job_ended(1, "failed_to_start", &["a.example"]),
-        ]);
-        assert_eq!((reach.calls, reach.commands), (1, 0));
-        assert_eq!(reach.actions, []);
-    }
-
-    #[test]
-    fn a_job_that_still_runs_counts_with_the_boundary_it_started_under() {
-        let mut other = first_line()["boundary"].clone();
-        other["sandbox"] = json!("outside");
-        let reach = reach(vec![starts(1, "c1", "npm run dev"), resumed(Some(&other))]);
-        assert_eq!((reach.calls, reach.commands), (1, 1));
-        let running = OutsideAction {
-            cut_off: true,
-            ..by_job(1, 1, "npm run dev")
-        };
-        assert_eq!(reach.actions, [running]);
-        assert!(reach.network_known);
-        assert_eq!(reach.folders.last().unwrap(), "/var/cache");
-
-        let lines = record(vec![resumed(Some(&other)), starts(1, "c1", "npm run dev")]);
-        let unwatched = outside_reach(&lines, 1, Path::new("/work/project"));
-        assert!(!unwatched.network_known);
     }
 
     #[test]

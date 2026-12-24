@@ -1,10 +1,6 @@
 The user took this session back to this point. The conversation that came after it is gone, and the files that Halter had changed since then are as they were here. Not everything is, though:
 
-These background jobs were running at this point, and Halter has stopped them or they have ended since: {jobs}
-
 These files stay as they are now, because someone else changed them too or they could not be put back: {left_alone}
-
-These files stay as they are now, because they changed while a background job ran and Halter can't tell who changed them: {changed_beside_jobs}
 
 No checkpoint holds these, so they may have changed: {not_tracked}
 

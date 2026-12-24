@@ -130,7 +130,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.write(finished(call_id, status, text)).await?;
             return Ok(None);
         }
-        let before = self.checkpoints.newest_before(before);
         self.write(Entry::ToolCallStarted {
             call_id: call_id.clone(),
             name: name.clone(),

@@ -132,7 +132,6 @@ fn unchecked_paths(
         .map(|left| left.path.to_string());
     let mut paths: Vec<String> = folders
         .chain(untracked.unreadable_files)
-        .chain(untracked.not_known)
         .chain(ignored)
         .collect();
     paths.sort();
@@ -209,7 +208,6 @@ mod tests {
         SnapshotNote {
             left_out,
             unnamed,
-            not_known: Vec::new(),
             modes: FileModes::new(0o644),
             repository: None,
         }

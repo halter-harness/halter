@@ -7,7 +7,6 @@ use crate::receipt::{FilesUntouched, LeftAlonePath, NotTracked, RewindKind};
 use crate::rewind::differences::{FileDifferences, differences};
 use crate::rewind::masked_names::{masked_reason, masked_receipt};
 use crate::rewind::{RewindTo, RewoundSession, by_calls, receipt};
-use crate::rewind_plan::Include;
 
 /// What a session has changed in its workspace since it began.
 ///
@@ -53,7 +52,7 @@ impl RewoundSession<'_> {
         let to_the_start = RewindTo {
             target: 0,
             kind: RewindKind::Files,
-            include: Include::default(),
+            include_interrupted: false,
         };
         let planned = self.plan(to_the_start, (&now, clock.now()), clock).await?;
         let files = differences(&planned, self.mask, clock)

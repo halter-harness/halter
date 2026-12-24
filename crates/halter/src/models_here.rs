@@ -1,6 +1,5 @@
 //! Finds the models that the open session can change to, from what is on this machine.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use halter_core::changed_profile::profiles_so_far;
@@ -10,21 +9,17 @@ use halter_core::model_list::{AddedServer, ModelList};
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::Profile;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{
-    KNOWN_PROVIDERS, KnownProvider, LocalServer, Machine, USUAL_PORTS, local_servers,
-};
+use halter_models::{KNOWN_PROVIDERS, KnownProvider, LocalServer, USUAL_PORTS, local_servers};
 use jiff::Timestamp;
 use tokio::runtime::Handle;
 
 use crate::halter_home::{ProfilePlace, halter_home};
 use crate::key_test::{KeyToAdd, owner_of};
 use crate::local_models::program_name;
-use crate::local_run::{ready_here, runs_models};
 use crate::model_catalog::listed_model;
 use crate::model_choices::{
     KeyPlace, KeysToAdd, ModelChoices, OfNewSessions, Sources, WithKey, model_choices,
 };
-use crate::open_models::DownloadsHere;
 use crate::price_list;
 use crate::run::utc_day;
 use crate::stored_keys::stored_keys;
@@ -122,7 +117,6 @@ pub(crate) fn models_here(
     let of_new_sessions = profile
         .and_then(|place| std::fs::read_to_string(place.path()).ok())
         .and_then(|text| Profile::from_toml(&text).ok());
-    let local = ready_here(&list, setting);
     let session: Vec<_> = profiles_so_far(lines).collect();
     let today = utc_day(now);
     let sources = Sources {
@@ -132,13 +126,11 @@ pub(crate) fn models_here(
         providers: &providers,
         servers: &servers,
         agreed: &list.servers,
-        local: &local,
         machine: MACHINE,
         listed: &|profile| listed_model(profile, price_list::at_hand_in_home, &today),
     };
     let mut choices = model_choices(&sources, &today);
     choices.keys_to_add = keys_to_add;
-    choices.downloads = downloads_here(runtime, &list, setting);
     choices.looked = looked(&providers, &servers, &choices, &ports);
     if let Some(flag) = profile.and_then(ProfilePlace::flag) {
         choices = choices.with_nothing_saved(flag);
@@ -147,44 +139,6 @@ pub(crate) fn models_here(
         choices.of_new_sessions = OfNewSessions::Saved(model);
     }
     (choices.kept_to(only_local), problem)
-}
-
-/// What there is to know before a model is downloaded, for a Halter whose models are in `list`. None
-/// where Halter runs no models, or can't tell how much memory they would get.
-fn downloads_here(
-    runtime: &Handle,
-    list: &ModelList,
-    setting: SandboxSetting,
-) -> Option<DownloadsHere> {
-    if !runs_models(setting) {
-        return None;
-    }
-    let machine = machine_here(runtime)?;
-    Some(DownloadsHere::look(
-        &halter_home().ok()?,
-        list,
-        machine,
-        MACHINE,
-    ))
-}
-
-/// This machine, or none when Halter runs no models here or that isn't known yet. A graphics card that
-/// sleeps can take seconds to answer. It is waited for as long as for a server, and asked once.
-fn machine_here(runtime: &Handle) -> Option<Machine> {
-    static KNOWN: OnceLock<Option<Machine>> = OnceLock::new();
-    if let Some(known) = KNOWN.get() {
-        return *known;
-    }
-    // It ends by itself within seconds, or with the runtime. What comes late is there for the next
-    // look.
-    let asking = runtime.spawn(async {
-        if let Ok(machine) = Machine::this_one().await {
-            KNOWN.get_or_init(|| machine);
-        }
-    });
-    let waited = runtime.block_on(async { tokio::time::timeout(WAIT, asking).await });
-    waited.ok()?.ok()?;
-    KNOWN.get().copied().flatten()
 }
 
 /// What a screen calls this machine.

@@ -25,10 +25,8 @@ mod hook_page;
 mod hook_scripts;
 mod hooks;
 mod hosted_servers;
-mod hub_work;
 mod inherited_files;
 mod install_facts;
-mod job_numbers;
 mod kept_model;
 mod key_in_word;
 mod key_test;
@@ -54,12 +52,13 @@ mod note_proposals;
 mod notes;
 mod notes_setup;
 mod only_local;
-mod open_models;
 mod os_sandbox;
 mod output;
 mod own_runtime;
 mod page_command;
 mod page_lines;
+#[cfg(target_os = "linux")]
+mod pass_on;
 mod pasted_key;
 mod pins_file;
 mod policy_file;
@@ -72,7 +71,6 @@ mod prompt_text;
 #[cfg(target_os = "linux")]
 mod proxy_bridge;
 mod reader_entry;
-mod recall_answers;
 mod receipt_text;
 mod restore_entry;
 mod resume;
@@ -85,15 +83,21 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+#[cfg(target_os = "macos")]
+mod sandbox_members;
 mod sandbox_pause;
 mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+#[cfg(target_os = "linux")]
+mod served_ports;
 mod server_config;
 mod server_review;
 mod server_setup;
 mod session_hooks;
+#[cfg(target_os = "linux")]
+mod shown_ports;
 mod signals;
 mod skill_commands;
 mod skill_copies;
@@ -254,11 +258,6 @@ enum Command {
     /// names, and print its answer. For measuring reviewers; it calls the model.
     #[command(hide = true)]
     ReviewVerdicts(ReviewVerdictsArgs),
-    /// Put each question read from standard input, one per line, to a model that sees a recorded
-    /// session whole or compacted, and print its answer. For measuring what a compaction keeps; it
-    /// calls the model.
-    #[command(hide = true)]
-    RecallAnswers(RecallAnswersArgs),
     /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
     /// never does.
     #[command(hide = true)]
@@ -305,6 +304,8 @@ struct SeatbeltEntryArgs {
     pause: sandbox_pause::PauseNumbers,
     #[command(flatten)]
     lists: sandbox_pause::ListNumbers,
+    #[command(flatten)]
+    members: sandbox_members::MemberNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -330,18 +331,6 @@ struct ReviewVerdictsArgs {
     request_form: review_verdicts::RequestFormChoice,
 }
 
-/// What the hidden mode that measures compaction takes.
-#[derive(Debug, Args)]
-struct RecallAnswersArgs {
-    /// The profile of the model that answers. Its `[compaction]` table sets the limit.
-    #[arg(long, value_name = "FILE")]
-    profile: PathBuf,
-    /// The folder with a folder for each recorded session. The results that leave the view are
-    /// saved there.
-    #[arg(long, value_name = "FOLDER")]
-    sessions: PathBuf,
-}
-
 /// What the hidden sandbox mode takes.
 #[cfg(target_os = "linux")]
 #[derive(Args)]
@@ -360,6 +349,12 @@ struct SandboxEntryArgs {
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
+    /// Standard input holds the listeners for the ports that the command serves.
+    #[arg(long)]
+    serves_ports: bool,
+    /// Lead the ports that background jobs serve into the sandbox.
+    #[arg(long)]
+    job_ports: bool,
     /// The command to run with bash.
     command: String,
 }
@@ -456,19 +451,9 @@ struct RewindWhat {
     /// Put the files back and leave the conversation as it is
     #[arg(long, requires = "to")]
     files: bool,
-    #[command(flatten)]
-    also: RewindAlso,
-}
-
-/// The files that `halter rewind` leaves alone unless a flag asks for them.
-#[derive(Args)]
-struct RewindAlso {
     /// Put back what changed while a command was cut off too, whoever changed it
     #[arg(long, requires = "to", conflicts_with = "conversation")]
     include_interrupted: bool,
-    /// Put back what changed between two calls while a background job ran too, whoever changed it
-    #[arg(long, requires = "to", conflicts_with = "conversation")]
-    with_job_changes: bool,
 }
 
 /// What `halter resume` takes.
@@ -604,7 +589,12 @@ fn enter_sandbox(args: &SandboxEntryArgs) -> ExitCode {
         stop: args.stop_fd,
         pause: args.pause,
     };
-    sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes)
+    let ways = sandbox_entry::WaysThrough {
+        bridge_port: args.bridge_port,
+        serves_ports: args.serves_ports,
+        job_ports: args.job_ports,
+    };
+    sandbox_entry::sandbox_entry(&args.command, grace, ways, pipes)
 }
 
 /// Runs the hidden macOS sandbox mode.
@@ -617,6 +607,7 @@ fn enter_seatbelt(args: &SeatbeltEntryArgs) -> ExitCode {
         args.status_fd,
         args.pause,
         args.lists,
+        args.members,
     )
 }
 
@@ -689,9 +680,6 @@ fn main() -> ExitCode {
                 args.instructions.as_deref(),
                 args.request_form.into(),
             ),
-            Some(Command::RecallAnswers(args)) => {
-                recall_answers::recall_answers(&args.profile, &args.sessions)
-            }
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
             }

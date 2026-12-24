@@ -179,7 +179,7 @@ async fn a_close_that_was_given_up_loses_no_job() {
         while jobs.running().count() == 2 {
             tokio::select! {
                 biased;
-                _ = jobs.stop_all(JobEnding::SessionClosed) => panic!("job 1 ends only when it is killed"),
+                _ = jobs.close() => panic!("job 1 ends only when it is killed"),
                 () = tokio::task::yield_now() => {}
             }
         }
@@ -188,9 +188,7 @@ async fn a_close_that_was_given_up_loses_no_job() {
     assert_eq!(next_ended(&mut jobs).await.job, 2);
 
     let time = place.clock.advance_through_sleep(Duration::from_secs(2));
-    let (rest, ()) =
-        within_3_seconds(async { tokio::join!(jobs.stop_all(JobEnding::SessionClosed), time) })
-            .await;
+    let (rest, ()) = within_3_seconds(async { tokio::join!(jobs.close(), time) }).await;
     let rest: Vec<u32> = rest.iter().map(|ended| ended.job).collect();
     assert_eq!(rest, [1]);
 }
@@ -240,7 +238,7 @@ async fn a_job_too_many_is_refused_with_those_that_run() {
     jobs.stop(2, JobEnding::StoppedByUser);
     assert_eq!(next_ended(&mut jobs).await.job, 2);
     assert_eq!(jobs.check_room(), Ok(()));
-    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
+    within_3_seconds(jobs.close()).await;
 }
 
 #[tokio::test]
@@ -252,12 +250,11 @@ async fn closing_stops_every_job_and_tells_of_each() {
         within_3_seconds(output.printed()).await;
     }
 
-    let mut ended: Vec<(u32, JobEnding)> =
-        within_3_seconds(jobs.stop_all(JobEnding::SessionClosed))
-            .await
-            .into_iter()
-            .map(|ended| (ended.job, ended.ending))
-            .collect();
+    let mut ended: Vec<(u32, JobEnding)> = within_3_seconds(jobs.close())
+        .await
+        .into_iter()
+        .map(|ended| (ended.job, ended.ending))
+        .collect();
 
     ended.sort_by_key(|(job, _)| *job);
     let closed = JobEnding::SessionClosed;
@@ -283,21 +280,4 @@ async fn dropping_the_jobs_kills_them() {
     drop(jobs);
 
     assert_eq!(within_3_seconds(reading).await.unwrap(), "held\n");
-}
-
-#[tokio::test]
-async fn a_job_that_fills_the_disk_is_stopped() {
-    let place = Place::new();
-    let mut jobs = place.jobs();
-    let looks = AtomicU32::new(0);
-    let shell = place.shell().told_of_free_space(move |_| {
-        let is_first = looks.fetch_add(1, Ordering::Relaxed) == 0;
-        Some(if is_first { 50_000_000_000 } else { 1_000 })
-    });
-    jobs.start(1, "exec sleep 60".to_owned(), shell)
-        .expect("there is room for a job");
-    let time = place.clock.advance_through_sleep(Duration::from_secs(1));
-
-    let (ended, ()) = tokio::join!(next_ended(&mut jobs), time);
-    assert_eq!(ended.ending, JobEnding::DiskLimit);
 }

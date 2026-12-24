@@ -6,8 +6,8 @@
 use std::fmt::Display;
 
 use crate::receipt::{
-    CallOutcome, FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction,
-    OutsideCall, Receipt, RepositoryChange, RepositoryPlace,
+    CallOutcome, FilesUntouched, NotTracked, OutsideAction, OutsideCall, Receipt, RepositoryChange,
+    RepositoryPlace,
 };
 use crate::rewind::untouched_text;
 use crate::rewind_plan::ChangedBySession;
@@ -32,29 +32,11 @@ const NOT_COVERED_UNREAD: &str = "files in ignored folders, large files, other r
 type Named = Vec<(&'static str, Option<String>)>;
 
 /// The message after a rewind that put back files and took back the conversation. `commands` is
-/// how many commands ran after its target, and `jobs` names the background jobs that were running
-/// there.
-pub(super) fn after_files_and_conversation(
-    receipt: &Receipt,
-    commands: u32,
-    jobs: &[String],
-) -> Option<String> {
-    let (beside_jobs, left): (Vec<_>, Vec<_>) = receipt
-        .left_alone
-        .iter()
-        .partition(|left| matches!(left.reason, LeftAloneReason::ChangedBesideJobs { .. }));
-    let more_beside_jobs = receipt.left_beside_jobs - beside_jobs.len() as u64;
-    let more_left = receipt.more_left_alone - more_beside_jobs;
-    let paths_named = |paths: Vec<&LeftAlonePath>, more| {
-        list(paths.into_iter().map(|left| quoted(&left.path)), more)
-    };
+/// how many commands ran after its target.
+pub(super) fn after_files_and_conversation(receipt: &Receipt, commands: u32) -> Option<String> {
+    let left = receipt.left_alone.iter().map(|left| quoted(&left.path));
     let mut named = vec![
-        ("jobs", job_names(jobs)),
-        ("left_alone", paths_named(left, more_left)),
-        (
-            "changed_beside_jobs",
-            paths_named(beside_jobs, more_beside_jobs),
-        ),
+        ("left_alone", list(left, receipt.more_left_alone)),
         ("not_tracked", not_tracked(&receipt.not_tracked)),
         ("repository", receipt.repository.as_ref().map(moved)),
         (
@@ -71,17 +53,13 @@ pub(super) fn after_conversation(
     changed: &ChangedBySession,
     receipt: &Receipt,
     commands: u32,
-    jobs: &[String],
 ) -> Option<String> {
     let paths = changed.paths.iter().map(quoted);
-    let beside_jobs = changed.beside_jobs.iter().map(quoted);
     let unread = changed.not_covered_unread;
     let unread = unread.then(|| NOT_COVERED_UNREAD.to_owned());
     let not_covered = not_tracked(&changed.not_tracked).into_iter().chain(unread);
     let mut named = vec![
-        ("jobs", job_names(jobs)),
         ("changed", list(paths, 0)),
-        ("changed_beside_jobs", list(beside_jobs, 0)),
         ("not_tracked", list(not_covered, 0)),
         ("repository", changed.repository.as_ref().map(moved)),
         (
@@ -105,18 +83,10 @@ pub(super) fn after_unfinished_files(
     reason: &FilesUntouched,
     receipt: &Receipt,
     commands: u32,
-    jobs: &[String],
 ) -> Option<String> {
-    let mut named = vec![
-        ("reason", Some(quoted(untouched_text(reason)))),
-        ("jobs", job_names(jobs)),
-    ];
+    let mut named = vec![("reason", Some(quoted(untouched_text(reason))))];
     named.extend(done_outside(receipt, commands));
     filled(UNFINISHED_TEXT, &named)
-}
-
-fn job_names(jobs: &[String]) -> Option<String> {
-    list(jobs.iter().map(quoted), 0)
 }
 
 fn done_outside(receipt: &Receipt, commands: u32) -> Named {
@@ -194,14 +164,12 @@ fn not_tracked(not_tracked: &NotTracked) -> Option<String> {
         unreadable_files,
         nested_repositories,
         outside_folders,
-        not_known,
         more_paths,
     } = not_tracked;
     let names = changed_large_files
         .iter()
         .chain(unreadable_files)
         .chain(nested_repositories)
-        .chain(not_known)
         .chain(ignored_folders)
         .chain(outside_folders);
     list(names.map(quoted), *more_paths)
@@ -266,7 +234,7 @@ fn outside_call(call: &OutsideCall) -> String {
 mod tests {
     use super::*;
     use crate::event::CalledServer;
-    use crate::receipt::{RestoreAction, RestoredPath};
+    use crate::receipt::{LeftAlonePath, LeftAloneReason, RestoreAction, RestoredPath};
     use crate::workspace_path::WorkspacePath;
 
     fn quiet() -> Receipt {
@@ -283,13 +251,6 @@ mod tests {
         }
     }
 
-    fn changed_beside_a_job(path: &str) -> LeftAlonePath {
-        LeftAlonePath {
-            path: path.to_owned(),
-            reason: LeftAloneReason::ChangedBesideJobs { jobs: vec![1] },
-        }
-    }
-
     fn place(branch: Option<&str>, commit: Option<&str>) -> RepositoryPlace {
         RepositoryPlace {
             branch: branch.map(str::to_owned),
@@ -301,7 +262,6 @@ mod tests {
         OutsideAction {
             call_seq: 1,
             command: command.to_owned(),
-            job: None,
             hosts: Vec::new(),
             requests_unnamed: 0,
             credentials: Vec::new(),
@@ -329,33 +289,25 @@ mod tests {
             restored: vec![RestoredPath {
                 path: "a".to_owned(),
                 action: RestoreAction::Removed,
-                beside_jobs: Vec::new(),
             }],
             ..quiet()
         };
-        assert_eq!(after_files_and_conversation(&put_back, 3, &[]), None);
+        assert_eq!(after_files_and_conversation(&put_back, 3), None);
         let nothing_changed = ChangedBySession::default();
-        assert_eq!(after_conversation(&nothing_changed, &quiet(), 3, &[]), None);
+        assert_eq!(after_conversation(&nothing_changed, &quiet(), 3), None);
         assert_eq!(after_files(&quiet()), None);
     }
 
     #[test]
     fn the_message_names_all_that_is_not_as_the_conversation_says() {
         let receipt = Receipt {
-            left_alone: vec![
-                left("a.py"),
-                changed_beside_a_job("log.txt"),
-                left("b\n\"c"),
-            ],
-            more_left_alone: 9,
-            left_beside_jobs: 5,
+            left_alone: vec![left("a.py"), left("b\n\"c")],
             not_tracked: NotTracked {
                 ignored_folders: vec!["build".to_owned()],
                 changed_large_files: vec!["big.bin".to_owned()],
                 unreadable_files: vec!["key".to_owned()],
                 nested_repositories: vec!["vendor".to_owned()],
                 outside_folders: vec!["/var/cache".to_owned()],
-                not_known: vec!["src".to_owned()],
                 more_paths: 3,
             },
             repository: Some(RepositoryChange {
@@ -384,18 +336,13 @@ mod tests {
             network_known: false,
             ..Receipt::default()
         };
-        let jobs = ["job 1 (npm run dev)".to_owned(), "job 2 (make)".to_owned()];
         assert_eq!(
-            after_files_and_conversation(&receipt, 1, &jobs).unwrap(),
+            after_files_and_conversation(&receipt, 1).unwrap(),
             r#"The user took this session back to this point. The conversation that came after it is gone, and the files that Halter had changed since then are as they were here. Not everything is, though:
 
-These background jobs were running at this point, and Halter has stopped them or they have ended since: "job 1 (npm run dev)", "job 2 (make)"
+These files stay as they are now, because someone else changed them too or they could not be put back: "a.py", "b\n\"c"
 
-These files stay as they are now, because someone else changed them too or they could not be put back: "a.py", "b\n\"c", and 5 more
-
-These files stay as they are now, because they changed while a background job ran and Halter can't tell who changed them: "log.txt", and 4 more
-
-No checkpoint holds these, so they may have changed: "big.bin", "key", "vendor", "src", "build", "/var/cache", and 3 more
+No checkpoint holds these, so they may have changed: "big.bin", "key", "vendor", "build", "/var/cache", and 3 more
 
 The git repository was not taken back: it was on branch "main" at 1111 and is on no branch at 2222, and other branches, tags or stashes changed
 
@@ -415,7 +362,6 @@ Look at a file again before you rely on what this conversation says about it."#
     fn a_conversation_that_went_back_alone_hears_which_files_changed() {
         let changed = ChangedBySession {
             paths: vec![WorkspacePath::new("a.py").unwrap()],
-            beside_jobs: vec![WorkspacePath::new("log.txt").unwrap()],
             calls_without_checkpoint: 1,
             not_tracked: NotTracked {
                 ignored_folders: vec!["build".to_owned()],
@@ -428,16 +374,11 @@ Look at a file again before you rely on what this conversation says about it."#
             }),
             not_covered_unread: false,
         };
-        let jobs = ["job 1 (make)".to_owned()];
         assert_eq!(
-            after_conversation(&changed, &quiet(), 1, &jobs).unwrap(),
+            after_conversation(&changed, &quiet(), 1).unwrap(),
             r#"The user took this session back to this point. The conversation that came after it is gone, but the files were not put back.
 
-These background jobs were running at this point, and Halter has stopped them or they have ended since: "job 1 (make)"
-
 Halter changed these files after this point, and they still hold those changes: "a.py"
-
-These files changed after this point while a background job ran, and Halter can't tell who changed them: "log.txt"
 
 No checkpoint holds these, so they may have changed: "build"
 
@@ -459,7 +400,7 @@ Look at a file again before you rely on what this conversation says about it."#
             not_covered_unread: true,
             ..ChangedBySession::default()
         };
-        let message = after_conversation(&changed, &quiet(), 1, &[]).unwrap();
+        let message = after_conversation(&changed, &quiet(), 1).unwrap();
         let told = format!("may have changed: \"/srv/data\", {NOT_COVERED_UNREAD}\n");
         assert!(message.contains(&told), "{message}");
     }
@@ -467,14 +408,11 @@ Look at a file again before you rely on what this conversation says about it."#
     #[test]
     fn a_rewind_that_could_not_be_finished_is_told_as_one() {
         let reason = FilesUntouched::SnapshotGone;
-        let jobs = ["job 1 (make)".to_owned()];
         assert_eq!(
-            after_unfinished_files(&reason, &quiet(), 1, &jobs).unwrap(),
+            after_unfinished_files(&reason, &quiet(), 1).unwrap(),
             r#"The user put files in the workspace back to how they were at an earlier point of this session. Halter was cut off before it was done and could not finish, so some files may be as they were then and others are not.
 
 It could not finish for this reason: "the checkpoint store no longer has the snapshots"
-
-These background jobs were running at that point, and Halter has stopped them or they have ended since: "job 1 (make)"
 
 Look at a file again before you rely on what this conversation says about it."#
         );
@@ -485,7 +423,6 @@ Look at a file again before you rely on what this conversation says about it."#
         let receipt = Receipt {
             restored: (0..52)
                 .map(|number| RestoredPath {
-                    beside_jobs: Vec::new(),
                     path: format!("file-{number}"),
                     action: RestoreAction::Removed,
                 })

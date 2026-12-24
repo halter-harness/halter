@@ -37,7 +37,6 @@ use halter_core::profile::Profile;
 use halter_core::receipt::{FilesUntouched, RewindKind};
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume, rewind};
 use halter_core::rewind::{RewindRefused, RewindTo};
-use halter_core::rewind_plan::Include;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{
@@ -631,7 +630,7 @@ async fn a_rewind_of_a_workspace_that_grew_over_the_limit_is_refused_with_that_r
     let to = RewindTo {
         target: started.unwrap().parent.unwrap(),
         kind: RewindKind::FilesAndConversation,
-        include: Include::default(),
+        include_interrupted: false,
     };
     let refused = Box::pin(rewind(stopped, setup, to)).await.unwrap();
 
@@ -1153,11 +1152,11 @@ async fn a_cut_off_command_gets_its_second_snapshot_and_a_list_of_what_changed()
     let command = shell("call_1", "echo half > state.txt");
     cut_off_during(&scratch, command, |_| ()).await;
     let file = |contents: &str| json!({"at": "file", "contents": contents, "mode": 420});
-    let changes = json!([
+    let changes = json!([[
         {"path": "dist/app.js", "before": file("a"), "after": {"at": "nothing"}},
         {"path": "state.txt", "before": file("a"), "after": file("b")},
-    ]);
-    let answer = json!({"answer": {"Ok": [{"changes": changes, "not_known": []}]}});
+    ]]);
+    let answer = json!({"answer": {"Ok": changes}});
     fs::write(
         scratch.path("store/answers/compare"),
         format!("echo '{answer}'"),
@@ -1390,7 +1389,7 @@ async fn a_rewind_takes_no_second_snapshot_of_an_edit_that_was_never_made() {
     let to = RewindTo {
         target: 0,
         kind: RewindKind::Conversation,
-        include: Include::default(),
+        include_interrupted: false,
     };
 
     // The clock stands still, so a wait for the call's command to end would never be over.

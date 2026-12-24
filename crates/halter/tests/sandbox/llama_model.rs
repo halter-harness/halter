@@ -112,7 +112,6 @@ fn set_up(scratch: &Scratch, does: &str) -> LlamaSetup {
         model: LocalModel {
             id: "example-8b".to_owned(),
             files: vec![file],
-            window_tokens: 65_536,
             template: None,
         },
         program: ProgramSource::at(&nowhere, archive).expect("it is a site"),
@@ -475,7 +474,6 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
     list.local.push(LocalModel {
         id: "example-8b".to_owned(),
         files: vec![known],
-        window_tokens: 65_536,
         template: Some("of the maker".to_owned()),
     });
     let list = toml::to_string(&list).expect("it is written as Halter writes it");

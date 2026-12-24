@@ -16,7 +16,6 @@ use halter_core::checkpoint_store::sorting::{Coverage, SnapshotLimits};
 use halter_core::checkpoint_store::store_folder::{make_store_folder, prepare_store};
 use halter_core::checkpoint_store::store_git::StoreGit;
 use halter_core::checkpoint_store::tidying::{Tidied, tidy};
-use halter_core::checkpoint_store::workspace_copy::{GroupSize, WorkspaceCopy};
 use halter_core::checkpoint_store::workspace_git::WorkspaceGit;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::ManualClock;
@@ -240,25 +239,6 @@ fn a_session_is_dropped_once_its_last_snapshot_is_older_than_the_limit() {
     assert_eq!(project.sessions(), ["busy"]);
     project.check(&first);
     project.check(&last);
-}
-
-#[test]
-fn an_old_programs_copy_goes_as_a_session_does_and_is_not_counted_as_one() {
-    let project = Project::new();
-    project.write("a", "1");
-    let coverage = Coverage {
-        limits: SnapshotLimits::DEFAULT,
-        hidden: Vec::new(),
-    };
-    for (program, taken) in [("old", day(0)), ("new", day(1))] {
-        let git = WorkspaceGit::new(project.store_git(), project.root.join("work"));
-        let store = project.store();
-        let mut copy = WorkspaceCopy::new(&store, program, &coverage, GroupSize::DEFAULT);
-        copy.add_group(&git.unwrap(), taken).unwrap();
-    }
-    assert_eq!(project.dropped(30, day(31)), 0);
-    let left = |program: &str| project.store().join("refs/programs").join(program).exists();
-    assert!(!left("old") && left("new"));
 }
 
 #[test]
