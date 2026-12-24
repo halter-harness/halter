@@ -1791,7 +1791,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::held_prompts::HeldPrompts;
-    use crate::hub_work::tests::made_up_loading;
+    use crate::hub_work::tests::{made_up_came, made_up_loading};
     use crate::hub_work::{HubAnswer, HubAsk, HubWork};
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
@@ -4283,19 +4283,19 @@ pub(crate) mod tests {
     #[test]
     fn the_end_of_a_download_is_told_where_the_user_is() {
         let mut state = finished();
-        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
+        assert_eq!(state.download_ended(Ok(made_up_came())), None);
         let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        let ready = "example-8b is ready. /model changes to it.";
+        let ready = "Example-Coder-30B is ready. It processes 290 tokens/s";
         assert!(screen.contains(ready), "{screen}");
 
         let mut state = on_the_page_of_downloads(choices_with_downloads());
-        let note = state.download_ended(Ok("example-8b".to_owned()));
-        assert_eq!(note.as_deref(), Some("example-8b is ready."));
+        let came = state.download_ended(Ok(made_up_came()));
+        assert_eq!(came, Some(made_up_came()));
         assert_eq!(state.download_ended(Err("It stopped.".to_owned())), None);
         let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
         assert!(screen.contains("It stopped."), "{screen}");
         typed(&mut state, "/coder");
-        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
+        assert_eq!(state.download_ended(Ok(made_up_came())), None);
         let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
         assert!(screen.contains(ready), "{screen}");
     }
