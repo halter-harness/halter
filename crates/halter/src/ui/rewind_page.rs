@@ -316,6 +316,10 @@ impl RewindPage {
                 }
                 let rows = rewind_receipt::rows(receipt, &place.name, Tense::Future, room, theme);
                 lines.extend(rows.into_iter().map(indented));
+                if let Some(uncompacted) = place.uncompacted {
+                    lines.push(Line::default());
+                    lines.extend(said(uncompacted.words(), theme.text));
+                }
             }
         }
         lines

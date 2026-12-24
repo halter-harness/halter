@@ -277,6 +277,7 @@ mod tests {
                 usage: None,
                 cost_usd: None,
                 failure: failure.clone(),
+                asked_to_keep: None,
             });
             assert_eq!(cost.usd(true).is_some(), is_known, "{failure:?}");
         }
