@@ -26,6 +26,7 @@ mod hosted_servers;
 mod inherited_files;
 mod install_facts;
 mod kept_model;
+mod key_in_word;
 mod key_test;
 mod listed_hooks;
 mod listed_servers;
@@ -80,7 +81,9 @@ mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+mod server_config;
 mod server_review;
+mod server_setup;
 mod session_hooks;
 mod signals;
 mod skill_commands;

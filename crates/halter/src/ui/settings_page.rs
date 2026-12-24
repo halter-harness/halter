@@ -27,7 +27,9 @@ use crate::additions::Addition;
 use crate::listed_hooks::{ListedHook, SessionHook};
 use crate::listed_servers::ListedServer;
 use crate::listed_skills::ListedSkill;
+use crate::server_config::ServerConfig;
 use crate::server_review::{OfferingServer, ReadServer, Started};
+use crate::server_setup::{Found, NewServer};
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
 use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
@@ -40,6 +42,7 @@ use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
 use crate::web_search_setup::SearchProblem;
 
+mod add_server;
 mod allowed_hosts;
 mod hooks;
 mod joining;
@@ -48,10 +51,12 @@ mod note_proposals;
 mod reviewed;
 mod server_steps;
 mod servers;
+mod shown_config;
 mod skills;
 mod tool_permission;
 mod web_search;
 
+use add_server::{AddServer, Stepped};
 pub(crate) use allowed_hosts::taken_back;
 use hooks::HookOff;
 #[cfg(test)]
@@ -107,6 +112,8 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
         PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
+        // The review of the server follows, which says what comes of it.
+        PolicyChange::NewServer { .. } | PolicyChange::ToolsOff { .. } => None,
         PolicyChange::Skill { name, on } => return skills::saved_skill(name, *on, in_force),
         PolicyChange::Hook { hook, on } => return hooks::saved_hook(hook, *on, in_force),
         PolicyChange::Tool { server, tool, word } => {
@@ -146,6 +153,8 @@ pub(crate) struct PolicyFile {
     pub(crate) hooks: Vec<ListedHook>,
     /// What would keep new sessions from the web search with it turned on.
     pub(crate) search_problem: Option<SearchProblem>,
+    /// Where the keys that the user gives are stored, in words that follow "goes into".
+    pub(crate) keys_go_to: String,
 }
 
 /// A policy file that stops new sessions.
@@ -292,6 +301,13 @@ pub(crate) enum Asked {
     ReadServer(String),
     /// To start a server for the second step of its review, with its credentials or without.
     StartServer(Box<ReadServer>, bool),
+    /// To look for the MCP server of this config.
+    FindServer(Box<ServerConfig>),
+    /// To add this MCP server to the policy file and store its keys, those of the given names also
+    /// in the place of other ones.
+    AddServer(Box<NewServer>, BTreeSet<String>),
+    /// To put this text on the clipboard.
+    Copy(String),
     /// To keep the user's yes to a server and turn it on.
     ApproveServer(Box<ApprovedServer>),
     /// To show all of what the sheet in sight is about.
@@ -362,6 +378,8 @@ enum Sheet {
     Settings,
     /// The MCP servers in the policy file.
     Servers,
+    /// A step in adding one.
+    AddServer(Box<AddServer>),
     /// One of them.
     Server(String),
     /// What a server is, before it is started for a review.
@@ -410,6 +428,9 @@ enum Question {
     /// Whether a server may be started with its credentials, which did not list its tools without
     /// them for this reason.
     WithCredentials(Box<ReadServer>, String),
+    /// Whether the keys of these names may take the place of others that are stored, for a server
+    /// that is being added. The last one is the one that the question is about.
+    ReplaceKey(Box<NewServer>, Vec<String>),
     /// Whether a hook that can block calls may be turned off.
     HookOff(HookOff),
     /// Whether models that run elsewhere may be used again.
@@ -481,6 +502,8 @@ enum OnReturn {
     ReadServer(String),
     /// To start a server for a review, with its credentials or without.
     StartServer(Box<ReadServer>, bool),
+    /// To add a server, whose keys of these names also take the place of other ones.
+    AddServer(Box<NewServer>, BTreeSet<String>),
     /// To switch a hook on or off in the open session alone, by the SHA-256 of its settings.
     SwitchHook(String, bool),
     /// To give a tool another word in the open session alone, by the name the model calls it by.
@@ -505,6 +528,9 @@ impl Question {
             Question::WithCredentials(server, _) => {
                 return format!("Start {} with its credentials?", server.name);
             }
+            Question::ReplaceKey(_, names) => {
+                return format!("Replace the stored {}?", last_of(names));
+            }
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
             Question::HostedModels => "Allow hosted models?",
@@ -527,6 +553,13 @@ impl Question {
             Question::WithCredentials(server, why) => {
                 server_steps::what_credentials_mean(server, why)
             }
+            Question::ReplaceKey(server, names) => format!(
+                "Another value is stored for {0} already. With the new one, every MCP server that \
+                 gets {0} gets that. The old value is lost. {1} can't have a value of its own, \
+                 since it looks for that name.",
+                last_of(names),
+                server.name
+            ),
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
             Question::HostedModels => local_models::what_hosted_models_mean(policy),
@@ -572,6 +605,11 @@ impl Question {
                 let words = "start it with its credentials".to_owned();
                 return (words, OnReturn::StartServer(server.clone(), true));
             }
+            Question::ReplaceKey(server, names) => {
+                let replace = names.iter().cloned().collect();
+                let does = OnReturn::AddServer(server.clone(), replace);
+                return ("replace it".to_owned(), does);
+            }
             Question::AllowHost(host) => (
                 "allow it for this project",
                 PolicyChange::Host {
@@ -598,7 +636,7 @@ impl Question {
     /// What Esc does.
     fn no(&self) -> &'static str {
         match self {
-            Question::AllowHost(_) => "go back",
+            Question::AllowHost(_) | Question::ReplaceKey(..) => "go back",
             Question::HookOff(_) => "keep it on",
             Question::Approve(reviewed) => reviewed.no(),
             Question::WithCredentials(..) => LEAVE_IT_OFF,
@@ -648,6 +686,13 @@ impl SettingsPage {
         let servers = &self.file.servers;
         let is_gone = |open: &OpenSheet| match &open.sheet {
             Sheet::Server(name) => servers.iter().all(|server| server.name != *name),
+            // It was added. The list can also have a server that only the open session has.
+            Sheet::AddServer(step) => {
+                let policy = self.file.policy.as_ref();
+                step.is_in(|name| {
+                    policy.is_ok_and(|policy| policy.extensions.servers.contains_key(name))
+                })
+            }
             Sheet::ReadServer(read) => servers.iter().all(|server| server.name != read.name),
             // It is over once the page takes in the file again.
             Sheet::StartingServer(_) => true,
@@ -732,9 +777,10 @@ impl SettingsPage {
             }
             return counts;
         }
-        let waits = match sheet.sheet {
+        let waits = match &sheet.sheet {
             Sheet::Question(_) => code != KeyCode::Esc,
             Sheet::ReadServer(_) => is_yes,
+            Sheet::AddServer(step) => step.follows() && code == KeyCode::Enter,
             _ => false,
         };
         !waits || settled(sheet.shown_at, SETTLE, now)
@@ -766,6 +812,10 @@ impl SettingsPage {
                 let typed = typed.clone();
                 self.key_in_text_field(typed, code, &policy);
                 return Asked::Nothing;
+            }
+            Sheet::AddServer(step) => {
+                let stepped = step.take_key(code, &policy);
+                return self.step(stepped);
             }
             Sheet::ReadServer(_) => return self.key_in_a_review(code),
             Sheet::StartingServer(_) => return Asked::Nothing,
@@ -854,6 +904,49 @@ impl SettingsPage {
         does
     }
 
+    /// Does what a key came to in a step that adds a server.
+    fn step(&mut self, stepped: Stepped) -> Asked {
+        self.said = None;
+        match stepped {
+            Stepped::Nothing => {}
+            Stepped::To(step) => self.sheet_mut().sheet = Sheet::AddServer(Box::new(step)),
+            Stepped::Next(step) => self.show_step(step),
+            Stepped::Because(why) => self.said = Some(why),
+            Stepped::Find(config) => return Asked::FindServer(Box::new(config)),
+            Stepped::Add(server) => {
+                return Asked::AddServer(Box::new(server), BTreeSet::new());
+            }
+            Stepped::Copy(text) => return Asked::Copy(text),
+        }
+        Asked::Nothing
+    }
+
+    /// Shows `step` in the place of the one before it.
+    fn show_step(&mut self, step: AddServer) {
+        let sheet = Sheet::AddServer(Box::new(step));
+        *self.sheet_mut() = OpenSheet::new(sheet, 0);
+    }
+
+    /// Takes in what came of looking for the server of `config`, which is being added.
+    pub(crate) fn show_found(&mut self, config: ServerConfig, found: Found) {
+        let Sheet::AddServer(step) = &self.sheet().sheet else {
+            return;
+        };
+        let stepped = match found {
+            Found::Server(server) => add_server::next_after(server),
+            Found::NotInstalled(command) => step.with_install(config, command),
+        };
+        self.step(stepped);
+    }
+
+    /// Asks whether the keys of `names` may take the place of the ones that are stored, for
+    /// `server`. The last of them is the one that has not been asked about.
+    pub(crate) fn ask_to_replace(&mut self, server: NewServer, names: Vec<String>) {
+        let question = Question::ReplaceKey(Box::new(server), names);
+        self.open.push(OpenSheet::new(Sheet::Question(question), 0));
+        self.said = None;
+    }
+
     /// Shows the first step of the review of `server`.
     pub(crate) fn show_server(&mut self, server: ReadServer) {
         let sheet = Sheet::ReadServer(Box::new(server));
@@ -925,9 +1018,14 @@ impl SettingsPage {
         self.sheet_mut().sheet = Sheet::AddHost(typed);
     }
 
-    /// Takes in pasted text, which counts only where a host is typed, up to its first space or
-    /// line break. It presses no key, so it can change no setting.
+    /// Takes in pasted text, which counts only where a server is added, and where a host is typed
+    /// up to its first space or line break. It presses no key, so it can change no setting.
     pub(crate) fn take_paste(&mut self, text: &str) {
+        if let Sheet::AddServer(step) = &self.sheet().sheet {
+            let stepped = step.with(text);
+            self.step(stepped);
+            return;
+        }
         let pasted = text.split_whitespace().next().unwrap_or_default();
         if let Sheet::AddHost(typed) = &mut self.sheet_mut().sheet {
             for letter in pasted.chars() {
@@ -969,6 +1067,7 @@ impl SettingsPage {
             Some(OnReturn::StartServer(server, with_credentials)) => {
                 Asked::StartServer(server, with_credentials)
             }
+            Some(OnReturn::AddServer(server, replace)) => Asked::AddServer(server, replace),
             Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
@@ -999,6 +1098,7 @@ impl SettingsPage {
             Sheet::Question(question) => question.no(),
             Sheet::ReadServer(_) | Sheet::OfferingServer(_) => LEAVE_IT_OFF,
             Sheet::StartingServer(_) => "stop it",
+            Sheet::AddServer(_) => "cancel",
             _ if self.open.len() == 1 => "close",
             _ => "go back",
         }
@@ -1015,6 +1115,9 @@ impl SettingsPage {
         }
         if let Sheet::AddHost(_) = &self.sheet().sheet {
             return vec![KeyHint::new(names.send, "go on")];
+        }
+        if let Sheet::AddServer(step) = &self.sheet().sheet {
+            return step.keys(names);
         }
         if let Sheet::StartingServer(_) = &self.sheet().sheet {
             return Vec::new();
@@ -1116,6 +1219,13 @@ impl SettingsPage {
             }
             let end = lines.len();
             return PageLines::all_in_sight(lines, 0..end);
+        }
+        if let Sheet::AddServer(step) = &sheet.sheet {
+            let keys_go_to = &self.file.keys_go_to;
+            let said = self.said.as_deref();
+            let (lines, acted_on) = step.lines(&self.in_force, said, keys_go_to, width, theme);
+            let end = lines.len();
+            return PageLines::all_in_sight(lines, acted_on..end);
         }
         if let Sheet::AddHost(typed) = &sheet.sheet {
             let (lines, field) = text_field(typed, self.said.as_deref(), width, room, theme);
@@ -1342,21 +1452,34 @@ fn text_field(
         letters.next();
         end = letters.as_str();
     }
-    let bar = format!("{}{}", " ".repeat(MARGIN), marks::BAR);
-    let gap = " ".repeat(TEXT_START - display_width(&bar));
-    let mut field = Line::from(vec![
-        Span::styled(bar + &gap, Style::new().fg(theme.green)),
-        Span::styled(end.to_owned(), Style::new().fg(theme.text)),
-        Span::styled(" ", Style::new().add_modifier(Modifier::REVERSED)),
-    ]);
-    field.push_span(Span::raw(" ".repeat(width.saturating_sub(field.width()))));
     let field_line = lines.len();
-    lines.push(field.style(Style::new().bg(theme.writing_fill)));
+    lines.push(writing_row(end, true, width, theme));
     if let Some(said) = said {
         lines.push(Line::default());
         lines.extend(paragraph(said, room, theme.text));
     }
     (lines, field_line)
+}
+
+/// A row of a text field that holds `text`, with the cursor after it where the user is there.
+fn writing_row(text: &str, has_cursor: bool, width: usize, theme: &Theme) -> Line<'static> {
+    let bar = format!("{}{}", " ".repeat(MARGIN), marks::BAR);
+    let gap = " ".repeat(TEXT_START - display_width(&bar));
+    let mut row = Line::from(vec![
+        Span::styled(bar + &gap, Style::new().fg(theme.green)),
+        Span::styled(text.to_owned(), Style::new().fg(theme.text)),
+    ]);
+    if has_cursor {
+        let cursor = Style::new().add_modifier(Modifier::REVERSED);
+        row.push_span(Span::styled(" ", cursor));
+    }
+    row.push_span(Span::raw(" ".repeat(width.saturating_sub(row.width()))));
+    row.style(Style::new().bg(theme.writing_fill))
+}
+
+/// The name that a question about several of them is about now.
+fn last_of(names: &[String]) -> &str {
+    names.last().map_or("", String::as_str)
 }
 
 impl Sheet {
@@ -1370,6 +1493,7 @@ impl Sheet {
             Sheet::StartingServer(name) => return format!("Starting MCP server {name}"),
             Sheet::Settings => "Settings",
             Sheet::Servers => "MCP servers",
+            Sheet::AddServer(_) => "Add an MCP server",
             Sheet::Skills => "Skills",
             Sheet::Hooks => "Hooks",
             Sheet::Hosts => "Allowed hosts",
@@ -1431,7 +1555,17 @@ fn tables(
                 settings_rows(policy, file, in_force, look),
             ),
         ],
-        Sheet::Servers => vec![servers::servers_table(servers, in_force)],
+        Sheet::Servers => {
+            let add = Table {
+                headings: Vec::new(),
+                rows: vec![add_server::add_row()],
+            };
+            if servers.is_empty() {
+                vec![add]
+            } else {
+                vec![servers::servers_table(servers, in_force), add]
+            }
+        }
         Sheet::Server(name) => {
             let server = servers.iter().find(|server| server.name == *name);
             server.map_or_else(
@@ -1477,6 +1611,7 @@ fn tables(
             vec![server_steps::tools_table(server, servers)]
         }
         Sheet::AddHost(_)
+        | Sheet::AddServer(_)
         | Sheet::Question(_)
         | Sheet::ReadServer(_)
         | Sheet::StartingServer(_) => vec![no_rows()],
@@ -1991,6 +2126,7 @@ pub(crate) mod tests {
             skills: Vec::new(),
             hooks: Vec::new(),
             search_problem: None,
+            keys_go_to: "the key store".to_owned(),
         }
     }
 

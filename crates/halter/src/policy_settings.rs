@@ -25,10 +25,11 @@ use crate::ui::with_home_as_tilde;
 pub(crate) struct PolicySettings {
     /// The file.
     pub(crate) file: PathBuf,
-    workspace: PathBuf,
+    /// The workspace, whose links are followed.
+    pub(crate) workspace: PathBuf,
     home: Option<PathBuf>,
     /// What holds the commands of the open session, and so of the ones after it.
-    sandbox: SandboxSetting,
+    pub(crate) sandbox: SandboxSetting,
 }
 
 impl PolicySettings {
@@ -42,6 +43,17 @@ impl PolicySettings {
             home: home_folder(),
             sandbox,
         })
+    }
+
+    /// The policy file `file` for sessions in `workspace` with the user's home folder `home`.
+    #[cfg(test)]
+    pub(crate) fn at(file: &Path, workspace: &Path, home: &Path) -> PolicySettings {
+        PolicySettings {
+            file: file.to_owned(),
+            workspace: workspace.to_owned(),
+            home: Some(home.to_owned()),
+            sandbox: SandboxSetting::Os,
+        }
     }
 
     /// The policy as a new session would read it now.
@@ -68,7 +80,7 @@ impl PolicySettings {
 
     /// Does as [`PolicySettings::change`], but doesn't allow only local models while a hosted reviewer
     /// answers in the open session, which has `reviewer`, or in new ones.
-    pub(crate) fn change_in_a_session(
+    pub(crate) fn change_here(
         &self,
         shown: &Policy,
         change: &PolicyChange,
@@ -184,7 +196,7 @@ mod tests {
 
         let change = |shown, on, session| {
             let change = PolicyChange::OnlyLocal(on);
-            settings.change_in_a_session(shown, &change, session, &SystemClock)
+            settings.change_here(shown, &change, session, &SystemClock)
         };
         let answers = [
             change(&shown, true, Some(&hosted.model)),
