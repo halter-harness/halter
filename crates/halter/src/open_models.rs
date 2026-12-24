@@ -16,6 +16,9 @@ use tokio::sync::watch;
 use crate::halter_home::halter_home;
 use crate::pasted_key::PastedKey;
 
+#[cfg(test)]
+mod made_up_site;
+
 /// How long each question to the site may take.
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -78,6 +81,7 @@ pub(crate) struct OpenModels {
     /// The files as the account of the user's key sees them, when there is a key.
     files_with_key: Option<HubFiles>,
     home: PathBuf,
+    folder: ModelFolder,
 }
 
 impl OpenModels {
@@ -90,6 +94,7 @@ impl OpenModels {
             files: HubFiles::new(None)?,
             files_with_key: with_key.transpose()?,
             home: home.to_owned(),
+            folder: model_folder(home),
         })
     }
 
@@ -199,8 +204,7 @@ impl OpenModels {
         let mut from = &self.files;
         let mut with_key = self.files_with_key.as_ref();
         let places = loop {
-            let folder = model_folder(&self.home);
-            match folder.download(&wanted, from, clock, progress).await {
+            match self.folder.download(&wanted, from, clock, progress).await {
                 Ok(places) => break places,
                 Err(why) => match with_key.take() {
                     Some(files) if why == ModelDownloadError::NotAllowed => from = files,
@@ -396,11 +400,13 @@ pub(crate) fn uploader(id: &str) -> &str {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use halter_models::{FoundModels, MakerTemplate, ModelChip};
+    use halter_core::clock::ManualClock;
+    use halter_models::{DownloadStage, FoundModels, MakerTemplate, ModelChip};
 
+    use super::made_up_site::{KEY, MadeUpSite, Repository, model_file};
     use super::*;
 
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+    pub(super) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     /// A Mac with 48 GB of memory and nothing begun.
     pub(crate) fn made_up_downloads() -> DownloadsHere {
@@ -529,6 +535,160 @@ pub(crate) mod tests {
         assert_eq!(wanted(Wanted::Quantization("Q8_0")), Some(0));
         assert_eq!(wanted(Wanted::Quantization("Q2_K")), Some(1));
         assert_eq!(wanted(Wanted::LargestThatFits), Some(1));
+    }
+
+    /// Hugging Face at a made-up address, for a Halter in a folder that is gone in the end.
+    struct Scratch {
+        home: PathBuf,
+        site: MadeUpSite,
+    }
+
+    impl Scratch {
+        async fn new(name: &str, repositories: &[Repository]) -> Scratch {
+            let name = format!("halter-open-models-{name}-{}", std::process::id());
+            let home = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            Scratch {
+                home: std::fs::canonicalize(home).unwrap(),
+                site: MadeUpSite::start(repositories).await,
+            }
+        }
+
+        fn models(&self, key: Option<&str>) -> OpenModels {
+            let address = &self.site.address;
+            OpenModels {
+                site: HuggingFace::at(address).unwrap(),
+                files: HubFiles::at(address, None).unwrap(),
+                files_with_key: key.map(|key| HubFiles::at(address, Some(key)).unwrap()),
+                home: self.home.clone(),
+                folder: ModelFolder::new(self.home.join("models"), |_| Ok(u64::MAX)),
+            }
+        }
+
+        async fn look(&self, id: &str, key: Option<&str>) -> Result<Offer, NoOffer> {
+            let link = ModelLink::named(id).unwrap();
+            let machine = made_up_downloads().machine;
+            let models = self.models(key);
+            models.look(&link, Wanted::LargestThatFits, &machine).await
+        }
+
+        async fn get(&self, offer: &Offer, key: Option<&str>) -> (Result<(), String>, ModelList) {
+            let model = offer.to_get(&ModelList::read(&self.home).unwrap());
+            let (tell, _) = watch::channel(DownloadProgress {
+                done: 0,
+                total: 0,
+                stage: DownloadStage::Downloading,
+            });
+            let clock = ManualClock::new("2026-12-24T10:00:00Z".parse().unwrap());
+            let got = self.models(key).get(&model, &clock, &tell).await;
+            (got, ModelList::read(&self.home).unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.home).unwrap();
+        }
+    }
+
+    fn repository(id: &'static str) -> Repository {
+        Repository {
+            id,
+            file: model_file(65_536, "{{ messages }}"),
+            wrong_sha256: None,
+            asks_for_terms: false,
+        }
+    }
+
+    const KNOWN: &str = "Qwen/Example-8B-GGUF";
+
+    #[tokio::test]
+    async fn a_model_is_looked_at_downloaded_and_ready_to_run() {
+        let scratch = Scratch::new("ready", &[repository(KNOWN)]).await;
+        let offer = scratch.look(KNOWN, None).await.unwrap();
+        assert_eq!(offer.fit.window_tokens, 65_536);
+        assert_eq!(offer.rule, TemplateRule::OfTheFile);
+        assert_eq!(offer.own_template.as_deref(), Some("{{ messages }}"));
+
+        let (got, list) = scratch.get(&offer, None).await;
+        assert_eq!(got, Ok(()));
+        assert_eq!(list.unfinished, []);
+        let [model] = &list.local[..] else {
+            panic!("one model is ready: {list:?}");
+        };
+        assert_eq!(model.id, "Example-8B");
+        assert_eq!(model.window_tokens, 65_536);
+        let file = std::fs::read(&model.files[0].path).unwrap();
+        assert_eq!(file, repository(KNOWN).file);
+    }
+
+    #[tokio::test]
+    async fn a_download_with_another_checksum_is_not_ready_and_can_be_begun_again() {
+        let wrong = Repository {
+            wrong_sha256: Some("ab".repeat(32)),
+            ..repository(KNOWN)
+        };
+        let scratch = Scratch::new("checksum", &[wrong]).await;
+        let offer = scratch.look(KNOWN, None).await.unwrap();
+        let (got, list) = scratch.get(&offer, None).await;
+        assert_eq!(
+            got.unwrap_err(),
+            "The checksum of Example-8B was wrong, so the file was deleted. /model can download it \
+             again."
+        );
+        assert_eq!(list.local, []);
+        assert_eq!(list.unfinished.len(), 1);
+        let here = DownloadsHere::look(&scratch.home, &list, made_up_downloads().machine, "");
+        assert_eq!(here.unfinished[0].1, 0);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_asks_for_terms_needs_the_key_of_an_account_that_accepted_them() {
+        let asks = Repository {
+            asks_for_terms: true,
+            ..repository(KNOWN)
+        };
+        let scratch = Scratch::new("terms", &[asks]).await;
+        for key in [None, Some("hf_other_key")] {
+            let refused = NoOffer::NeedsTerms {
+                id: KNOWN.to_owned(),
+                had_key: key.is_some(),
+            };
+            assert_eq!(scratch.look(KNOWN, key).await, Err(refused));
+        }
+        let offer = scratch.look(KNOWN, Some(KEY)).await.unwrap();
+        let (got, _) = scratch.get(&offer, None).await;
+        assert!(
+            got.unwrap_err()
+                .starts_with("The download of Example-8B stopped: ")
+        );
+        let (got, list) = scratch.get(&offer, Some(KEY)).await;
+        assert_eq!(got, Ok(()));
+        assert_eq!(list.local.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_halter_would_not_run_is_refused() {
+        let mut longer = repository("someone/longer-GGUF");
+        // The 28 that fill the last block up are no more than usual.
+        longer.file.extend([1; 128]);
+        let small = Repository {
+            file: model_file(8_192, ""),
+            ..repository("someone/small-GGUF")
+        };
+        let scratch = Scratch::new("refused", &[longer, small]).await;
+        assert_eq!(
+            scratch.look("someone/longer-GGUF", None).await,
+            Err(NoOffer::File {
+                id: "someone/longer-GGUF".to_owned(),
+                made_from: None,
+                problem: ModelFileError::MoreAfterTheEnd { extra: 100 },
+            })
+        );
+        assert_eq!(
+            scratch.look("someone/small-GGUF", None).await,
+            Err(NoOffer::SmallWindow("someone/small-GGUF".to_owned()))
+        );
     }
 
     #[test]

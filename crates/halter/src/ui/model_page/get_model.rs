@@ -601,3 +601,290 @@ fn found_row(model: &ModelPage, around: Around, theme: &Theme) -> Vec<Value> {
         (downloads.unwrap_or_default(), theme.text),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use halter_core::model_list::ModelList;
+    use halter_models::{KEPT_FREE, ModelFit};
+
+    use super::*;
+    use crate::hub_work::tests::made_up_loading;
+    use crate::open_models::Offer;
+    use crate::open_models::tests::{
+        made_up_changed_offer, made_up_downloads, made_up_offer, made_up_search,
+        made_up_unknown_offer,
+    };
+    use KeyCode::{Char, Down, Enter, Esc, Up};
+
+    /// The page on a machine where nothing is being downloaded.
+    struct Shown {
+        page: GetModel,
+        here: DownloadsHere,
+        loading: Option<Loading>,
+    }
+
+    impl Shown {
+        fn new() -> Shown {
+            Shown {
+                page: GetModel::default(),
+                here: made_up_downloads(),
+                loading: None,
+            }
+        }
+
+        fn with(offer: Offer) -> Shown {
+            let mut shown = Shown::new();
+            shown
+                .page
+                .take_answer(HubAnswer::Looked(Ok(Box::new(offer))));
+            shown.page.drawn(true);
+            shown
+        }
+
+        fn press(&mut self, code: KeyCode) -> Asked {
+            let around = Around {
+                here: &self.here,
+                loading: self.loading.as_ref(),
+            };
+            self.page.take_key(code, around)
+        }
+
+        fn write(&mut self, words: &str) {
+            for letter in words.chars() {
+                self.press(Char(letter));
+            }
+        }
+
+        /// The names of the keys at the foot.
+        fn keys(&self) -> Vec<String> {
+            let around = Around {
+                here: &self.here,
+                loading: self.loading.as_ref(),
+            };
+            let keys = self.page.keys("return", false, around);
+            keys.into_iter().map(|hint| hint.key.to_string()).collect()
+        }
+    }
+
+    fn begins(asked: &Asked) -> bool {
+        matches!(asked, Asked::Download(DownloadAsk::Begin(_)))
+    }
+
+    #[test]
+    fn a_tested_model_is_looked_at_in_the_version_that_was_named() {
+        let mut shown = Shown::new();
+        shown.press(Down);
+        let asked = shown.press(Enter);
+        let link = ModelLink::named("meta-models/Muse-Glimmer-1.5-30B-GGUF").unwrap();
+        let machine = shown.here.machine;
+        let wanted = Wanted::Quantization("Q4_K");
+        assert_eq!(asked, Asked::Hub(HubAsk::Look(link, wanted, machine)));
+        assert!(shown.page.waits());
+        assert!(shown.keys().is_empty());
+        // Escape stops the question and stays.
+        assert_eq!(shown.press(Esc), Asked::Nothing);
+        assert!(!shown.page.waits());
+        assert_eq!(shown.press(Esc), Asked::Close);
+    }
+
+    #[test]
+    fn a_search_shows_known_uploaders_first_and_looks_at_the_chosen_model() {
+        let mut shown = Shown::new();
+        shown.write("/coder");
+        assert_eq!(
+            shown.press(Enter),
+            Asked::Hub(HubAsk::Search("coder".to_owned()))
+        );
+        // The answer is for the words that were sent.
+        shown.write("s");
+        shown
+            .page
+            .take_answer(HubAnswer::Found(Ok(made_up_search())));
+        assert_eq!(
+            shown.press(Enter),
+            Asked::Hub(HubAsk::Search("coders".to_owned()))
+        );
+        shown
+            .page
+            .take_answer(HubAnswer::Found(Ok(made_up_search())));
+        shown.press(Down);
+        shown.press(Down);
+        shown.press(Down);
+        shown.press(Up);
+        let link = ModelLink::named("Qwen/Example-Coder-30B-GGUF").unwrap();
+        let machine = shown.here.machine;
+        let looks = Asked::Hub(HubAsk::Look(link, Wanted::LargestThatFits, machine));
+        assert_eq!(shown.press(Enter), looks);
+    }
+
+    #[test]
+    fn a_pasted_link_leads_to_its_model_and_another_link_is_explained() {
+        let mut shown = Shown::new();
+        shown
+            .page
+            .take_paste(" https://huggingface.co/example-lab/example-8b-GGUF\nmore");
+        let link = ModelLink::named("example-lab/example-8b-GGUF").unwrap();
+        let machine = shown.here.machine;
+        let looks = Asked::Hub(HubAsk::Look(link, Wanted::LargestThatFits, machine));
+        assert_eq!(shown.press(Enter), looks);
+        shown.press(Esc);
+        shown.press(Esc);
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+
+        for (link, why) in [
+            ("https://example.com/model", "leads to no model"),
+            (
+                "https://huggingface.co/a/b/tree/other",
+                "another version than the main one",
+            ),
+        ] {
+            shown.press(Esc);
+            shown.page.take_paste(link);
+            assert_eq!(shown.press(Enter), Asked::Nothing);
+            assert!(shown.page.says().unwrap().contains(why), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_model_is_downloaded_only_once_the_end_of_its_page_was_in_sight() {
+        let mut shown = Shown::with(made_up_offer());
+        shown.page.drawn(false);
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+        assert_eq!(shown.keys(), ["↓", "z"]);
+        shown.page.drawn(true);
+        assert_eq!(shown.keys(), ["return", "z"]);
+        assert!(begins(&shown.press(Enter)));
+        assert!(shown.page.is_at_the_start());
+    }
+
+    #[test]
+    fn a_template_that_halter_does_not_know_is_shown_before_the_download() {
+        for offer in [made_up_changed_offer(), made_up_unknown_offer()] {
+            let mut shown = Shown::with(offer);
+            assert_eq!(shown.press(Enter), Asked::Nothing);
+            for key in [Char('d'), Enter] {
+                assert_eq!(shown.press(key), Asked::Nothing, "before its end was seen");
+            }
+            assert_eq!(shown.keys(), ["↓"]);
+            shown.page.drawn(true);
+            assert_eq!(shown.press(Enter), Asked::Nothing);
+            assert_eq!(shown.keys(), ["d"]);
+            // Escape goes back to the facts, and what was seen counts anew.
+            shown.press(Esc);
+            shown.page.drawn(true);
+            shown.press(Enter);
+            assert_eq!(shown.press(Char('d')), Asked::Nothing);
+            shown.page.drawn(true);
+            assert!(begins(&shown.press(Char('d'))));
+        }
+    }
+
+    #[test]
+    fn nothing_is_downloaded_that_has_no_room() {
+        let too_big = Offer {
+            fit: ModelFit {
+                fit: Fit::TooBig,
+                ..made_up_offer().fit
+            },
+            ..made_up_offer()
+        };
+        let mut shown = Shown::with(too_big);
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+        assert_eq!(shown.keys(), ["z"]);
+
+        let mut shown = Shown::with(made_up_offer());
+        let needs = made_up_offer().files().bytes() + KEPT_FREE;
+        shown.here.free_bytes = Some(needs - 1);
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+        shown.here.free_bytes = Some(needs);
+        assert!(begins(&shown.press(Enter)));
+
+        // A part of it can be here already.
+        let mut shown = Shown::with(made_up_offer());
+        shown.here.free_bytes = Some(0);
+        let begun = made_up_offer().to_get(&ModelList::default());
+        shown.here.unfinished = vec![(begun, 1)];
+        assert!(begins(&shown.press(Enter)));
+
+        let mut shown = Shown::with(made_up_offer());
+        shown.loading = Some(made_up_loading());
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+    }
+
+    #[test]
+    fn another_version_is_looked_at_when_it_is_chosen() {
+        let mut shown = Shown::with(made_up_offer());
+        shown.press(Char('z'));
+        // The one it is about needs no other look.
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+        shown.press(Char('z'));
+        for key in [Down, Down, Down] {
+            shown.press(key);
+        }
+        let page = Box::new(made_up_offer().page);
+        let machine = shown.here.machine;
+        assert_eq!(
+            shown.press(Enter),
+            Asked::Hub(HubAsk::LookAt(page, 2, machine))
+        );
+        assert!(shown.page.waits());
+
+        let mut only_one = made_up_offer();
+        only_one.page.versions.truncate(2);
+        only_one.page.versions.remove(0);
+        only_one.version = 0;
+        assert_eq!(Shown::with(only_one).keys(), ["return"]);
+    }
+
+    #[test]
+    fn a_refused_model_leads_to_a_search_for_the_original() {
+        let mut shown = Shown::new();
+        shown.page.take_answer(HubAnswer::Looked(Err(NoOffer::File {
+            id: "someone/copy-GGUF".to_owned(),
+            made_from: Some("Qwen/Example-8B".to_owned()),
+            problem: halter_models::ModelFileError::WordsInMark,
+        })));
+        assert_eq!(
+            shown.press(Enter),
+            Asked::Hub(HubAsk::Search("Example-8B".to_owned()))
+        );
+        shown
+            .page
+            .take_answer(HubAnswer::Found(Ok(made_up_search())));
+        assert_eq!(shown.keys(), ["return"]);
+    }
+
+    #[test]
+    fn a_download_that_has_not_ended_is_gone_on_with_or_stopped() {
+        let model = made_up_offer().to_get(&ModelList::default());
+        let mut shown = Shown::new();
+        shown.here.unfinished = vec![(model.clone(), 5)];
+        assert_eq!(
+            shown.press(Enter),
+            Asked::Download(DownloadAsk::GoOn(Box::new(model)))
+        );
+        assert_eq!(shown.press(Char('x')), Asked::Nothing);
+        // The one that runs is listed once, by its progress.
+        shown.loading = Some(made_up_loading());
+        assert_eq!(shown.press(Enter), Asked::Nothing);
+        assert_eq!(shown.keys(), ["x", "/"]);
+        assert_eq!(shown.press(Char('x')), Asked::Download(DownloadAsk::Stop));
+        shown.press(Down);
+        assert!(matches!(shown.press(Enter), Asked::Hub(HubAsk::Look(..))));
+    }
+
+    #[test]
+    fn an_unanswered_question_is_explained_where_the_user_is() {
+        let mut shown = Shown::new();
+        shown.press(Enter);
+        let refused = NoOffer::Site(HubError::Unreachable);
+        shown.page.take_answer(HubAnswer::Looked(Err(refused)));
+        assert_eq!(
+            shown.page.says().unwrap(),
+            "Hugging Face could not be reached. Try again in a moment."
+        );
+        assert!(shown.page.is_at_the_start());
+        shown.press(Down);
+        assert_eq!(shown.page.says(), None);
+    }
+}
