@@ -12,7 +12,6 @@ use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
-use halter_core::inspection::left_changed;
 use halter_core::job_input::JOB;
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
@@ -312,9 +311,9 @@ impl EventUpdates {
                 decided_by,
                 ..
             } => vec![self.decided(decision, decided_by)],
-            entry @ (Entry::HookFinished { .. } | Entry::Inspected { .. }) => {
-                let words = failure_after_a_call(&entry).or_else(|| left_by_an_inspection(&entry));
-                words.map(Told::Notice).into_iter().collect()
+            entry @ Entry::HookFinished { .. } => {
+                let failure = failure_after_a_call(&entry);
+                failure.map(Told::Notice).into_iter().collect()
             }
             // The rest is what the editor sent, what shows in a call's own result, what only the
             // terminal's settings or the next request change, what the prompt's end says, or a
@@ -337,8 +336,6 @@ impl EventUpdates {
             | Entry::CheckFinished { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. }
-            | Entry::HelperStarted { .. }
-            | Entry::HelperEnded { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
             Entry::CheckpointFailed { failure, .. } => vec![Told::Notice(format!(
                 "Halter could not take a checkpoint, so what changes now can't be undone: \
@@ -585,18 +582,6 @@ pub(crate) fn prompt_end(
     Ok((stop, words.map(Cow::Borrowed)))
 }
 
-/// What an inspection left changed, or none when `entry` does not end one that did.
-fn left_by_an_inspection(entry: &Entry) -> Option<String> {
-    match entry {
-        Entry::Inspected {
-            not_put_back,
-            repository_moved,
-            ..
-        } => left_changed(not_put_back, *repository_moved),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
@@ -701,25 +686,6 @@ mod tests {
                 ],
                 0
             )
-        );
-    }
-
-    #[test]
-    fn an_inspection_is_told_of_only_when_it_left_something_changed() {
-        let inspected = |files: &[&str], moved: bool| {
-            let entry = json!({"type": "inspected", "helper": 1, "points": [], "findings": [],
-                "dropped": [], "put_back": ["a"], "not_put_back": files,
-                "repository_moved": moved});
-            serde_json::from_value(entry).unwrap()
-        };
-        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
-        let nothing = updates.of(recorded(inspected(&[], false)));
-        assert!(nothing.is_empty(), "{nothing:?}");
-        let told = updates.of(recorded(inspected(&["a.db"], true)));
-        let words = left_changed(&["a.db".to_owned()], true).unwrap();
-        assert!(
-            matches!(&told[..], [Told::Notice(notice)] if *notice == words),
-            "{told:?}"
         );
     }
 

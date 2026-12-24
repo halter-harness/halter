@@ -17,11 +17,6 @@ ignore = [
 [licenses]
 # Licences that let Halter ship under Apache 2.0. A new one is added here only after reading it.
 allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
-# These two put their code in the public domain or ask for nothing in a built program.
-exceptions = [
-    { allow = ["CC0-1.0"], crate = "notify" },
-    { allow = ["BSL-1.0"], crate = "xxhash-rust" },
-]
 confidence-threshold = 0.9
 
 [bans]
