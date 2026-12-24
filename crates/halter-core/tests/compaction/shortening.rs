@@ -344,6 +344,21 @@ fn a_digest_in_another_form_is_whole_or_one_line() {
 }
 
 #[test]
+fn a_call_that_ends_the_digest_before_is_not_counted_in_the_next_one_too() {
+    let mut record = Record::new();
+    record.prompt("Go on.");
+    record.run("ls", 0, "");
+    record.compact_all(NO_HURRY, &BTreeMap::new());
+    record.run("ls src", 0, "");
+    record.compact_all(NO_HURRY, &BTreeMap::new());
+    record.says("Done.");
+    let (_, mut shortened) = record.compact_all(100, &BTreeMap::new());
+    let second = shortened.pop_last().map(|(_, digest)| digest);
+    let line = "Digest 2, shortened to this line: #5 to #8, 1 call, of which 0 did not work.\n";
+    assert_eq!(second.as_deref(), Some(line));
+}
+
+#[test]
 fn a_digest_that_no_step_makes_shorter_is_not_written_again() {
     let mut record = Record::new();
     record.prompt("Go on.");
