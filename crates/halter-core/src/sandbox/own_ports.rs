@@ -243,11 +243,14 @@ async fn listeners_on(ports: &[u16]) -> io::Result<BTreeMap<u16, Listeners>> {
     let mut lsof = Command::new(LSOF);
     lsof.args(["-nPwb", "-sTCP:LISTEN", "-Fpdn"])
         .arg(format!("-iTCP:{}", ports.join(",")));
-    let output = output_of(&mut lsof).await?;
+    told_by_lsof(&output_of(&mut lsof).await?)
+}
+
+fn told_by_lsof(output: &Output) -> io::Result<BTreeMap<u16, Listeners>> {
     // It ends with 1 also when one of the ports has no listener, and then it has no error to tell.
     let found_what_there_is = output.status.code() == Some(1) && output.stderr.is_empty();
     if !output.status.success() && !found_what_there_is {
-        return Err(failed(LSOF, &output));
+        return Err(failed(LSOF, output));
     }
     Ok(read_listeners(&String::from_utf8_lossy(&output.stdout)))
 }
@@ -326,6 +329,9 @@ fn count_sockets(output: &str) -> BTreeMap<u16, usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
     use super::*;
 
     fn listeners(sockets: &[&str], processes: &[u32]) -> Listeners {
@@ -333,6 +339,19 @@ mod tests {
             sockets: sockets.iter().map(|socket| (*socket).to_owned()).collect(),
             processes: processes.iter().copied().collect(),
         }
+    }
+
+    #[test]
+    fn a_failure_of_lsof_is_told_from_a_port_that_nobody_has() {
+        let ended = |code: i32, error: &str| Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr: error.as_bytes().to_vec(),
+        };
+        let nobody = told_by_lsof(&ended(1, ""));
+        assert!(nobody.is_ok_and(|listeners| listeners.is_empty()));
+        assert!(told_by_lsof(&ended(1, "lsof: no such option")).is_err());
+        assert!(told_by_lsof(&ended(2, "")).is_err());
     }
 
     #[test]
