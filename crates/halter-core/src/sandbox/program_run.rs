@@ -2,6 +2,7 @@
 
 use std::io;
 use std::pin::pin;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
@@ -14,6 +15,7 @@ use crate::hook::{HookRun, MOST_OUTPUT};
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::kept_output::KeptOutput;
 use crate::sandbox::running_program::{ProgramPipes, ProgramSandbox};
+use crate::tool::shell::STARTING;
 use crate::tool::shell::bubblewrap_run::read_all;
 
 /// The number of SIGKILL, the signal that ends a sandbox from outside, as when the system has no
@@ -95,8 +97,13 @@ impl ProgramSandbox {
     }
 }
 
-fn status_pipe() -> io::Result<(Receiver, io::PipeWriter)> {
+/// A pipe on which a hidden mode says how it went. No other process that starts meanwhile gets an end
+/// of it.
+pub(crate) fn status_pipe() -> io::Result<(Receiver, io::PipeWriter)> {
+    // The lock guards no data, so one a panicking thread left poisoned is still sound.
+    let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let (reader, writer) = io::pipe()?;
+    drop(starting);
     Ok((Receiver::from_owned_fd(reader.into())?, writer))
 }
 

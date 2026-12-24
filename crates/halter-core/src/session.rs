@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod compacting;
 mod file_keeper;
 mod hook_run;
 mod hooks_after;
@@ -43,8 +44,9 @@ use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
-use crate::clearing::{batch_before_turn, can_clear_after_too_long};
+use crate::clearing::batch_before_turn;
 use crate::clock::Clock;
+use crate::compaction::{can_shorten, largest_after_compaction};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
@@ -1668,7 +1670,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | EndReason::CostUnknown
             | EndReason::Refused
             | EndReason::OutputLimit
-            | EndReason::ContextFull
+            | EndReason::ContextFull { .. }
             | EndReason::ModelError { .. } => {
                 !finish_check::awaiting_answer(&self.log.lines, self.prompt)
             }
@@ -1684,6 +1686,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.write_arrived().await?;
             self.clear_pictures_if_due().await?;
             self.clear_if_due().await?;
+            if let Some(reason) = self.compact_if_due().await? {
+                return Ok(Some(reason));
+            }
             let request = self.next_request().await?;
             self.write(Entry::TurnStarted {
                 turn,
@@ -1693,7 +1698,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             match self.call_with_retries(&request, turn).await? {
                 CallOutcome::Reply(reply) => break reply.in_name_order(),
                 CallOutcome::Ended(reason) => return Ok(Some(reason)),
-                // The next pass clears a batch and sends the shorter request.
+                // The next pass clears a batch or compacts, and sends the shorter request.
                 CallOutcome::TooLong => {}
             }
         };
@@ -1701,7 +1706,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let cut_short = match reply.stop {
             StopReason::EndTurn | StopReason::ToolUse => None,
             StopReason::OutputLimit => Some(EndReason::OutputLimit),
-            StopReason::ContextFull => Some(EndReason::ContextFull),
+            StopReason::ContextFull => Some(EndReason::ContextFull { largest: None }),
             StopReason::Refused => Some(EndReason::Refused),
         };
         self.write(Entry::AssistantMessage {
@@ -2012,7 +2017,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
-            self.let_jobs_go_on();
+            self.inbox.jobs.go_on();
             self.write(finished(
                 call_id.to_owned(),
                 ToolStatus::RefusedByBoundary,
@@ -2535,7 +2540,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             TimeLimit::Command(limit)
         };
         let mut run = self.run_command(command, limit).await?;
-        let paused = self.let_jobs_go_on();
+        let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
@@ -3046,8 +3051,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
             let spread = spread_permille(&self.id, self.prompt, turn, attempt);
             let time_left = self.limits.time_left(self.prompt_time());
-            let clear_first = failure == ModelFailure::ContextTooLong
-                && can_clear_after_too_long(&self.log.lines);
+            let shorten_first =
+                failure == ModelFailure::ContextTooLong && can_shorten(&self.log.lines);
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
@@ -3057,11 +3062,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 // A wait that would outlast the prompt's time is not started.
                 Some(_) => (None, Some(EndReason::TimeCap)),
                 // Tried again at once, as a new request with less in it.
-                None if clear_first => match self.cap_after(usage.as_ref()) {
+                None if shorten_first => match self.cap_after(usage.as_ref()) {
                     Some(cap) => (None, Some(cap)),
                     None => (Some(Duration::ZERO), None),
                 },
-                None => (None, Some(end_after(&failure))),
+                None => (None, Some(end_after(&failure, &self.log.lines))),
             };
             self.write(Entry::ModelCallFailed {
                 turn,
@@ -3075,7 +3080,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if let Some(reason) = ends {
                 return Ok(CallOutcome::Ended(reason));
             }
-            if clear_first {
+            if shorten_first {
                 return Ok(CallOutcome::TooLong);
             }
             if let Some(wait) = wait {
@@ -3801,10 +3806,12 @@ fn changed(change: SessionChange) -> Entry {
     Entry::SessionChanged(Box::new(change))
 }
 
-/// How a prompt ends when a model call fails and is not tried again.
-pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
+/// How the prompt at the end of `lines` ends when a model call fails and is not tried again.
+pub(crate) fn end_after(failure: &ModelFailure, lines: &[Line]) -> EndReason {
     match failure {
-        ModelFailure::ContextTooLong => EndReason::ContextFull,
+        ModelFailure::ContextTooLong => EndReason::ContextFull {
+            largest: largest_after_compaction(lines),
+        },
         ModelFailure::RateLimited { .. }
         | ModelFailure::Overloaded
         | ModelFailure::ServerError

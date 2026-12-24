@@ -1,5 +1,6 @@
 //! Finds open models on Hugging Face, and reads which files each one has.
 
+mod files;
 mod link;
 mod versions;
 
@@ -17,6 +18,7 @@ use crate::client::client_for;
 use crate::limited_body::{BodyError, limited_body};
 use crate::setup_error::SetupError;
 
+pub use files::HubFiles;
 pub use link::{ModelLink, SearchText};
 pub use versions::{ModelVersion, RepositoryFile};
 

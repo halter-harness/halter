@@ -230,9 +230,9 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         None => prepare_to_run(manifest, lines, sessions_dir, granted)?,
     };
     drop(prepare_to_run);
-    let sandbox = os_sandbox.as_ref();
-    let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, sandbox)
+    let (skills, os_sandbox) = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox)
         .map_err(Outcome::CannotRun)?;
+    let sandbox = os_sandbox.as_ref();
     // A Halter that was closing the session can have removed the folder after the sandbox was
     // checked and before the record was locked.
     if sandbox.is_some() {

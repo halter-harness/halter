@@ -25,12 +25,13 @@ use std::time::Duration;
 
 use crate::inherited_files::{close_inherited, take_pipe, take_status_pipe};
 use crate::proxy_bridge::start_bridge;
-use crate::sandbox_pause::{PauseNumbers, PausePipes};
+use crate::sandbox_pause::{PauseNumbers, PausePipes, Processes};
 use crate::served_ports::ServedPorts;
 use crate::shown_ports::ShownPorts;
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
+use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 use rustix::process::WaitOptions;
@@ -147,7 +148,9 @@ fn run(
     thread::spawn(move || stop_when_asked(stop, grace));
     let line = pause.as_ref().map(PausePipes::line);
     if let Some(pause) = pause {
-        thread::spawn(move || pause.serve());
+        open_more_files();
+        let bash = bash.id();
+        thread::spawn(move || pause.serve(bash, Processes));
     }
     let ended = wait_for(&bash).map_err(|error| format!("waiting for bash failed: {error}"));
     if let Some(line) = line {
@@ -176,6 +179,15 @@ impl WaysThrough {
             thread::spawn(move || shown.serve());
         }
         Ok(())
+    }
+}
+
+/// Lets this process open as many files as the system allows, since a pause takes one for each
+/// process of the job. bash has started with the limit as it was.
+fn open_more_files() {
+    if let Ok((_, highest)) = getrlimit(Resource::RLIMIT_NOFILE) {
+        // Without it only a job of very many processes can't be paused.
+        let _ = setrlimit(Resource::RLIMIT_NOFILE, highest, highest);
     }
 }
 

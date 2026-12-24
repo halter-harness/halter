@@ -22,7 +22,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
-use crate::sandbox_pause::{Line, PauseNumbers, PausePipes};
+use crate::sandbox_pause::{Line, ListNumbers, PauseNumbers, PausePipes, Processes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -40,14 +40,17 @@ const STARTING_PAUSE: Duration = Duration::from_millis(50);
 /// process already. A SIGTERM sent to this process asks for a stop: every process in the
 /// sandbox gets SIGTERM and SIGCONT, and SIGKILL half of `grace` later, so all have ended
 /// before Halter's own kill at `grace`. The status pipe is the one Halter passed at file number
-/// `status_fd`. Over the pipes of `pause` it is asked to stop everything for a while.
+/// `status_fd`. Over the pipes of `pause` it is asked to stop everything for a while, for which it
+/// gets the system's processes over those of `lists`.
 pub(crate) fn seatbelt_entry(
     bash_arguments: &[OsString],
     grace: Duration,
     status_fd: i32,
     pause: PauseNumbers,
+    lists: ListNumbers,
 ) -> ExitCode {
-    let pipes = take_status_pipe(status_fd).and_then(|status| Ok((status, pause.take()?)));
+    let pipes = take_status_pipe(status_fd)
+        .and_then(|status| Ok((status, pause.take()?.zip(lists.take()?))));
     let (mut status, pause) = match pipes {
         Ok(pipes) => pipes,
         Err(problem) => return could_not_run(&problem),
@@ -62,7 +65,7 @@ pub(crate) fn seatbelt_entry(
             return could_not_run(&problem);
         }
     };
-    let line_to_halter = pause.as_ref().map(PausePipes::line);
+    let line_to_halter = pause.as_ref().map(|(pause, _)| pause.line());
     let ended = run(bash_arguments, grace, stop, &mut status, pause);
     let line = match &ended {
         Ok(ended) => ended.line(),
@@ -72,8 +75,7 @@ pub(crate) fn seatbelt_entry(
     let _ = status.write_all(line.as_bytes());
     drop(status);
     if line_to_halter.is_some_and(|line| line.close_since_bash_ended()) {
-        // Those that are left are all stopped, and would run again before the end.
-        kill_everything();
+        kill_the_paused();
     } else {
         end_everything();
     }
@@ -132,7 +134,7 @@ fn run(
     grace: Duration,
     stop: StopSignal,
     status: &mut File,
-    pause: Option<PausePipes>,
+    pause: Option<(PausePipes, Processes)>,
 ) -> Result<EntryStatus, String> {
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
@@ -143,10 +145,11 @@ fn run(
         .args(bash_arguments)
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
-    let line = pause.as_ref().map(PausePipes::line);
+    let line = pause.as_ref().map(|(pause, _)| pause.line());
     thread::spawn(move || stop_when_asked(stop, grace, line.as_deref()));
-    if let Some(pause) = pause {
-        thread::spawn(move || pause.serve());
+    if let Some((pause, processes)) = pause {
+        let bash = bash.id();
+        thread::spawn(move || pause.serve(bash, processes));
     }
     let ended = bash
         .wait()
@@ -182,8 +185,7 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
         return;
     }
     if line.is_some_and(|line| line.close_if_paused(grace / 4)) {
-        // Each has stopped, so none is in the middle of starting a program.
-        kill_everything();
+        kill_the_paused();
         return;
     }
     signal_everything(Signal::SIGTERM);
@@ -206,6 +208,17 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
 pub(crate) fn end_everything() {
     signal_everything(Signal::SIGTERM);
     signal_everything(Signal::SIGCONT);
+    // This runs in its own process, outside the clock Halter passes around.
+    thread::sleep(STARTING_PAUSE);
+    kill_everything();
+}
+
+/// Kills every process of a paused sandbox without having it run again. This may not return, as with
+/// [`end_everything`].
+///
+/// One that moved in the pause can be in the middle of starting a program, so it is given the same
+/// time to finish.
+fn kill_the_paused() {
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
     kill_everything();

@@ -26,6 +26,16 @@ const WRITES: &str = "writes() { while :; do bash -c \"echo x >> $1\"; done; };"
 /// runs. No event says that nothing will happen, and a job that runs writes many times during it.
 const LOOK_ON: &str = "for i in $(seq 30); do /bin/sh -c :; done";
 
+/// A command that runs `program` in Perl, which can call the kernel itself. `note` there adds a
+/// letter to the file it names first, or the text it names after that.
+pub(crate) fn perl(program: &str) -> String {
+    format!(
+        "exec perl -MPOSIX -e '\
+         sub note {{ open(F, \">>\", $_[0]) or die; syswrite(F, $_[1] // \"x\"); close(F) }} \
+         {program}'"
+    )
+}
+
 /// Two jobs or fewer, and the files they write to.
 struct Running {
     place: Place,
@@ -103,10 +113,12 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
 
 #[tokio::test]
 async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
-    let command = "bash -c 'echo x >> stopped; kill -STOP $$; echo x >> stopped' & \
-        while [ \"$(ps -o stat= -p $!)\" != T ] && ! grep -q '^State:.T' /proc/$!/status; \
-            do :; done 2>/dev/null; writes other";
-    let mut running = Running::new(&[command], &["stopped", "other"]).await;
+    // Its parent hears of a child that stops.
+    let command = perl(
+        "my $child = fork; if (!$child) { note(\"stopped\"); kill STOP => $$; note(\"stopped\") } \
+         waitpid($child, WUNTRACED); note(\"other\") while 1",
+    );
+    let mut running = Running::new(&[&command], &["stopped", "other"]).await;
 
     within_3_seconds(running.jobs.pause()).await.unwrap();
     running.jobs.go_on();

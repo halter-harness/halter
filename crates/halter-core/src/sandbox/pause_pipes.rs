@@ -27,9 +27,16 @@ pub const PAUSE: u8 = b'p';
 /// Asks to let those processes go on that a pause stopped. Nothing follows.
 pub const GO_ON: u8 = b'g';
 
+/// Asks for one more look at whether something has moved in the pause that is on. [`LOOKED`] follows,
+/// after [`MOVED`] if something has and Halter was not told yet.
+pub const LOOK: u8 = b'l';
+
 /// What the program inside says when something moved in a pause that Halter had not ended. It is no
 /// answer to a request.
 pub const MOVED: u8 = b'm';
+
+/// What the program inside says when it has looked for [`LOOK`].
+pub const LOOKED: u8 = b'd';
 
 /// What the program inside answers to [`PAUSE`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,9 +142,9 @@ impl PauseLine {
     pub(crate) async fn answer(&mut self) -> Option<PauseAnswer> {
         let mut last = None;
         while self.owed > 0 {
-            // One about a move is from an earlier pause.
+            // One about a move or a look is from an earlier pause.
             let said = next_byte(&self.answers).await.ok()?;
-            if said != MOVED {
+            if !matches!(said, MOVED | LOOKED) {
                 last = PauseAnswer::read(said);
                 self.owed -= 1;
             }
@@ -145,9 +152,26 @@ impl PauseLine {
         last
     }
 
+    /// Whether something has moved in the pause that is on, which nobody has read yet. The program
+    /// inside looks once more for it. One that ends before it has looked counts as a move.
+    pub(crate) async fn has_moved(&mut self) -> bool {
+        // It fails when that program has ended. All that it had to say is in the pipe then.
+        let is_asked = self.requests.write_all(&[LOOK]).is_ok();
+        let mut has_moved = false;
+        loop {
+            match next_byte(&self.answers).await {
+                Ok(MOVED) => has_moved = true,
+                Ok(LOOKED) => return has_moved,
+                Ok(_) => {}
+                Err(_) => return has_moved || is_asked,
+            }
+        }
+    }
+
     /// Waits until something moves in the pause that is on, which was answered with
-    /// [`PauseAnswer::Paused`]. It never resolves when the program inside ends without a word, since
-    /// then nothing is left to move.
+    /// [`PauseAnswer::Paused`]. It never resolves when the program inside ends without a word. On
+    /// Linux nothing is left to move then. On macOS a process that kills that program first goes
+    /// unnoticed.
     pub(crate) fn moved(&self) -> impl Future<Output = ()> + Send + use<> {
         let answers = Arc::clone(&self.answers);
         async move {
@@ -187,5 +211,55 @@ impl PausePipes {
     /// The files to pass on at the numbers they have here.
     pub(crate) fn into_files(self) -> [OwnedFd; 2] {
         [self.requests.into(), self.answers.into()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_last_look_tells_of_a_move_that_nobody_has_read_yet() {
+        for (said, has_moved) in [
+            (&[LOOKED][..], false),
+            (&[MOVED, LOOKED], true),
+            // The program inside ends before it has looked.
+            (&[], true),
+        ] {
+            let (mut line, mut inside) = pause_pipes().unwrap();
+            inside.answers.write_all(said).unwrap();
+            drop(inside.answers);
+
+            assert_eq!(line.has_moved().await, has_moved);
+            // Nothing of that look is left for the next.
+            assert!(next_byte(&line.answers).await.is_err());
+
+            let mut asked = [0];
+            inside.requests.read_exact(&mut asked).unwrap();
+            assert_eq!(asked, [LOOK]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_that_had_ended_without_a_word_tells_of_no_move() {
+        for (said, has_moved) in [(&[][..], false), (&[MOVED], true)] {
+            let (mut line, mut inside) = pause_pipes().unwrap();
+            inside.answers.write_all(said).unwrap();
+            drop(inside);
+
+            assert_eq!(line.has_moved().await, has_moved);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_was_said_of_an_earlier_pause_is_no_answer_to_the_next() {
+        let (mut line, mut inside) = pause_pipes().unwrap();
+        line.pause().unwrap();
+        let paused = PauseAnswer::Paused.byte();
+        inside.answers.write_all(&[MOVED, LOOKED, paused]).unwrap();
+
+        assert_eq!(line.answer().await, Some(PauseAnswer::Paused));
     }
 }

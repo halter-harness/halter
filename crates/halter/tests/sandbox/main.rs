@@ -19,6 +19,7 @@ mod linux_proxy;
 mod local_server;
 #[cfg(target_os = "macos")]
 mod macos;
+mod model;
 mod reader;
 mod restore;
 mod rewind_plan;

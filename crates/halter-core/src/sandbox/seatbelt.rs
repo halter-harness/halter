@@ -17,6 +17,7 @@ use crate::sandbox::entry_status::STATUS_FD_FLAG;
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use crate::sandbox::pause_pipes::PauseNumbers;
+use crate::sandbox::process_lists::ListNumbers;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -131,6 +132,17 @@ const TRUST_RULES: &str = r#"(allow mach-lookup
   (global-name "com.apple.trustd.agent")
   (global-name "com.apple.ocspd"))"#;
 
+/// What Chromium's processes find each other by, when it is started for a test. Each start makes
+/// such a name with its process number and answers only to the processes it started. A command
+/// that takes a name first keeps that one browser from starting, and learns nothing. Chrome, as
+/// the user has it, goes by another name.
+///
+/// The system value says whether the machine is a virtual one. Chromium asks when a page loads a
+/// file such as a style sheet, and ends the page when it gets no answer.
+const TEST_BROWSER_RULES: &str = r#"(allow mach-register mach-lookup
+  (global-name-regex #"^org\.chromium\.Chromium\.MachPortRendezvousServer\.[0-9]+$"))
+(allow sysctl-read (sysctl-name "kern.hv_vmm_present"))"#;
+
 /// The name of the parameter that holds the halter binary's path.
 const ENTRY_PARAMETER: &str = "ENTRY";
 
@@ -160,6 +172,14 @@ impl Seatbelt {
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
         profile.finish(entry)
+    }
+
+    /// This profile, and with it a command can start Chromium as a test does.
+    #[must_use]
+    pub(crate) fn with_test_browsers(mut self) -> Seatbelt {
+        self.profile.push_str(TEST_BROWSER_RULES);
+        self.profile.push('\n');
+        self
     }
 
     /// The profile for the program of an extension, started by the same halter binary. The
@@ -192,16 +212,22 @@ impl Seatbelt {
         profile.finish(&self.entry)
     }
 
-    /// The profile for the same halter binary under `rules`, with no network.
+    /// The profile for the same halter binary under `rules`, with no network and no test browsers.
     #[must_use]
     pub fn under(&self, rules: &FileRules) -> Seatbelt {
-        self.with_network(rules, Network::NONE)
+        Seatbelt::new(rules, &self.entry, Network::NONE)
     }
 
-    /// The profile for the same halter binary under `rules` and `network`.
+    /// The profile for a job of the same session under `rules` and `network`. It can start Chromium
+    /// as a test does where this one can.
     #[must_use]
-    pub(crate) fn with_network(&self, rules: &FileRules, network: Network) -> Seatbelt {
-        Seatbelt::new(rules, &self.entry, network)
+    pub(crate) fn for_job(&self, rules: &FileRules, network: Network) -> Seatbelt {
+        let seatbelt = Seatbelt::new(rules, &self.entry, network);
+        if self.profile.contains(TEST_BROWSER_RULES) {
+            seatbelt.with_test_browsers()
+        } else {
+            seatbelt
+        }
     }
 
     /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
@@ -209,12 +235,13 @@ impl Seatbelt {
     /// process the command left. A stop gives the processes `grace_ms` between the polite
     /// signal and the kill. The mode writes how bash ended on the pipe Halter passes at file
     /// number `status_fd`, and pauses everything when asked over the pipes `pause`, if there are
-    /// any.
+    /// any. It asks for the system's processes over the pipes `lists`.
     pub fn arguments(
         &self,
         grace_ms: u128,
         status_fd: RawFd,
         pause: Option<PauseNumbers>,
+        lists: Option<ListNumbers>,
     ) -> Vec<OsString> {
         let mut arguments = self.profile_arguments();
         arguments.push(self.entry.clone().into_os_string());
@@ -222,6 +249,7 @@ impl Seatbelt {
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push(format!("{STATUS_FD_FLAG}={status_fd}").into());
         arguments.extend(pause.into_iter().flat_map(PauseNumbers::arguments));
+        arguments.extend(lists.into_iter().flat_map(ListNumbers::arguments));
         arguments.push("--".into());
         arguments
     }
@@ -652,7 +680,7 @@ mod tests {
         assert!(!seatbelt.profile().contains("/nonexistent"));
         assert!(
             seatbelt
-                .arguments(2000, 9, None)
+                .arguments(2000, 9, None, None)
                 .iter()
                 .any(|argument| argument.to_string_lossy().ends_with("=/nonexistent/work"))
         );
@@ -661,7 +689,7 @@ mod tests {
     #[test]
     fn the_halter_binary_starts_bash_and_can_be_read_even_when_hidden() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
-        let arguments = seatbelt.arguments(2000, 9, None);
+        let arguments = seatbelt.arguments(2000, 9, None, None);
         let tail: Vec<_> = arguments[arguments.len() - 5..]
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -722,7 +750,7 @@ mod tests {
     fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.mode_arguments("made-up-mode");
-        let command = seatbelt.arguments(2000, 9, None);
+        let command = seatbelt.arguments(2000, 9, None, None);
         let profile_part = &command[..command.len() - 5];
         assert_eq!(&arguments[..arguments.len() - 2], profile_part);
         assert_eq!(arguments[arguments.len() - 2], ENTRY);

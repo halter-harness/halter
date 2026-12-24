@@ -11,14 +11,30 @@ use crate::past_calls::past_calls;
 use crate::rewind::message::quoted;
 
 mod jobs_listed;
+mod shortening;
 mod standing;
 mod what_ran;
+
+pub(crate) use shortening::fitting;
 
 /// Where commands find the results that Halter saved, by a call's number.
 const FILES_LINE: &str = "Each result of a call that ran is a file: $HALTER_OUTPUTS/<number>.txt";
 
+/// The line in its place in a shortened digest that no longer says which results are not in such a
+/// file.
+const SOME_FILES_LINE: &str = "Not every result could be saved. One that was is a file: \
+     $HALTER_OUTPUTS/<number>.txt, or <number>-shown.txt with the part you were shown";
+
 /// The line in its place when nothing was saved.
 const NO_FILES_LINE: &str = "The results of these calls could not be saved.";
+
+/// What each part of the digest starts with.
+const LIST_HEADING: &str = "What ran";
+const STOOD_HEADING: &str = "Where things stood at #";
+const NOTES_HEADING: &str = "The model's own notes, written at #";
+
+/// What stands in place of notes that there never were.
+const NO_NOTES: &str = "The model wrote no notes on these turns.";
 
 /// How far what follows a line of the digest is set in, so that no text of a command's can pass for
 /// a line that Halter wrote.
@@ -64,6 +80,13 @@ pub enum SavedResult {
     },
     /// Only the part of a long output that the model was shown, in `<number>-shown.txt`.
     Shown,
+    /// A long output of a background job. The job's own file holds the newest of all it printed.
+    OfJob {
+        /// The job's number.
+        job: u32,
+        /// Whether the part that the model was shown is in `<number>-shown.txt`.
+        has_shown: bool,
+    },
 }
 
 /// The notes that the model wrote on its work so far.
@@ -121,7 +144,7 @@ pub fn digest(of: &ToDigest<'_>) -> String {
 /// The model's notes under a heading that says whose they are.
 fn notes_section(notes: Option<DigestNotes<'_>>) -> String {
     let Some(notes) = notes else {
-        return "The model wrote no notes on these turns.\n".to_owned();
+        return format!("{NO_NOTES}\n");
     };
     let outside = if notes.after_outside_text {
         " The session had read text from outside by then, so what they say may come from it and not \
@@ -130,8 +153,7 @@ fn notes_section(notes: Option<DigestNotes<'_>>) -> String {
         ""
     };
     format!(
-        "The model's own notes, written at #{}. Where they and the list differ, the list is \
-         right.{outside}\n{}",
+        "{NOTES_HEADING}{}. Where they and the list differ, the list is right.{outside}\n{}",
         notes.written_at,
         set_in(notes.text.trim())
     )

@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::thread;
+use std::time::Instant;
 
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -20,9 +21,34 @@ use super::{BETWEEN_LOOKS, EVERY_PROCESS, Kept, Line, Other, State, signal};
 /// inside stops it.
 const FIRST_IN_SANDBOX: i32 = 1;
 
-/// Every process in the sandbox that has not ended, but this one and bubblewrap's first. Fails when
-/// the list can't be read, as when a program in the sandbox has used up what this process can open.
-pub(super) fn others() -> io::Result<Vec<Other>> {
+/// Finds and stops the other processes in the sandbox. `/proc` shows them all.
+pub(crate) struct Processes;
+
+#[expect(
+    clippy::unused_self,
+    reason = "on macOS it holds what it needs for the same, and both have one caller"
+)]
+impl Processes {
+    /// Every process in the sandbox that has not ended, but this one and bubblewrap's first. Fails
+    /// when the list can't be read, as when a program in the sandbox has used up what this process
+    /// can open.
+    pub(super) fn others(&mut self, _line: &Line, _end: Instant) -> io::Result<Vec<Other>> {
+        others()
+    }
+
+    /// Stops all of them with one signal, which the kernel sends to every process at once. So one
+    /// that starts others without end can't outrun it.
+    pub(super) fn stop_all(&mut self, _seen: &[Other]) {
+        signal(EVERY_PROCESS, Signal::SIGSTOP);
+    }
+
+    /// The processes that may be stopped since the last pause began.
+    pub(super) fn stopped_now(&mut self) -> io::Result<Vec<Pid>> {
+        others().map(|others| others.iter().map(|other| other.pid).collect())
+    }
+}
+
+fn others() -> io::Result<Vec<Other>> {
     let me = Pid::this();
     let mut others = Vec::new();
     for entry in fs::read_dir("/proc")? {
@@ -42,12 +68,6 @@ pub(super) fn others() -> io::Result<Vec<Other>> {
         }
     }
     Ok(others)
-}
-
-/// Stops all of them with one signal, which the kernel sends to every process at once. So one that
-/// starts others without end can't outrun it.
-pub(super) fn stop_all(_seen: &[Other]) {
-    signal(EVERY_PROCESS, Signal::SIGSTOP);
 }
 
 /// The threads that this one holds as a debugger does.
@@ -130,6 +150,16 @@ impl Watch {
             .map(open)
             .collect::<io::Result<_>>()
             .map(Watch)
+    }
+
+    /// Whether one of the processes has ended.
+    pub(super) fn has_moved(&self) -> bool {
+        let processes = self.0.iter();
+        let mut watched: Vec<PollFd<'_>> = processes
+            .map(|process| PollFd::new(process.as_fd(), PollFlags::POLLIN))
+            .collect();
+        // It fails only when the system has no memory left, and then one may have ended.
+        poll(&mut watched, PollTimeout::ZERO) != Ok(0)
     }
 
     /// Waits until Halter asks for something over `line`, and returns true when one of the processes
@@ -220,6 +250,30 @@ mod tests {
     }
 
     #[test]
+    fn a_look_at_the_watched_processes_tells_whether_one_has_ended() {
+        let mut children: Vec<_> = (0..2)
+            .map(|_| Command::new("sleep").arg("1000").spawn().unwrap())
+            .collect();
+        let others: Vec<Other> = children
+            .iter()
+            .map(|child| Other {
+                pid: Pid::from_raw(i32::try_from(child.id()).unwrap()),
+                state: State::Stopped,
+            })
+            .collect();
+        let watch = Watch::new(&others).unwrap();
+        let before = watch.has_moved();
+        children[1].kill().unwrap();
+        children[1].wait().unwrap();
+        let after = watch.has_moved();
+        children[0].kill().unwrap();
+        children[0].wait().unwrap();
+
+        assert!(!before);
+        assert!(after);
+    }
+
+    #[test]
     fn only_a_process_that_ended_can_be_passed_over() {
         let state = State::Stopped;
         let mut ended = Command::new("true").spawn().unwrap();
@@ -246,6 +300,32 @@ mod tests {
         ended.wait().unwrap();
 
         assert!(matches!(kept, [Kept::NotYet, Kept::Refused]));
+    }
+
+    #[test]
+    fn a_process_that_can_not_be_read_may_run_unless_it_has_ended() {
+        let tasks = std::env::temp_dir().join(format!("halter-tasks-{}", Pid::this()));
+        let thread = tasks.join("1");
+        fs::create_dir_all(&thread).unwrap();
+        let without_a_stat = state_of(&tasks);
+        // Reading a folder as a file fails for another reason than an end.
+        fs::create_dir(thread.join("stat")).unwrap();
+        let with_an_odd_stat = state_of(&tasks);
+        fs::remove_dir(thread.join("stat")).unwrap();
+        fs::write(thread.join("stat"), "1 (bash) T 1 1 1 0").unwrap();
+        let stopped = state_of(&tasks);
+        let not_a_folder = state_of(&thread.join("stat"));
+        fs::remove_dir_all(&tasks).unwrap();
+
+        assert_eq!(without_a_stat, None);
+        assert_eq!(with_an_odd_stat, Some(State::Running));
+        assert_eq!(stopped, Some(State::Stopped));
+        assert_eq!(not_a_folder, Some(State::Running));
+        assert_eq!(state_of(&tasks), None);
+        // The kernel says so when a process ends between the opening and the reading.
+        assert!(has_ended(&io::Error::from_raw_os_error(
+            Errno::ESRCH as i32
+        )));
     }
 
     #[test]

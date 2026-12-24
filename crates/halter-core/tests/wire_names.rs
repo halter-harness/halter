@@ -60,7 +60,7 @@ fn end_reasons_are_written_under_reason() {
         (EndReason::Cancelled, "cancelled"),
         (EndReason::Refused, "refused"),
         (EndReason::OutputLimit, "output_limit"),
-        (EndReason::ContextFull, "context_full"),
+        (EndReason::ContextFull { largest: None }, "context_full"),
         (EndReason::CheckFailed, "check_failed"),
         (EndReason::CheckNotRun, "check_not_run"),
         (
@@ -79,7 +79,7 @@ fn end_reasons_are_written_under_reason() {
             | EndReason::Cancelled
             | EndReason::Refused
             | EndReason::OutputLimit
-            | EndReason::ContextFull
+            | EndReason::ContextFull { .. }
             | EndReason::CheckFailed
             | EndReason::CheckNotRun
             | EndReason::ModelError { .. } => {}
@@ -622,9 +622,10 @@ fn what_an_extension_is_and_how_a_hook_ended_have_their_written_names() {
     for (place, name) in [
         (SkillPlace::Workspace, "workspace"),
         (SkillPlace::Home, "home"),
+        (SkillPlace::Halter, "halter"),
     ] {
         match place {
-            SkillPlace::Workspace | SkillPlace::Home => {}
+            SkillPlace::Workspace | SkillPlace::Home | SkillPlace::Halter => {}
         }
         assert_eq!(written(&place), json!(name));
     }
