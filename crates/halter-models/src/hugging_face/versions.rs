@@ -104,7 +104,7 @@ fn model_file(listed: &Value) -> Option<(&str, RepositoryFile)> {
 }
 
 /// Whether the file at `path` goes with a model and holds none itself, by its name.
-fn is_companion(path: &str) -> bool {
+pub(crate) fn is_companion(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     COMPANIONS.iter().any(|word| lower.contains(word))
         || (lower.contains(CALIBRATION) && quantization_in(stem(path)).is_none())
@@ -122,7 +122,7 @@ fn stem(path: &str) -> &str {
 }
 
 /// The name, the number and the count of parts of a path such as `example-00002-of-00003.gguf`.
-fn part_of(path: &str) -> Option<(&str, u32, u32)> {
+pub(crate) fn part_of(path: &str) -> Option<(&str, u32, u32)> {
     let (rest, count) = stem(path).rsplit_once("-of-")?;
     let (name, part) = rest.rsplit_once('-')?;
     let number = |digits: &str| {

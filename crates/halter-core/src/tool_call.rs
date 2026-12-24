@@ -62,6 +62,28 @@ pub(crate) enum Checked {
     Rejected(String),
 }
 
+impl Checked {
+    /// Why a new call to the shell or the edit tool must not run, or `None` when it may. Reading a
+    /// list takes its items for the fields in their order. A hook looks for a field by its name,
+    /// so it would let through what it is there to stop.
+    ///
+    /// [`check`] lets such a call pass, since the record of an earlier session may hold one that ran.
+    pub(crate) fn has_no_names(&self, tool: &str) -> Option<String> {
+        match self {
+            Checked::Shell { input, .. } | Checked::Edit { input, .. } if !input.is_object() => {
+                Some(format!(
+                    "the input does not fit the {tool} tool: it is not a JSON object"
+                ))
+            }
+            Checked::Shell { .. }
+            | Checked::Edit { .. }
+            | Checked::Job { .. }
+            | Checked::Other { .. }
+            | Checked::Rejected(_) => None,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShellInput {
@@ -139,5 +161,22 @@ pub(crate) fn check(name: &str, input: &serde_json::Value) -> Checked {
         _ => Checked::Other {
             input: input.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_call_in_an_old_record_is_read_though_its_input_is_a_list() {
+        let checked = check("shell", &json!(["make", 60, []]));
+        let Checked::Shell { command, .. } = &checked else {
+            panic!("{checked:?}");
+        };
+        assert_eq!(command, "make");
+        assert!(checked.has_no_names("shell").is_some());
     }
 }
