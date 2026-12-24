@@ -73,7 +73,7 @@ fn setting(lines: &[Line]) -> Option<(u64, &str)> {
 }
 
 /// What a run that ended with this status and exit code says of the work.
-pub(crate) fn verdict(status: ToolStatus, exit_code: Option<i32>) -> Verdict {
+pub fn verdict(status: ToolStatus, exit_code: Option<i32>) -> Verdict {
     if status != ToolStatus::Completed {
         return Verdict::NotRun;
     }

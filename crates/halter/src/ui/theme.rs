@@ -219,6 +219,8 @@ pub(crate) mod marks {
     pub(crate) const COMMAND: &str = "$";
     /// A call to a tool that is no command and no edit, such as one of an MCP server.
     pub(crate) const TOOL: &str = "◇";
+    /// The user's check of the work.
+    pub(crate) const CHECK: &str = "◈";
     /// A picture or a PDF, which the model was shown.
     pub(crate) const PICTURE: &str = "◫";
     /// A file edit.
