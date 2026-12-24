@@ -252,7 +252,7 @@ pub(crate) fn run_screen(
         wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
         // Keys that came are read, and so is a change of the window's size, which comes as a
         // signal and not as input.
-        while event::poll(Duration::ZERO)? {
+        while input_came()? {
             changed = true;
             match event::read()? {
                 TerminalEvent::Key(key) => {
@@ -1021,7 +1021,7 @@ enum Heard {
 fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
     wait_for_the_terminal(io::stdin().as_fd(), Duration::ZERO)?;
     let mut heard = Heard::Nothing;
-    while event::poll(Duration::ZERO)? {
+    while input_came()? {
         match event::read()? {
             TerminalEvent::Key(key) if stops_the_wait(key) => return Ok(Heard::Stop),
             TerminalEvent::FocusGained => state.focus = Focus::In,
@@ -1691,11 +1691,20 @@ fn redraw_everything(screen: &mut Screen) -> io::Result<()> {
     Ok(())
 }
 
+/// How long the terminal library may look for input. It does not look at all when given no time,
+/// and it keeps a core busy for as long as it may look, so this is short.
+const LOOK: Duration = Duration::from_micros(100);
+
+/// Whether the terminal has sent something that can be read now, such as a key or the window's new
+/// size. On a busy machine it can miss something, which the next look finds. When the terminal has
+/// hung up, this fails or finds nothing, and never waits for more. Every page asks here, and not the
+/// library, which finds nothing when it is given no time.
+pub(crate) fn input_came() -> io::Result<bool> {
+    event::poll(LOOK)
+}
+
 /// Waits up to `most` for input on the terminal. Fails once the terminal has hung up, as when
 /// its window was closed.
-///
-/// The terminal library reads a hung-up terminal over and over without returning, so this
-/// checks first, and the library is only asked once there is something to read.
 pub(crate) fn wait_for_the_terminal(input: BorrowedFd, most: Duration) -> io::Result<()> {
     let mut watched = [PollFd::new(input, PollFlags::POLLIN)];
     let timeout = PollTimeout::try_from(most).unwrap_or(PollTimeout::MAX);
@@ -1724,13 +1733,17 @@ fn since(then: jiff::Timestamp, now: jiff::Timestamp) -> Duration {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
 
     use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::pty::openpty;
 
     use super::*;
@@ -2050,6 +2063,44 @@ mod tests {
             waited.map_err(|error| error.kind()),
             Err(io::ErrorKind::BrokenPipe)
         );
+    }
+
+    /// Set in the process that the test below starts, whose terminal goes away.
+    const LOSES_ITS_TERMINAL: &str = "HALTER_TEST_LOSES_ITS_TERMINAL";
+
+    #[test]
+    fn a_look_for_input_ends_when_the_window_has_just_gone() {
+        if std::env::var_os(LOSES_ITS_TERMINAL).is_some() {
+            input_came().expect("the terminal is still there");
+            println!("\nready");
+            let gone = wait_for_the_terminal(io::stdin().as_fd(), Duration::from_secs(20));
+            assert!(gone.is_err());
+            assert!(!matches!(input_came(), Ok(true)));
+            return;
+        }
+        // The library reads this process's own input, so another process gets the terminal.
+        let pty = openpty(None, None).expect("the machine has pseudo-terminals");
+        fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        let test = "ui::driver::tests::a_look_for_input_ends_when_the_window_has_just_gone";
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(LOSES_ITS_TERMINAL, "yes")
+            .stdin(Stdio::from(pty.slave))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(other.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.unwrap() == "ready"));
+
+        drop(pty.master);
+
+        let (ended, has_ended) = mpsc::channel();
+        thread::spawn(move || ended.send(said.map_while(Result::ok).count()));
+        let in_time = has_ended.recv_timeout(Duration::from_secs(20)).is_ok();
+        if !in_time {
+            other.kill().unwrap();
+        }
+        assert!(other.wait().unwrap().success());
     }
 
     #[test]
