@@ -233,6 +233,16 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             PolicyChange::NoteProposals(false),
             "[notes]\npropose = false # at most three\n",
         ),
+        (
+            "[rules] # mine\nask = []\n",
+            PolicyChange::OnlyLocal(true),
+            "[rules] # mine\nask = []\nlocal_only = true\n",
+        ),
+        (
+            "[rules]\nlocal_only = true # at work\n",
+            PolicyChange::OnlyLocal(false),
+            "[rules]\nlocal_only = false # at work\n",
+        ),
     ] {
         assert_change(before, change, after).await;
     }

@@ -473,13 +473,18 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
     };
     let file = file.to_owned();
     let workspace = absolute_workspace(&args.workspace);
-    let setting = sandbox_setting(args.session.sandbox, &check_policy(&workspace)?)?;
+    let policy = check_policy(&workspace)?;
+    let only_local = policy.only_local;
+    let setting = sandbox_setting(args.session.sandbox, &policy)?;
     let folder = with_home_as_tilde(&workspace, home_folder().as_deref());
     let has_cost_cap = args.session.caps.max_cost_usd.is_some();
     let handle = runtime.handle().clone();
     let (picked, taken) = before_the_session(runtime, move |screen, look, stop| {
         let machine = Machine {
-            find: || models_here(&handle, &[], setting, Some(&place), SystemClock.now()),
+            find: || {
+                let now = SystemClock.now();
+                models_here(&handle, &[], setting, Some(&place), only_local, now)
+            },
             store: stored_keys(setting),
             has_cost_cap,
             runtime: &handle,
@@ -763,6 +768,7 @@ fn in_force(
             CheckpointSetup::Off(reason) => Some(reason.clone()),
         },
         keep_days: policy.checkpoints.keep_days,
+        only_local: policy.only_local,
     }
 }
 

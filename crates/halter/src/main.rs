@@ -45,6 +45,7 @@ mod new_session;
 mod note_proposals;
 mod notes;
 mod notes_setup;
+mod only_local;
 mod os_sandbox;
 mod output;
 mod own_runtime;

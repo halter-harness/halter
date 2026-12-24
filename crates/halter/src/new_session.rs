@@ -27,6 +27,7 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::{servers_for_a_new_session, with_servers};
 use crate::model_catalog::Wanted;
 use crate::note_proposals::note_proposals;
+use crate::only_local::check_is_local;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, remove_session_temp, workspace_access,
 };
@@ -106,6 +107,7 @@ fn ready_as(
         Wanted::in_a_session(sandbox),
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    check_is_local(policy.only_local, &profile.model)?;
     let stored = stored_keys(sandbox);
     let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
     let who_answers = when_asked_setting(when_asked, &policy, &person)?;

@@ -17,11 +17,11 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       Appearance      Auto theme, spacing by window height
+      Local only      Off
 
 
       Programs and services that give the model more tools, over the Model Context Protocol. A
       program runs in a sandbox of its own.
-
 
       ↑ ↓      choose a row
       return   open the MCP servers

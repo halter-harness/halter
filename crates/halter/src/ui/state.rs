@@ -487,6 +487,10 @@ pub(crate) struct State {
     /// Whether the user changed the policy file from the settings page, or opened it there, so
     /// that a new session may go by other settings than this one.
     pub(crate) settings_changed: bool,
+    /// Whether the user allowed only local models in this session or no longer, once they did.
+    keeps_to_local: Option<bool>,
+    /// Why the model in use may not be sent a prompt, as the end of a sentence.
+    not_local: Option<String>,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -684,6 +688,8 @@ impl State {
             rewinding: None,
             start_says: Vec::new(),
             settings_changed: false,
+            keeps_to_local: None,
+            not_local: None,
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -2543,6 +2549,7 @@ impl State {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             }
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
+            SlashCommand::Skill { .. } if self.may_not_be_sent() => {}
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
             }
@@ -2578,6 +2585,31 @@ impl State {
         } else {
             self.joining.remove(&addition)
         }
+    }
+
+    /// Allows only local models from now on, or no longer. `not_local` is why the one in use is none
+    /// while only those are allowed, and with it the session takes no prompt.
+    pub(crate) fn keep_to_local_models(&mut self, on: bool, not_local: Option<String>) {
+        self.keeps_to_local = Some(on);
+        self.not_local = not_local;
+    }
+
+    /// Whether the user's file allows only local models in this session, which `began` so.
+    pub(crate) fn keeps_to_local(&self, began: bool) -> bool {
+        self.keeps_to_local.unwrap_or(began)
+    }
+
+    /// Says why nothing can be sent to the model in use, where only local ones are allowed and it
+    /// is none.
+    fn may_not_be_sent(&mut self) -> bool {
+        self.note = match &self.not_local {
+            Some(why) => Some(format!(
+                "Only local models are allowed, and {}. /model picks another.",
+                plain(why)
+            )),
+            None => return false,
+        };
+        true
     }
 
     /// Whether the session has read text from a website or an MCP server.
@@ -3069,6 +3101,9 @@ impl State {
         if let Some(replaced_by) = self.gives_way_to() {
             // Sent now, it would go to the session that is about to close.
             self.note = Some(replaced_by.under_way().to_owned());
+            return None;
+        }
+        if self.may_not_be_sent() {
             return None;
         }
         self.clear_writing();

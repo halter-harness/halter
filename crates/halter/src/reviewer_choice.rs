@@ -14,6 +14,7 @@ use halter_core::when_asked::WhenAsked;
 use crate::adapter::Adapter;
 use crate::exit::Outcome;
 use crate::model_catalog::{ProviderList, Wanted};
+use crate::only_local::check_is_local;
 use crate::run::profile;
 use crate::when_asked_choice::WhenAskedChoice;
 
@@ -61,6 +62,7 @@ pub(crate) fn reviewer(
         ));
     };
     let (profile, _) = read_profile(&review.profile, today, list_for)?;
+    check_is_local(policy.only_local, &profile.model).map_err(of_the_reviewer)?;
     let model = Adapter::new(&profile.model, stored)
         .map_err(|error| Outcome::CannotRun(format!("the reviewer: {error}")))?;
     Ok(Some(Reviewer {
@@ -79,13 +81,15 @@ fn read_profile(
     today: &str,
     list_for: impl FnOnce(&'static str) -> ProviderList,
 ) -> Result<(Profile, Option<ProfileDefaults>), Outcome> {
-    profile(path, None, None, today, Wanted::PricesAndWindow, list_for).map_err(|outcome| {
-        if let Outcome::CannotRun(text) = outcome {
-            Outcome::CannotRun(format!("the reviewer: {text}"))
-        } else {
-            outcome
-        }
-    })
+    profile(path, None, None, today, Wanted::PricesAndWindow, list_for).map_err(of_the_reviewer)
+}
+
+/// `outcome` with its text saying that it is about the reviewer.
+fn of_the_reviewer(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::CannotRun(text) => Outcome::CannotRun(format!("the reviewer: {text}")),
+        other => other,
+    }
 }
 
 /// The warnings about `reviewer` before the first prompt: `SAME_MODEL_WARNING` when it runs on

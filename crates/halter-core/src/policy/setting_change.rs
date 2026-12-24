@@ -35,6 +35,8 @@ pub enum PolicyChange {
     Search(bool),
     /// Whether the model may propose notes about the project.
     NoteProposals(bool),
+    /// Whether the user's file allows only models that run on this machine.
+    OnlyLocal(bool),
     /// Whether a server is on in this workspace. Other projects keep what they have.
     Server {
         /// The server's name.
@@ -95,6 +97,7 @@ impl PolicyChange {
             PolicyChange::NoteProposals(_) => {
                 Some(PolicyChange::NoteProposals(extensions.notes.propose))
             }
+            PolicyChange::OnlyLocal(_) => Some(PolicyChange::OnlyLocal(policy.only_local.by_user)),
             PolicyChange::Server { name, .. } => Some(PolicyChange::Server {
                 name: name.clone(),
                 on: extensions.project_servers.contains(name),

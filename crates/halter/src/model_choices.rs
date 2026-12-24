@@ -4,6 +4,7 @@
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
 use halter_core::model_list::{AddedServer, UsedModel};
+use halter_core::policy::OnlyLocal;
 use halter_core::profile::{DEFAULT_MAX_OUTPUT_TOKENS, ModelSettings, Prices, Profile};
 use halter_core::server_url::ServerUrl;
 use halter_models::{KnownProvider, LocalServer};
@@ -14,6 +15,7 @@ use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
 use crate::models_here::Looked;
+use crate::only_local::port_here;
 
 /// Where the key of a provider comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +81,8 @@ pub(crate) struct ModelChoices {
     pub(crate) of_new_sessions: OfNewSessions,
     /// The keys that the user can give Halter.
     pub(crate) keys_to_add: KeysToAdd,
+    /// Whether only models that run on this machine are among them, and who asked for that.
+    pub(crate) only_local: OnlyLocal,
 }
 
 /// The keys that Halter can store.
@@ -148,6 +152,28 @@ impl ModelChoices {
                 && matches!(here.asks, Asks::Once(_))
             {
                 here.asks = Asks::EachTime;
+            }
+        }
+        self
+    }
+
+    /// The same choices without what runs elsewhere, where `only_local` asks for that. A model on
+    /// this machine whose server sends the conversation on stays in the list and can't be picked.
+    pub(crate) fn kept_to(mut self, only_local: OnlyLocal) -> ModelChoices {
+        self.only_local = only_local;
+        if !only_local.is_on() {
+            return self;
+        }
+        self.keys_to_add = KeysToAdd::default();
+        self.providers.retain(|it| it.key == KeyPlace::NotNeeded);
+        self.used
+            .retain(|choice| port_here(&choice.profile.model).is_some());
+        let listed = self.providers.iter_mut().flat_map(|it| &mut it.models);
+        for choice in self.used.iter_mut().chain(listed) {
+            if let Some(here) = &mut choice.on_this_machine
+                && here.leaves == Some(true)
+            {
+                here.cannot = Some(WhyNot::OnlyLocal);
             }
         }
         self
@@ -307,11 +333,12 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         looked: Looked::default(),
         of_new_sessions: OfNewSessions::default(),
         keys_to_add: KeysToAdd::default(),
+        only_local: OnlyLocal::default(),
     }
 }
 
 /// What a profile that Halter makes says beside its model, which every choice brings along.
-fn new_profile() -> Profile {
+pub(crate) fn new_profile() -> Profile {
     let text = "schema_version = 1\n[model]\nprovider = \"openai-responses\"\nid = \"none\"";
     Profile::from_toml(text).expect("this text is a whole profile")
 }

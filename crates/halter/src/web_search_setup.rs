@@ -33,6 +33,9 @@ const WITHOUT_AN_ACCOUNT: SearchSettings = SearchSettings {
     key: None,
 };
 
+/// Why nobody gets the search where only models on this machine are allowed.
+pub(crate) const ONLY_LOCAL_MODELS: &str = "only local models are allowed, and then it is off";
+
 /// The web tools of one session.
 #[derive(Debug, Default)]
 pub(crate) struct WebTools {
@@ -194,6 +197,9 @@ fn asking_first(policy: &Policy) -> Result<WebTools, SearchProblem> {
 
 /// Halter's two tools over the search service, which gets the user's key when the policy names one.
 fn web_tools(settings: &SearchSettings, policy: &Policy) -> Result<WebTools, SearchProblem> {
+    if policy.only_local.is_on() {
+        return Err(SearchProblem::Other(ONLY_LOCAL_MODELS.to_owned()));
+    }
     let key = settings.key.as_deref().map(key_in).transpose();
     let key = key.map_err(|problem| SearchProblem::Key(problem.to_string()))?;
     let refused_hosts = refused_hosts(policy);

@@ -1,0 +1,68 @@
+//! Sessions where a policy file allows only models that run on this machine.
+
+use std::fs;
+
+use serde_json::json;
+
+use crate::model_server::{ModelServer, Reply, text};
+use crate::scratch::{Scratch, last_error_line, output};
+
+const ONLY_LOCAL: &str = "[rules]\nlocal_only = true\n";
+
+/// What a server says that isn't Ollama and has the model of the made-up profile, as it is asked
+/// before a session starts.
+fn says_it_has_the_model() -> [Reply; 2] {
+    let models = json!({"data": [{"id": "example-model-1", "owned_by": "vllm"}]});
+    [Reply::Status(404, json!({})), Reply::Status(200, models)]
+}
+
+/// Has the project's own policy file allow only local models.
+fn only_local_in_the_project(scratch: &Scratch) {
+    let folder = scratch.workspace().join(".halter");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("policy.toml"), ONLY_LOCAL).unwrap();
+}
+
+#[test]
+fn a_project_that_allows_only_local_models_runs_one_and_refuses_the_rest() {
+    let [ollama, models] = says_it_has_the_model();
+    let server = ModelServer::start(vec![ollama, models, text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    only_local_in_the_project(&scratch);
+
+    let ran = output(scratch.run("fix the dates", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{}", last_error_line(&ran));
+    assert_eq!(server.finish().len(), 3);
+
+    let hosted = ["--base-url", "https://models.example/v1"];
+    let refused = output(scratch.run("fix the dates", &hosted));
+    assert_eq!(refused.status.code(), Some(2));
+    let why = last_error_line(&refused);
+    let says = "the project's policy file allows only models that run on this machine, and \
+                example-model-1 runs elsewhere";
+    assert!(why.contains(says), "{why}");
+}
+
+#[test]
+fn a_session_on_a_hosted_model_is_not_resumed_where_only_local_ones_are_allowed() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::new(&server.base_url);
+    let ran = output(scratch.run("fix the dates", &[]));
+    assert_eq!(ran.status.code(), Some(0), "{}", last_error_line(&ran));
+    let record = scratch
+        .sessions()
+        .join(scratch.session_id())
+        .join("record.jsonl");
+    let hosted = fs::read_to_string(&record)
+        .unwrap()
+        .replace(&server.base_url, "https://models.example/v1");
+    fs::write(&record, &hosted).unwrap();
+    only_local_in_the_project(&scratch);
+
+    let refused = output(scratch.resume(&["go on"]));
+
+    assert_eq!(refused.status.code(), Some(2));
+    let why = last_error_line(&refused);
+    assert!(why.contains("example-model-1 runs elsewhere"), "{why}");
+    assert_eq!(fs::read_to_string(&record).unwrap(), hosted);
+}

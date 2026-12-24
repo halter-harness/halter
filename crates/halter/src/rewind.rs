@@ -108,7 +108,7 @@ fn preview(sessions_dir: &Path, id: &str, lines: &[Line], to: RewindTo) -> Resul
 
 /// Does the rewind `to` and returns its receipt.
 fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outcome> {
-    let prepared = prepare_before_opening(sessions_dir, id, &[])?;
+    let prepared = prepare_before_opening(sessions_dir, id, &[], prepare)?;
     let stopped = StoppedSession::open(sessions_dir, id)?;
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,

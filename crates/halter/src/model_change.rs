@@ -18,6 +18,7 @@ use crate::additions::on_trial;
 use crate::exit::Outcome;
 use crate::model_catalog::{Wanted, fill_from, provider_to_ask};
 use crate::model_choices::is_one_model;
+use crate::only_local::check_is_local;
 use crate::price_list;
 use crate::resume::recorded_sandbox;
 use crate::run::utc_day;
@@ -65,7 +66,8 @@ pub(crate) fn check_change(
         sessions_dir,
         granted,
         when_asked,
-        |_, sandbox| {
+        |policy, sandbox| {
+            check_is_local(policy.only_local, &change.settings.model)?;
             let stored = stored_keys(setting_of(sandbox));
             Adapter::new(&change.settings.model, stored.as_ref())
                 .map(|_| ())

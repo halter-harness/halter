@@ -32,6 +32,7 @@ mod meter;
 mod model_change;
 mod model_server;
 mod notes;
+mod only_local;
 mod resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_here;

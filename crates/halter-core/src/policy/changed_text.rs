@@ -59,6 +59,7 @@ fn edited(
         }
         PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
         PolicyChange::NoteProposals(on) => with_key(text, "notes", "propose", *on),
+        PolicyChange::OnlyLocal(on) => with_key(text, "rules", "local_only", *on),
         PolicyChange::Server { name, on: false } => with_name(text, project, "mcp_off", name),
         PolicyChange::Server { name, on: true } => {
             match without_name(text, project, "mcp_off", name) {

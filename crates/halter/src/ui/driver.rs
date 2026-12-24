@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use halter_core::changed_profile::{ChangedProfile, profiles_so_far};
+use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
 use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
@@ -47,6 +47,7 @@ use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
 use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
+use crate::only_local::why_not_local;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -387,9 +388,15 @@ fn find_models(
         state.show_models(ModelChoices::default(), name);
         return;
     }
-    let setting = facts.in_force.sandbox;
-    let place = handover.profile.as_ref().ok();
-    let (choices, problem) = models_here(&handover.runtime, state.lines(), setting, place, now);
+    let in_force = in_force_now(state, facts, handover);
+    let (choices, problem) = models_here(
+        &handover.runtime,
+        state.lines(),
+        in_force.sandbox,
+        handover.profile.as_ref().ok(),
+        in_force.only_local,
+        now,
+    );
     state.show_models(choices, name);
     if problem.is_some() {
         state.note = problem;
@@ -1112,6 +1119,7 @@ fn switch_here(
             SwitchedHere::told_if(is_here, || state.give_words([(name, *word)].into()))
         }
         PolicyChange::Search(on) => switch_search_here(*on, state, in_force),
+        PolicyChange::OnlyLocal(on) => keep_to_local_models(*on, state, in_force),
         PolicyChange::NoteProposals(on) => switch_proposals_here(*on, state, in_force),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
@@ -1179,6 +1187,22 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
     join(Addition::WebSearch, on, state, in_force)
 }
 
+/// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
+/// with it, and on a hosted model it takes no prompt until another is picked.
+fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    let not_local = if on || in_force.only_local.by_project {
+        profile_now(state.lines()).and_then(|now| why_not_local(&now.model))
+    } else {
+        None
+    };
+    state.keep_to_local_models(on, not_local);
+    if on {
+        switch_search_here(false, state, in_force)
+    } else {
+        SwitchedHere::Not
+    }
+}
+
 /// Switches proposed notes in the open session, which gets them with its next prompt where it runs
 /// without them.
 fn switch_proposals_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
@@ -1209,6 +1233,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
         PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
         PolicyChange::WhenAsked(_)
+        | PolicyChange::OnlyLocal(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::Host { .. } => None,
@@ -1221,6 +1246,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.servers_off = state.servers_off();
     in_force.approved_anew.clone_from(state.servers_approved());
     in_force.has_outside_text = state.has_outside_text();
+    in_force.only_local.by_user = state.keeps_to_local(in_force.only_local.by_user);
     in_force.joining.clone_from(state.joining());
     in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
@@ -1646,5 +1672,42 @@ mod tests {
             .write_all(b"x\n")
             .expect("the terminal takes input");
         assert!(wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn a_session_on_a_hosted_model_takes_no_prompt_while_only_local_ones_are_allowed() {
+        let press = |state: &mut State, code| {
+            state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
+        };
+        let mut hosted = crate::model_choices::new_profile();
+        hosted.model.id = "example-hosted".to_owned();
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(crate::ui::sample::changed_to(1, "00:00.000", &hosted));
+        let mut session = in_force();
+        session.tools = words_for_the_search(true);
+
+        let switched = switch_here(&PolicyChange::OnlyLocal(true), &mut state, &session, None);
+        let Some(Action::Change(change)) = switched.into_action() else {
+            panic!("the search goes off");
+        };
+        assert_eq!(change.tools, words_for_the_search(false));
+        assert!(state.keeps_to_local(false));
+        press(&mut state, KeyCode::Char('a'));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        let note = "Only local models are allowed, and example-hosted runs elsewhere. /model picks \
+                    another.";
+        assert_eq!(state.note.as_deref(), Some(note));
+
+        // The project's own file still asks for it.
+        session.only_local.by_project = true;
+        switch_here(&PolicyChange::OnlyLocal(false), &mut state, &session, None);
+        assert!(!state.keeps_to_local(true));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        session.only_local.by_project = false;
+        let nothing = switch_here(&PolicyChange::OnlyLocal(false), &mut state, &session, None);
+        assert_eq!(nothing, SwitchedHere::Not);
+        let sent = press(&mut state, KeyCode::Enter);
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
     }
 }

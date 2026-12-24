@@ -108,6 +108,8 @@ pub struct Policy {
     pub extensions: ExtensionSettings,
     /// Whether the model gets the tool that shows it pictures and PDFs in the `outside` setting too.
     pub view_in_container: bool,
+    /// Whether only models that run on this machine may be used.
+    pub only_local: OnlyLocal,
     /// The files that were read, the user's first. A file that does not exist is not listed.
     pub sources: Vec<PolicySource>,
 }
@@ -187,6 +189,23 @@ pub enum PolicyRule {
 
 /// A key of a policy file, and what is wrong with its value.
 type BadValue = (String, String);
+
+/// Which files allow only models that run on this machine. One is enough, so a project's file can
+/// ask for it and never lift it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OnlyLocal {
+    /// The user's own file does.
+    pub by_user: bool,
+    /// The project's file does.
+    pub by_project: bool,
+}
+
+impl OnlyLocal {
+    /// Whether any file does.
+    pub fn is_on(self) -> bool {
+        self.by_user || self.by_project
+    }
+}
 
 /// Why a policy file stops the session before it starts.
 #[derive(Debug, thiserror::Error)]
@@ -377,6 +396,8 @@ struct RulesTable {
     refuse: Vec<Vec<String>>,
     #[serde(default)]
     ask: Vec<Vec<String>>,
+    #[serde(default)]
+    local_only: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -455,6 +476,7 @@ fn policy_with(
     if let Some(text) = read_file(&project_path, OFlag::O_NOFOLLOW)? {
         policy.sources.push(source(&project_path, &text));
         let file = project_file(&text, &project_path)?;
+        policy.only_local.by_project = file.rules.local_only;
         add_rules(file.rules, &project_path, &mut policy.rules)?;
     }
     Ok(policy)
@@ -630,6 +652,7 @@ fn apply_user_file(
             send_files: review.send_files,
         });
     }
+    policy.only_local.by_user = file.rules.local_only;
     add_rules(file.rules, path, &mut policy.rules)
 }
 

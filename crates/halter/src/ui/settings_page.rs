@@ -9,7 +9,7 @@ use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::notes::PROPOSE_NOTE;
-use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
+use halter_core::policy::{CheckpointSettings, OnlyLocal, Policy, PolicyChange, PolicyError};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
@@ -42,6 +42,7 @@ use crate::web_search_setup::SearchProblem;
 mod allowed_hosts;
 mod hooks;
 mod joining;
+mod local_models;
 mod note_proposals;
 mod reviewed;
 mod server_steps;
@@ -111,6 +112,7 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return tool_permission::saved_tool(server, tool, *word, in_force);
         }
         PolicyChange::Search(on) => return web_search::saved_search(*on, in_force),
+        PolicyChange::OnlyLocal(on) => return local_models::saved_only_local(*on, in_force),
         PolicyChange::NoteProposals(on) => return note_proposals::saved_proposals(*on, in_force),
     };
     match flag {
@@ -209,6 +211,8 @@ pub(crate) struct InForce {
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
     pub(crate) keep_days: u32,
+    /// Whether it allows only models that run on this machine, and which files say so.
+    pub(crate) only_local: OnlyLocal,
 }
 
 impl InForce {
@@ -405,6 +409,8 @@ enum Question {
     WithCredentials(Box<ReadServer>, String),
     /// Whether a hook that can block calls may be turned off.
     HookOff(HookOff),
+    /// Whether models that run elsewhere may be used again.
+    HostedModels,
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -498,6 +504,7 @@ impl Question {
             }
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
+            Question::HostedModels => "Allow hosted models?",
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
             Question::UnreadableRuns => "Let commands run that Halter can't read?",
@@ -519,6 +526,7 @@ impl Question {
             }
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
+            Question::HostedModels => local_models::what_hosted_models_mean(policy),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),
@@ -572,6 +580,7 @@ impl Question {
             Question::SearchOnHere => {
                 return ("turn it on".to_owned(), OnReturn::SwitchSearch(true));
             }
+            Question::HostedModels => ("allow them", PolicyChange::OnlyLocal(false)),
             Question::CheckpointsOff => ("turn them off", PolicyChange::Checkpoints(false)),
             Question::ReviewerAnswers => {
                 ("let it answer", PolicyChange::WhenAsked(WhenAsked::Review))
@@ -592,6 +601,7 @@ impl Question {
             Question::WithCredentials(..) => LEAVE_IT_OFF,
             Question::CheckpointsOff => "keep them on",
             Question::Unasked(_)
+            | Question::HostedModels
             | Question::SearchOn
             | Question::SearchOnHere
             | Question::ReviewerAnswers
@@ -1208,8 +1218,22 @@ impl PageLines {
 
     /// The lines for a window with room for `rows` of them. All that a yes covers is in sight where
     /// it fits. Where the chosen row and the words about it don't both fit, a mark takes the place
-    /// of the rows just above the words.
+    /// of the rows just above the words. Where a single row is missing for the whole page, one of the
+    /// two empty rows above the words goes, rather than the title.
     pub(crate) fn folded_into(mut self, rows: usize) -> PageLines {
+        if self.words_from > 0 && self.lines.len() == rows + 1 {
+            self.words_from -= 1;
+            self.lines.remove(self.words_from);
+            let moved = |line: usize| {
+                if line > self.words_from {
+                    line - 1
+                } else {
+                    line
+                }
+            };
+            self.in_sight = moved(self.in_sight.start)..moved(self.in_sight.end);
+            self.yes_covers_from = moved(self.yes_covers_from);
+        }
         if self.all_fits_in(rows) {
             self.in_sight.start = self.yes_covers_from;
             return self;
@@ -1505,6 +1529,7 @@ fn settings_rows(
             more: Vec::new(),
             removes: None,
         },
+        local_models::settings_row(policy, in_force),
     ]
 }
 
@@ -1964,6 +1989,7 @@ pub(crate) mod tests {
             when_asked_is_a_flag: false,
             checkpoints_off: None,
             keep_days: 30,
+            only_local: OnlyLocal::default(),
         }
     }
 
