@@ -168,12 +168,6 @@ fn a_model_that_halter_can_run_is_picked_without_a_key_or_a_server() {
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
 }
 
-/// Whether Halter runs models on this machine, so that it offers to download one.
-const RUNS_MODELS: bool = cfg!(any(
-    all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64")
-));
-
 /// Every server but those of this machine is behind a proxy that nobody runs, so a test never
 /// reaches Hugging Face.
 const NOTHING_REACHED: (&str, &str) = ("HTTPS_PROXY", "http://127.0.0.1:9");
