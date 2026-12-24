@@ -63,9 +63,12 @@ mod tests {
         recent.push(&filler);
         assert!(!recent.holds_after("first", 0));
         assert!(recent.bytes.len() <= 2 * RECENT_BYTES);
+        recent.push(b"middle");
+        recent.push(&[b'.'; 1_000_000]);
+        assert!(recent.holds_after("middle", 0), "a megabyte is kept");
 
         recent.push(b"last");
-        let before = 5 + 2 * RECENT_BYTES as u64;
+        let before = 1_000_011 + 2 * RECENT_BYTES as u64;
         assert!(recent.holds_after("last", before + 3));
         assert!(!recent.holds_after("last", before + 4));
     }
