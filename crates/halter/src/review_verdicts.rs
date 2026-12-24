@@ -2,6 +2,7 @@
 //! line, puts each to the reviewer a profile names, and prints its reply, how it reads and its
 //! tokens as one JSON object per line.
 
+use halter_core::sandbox_setting::SandboxSetting;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::reviewer::{REVIEWER_INSTRUCTIONS, RequestForm, ReviewQuestion, measure_review};
 use serde::Deserialize;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::exit::Outcome;
 use crate::model_catalog::Wanted;
 use crate::price_list;
@@ -111,7 +112,12 @@ pub(crate) fn review_verdicts(
             }
         },
     };
-    let model = match Adapter::new(&reviewer.model, None) {
+    let no_session = ForSession {
+        id: "of review-verdicts",
+        setting: SandboxSetting::Os,
+        stored: None,
+    };
+    let model = match Adapter::new(&reviewer.model, &no_session) {
         Ok(model) => model,
         Err(problem) => return Outcome::CannotRun(problem),
     };

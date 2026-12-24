@@ -123,6 +123,14 @@ impl Scratch {
         fs::write(&path, profile).unwrap();
     }
 
+    /// Keeps the profile's sessions under 40,000 tokens.
+    pub(crate) fn compact_early(&self) {
+        let path = self.0.join("profile.toml");
+        let profile = fs::read_to_string(&path).unwrap();
+        let limit = "[compaction]\nlimit_tokens = 40000\n";
+        fs::write(&path, format!("{profile}{limit}")).unwrap();
+    }
+
     /// Switches clearing on in the profile, low enough that every turn after the second one
     /// clears the result before the newest: the model server reports requests of 1,000 tokens.
     #[cfg(feature = "crash-points")]

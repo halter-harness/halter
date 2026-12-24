@@ -13,23 +13,23 @@
       ↑ ↓            recall an earlier prompt      fn→            go to the newest line
       ⌃G             write in your editor          ⌃T             open the conversation in
       /              list the commands                            your pager
-      @              add a file, such as a         ⌃Y             copy the latest reply
-                     picture or a PDF              ⌃S             open the newest picture
-      ⌃V             add the picture on the        drag           select and copy text
-                     clipboard                     ⧉              click it to copy the text
-      tab            complete a command or a                      beside it
-                     file's name                   ⌃L             redraw the screen
-      esc esc        rewind, if nothing is typed   ?              show this list
+      @              add a file, such as a         return         read the digest, if nothing
+                     picture or a PDF                             is typed
+      ⌃V             add the picture on the        ⌃Y             copy the latest reply
+                     clipboard                     ⌃S             open the newest picture
+      tab            complete a command or a       drag           select and copy text
+                     file's name                   ⧉              click it to copy the text
+      esc esc        rewind, if nothing is typed                  beside it
+                                                   ⌃L             redraw the screen
+                                                   ?              show this list
+      While Halter works
 
-
-      While Halter works                           Leaving
-
-      return         add a message                 ⌃D             quit, if nothing is typed
-      esc esc        stop the run                  ⌃C ⌃C          quit, if nothing runs or is
-      ⌃C             stop the run with one press                  typed
+      return         add a message                 Leaving
+      esc esc        stop the run
+      ⌃C             stop the run with one press   ⌃D             quit, if nothing is typed
+                                                   ⌃C ⌃C          quit, if nothing runs or is
+                                                                  typed
                                                    /quit          quit
-
-
 
 
 

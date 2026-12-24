@@ -28,8 +28,16 @@ pub(crate) fn sha256_hex_read(mut reader: impl Read) -> io::Result<(String, u64)
     Ok((hex(&hasher.finalize()), size))
 }
 
+/// Whether `text` is a SHA-256 the way the record stores them.
+pub fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|it| matches!(it, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// `digest` as lowercase hex digits.
-fn hex(digest: &[u8]) -> String {
+pub fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(2 * digest.len());
     for byte in digest {

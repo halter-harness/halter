@@ -14,7 +14,7 @@ use url::Url;
 use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
-use crate::models_here::Looked;
+use crate::models_here::{Looked, MACHINE};
 use crate::only_local::is_reached_here;
 
 /// Where the key of a provider comes from.
@@ -371,6 +371,7 @@ fn provider_choice(
             price_usd_per_million_tokens: None,
             // Only a model with a known window can have old output cleared.
             context: first.context.filter(|_| model.window_tokens.is_some()),
+            compaction: first.compaction,
             guards: first.guards,
             schema_version: first.schema_version,
         },
@@ -396,14 +397,14 @@ fn settings_of(
     effort: Option<Effort>,
 ) -> ModelSettings {
     let base_url = match provider.format {
-        Provider::Anthropic | Provider::OpenaiResponses => None,
+        Provider::Anthropic | Provider::OpenaiResponses | Provider::Local => None,
         Provider::OpenaiCompatible => Some(provider.base_url.to_owned()),
     };
     let own_default = match provider.format {
         // What Anthropic itself takes when a request names none.
         Provider::Anthropic => known_effort(Some(Effort::High), &model.efforts)
             .or_else(|| model.efforts.last().copied()),
-        Provider::OpenaiResponses | Provider::OpenaiCompatible => None,
+        Provider::OpenaiResponses | Provider::OpenaiCompatible | Provider::Local => None,
     };
     let most_output = model
         .most_output_tokens
@@ -418,6 +419,7 @@ fn settings_of(
         window_tokens: None,
         max_turns: None,
         reads_pictures: None,
+        file_sha256: None,
     }
 }
 
@@ -469,6 +471,7 @@ fn server_name(model: &ModelSettings) -> String {
     let own = match model.provider {
         Provider::Anthropic => "Anthropic",
         Provider::OpenaiResponses | Provider::OpenaiCompatible => "OpenAI",
+        Provider::Local => MACHINE,
     };
     let Some(address) = model.base_url.as_deref() else {
         return own.to_owned();
@@ -488,6 +491,7 @@ fn server_name(model: &ModelSettings) -> String {
 /// and whichever API format it is reached through. On a server Halter doesn't know, both count.
 pub(crate) fn is_one_model(one: &ModelSettings, other: &ModelSettings) -> bool {
     one.id == other.id
+        && one.file_sha256 == other.file_sha256
         && is_one_server(
             (one.provider, one.base_url.as_deref()),
             (other.provider, other.base_url.as_deref()),
@@ -497,6 +501,7 @@ pub(crate) fn is_one_model(one: &ModelSettings, other: &ModelSettings) -> bool {
 /// Whether `used` is a use of `model`.
 fn is_used(used: &UsedModel, model: &ModelSettings) -> bool {
     used.id == model.id
+        && used.file_sha256 == model.file_sha256
         && is_one_server(
             (used.provider, used.base_url.as_deref()),
             (model.provider, model.base_url.as_deref()),
@@ -529,7 +534,7 @@ fn address_provider(format: Provider, base_url: Option<&str>) -> Option<&'static
         (Some(url), _) => KnownProvider::at(url).map(|provider| provider.name),
         (None, Provider::Anthropic) => Some("Anthropic"),
         (None, Provider::OpenaiResponses) => Some("OpenAI"),
-        (None, Provider::OpenaiCompatible) => None,
+        (None, Provider::OpenaiCompatible | Provider::Local) => None,
     }
 }
 
@@ -613,7 +618,8 @@ pub(crate) mod tests {
         let context = "[context]\nclear_at_tokens = 90000\nkeep_results = 5\n\
                        clear_at_least_tokens = 9000\n";
         let context = context.repeat(model.matches("window_tokens").count());
-        let text = format!("schema_version = 1\n[model]\n{model}\n{context}");
+        let text =
+            format!("schema_version = 1\n[model]\n{model}\n{context}\n[compaction]\non = false\n");
         Profile::from_toml(&text).unwrap()
     }
 
@@ -630,6 +636,7 @@ pub(crate) mod tests {
             provider,
             base_url: base_url.map(str::to_owned),
             api_key_env: Some("FROM_THE_FILE".to_owned()),
+            file_sha256: None,
             effort: Some(Effort::Max),
             last_used: at(last_used),
         }
@@ -909,6 +916,7 @@ pub(crate) mod tests {
         assert_eq!(claude.model.base_url, None);
         assert_eq!(claude.model.max_output_tokens, 32_000);
         assert_eq!(claude.context.unwrap().clear_at_tokens, 90_000);
+        assert!(!claude.compaction.unwrap().on);
         assert_eq!(claude.model.max_turns, Some(30));
         assert_eq!(claude.price_usd_per_million_tokens, None);
         // Old output can't be cleared for a window that nobody knows.
@@ -1021,6 +1029,16 @@ pub(crate) mod tests {
         let here = |format: &str| profile(&LOCAL.replace("openai-compatible", format));
         let on = here("openai-compatible").model;
         assert!(!is_one_model(&on, &here("openai-responses").model));
+        // Two files can go by one name.
+        let of_file = |digit: &str| ModelSettings {
+            provider: Provider::Local,
+            base_url: None,
+            file_sha256: Some(digit.repeat(64)),
+            ..on.clone()
+        };
+        assert!(is_one_model(&of_file("a"), &of_file("a")));
+        assert!(!is_one_model(&of_file("a"), &of_file("b")));
+        assert_eq!(server_name(&of_file("a")), MACHINE);
     }
 
     #[test]
@@ -1116,6 +1134,7 @@ pub(crate) mod tests {
         let coder = &choices.providers[2].models[0].profile;
         assert_eq!(coder.model.window_tokens, Some(65_536));
         assert_eq!(coder.context.unwrap().clear_at_tokens, 90_000);
+        assert!(!coder.compaction.unwrap().on);
         assert_eq!(coder.model.max_turns, Some(30));
         assert_eq!(choices.providers[3].models[0].profile.context, None);
     }

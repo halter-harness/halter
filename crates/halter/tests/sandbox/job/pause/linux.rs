@@ -6,9 +6,10 @@ use std::time::Duration;
 
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::{NotPaused, Obstacle};
+use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::Signal;
 
-use super::Running;
+use super::{Running, perl};
 use crate::support::within_3_seconds;
 
 /// The numbers of the kernel's calls that the programs here make.
@@ -42,15 +43,6 @@ const CALLS: Calls = Calls {
     timer_settime: 110,
     wait4: 260,
 };
-
-/// A command that runs `program` in Perl, which can call the kernel itself. `note` there adds a
-/// letter to the file it names.
-pub(crate) fn perl(program: &str) -> String {
-    format!(
-        "exec perl -MPOSIX -e '\
-         sub note {{ open(F, \">>\", $_[0]) or die; syswrite(F, \"x\"); close(F) }} {program}'"
-    )
-}
 
 /// Pauses the one job a few times, and checks that `file` gets longer only between the pauses.
 async fn stands_still_in_each_pause(running: &mut Running, file: &str) {
@@ -156,6 +148,51 @@ async fn halter_hears_of_a_process_that_is_killed_in_a_pause_and_nothing_else_mo
         job = running.jobs.moved() => panic!("job {job} did not move again"),
         () = ready(()) => {}
     }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_last_look_finds_a_process_that_was_killed_in_the_pause() {
+    let program =
+        format!("if (!fork) {{ {DIES_AT_THE_BELL} sleep while 1 }} note(\"other\") while 1");
+    let mut running = beside_a_bell(&program, &["other", "armed"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    assert_eq!(within_3_seconds(running.jobs.has_moved()).await, None);
+
+    fs::write(running.file("bell"), "x").unwrap();
+
+    within_3_seconds(async { while running.jobs.has_moved().await != Some(1) {} }).await;
+    // It is told of once.
+    assert_eq!(within_3_seconds(running.jobs.has_moved()).await, None);
+    running.jobs.go_on();
+    running.all_grow(&["other"]).await;
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_move_in_a_job_that_has_ended_since_is_told_of_until_the_pause_is_over() {
+    let program = format!("{DIES_AT_THE_BELL} sleep while 1");
+    let mut running = beside_a_bell(&program, &["armed"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+
+    fs::write(running.file("bell"), "x").unwrap();
+    within_3_seconds(running.jobs.next_ended()).await.unwrap();
+
+    assert_eq!(running.jobs.running().count(), 0);
+    assert_eq!(running.jobs.paused().collect::<Vec<_>>(), [1]);
+    assert_eq!(within_3_seconds(running.jobs.has_moved()).await, Some(1));
+    running.jobs.go_on();
+    assert_eq!(running.jobs.paused().count(), 0);
+}
+
+#[tokio::test]
+async fn a_pause_can_take_as_many_files_as_the_system_allows() {
+    let (most, highest) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+    // One file less than the system allows, so that there is something to raise.
+    setrlimit(Resource::RLIMIT_NOFILE, most.min(highest - 1), highest).unwrap();
+    let limits = "[ \"$(ulimit -Sn)\" != \"$(ulimit -Hn)\" ] && until read -r _ _ _ most highest _ < <(grep 'Max open files' /proc/$PPID/limits) \
+                  && [ \"$most\" = \"$highest\" ]; do :; done; echo x > raised";
+    let mut running = Running::new(&[limits], &["raised"]).await;
     within_3_seconds(running.jobs.close()).await;
 }
 

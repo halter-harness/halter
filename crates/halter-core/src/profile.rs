@@ -3,8 +3,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::compaction::LEAST_LIMIT;
 use crate::guards::Guards;
 use crate::model::{Effort, Provider};
+use crate::sha256::is_sha256_hex;
 use crate::sha256::sha256_hex;
 use crate::unknown_key::first_unknown_key;
 
@@ -44,6 +46,11 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ContextSettings")]
     pub context: Option<ContextSettings>,
+    /// How older turns give way to a digest, or none to go by Halter's own rule.
+    // Left out of the JSON when absent, for the same reason as `context`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CompactionSettings")]
+    pub compaction: Option<CompactionSettings>,
     /// The guards the session applies, or none to apply none.
     // Left out of the JSON when absent, for the same reason as `context`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -64,6 +71,24 @@ pub struct ContextSettings {
     /// A batch that would free fewer tokens than this is not cleared, since it would not be
     /// worth the cache miss.
     pub clear_at_least_tokens: u64,
+}
+
+/// Whether and when older turns give way to a digest that Halter writes from its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CompactionSettings {
+    /// Whether it is done at all. Without it a full window ends the prompt.
+    #[serde(default = "is_on")]
+    pub on: bool,
+    /// The size in tokens at which a request is compacted, or none for the size that Halter works
+    /// out from the window. It is at least 40,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub limit_tokens: Option<u64>,
+}
+
+/// What `on` is in a `[compaction]` table that does not say.
+fn is_on() -> bool {
+    true
 }
 
 /// The model a profile names and how to reach it.
@@ -102,6 +127,12 @@ pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub reads_pictures: Option<bool>,
+    /// The SHA-256 checksum of the model's file, or of its first part, in small letters. Only a
+    /// model that Halter runs has one, in place of an endpoint and a key.
+    // Left out of the JSON when absent, for the same reasons as the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub file_sha256: Option<String>,
 }
 
 /// Prices in US dollars per million tokens, one for each kind of token in `Usage`.
@@ -154,6 +185,18 @@ pub enum ProfileError {
         "api_key_env must name an environment variable, such as EXAMPLE_API_KEY: capital letters, digits and '_', not starting with a digit"
     )]
     BadKeyVariable,
+    /// A local profile without the checksum of a file, or with something else in its place.
+    #[error("a local profile must give the SHA-256 checksum of its model's file in file_sha256")]
+    NoFileChecksum,
+    /// A local profile without its context window, which decides how much memory the model takes.
+    #[error("a local profile must give window_tokens in [model]")]
+    NoLocalWindow,
+    /// A local profile with an endpoint or a key.
+    #[error("a local profile takes no base_url and no api_key_env, since Halter runs the model")]
+    ServerOfLocalModel,
+    /// The checksum of a file for a model that Halter does not run.
+    #[error("file_sha256 is only for a profile whose provider is local")]
+    FileOfServer,
     /// The reply limit is 0.
     #[error("max_output_tokens must be more than 0")]
     NoOutputTokens,
@@ -169,6 +212,9 @@ pub enum ProfileError {
     /// A `[context]` table whose threshold is 0.
     #[error("clear_at_tokens must be more than 0")]
     NoClearAtTokens,
+    /// A `[compaction]` table whose limit leaves no room for the turns that stay.
+    #[error("limit_tokens in [compaction] must be {LEAST_LIMIT} or more")]
+    CompactionLimitTooLow,
     /// A price is negative or not a number.
     #[error("the {0} price must be a number, 0 or more")]
     BadPrice(&'static str),
@@ -179,7 +225,7 @@ impl Profile {
     ///
     /// A missing `max_output_tokens` becomes 64,000. A `[context]` table fills what it leaves
     /// out from the window: `clear_at_tokens` 80% of it, `keep_results` 10 and
-    /// `clear_at_least_tokens` 10%. Any key the format does not have is refused, so a misspelt
+    /// `clear_at_least_tokens` 10%. A `[compaction]` table that does not say `on` is on. Any key the format does not have is refused, so a misspelt
     /// setting cannot quietly fall back to a default.
     pub fn from_toml(text: &str) -> Result<Profile, ProfileError> {
         let mut table: toml::Table = text
@@ -244,6 +290,7 @@ impl Profile {
         {
             return Err(ProfileError::BadKeyVariable);
         }
+        check_file(model)?;
         if model.max_output_tokens == 0 {
             return Err(ProfileError::NoOutputTokens);
         }
@@ -260,6 +307,10 @@ impl Profile {
             if context.clear_at_tokens == 0 {
                 return Err(ProfileError::NoClearAtTokens);
             }
+        }
+        let limit = self.compaction.and_then(|settings| settings.limit_tokens);
+        if limit.is_some_and(|limit| limit < LEAST_LIMIT) {
+            return Err(ProfileError::CompactionLimitTooLow);
         }
         self.price_usd_per_million_tokens
             .map_or(Ok(()), Prices::check)
@@ -406,6 +457,26 @@ fn collect_strings<'a>(value: &'a toml::Value, strings: &mut Vec<&'a str>) {
         | toml::Value::Boolean(_)
         | toml::Value::Datetime(_) => {}
     }
+}
+
+/// Checks that a model that Halter runs names its file and nothing else, and that no other does.
+fn check_file(model: &ModelSettings) -> Result<(), ProfileError> {
+    if model.provider != Provider::Local {
+        return match model.file_sha256 {
+            Some(_) => Err(ProfileError::FileOfServer),
+            None => Ok(()),
+        };
+    }
+    if model.base_url.is_some() || model.api_key_env.is_some() {
+        return Err(ProfileError::ServerOfLocalModel);
+    }
+    if !model.file_sha256.as_deref().is_some_and(is_sha256_hex) {
+        return Err(ProfileError::NoFileChecksum);
+    }
+    if model.window_tokens.is_none() {
+        return Err(ProfileError::NoLocalWindow);
+    }
+    Ok(())
 }
 
 /// Says what is wrong with an endpoint, if anything.

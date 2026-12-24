@@ -288,33 +288,46 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let clock = self.clock.clone();
         let mut time = pin!(clock.sleep(time));
-        let mut paused_moves = pin!(self.paused_job_moves());
-        let mut is_stopped = false;
+        let mut paused_moves = pin!(self.inbox.jobs.moved());
+        // From then on only its end counts, since the others stay paused until none of it is left.
+        let mut stopped_for = None;
+        let mut is_cancelled = false;
         while self.inbox.jobs.runs(job) {
             tokio::select! {
                 biased;
-                reason = &mut paused_moves, if !is_stopped => {
-                    is_stopped = true;
-                    self.inbox.jobs.stop(job, JobEnding::FailedToStart { reason });
+                moved = &mut paused_moves, if stopped_for.is_none() => {
+                    stopped_for = Some(moved);
+                    self.inbox.jobs.stop(job, JobEnding::PausedJobMoved { paused_job: moved });
                 }
                 arrival = self.inbox.next() => match arrival {
+                    Arrival::Cancel if stopped_for.is_some() => is_cancelled = true,
                     Arrival::Cancel => return Ok(Followed::ToACancel),
                     Arrival::Message(kept) => {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
-                        if limit.is_some() {
+                        if limit.is_some() && stopped_for.is_none() {
                             return Ok(Followed::ToAMessage);
                         }
                     }
                     Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { .. } => {}
                 },
-                followed = &mut is_there => return Ok(followed),
-                () = &mut time => return Ok(out_of_time),
+                followed = &mut is_there, if stopped_for.is_none() => return Ok(followed),
+                () = &mut time, if stopped_for.is_none() => return Ok(out_of_time),
                 () = self.log.send_one() => {}
             }
         }
-        Ok(Followed::ToItsEnd)
+        if let Some(moved) = stopped_for {
+            let (_, state) = self.state_of(job);
+            if !matches!(state, JobState::Ended(JobEnding::PausedJobMoved { .. }, _)) {
+                self.inbox.jobs.note_moved_too_late(moved);
+            }
+        }
+        Ok(if is_cancelled {
+            Followed::ToACancel
+        } else {
+            Followed::ToItsEnd
+        })
     }
 
     /// Writes the result of `call`, whose wait began then and `followed` its job so far: where the
@@ -327,7 +340,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         began: Timestamp,
     ) -> Result<Option<EndReason>, SessionError> {
         let lasted = self.since(began);
-        let paused = self.let_jobs_go_on();
+        let paused = self.end_pause().await;
         let JobCall {
             call_id,
             input,
@@ -355,7 +368,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 JobEnding::Exited {
                     exit_code: code, ..
                 } => exit_code = *code,
-                JobEnding::FailedToStart { .. } if was_started_here => status = ToolStatus::Failed,
+                JobEnding::FailedToStart { .. } | JobEnding::PausedJobMoved { .. }
+                    if was_started_here =>
+                {
+                    status = ToolStatus::Failed;
+                }
                 _ => {}
             }
         }
@@ -451,7 +468,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Stops everything in the running jobs, so that none of them changes a file under the command of
-    /// `call_id`. [`Session::let_jobs_go_on`] ends that. Breaks with how the prompt goes on when a
+    /// `call_id`. [`Session::end_pause`] ends that. Breaks with how the prompt goes on when a
     /// job was in the way or the user stopped the prompt meanwhile: then the call has its result,
     /// and its command must not run.
     pub(super) async fn pause_jobs_for(
@@ -462,7 +479,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         // A pause can take seconds, in which nobody looked at what the user sent.
         self.write_arrived().await?;
         if self.inbox.take_cancel() {
-            self.let_jobs_go_on();
+            self.inbox.jobs.go_on();
             let over = self.end_before(call_id.to_owned(), EndReason::Cancelled);
             return Ok(ControlFlow::Break(over.await?));
         }
@@ -484,12 +501,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         async move { moved_reason(&names[&moved.await]) }
     }
 
-    /// Lets the jobs go on that were paused for a command, and returns the line about them for its
-    /// result, or none when none was.
-    pub(super) fn let_jobs_go_on(&mut self) -> Option<String> {
+    /// Lets the jobs go on that were paused for a command that has ended, and returns the lines about
+    /// them for its result, or none when none was. They say so when something moved in one of them
+    /// that the command was not stopped for.
+    pub(super) async fn end_pause(&mut self) -> Option<String> {
+        let moved = self.inbox.jobs.has_moved().await;
+        let moved = moved.map(|job| self.state_of(job).0);
         let paused = self.inbox.jobs.go_on();
         let names: Vec<String> = paused.iter().map(|job| self.state_of(*job).0).collect();
-        (!names.is_empty()).then(|| paused_line(&names))
+        (!names.is_empty()).then(|| paused_line(&names, moved.as_deref()))
     }
 
     /// Whether a prompt whose last reply would end it as completed goes on because of a job. It does

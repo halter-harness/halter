@@ -26,6 +26,16 @@ const WRITES: &str = "writes() { while :; do bash -c \"echo x >> $1\"; done; };"
 /// runs. No event says that nothing will happen, and a job that runs writes many times during it.
 const LOOK_ON: &str = "for i in $(seq 30); do /bin/sh -c :; done";
 
+/// A command that runs `program` in Perl, which can call the kernel itself. `note` there adds a
+/// letter to the file it names first, or the text it names after that.
+pub(crate) fn perl(program: &str) -> String {
+    format!(
+        "exec perl -MPOSIX -e '\
+         sub note {{ open(F, \">>\", $_[0]) or die; syswrite(F, $_[1] // \"x\"); close(F) }} \
+         {program}'"
+    )
+}
+
 /// Two jobs or fewer, and the files they write to.
 struct Running {
     place: Place,
@@ -103,15 +113,50 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
 
 #[tokio::test]
 async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
-    let command = "bash -c 'echo x >> stopped; kill -STOP $$; echo x >> stopped' & \
-        while [ \"$(ps -o stat= -p $!)\" != T ] && ! grep -q '^State:.T' /proc/$!/status; \
-            do :; done 2>/dev/null; writes other";
-    let mut running = Running::new(&[command], &["stopped", "other"]).await;
+    // Its parent hears of a child that stops.
+    let command = perl(
+        "my $child = fork; if (!$child) { note(\"stopped\"); kill STOP => $$; note(\"stopped\") } \
+         waitpid($child, WUNTRACED); note(\"other\") while 1",
+    );
+    let mut running = Running::new(&[&command], &["stopped", "other"]).await;
 
     within_3_seconds(running.jobs.pause()).await.unwrap();
     running.jobs.go_on();
     running.all_grow(&["other"]).await;
     running.none_grows(&["stopped"]);
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
+    let command = format!(
+        "({}) & {}",
+        perl("while (1) { _exit(0) if fork; note(\"hops\") }"),
+        "writes other"
+    );
+    let mut running = Running::new(&[&command], &["hops", "other"]).await;
+
+    // On macOS nothing may be able to stop it, and then the pause has to fail.
+    if running.jobs.pause().await.is_ok() {
+        running.none_grows(&["hops", "other"]);
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn processes_that_wake_and_stop_in_turn_are_not_passed_over() {
+    let command = perl(
+        "while (1) { \
+             if (!fork) { select(undef, undef, undef, 0.002); kill CONT => getppid; _exit(0) } \
+             kill STOP => $$; note(\"turns\"); wait \
+         }",
+    );
+    let mut running = Running::new(&[&command], &["turns"]).await;
+
+    // On macOS nothing may be able to stop them, and then the pause has to fail.
+    if running.jobs.pause().await.is_ok() {
+        running.none_grows(&["turns"]);
+    }
     within_3_seconds(running.jobs.close()).await;
 }
 

@@ -2,6 +2,7 @@
 //! writes every step to the record, until something ends the prompt.
 
 mod added_call;
+mod compacting;
 mod file_keeper;
 mod hook_run;
 mod hooks_after;
@@ -43,8 +44,9 @@ use crate::checkpoint_store::difference::SnapshotPair;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
-use crate::clearing::{batch_before_turn, can_clear_after_too_long};
+use crate::clearing::batch_before_turn;
 use crate::clock::Clock;
+use crate::compaction::{can_shorten, largest_after_compaction};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
@@ -59,7 +61,8 @@ use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
-    DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
+    DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, StopReason,
+    Usage,
 };
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
@@ -191,6 +194,9 @@ pub enum Event {
         /// The new text.
         text: String,
     },
+    /// How far a model on this machine is with the call that runs, before its reply begins. It is
+    /// for watching only and never recorded.
+    ModelProgress(ModelProgress),
     /// Output from a running command as it arrives, for watching only.
     ///
     /// It is never recorded: the call's `tool_call_finished` line holds what the model reads. A
@@ -279,6 +285,14 @@ pub enum Command {
         call_id: String,
         /// Run it once, or don't run it.
         decision: Decision,
+    },
+    /// Take the older turns out of the model's view before its next turn, however far under its limit
+    /// the session is. A `compacted` line answers it. With no older turn to take out by then, nothing
+    /// happens. One that comes while a prompt runs acts in that prompt, and else in the next one of
+    /// this process. When a cancel or a cap stops it, it acts in the prompt after that.
+    Compact {
+        /// What the model is asked to keep in its notes, in the user's words.
+        keep: Option<String>,
     },
     /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
     /// answers it. It is dropped while a prompt runs.
@@ -964,6 +978,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             cancel_waiting: false,
             closing: false,
             open_question: None,
+            asked_to_compact: None,
         },
         workspace: parts.workspace,
         prompt: last_prompt,
@@ -1668,7 +1683,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | EndReason::CostUnknown
             | EndReason::Refused
             | EndReason::OutputLimit
-            | EndReason::ContextFull
+            | EndReason::ContextFull { .. }
             | EndReason::ModelError { .. } => {
                 !finish_check::awaiting_answer(&self.log.lines, self.prompt)
             }
@@ -1684,6 +1699,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.write_arrived().await?;
             self.clear_pictures_if_due().await?;
             self.clear_if_due().await?;
+            if let Some(reason) = self.compact_if_due().await? {
+                return Ok(Some(reason));
+            }
             let request = self.next_request().await?;
             self.write(Entry::TurnStarted {
                 turn,
@@ -1693,7 +1711,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             match self.call_with_retries(&request, turn).await? {
                 CallOutcome::Reply(reply) => break reply.in_name_order(),
                 CallOutcome::Ended(reason) => return Ok(Some(reason)),
-                // The next pass clears a batch and sends the shorter request.
+                // The next pass clears a batch or compacts, and sends the shorter request.
                 CallOutcome::TooLong => {}
             }
         };
@@ -1701,7 +1719,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let cut_short = match reply.stop {
             StopReason::EndTurn | StopReason::ToolUse => None,
             StopReason::OutputLimit => Some(EndReason::OutputLimit),
-            StopReason::ContextFull => Some(EndReason::ContextFull),
+            StopReason::ContextFull => Some(EndReason::ContextFull { largest: None }),
             StopReason::Refused => Some(EndReason::Refused),
         };
         self.write(Entry::AssistantMessage {
@@ -2012,7 +2030,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
-            self.let_jobs_go_on();
+            self.inbox.jobs.go_on();
             self.write(finished(
                 call_id.to_owned(),
                 ToolStatus::RefusedByBoundary,
@@ -2535,7 +2553,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             TimeLimit::Command(limit)
         };
         let mut run = self.run_command(command, limit).await?;
-        let paused = self.let_jobs_go_on();
+        let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
@@ -3048,8 +3066,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             };
             let spread = spread_permille(&self.id, self.prompt, turn, attempt);
             let time_left = self.limits.time_left(self.prompt_time());
-            let clear_first = failure == ModelFailure::ContextTooLong
-                && can_clear_after_too_long(&self.log.lines);
+            let shorten_first =
+                failure == ModelFailure::ContextTooLong && can_shorten(&self.log.lines);
             let (wait, ends) = match retry_wait(&failure, attempt, spread) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
@@ -3059,11 +3077,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 // A wait that would outlast the prompt's time is not started.
                 Some(_) => (None, Some(EndReason::TimeCap)),
                 // Tried again at once, as a new request with less in it.
-                None if clear_first => match self.cap_after(usage.as_ref()) {
+                None if shorten_first => match self.cap_after(usage.as_ref()) {
                     Some(cap) => (None, Some(cap)),
                     None => (Some(Duration::ZERO), None),
                 },
-                None => (None, Some(end_after(&failure))),
+                None => (None, Some(end_after(&failure, &self.log.lines))),
             };
             self.write(Entry::ModelCallFailed {
                 turn,
@@ -3077,7 +3095,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if let Some(reason) = ends {
                 return Ok(CallOutcome::Ended(reason));
             }
-            if clear_first {
+            if shorten_first {
                 return Ok(CallOutcome::TooLong);
             }
             if let Some(wait) = wait {
@@ -3149,6 +3167,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let time_left = self.limits.time_left(self.prompt_time());
         let out_of_time = self.clock.sleep(time_left);
         let (sink, mut deltas) = DeltaSink::channel();
+        let mut progress = sink.progress();
         let call = self.model.call(request, &sink);
         tokio::pin!(out_of_time, call);
         let ended = loop {
@@ -3164,6 +3183,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Arrival::Decide { .. } => {}
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
+                // Before the text, which ends it.
+                Ok(()) = progress.changed() => {
+                    let newest = *progress.borrow_and_update();
+                    self.log.unsent.extend(newest.map(Event::ModelProgress));
+                }
                 Some(text) = deltas.recv() => {
                     self.log.unsent.push_back(Event::MessageDelta { turn, attempt, text });
                 }
@@ -3431,6 +3455,14 @@ struct Inbox<C> {
     closing: bool,
     /// The question a cut-off prompt was carried on with, until its call's turn comes.
     open_question: Option<OpenQuestion>,
+    /// A compaction that the user asked for, until the next turn.
+    asked_to_compact: Option<AskedToCompact>,
+}
+
+/// What came with the ask for a compaction.
+struct AskedToCompact {
+    /// What the model is to keep in its notes.
+    keep: Option<String>,
 }
 
 /// A question that was open when the session stopped, which the person can answer as soon as
@@ -3736,6 +3768,9 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::Compact { keep }) => {
+                    self.asked_to_compact = Some(AskedToCompact { keep });
+                }
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
             }
@@ -3764,6 +3799,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 Some(Command::Change(change)) => {
                     return Some(WithCutOff::Line(changed(change)));
                 }
+                Some(Command::Compact { keep }) => {
+                    self.asked_to_compact = Some(AskedToCompact { keep });
+                    continue;
+                }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
                 Some(Command::Close) | None => return None,
@@ -3784,6 +3823,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             | Command::ReadDifferences(_)
             | Command::ReadChanges
             | Command::Rewind(_) => None,
+            Command::Compact { keep } => {
+                self.asked_to_compact = Some(AskedToCompact { keep });
+                None
+            }
             Command::Close => {
                 self.closing = true;
                 Some(Arrival::Cancel)
@@ -3803,10 +3846,12 @@ fn changed(change: SessionChange) -> Entry {
     Entry::SessionChanged(Box::new(change))
 }
 
-/// How a prompt ends when a model call fails and is not tried again.
-pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
+/// How the prompt at the end of `lines` ends when a model call fails and is not tried again.
+pub(crate) fn end_after(failure: &ModelFailure, lines: &[Line]) -> EndReason {
     match failure {
-        ModelFailure::ContextTooLong => EndReason::ContextFull,
+        ModelFailure::ContextTooLong => EndReason::ContextFull {
+            largest: largest_after_compaction(lines),
+        },
         ModelFailure::RateLimited { .. }
         | ModelFailure::Overloaded
         | ModelFailure::ServerError
@@ -3817,6 +3862,7 @@ pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::LocalModelStopped { .. }
         | ModelFailure::UnexpectedStatus { .. }
         | ModelFailure::BadReply { .. } => EndReason::ModelError {
             failure: failure.clone(),

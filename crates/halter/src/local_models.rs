@@ -113,10 +113,12 @@ pub(crate) fn provider_on_this_machine(
                     window_tokens,
                     max_turns: first.model.max_turns,
                     reads_pictures: None,
+                    file_sha256: None,
                 },
                 price_usd_per_million_tokens: prices,
                 // Only a model with a known window can have old output cleared.
                 context: first.context.filter(|_| window_tokens.is_some()),
+                compaction: first.compaction,
                 guards: first.guards,
                 schema_version: first.schema_version,
             },

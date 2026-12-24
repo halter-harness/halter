@@ -308,6 +308,19 @@ impl SessionSandbox {
         Ok(self)
     }
 
+    /// This sandbox for a session whose commands may start Chromium for a test. On macOS that opens
+    /// the names its processes find each other by, and the system value that says whether the
+    /// machine is a virtual one, to commands and jobs alike. On Linux it changes nothing, since
+    /// Chromium needs neither there. Servers and hooks get nothing by it.
+    #[must_use]
+    pub fn with_test_browsers(mut self) -> SessionSandbox {
+        self.launcher = match self.launcher {
+            Launcher::Seatbelt(seatbelt) => Launcher::Seatbelt(seatbelt.with_test_browsers()),
+            Launcher::Bubblewrap(bubblewrap) => Launcher::Bubblewrap(bubblewrap),
+        };
+        self
+    }
+
     /// This sandbox for a session that was granted the credentials `names` when it started, with
     /// their values from `current`, Halter's own environment. No command gets one by this. They
     /// are hidden all the same wherever this process tells of what commands print or leave, since
@@ -491,7 +504,7 @@ impl SessionSandbox {
                     loopback: self.loopback == LoopbackPorts::Open,
                 };
                 let seatbelt = seatbelt
-                    .with_network(&rules, network)
+                    .for_job(&rules, network)
                     .reaching(reaches)
                     .serving(serves);
                 let ports = if serves.is_empty() {
@@ -1135,7 +1148,8 @@ mod tests {
         );
     }
 
-    /// The sandbox of a server that may reach `hosts`, in a session under Seatbelt.
+    /// The sandbox of a server that may reach `hosts`, in a session under Seatbelt whose commands may
+    /// start Chromium.
     fn server_under_seatbelt(hosts: &[&str]) -> (ProgramSandbox, Seatbelt) {
         let program = SandboxProgram::Seatbelt {
             entry: PathBuf::from("/usr/bin/halter"),
@@ -1149,7 +1163,8 @@ mod tests {
             [],
             WorkspaceAccess::Writable,
         )
-        .unwrap();
+        .unwrap()
+        .with_test_browsers();
         let settings = LocalServer {
             command: vec!["/bin/sh".to_owned()],
             credentials: Vec::new(),
@@ -1202,6 +1217,49 @@ mod tests {
         let (sandbox, seatbelt) = server_under_seatbelt(&[]);
         assert!(sandbox.proxy.is_none());
         assert!(!seatbelt.profile().contains("(remote ip"));
+    }
+
+    #[test]
+    fn test_browsers_open_a_name_and_a_value_to_commands_and_jobs_and_none_to_servers() {
+        let name = "MachPortRendezvousServer";
+        let sandbox = |program| {
+            let policy = Policy::default();
+            let access = WorkspaceAccess::Writable;
+            SessionSandbox::new(program, &paths(), &policy, &[], [], access).unwrap()
+        };
+        let entry = PathBuf::from("/usr/bin/halter");
+        let plain = sandbox(SandboxProgram::Seatbelt { entry });
+        let profile = |sandbox: &SessionSandbox| match &sandbox.launcher {
+            Launcher::Seatbelt(seatbelt) => seatbelt.profile().to_owned(),
+            Launcher::Bubblewrap(_) => panic!("the launcher is not Seatbelt"),
+        };
+        assert!(!profile(&plain).contains(name));
+
+        let opened = plain.clone().with_test_browsers();
+
+        let added = profile(&opened).replacen(&profile(&plain), "", 1);
+        assert_eq!(
+            added,
+            "(allow mach-register mach-lookup\n  (global-name-regex \
+             #\"^org\\.chromium\\.Chromium\\.MachPortRendezvousServer\\.[0-9]+$\"))\n\
+             (allow sysctl-read (sysctl-name \"kern.hv_vmm_present\"))\n"
+        );
+        let Launcher::Seatbelt(seatbelt) = &opened.launcher else {
+            panic!("the launcher is not Seatbelt");
+        };
+        assert!(!seatbelt.under(&opened.rules).profile().contains(name));
+        let job = |sandbox: &SessionSandbox| {
+            let Launcher::Seatbelt(seatbelt) = &sandbox.launcher else {
+                panic!("the launcher is not Seatbelt");
+            };
+            seatbelt.for_job(&sandbox.rules.for_job(), Network::NONE)
+        };
+        assert!(job(&opened).profile().contains(name));
+        assert!(!job(&plain).profile().contains(name));
+        let (_, server) = server_under_seatbelt(&[]);
+        for asked_for in [name, "kern.hv_vmm_present"] {
+            assert!(!server.profile().contains(asked_for), "{asked_for}");
+        }
     }
 
     #[test]

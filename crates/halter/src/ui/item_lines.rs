@@ -2,10 +2,12 @@
 //! text only: control characters are escaped and tabs are spaces, so nothing a model or a
 //! command printed can move the cursor or redraw the screen.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 pub(crate) use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, Totals};
+use halter_core::model::ModelProgress;
 use halter_core::picture::SavedPicture;
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
@@ -73,7 +75,7 @@ pub(crate) fn conversation_lines(
     theme: &Theme,
 ) -> Conversation {
     let unended = match activity {
-        Activity::Waiting(_) | Activity::Working => Unended::Running(now),
+        Activity::Waiting(..) | Activity::Working => Unended::Running(now),
         Activity::Idle | Activity::CutOff => Unended::CutOff,
     };
     let mut lines = Vec::new();
@@ -124,11 +126,11 @@ pub(crate) fn conversation_lines(
         }
         pictures.extend(pictures_of(item, layout, first..lines.len()));
     }
-    if let Activity::Waiting(since) = activity {
+    if let Activity::Waiting(since, progress) = activity {
         if gap {
             lines.push(rail_row(theme));
         }
-        lines.push(waiting_row(seconds_between(since, now), theme));
+        lines.push(waiting_row(progress, seconds_between(since, now), theme));
     }
     Conversation {
         lines,
@@ -460,13 +462,21 @@ fn end_words(end: &EndReason, totals: &Totals, seconds: u64) -> String {
     format!("{} It took {}{cost}.", why_it_ended(end), duration(seconds))
 }
 
-/// The end of the rail while the model has sent nothing back yet, with a counter of seconds.
-fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
+/// The end of the rail while the model has sent nothing back yet, with what a model on this machine
+/// does until then and a counter of seconds.
+fn waiting_row(progress: Option<ModelProgress>, seconds: u64, theme: &Theme) -> Line<'static> {
+    let doing = match progress {
+        Some(ModelProgress::Loading) => "loading the model".to_owned(),
+        Some(ModelProgress::Reading { read, tokens }) if read < tokens => {
+            format!("processing the prompt, {}%", percent_read(read, tokens))
+        }
+        Some(ModelProgress::Reading { .. }) | None => "waiting for the model".to_owned(),
+    };
     Line::from(vec![
         Span::raw(" ".repeat(MARGIN)),
         Span::styled(marks::RAIL_RUNNING, Style::new().fg(theme.teal)),
         Span::raw("  "),
-        Span::styled("waiting for the model", Style::new().fg(theme.teal)),
+        Span::styled(doing, Style::new().fg(theme.teal)),
         Span::styled(
             format!(", {}", duration(seconds)),
             Style::new().fg(theme.faint),
@@ -474,9 +484,14 @@ fn waiting_row(seconds: u64, theme: &Theme) -> Line<'static> {
     ])
 }
 
+/// How much of a prompt is read, rounded down, so 100 means that all of it is.
+fn percent_read(read: u64, tokens: u64) -> u64 {
+    read.saturating_mul(100) / tokens.max(1)
+}
+
 /// Why a prompt ended, in a sentence.
-fn why_it_ended(end: &EndReason) -> &'static str {
-    match end {
+fn why_it_ended(end: &EndReason) -> Cow<'static, str> {
+    let words = match end {
         EndReason::Completed => "Done.",
         EndReason::TurnCap => "Halter stopped at the turn limit.",
         EndReason::TimeCap => "Halter stopped at the time limit.",
@@ -485,11 +500,21 @@ fn why_it_ended(end: &EndReason) -> &'static str {
         EndReason::Cancelled => "Stopped.",
         EndReason::Refused => "The model declined.",
         EndReason::OutputLimit => "The reply was cut off at the output token limit.",
-        EndReason::ContextFull => "The context window is full.",
+        EndReason::ContextFull { largest: None } => "The context window is full.",
+        EndReason::ContextFull {
+            largest: Some(largest),
+        } => {
+            return format!(
+                "The next request is over the context limit even with the older turns compacted. \
+                 Its largest part is {largest}. Rewind to before it, or start a new session."
+            )
+            .into();
+        }
         EndReason::CheckFailed => "The check still fails.",
         EndReason::CheckNotRun => "The check did not run to its end.",
         EndReason::ModelError { .. } => "The model call failed.",
-    }
+    };
+    words.into()
 }
 
 /// A count of tokens as the screen writes it, such as `850`, `42.1K` or `1.2M`.
@@ -631,7 +656,7 @@ mod tests {
     use crate::ui::theme::DARK;
 
     #[test]
-    fn a_prompt_that_the_check_ended_says_what_became_of_it() {
+    fn a_prompt_that_the_check_or_its_size_ended_says_what_became_of_it() {
         let totals = Totals {
             turns: 3,
             usage: halter_core::model::Usage::default(),
@@ -644,6 +669,20 @@ mod tests {
         assert_eq!(
             end_words(&EndReason::CheckNotRun, &totals, 102),
             "The check did not run to its end. It took 1m 42s."
+        );
+        let largest = halter_core::event::LargestPart {
+            part: halter_core::event::RequestPart::Digests,
+            seq: None,
+            tokens: 90_000,
+        };
+        let too_large = EndReason::ContextFull {
+            largest: Some(largest),
+        };
+        assert_eq!(
+            end_words(&too_large, &totals, 102),
+            "The next request is over the context limit even with the older turns compacted. Its \
+             largest part is the digests of the older turns, about 90K tokens. Rewind to before \
+             it, or start a new session. It took 1m 42s."
         );
     }
 

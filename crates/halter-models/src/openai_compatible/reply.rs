@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use futures_util::Stream;
 use halter_core::model::{
-    Block, DeltaSink, ModelFailure, ModelReply, Provider, ProviderContent, StopReason, Usage,
+    Block, DeltaSink, ModelFailure, ModelProgress, ModelReply, Provider, ProviderContent,
+    StopReason, Usage,
 };
 use serde_json::{Map, Value, json};
 
@@ -97,6 +98,12 @@ impl ReplyBuilder {
             let counts = usage(&chunk["usage"]);
             self.usage = Some(counts);
             deltas.report_usage(counts);
+        }
+        let reading = &chunk["prompt_progress"];
+        if let (Some(read), Some(tokens)) =
+            (reading["processed"].as_u64(), reading["total"].as_u64())
+        {
+            deltas.report_progress(ModelProgress::Reading { read, tokens });
         }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             self.apply_choice(choice, deltas)?;

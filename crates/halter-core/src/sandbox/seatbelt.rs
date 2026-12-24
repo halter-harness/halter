@@ -18,6 +18,7 @@ use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
 use crate::sandbox::own_ports::MemberNumbers;
 use crate::sandbox::pause_pipes::PauseNumbers;
+use crate::sandbox::process_lists::ListNumbers;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -111,6 +112,8 @@ pub struct PassedPipes {
     pub status: RawFd,
     /// Over which Halter has everything inside paused, for a sandbox that may be.
     pub pause: Option<PauseNumbers>,
+    /// Over which the binary asks for the system's processes, to pause those inside.
+    pub lists: Option<ListNumbers>,
     /// Over which Halter asks who is inside, for a job that serves ports.
     pub members: Option<MemberNumbers>,
 }
@@ -143,6 +146,17 @@ const TRUST_RULES: &str = r#"(allow mach-lookup
   (global-name "com.apple.trustd.agent")
   (global-name "com.apple.ocspd"))"#;
 
+/// What Chromium's processes find each other by, when it is started for a test. Each start makes
+/// such a name with its process number and answers only to the processes it started. A command
+/// that takes a name first keeps that one browser from starting, and learns nothing. Chrome, as
+/// the user has it, goes by another name.
+///
+/// The system value says whether the machine is a virtual one. Chromium asks when a page loads a
+/// file such as a style sheet, and ends the page when it gets no answer.
+const TEST_BROWSER_RULES: &str = r#"(allow mach-register mach-lookup
+  (global-name-regex #"^org\.chromium\.Chromium\.MachPortRendezvousServer\.[0-9]+$"))
+(allow sysctl-read (sysctl-name "kern.hv_vmm_present"))"#;
+
 /// The name of the parameter that holds the halter binary's path.
 const ENTRY_PARAMETER: &str = "ENTRY";
 
@@ -172,6 +186,14 @@ impl Seatbelt {
         profile.allow_unix_sockets(rules);
         profile.allow_network(network);
         profile.finish(entry)
+    }
+
+    /// This profile, and with it a command can start Chromium as a test does.
+    #[must_use]
+    pub(crate) fn with_test_browsers(mut self) -> Seatbelt {
+        self.profile.push_str(TEST_BROWSER_RULES);
+        self.profile.push('\n');
+        self
     }
 
     /// The profile for the program of an extension, started by the same halter binary. The
@@ -204,16 +226,22 @@ impl Seatbelt {
         profile.finish(&self.entry)
     }
 
-    /// The profile for the same halter binary under `rules`, with no network.
+    /// The profile for the same halter binary under `rules`, with no network and no test browsers.
     #[must_use]
     pub fn under(&self, rules: &FileRules) -> Seatbelt {
-        self.with_network(rules, Network::NONE)
+        Seatbelt::new(rules, &self.entry, Network::NONE)
     }
 
-    /// The profile for the same halter binary under `rules` and `network`.
+    /// The profile for a job of the same session under `rules` and `network`. It can start Chromium
+    /// as a test does where this one can.
     #[must_use]
-    pub(crate) fn with_network(&self, rules: &FileRules, network: Network) -> Seatbelt {
-        Seatbelt::new(rules, &self.entry, network)
+    pub(crate) fn for_job(&self, rules: &FileRules, network: Network) -> Seatbelt {
+        let seatbelt = Seatbelt::new(rules, &self.entry, network);
+        if self.profile.contains(TEST_BROWSER_RULES) {
+            seatbelt.with_test_browsers()
+        } else {
+            seatbelt
+        }
     }
 
     /// The same profile, under which a command also reaches these `ports` of the computer.
@@ -246,6 +274,7 @@ impl Seatbelt {
         let PassedPipes {
             status,
             pause,
+            lists,
             members,
         } = pipes;
         let mut arguments = self.profile_arguments();
@@ -254,6 +283,7 @@ impl Seatbelt {
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push(format!("{STATUS_FD_FLAG}={status}").into());
         arguments.extend(pause.into_iter().flat_map(PauseNumbers::arguments));
+        arguments.extend(lists.into_iter().flat_map(ListNumbers::arguments));
         arguments.extend(members.into_iter().flat_map(MemberNumbers::arguments));
         arguments.push("--".into());
         arguments
@@ -672,6 +702,7 @@ mod tests {
     const ONLY_A_STATUS: PassedPipes = PassedPipes {
         status: 9,
         pause: None,
+        lists: None,
         members: None,
     };
 

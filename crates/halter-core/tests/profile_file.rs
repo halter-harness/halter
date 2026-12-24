@@ -4,7 +4,7 @@ use std::path::Path;
 
 use halter_core::guards::Guards;
 use halter_core::model::{Effort, Provider};
-use halter_core::profile::{ContextSettings, Prices, Profile, ProfileError};
+use halter_core::profile::{CompactionSettings, ContextSettings, Prices, Profile, ProfileError};
 
 /// The example profile from the docs, with made-up names.
 const EXAMPLE: &str = r#"
@@ -94,6 +94,48 @@ fn an_openai_responses_profile_may_leave_out_its_endpoint() {
     let profile = read(&text).unwrap();
     assert_eq!(profile.model.provider, Provider::OpenaiResponses);
     assert_eq!(profile.model.base_url, None);
+}
+
+#[test]
+fn a_local_profile_names_a_file_in_place_of_a_server() {
+    let file = "0a".repeat(32);
+    let local = format!(
+        "schema_version = 1\n[model]\nprovider = \"local\"\nid = \"example-8b\"\n\
+         file_sha256 = \"{file}\"\nwindow_tokens = 65536\n"
+    );
+    let profile = read(&local).unwrap();
+    assert_eq!(profile.model.provider, Provider::Local);
+    assert_eq!(profile.model.file_sha256.as_deref(), Some(file.as_str()));
+
+    let refused = |text: &str| read(text).unwrap_err().to_string();
+    let no_checksum = "a local profile must give the SHA-256 checksum of its model's file in \
+                       file_sha256";
+    for other in ["0A".repeat(32), "0a".repeat(31), "0g".repeat(32)] {
+        assert_eq!(refused(&local.replace(&file, &other)), no_checksum);
+    }
+    let without = local.replace(&format!("file_sha256 = \"{file}\"\n"), "");
+    assert_eq!(refused(&without), no_checksum);
+    for server in [
+        "base_url = \"http://localhost:8080/v1\"",
+        "api_key_env = \"MADE_UP\"",
+    ] {
+        assert_eq!(
+            refused(&format!("{local}{server}\n")),
+            "a local profile takes no base_url and no api_key_env, since Halter runs the model"
+        );
+    }
+    assert_eq!(
+        refused(&local.replace("window_tokens = 65536\n", "")),
+        "a local profile must give window_tokens in [model]"
+    );
+    let of_a_server = example_with(
+        "effort = \"high\"",
+        &format!("effort = \"high\"\nfile_sha256 = \"{file}\""),
+    );
+    assert_eq!(
+        refused(&of_a_server),
+        "file_sha256 is only for a profile whose provider is local"
+    );
 }
 
 #[test]
@@ -452,6 +494,35 @@ fn the_context_table_is_part_of_the_hash_only_when_given() {
     assert!(serde_json::to_string(&with).unwrap().ends_with(
         r#""context":{"clear_at_tokens":160000,"keep_results":10,"clear_at_least_tokens":20000}}"#
     ));
+}
+
+#[test]
+fn a_compaction_table_is_on_unless_it_says_otherwise_and_takes_a_limit_from_40_000() {
+    let with = |lines: &str| read(&format!("{EXAMPLE}\n[compaction]\n{lines}\n"));
+    let settings = |lines: &str| with(lines).unwrap().compaction;
+    let expected = |on, limit_tokens| Some(CompactionSettings { on, limit_tokens });
+    assert_eq!(read(EXAMPLE).unwrap().compaction, None);
+    assert_eq!(settings(""), expected(true, None));
+    assert_eq!(settings("on = false"), expected(false, None));
+    assert_eq!(
+        settings("limit_tokens = 40000"),
+        expected(true, Some(40_000))
+    );
+    let error = with("limit_tokens = 39999").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "limit_tokens in [compaction] must be 40000 or more"
+    );
+    let error = with("limit = 50000").unwrap_err();
+    assert!(matches!(error, ProfileError::UnknownKey(_)), "got {error}");
+}
+
+#[test]
+fn the_compaction_table_is_part_of_the_hash_only_when_given() {
+    let json = |text: &str| serde_json::to_string(&read(text).unwrap()).unwrap();
+    assert!(!json(EXAMPLE).contains("compaction"));
+    let with = json(&format!("{EXAMPLE}\n[compaction]\n"));
+    assert!(with.ends_with(r#""compaction":{"on":true}}"#), "{with}");
 }
 
 #[test]

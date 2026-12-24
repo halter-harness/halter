@@ -1,8 +1,10 @@
 //! What the next request holds once older turns were compacted.
 
+use halter_core::compacted_view::read_in_place;
 use halter_core::context::build_request;
 use halter_core::event::Line;
 use halter_core::model::{Message, ToolResult};
+use halter_core::request_estimate::conversation_tokens;
 use serde_json::{Value, json};
 
 use crate::made_up_record::{LONG_RUN_RECORD, Record};
@@ -78,6 +80,22 @@ fn the_digests_and_the_users_words_stand_between_the_first_message_and_the_newes
 }
 
 #[test]
+fn what_the_model_reads_in_place_of_the_older_turns_is_there_to_show_only_after_a_compaction() {
+    let (mut record, through_seq) = two_turns();
+    assert_eq!(read_in_place(&record.lines), None);
+    record.compact(through_seq, "Digest one.\n", "The first words.\n");
+    let through_seq = record.run("make three", 0, "three\n");
+    record.add(
+        "compacted",
+        compacted(through_seq, "Digest two.\n", "All the words.\n", &json!([])),
+    );
+    assert_eq!(
+        read_in_place(&record.lines).as_deref(),
+        Some("Digest one.\n\nDigest two.\n\nAll the words.\n")
+    );
+}
+
+#[test]
 fn a_reply_from_after_the_compaction_keeps_its_reasoning_and_the_request_only_grows() {
     let (mut record, through_seq) = two_turns();
     record.add("compacted", compacted(through_seq, "D1", "W1", &json!([])));
@@ -120,6 +138,35 @@ fn a_message_after_the_last_line_that_left_stands_in_its_own_place() {
         messages(&record.lines)[3..],
         ["user: The check failed.", "model: Looking.*"]
     );
+}
+
+#[test]
+fn a_job_from_before_a_compaction_is_still_told_of_when_it_ends() {
+    let mut record = Record::new();
+    record.prompt("Fix the dates.");
+    let started = json!({"job": 1, "call_id": "call_1", "command": "make all", "ports": [],
+        "output_file": "outputs/job-1.txt"});
+    record.run("make one", 0, "one\n");
+    record.add("job_started", started);
+    let through_seq = record.run("make two", 0, "two\n") + 1;
+    record.turn(5_000, 10, 20);
+    record.compact(through_seq, "Digest 1.", "");
+    let before = conversation_tokens(&record.lines).expect("a reply has a count");
+    let path = "p".repeat(400);
+    let ended = json!({"job": 1, "ending": "closed_file_opened", "path": path, "ran_ms": 5_000,
+        "output_bytes": 5});
+    record.add("job_ended", ended);
+
+    let told = messages(&record.lines).pop().expect("there are messages");
+    let told = told.strip_prefix("user: ").expect("Halter says it");
+    assert!(
+        told.starts_with("Halter: job 1 (make all) was stopped after 5s"),
+        "{told}"
+    );
+    assert!(told.contains(&path), "{told}");
+    let counted = conversation_tokens(&record.lines).expect("a reply has a count") - before;
+    let bytes = told.len() as u64;
+    assert!((bytes / 4 - 4..=bytes / 4).contains(&counted), "{counted}");
 }
 
 #[test]

@@ -1,5 +1,8 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
+#[path = "session/compacting.rs"]
+mod compacting;
+
 use std::collections::HashSet;
 use std::fs;
 use std::future::{Future, pending};
@@ -19,8 +22,8 @@ use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, ProfileDefaults};
 use halter_core::model::{
-    Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelReply, ModelRequest,
-    Provider, ProviderContent, StopReason, Usage,
+    Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelProgress, ModelReply,
+    ModelRequest, Provider, ProviderContent, StopReason, Usage,
 };
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -272,6 +275,7 @@ impl Running {
                 .filter_map(|event| match event {
                     Event::Recorded(line) => Some(line.clone()),
                     Event::MessageDelta { .. }
+                    | Event::ModelProgress(_)
                     | Event::ToolOutput { .. }
                     | Event::CheckpointProgress(_)
                     | Event::CheckpointStore(_)
@@ -693,6 +697,50 @@ async fn each_turn_records_the_hash_of_the_request_the_model_got() {
     }
 }
 
+/// Says how far it is, twice before the session can look, and then replies.
+struct ReportingModel;
+
+impl ModelClient for ReportingModel {
+    async fn call(
+        &self,
+        _request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        deltas.report_progress(ModelProgress::Loading);
+        tokio::task::yield_now().await;
+        for read in [1, 2] {
+            deltas.report_progress(ModelProgress::Reading { read, tokens: 2 });
+        }
+        deltas.push("all done");
+        tokio::task::yield_now().await;
+        done("all done")
+    }
+}
+
+#[tokio::test]
+async fn the_newest_word_on_how_far_a_model_is_comes_before_its_text() {
+    let scratch = Scratch::new();
+    let running = Running::start(&scratch, limits(), &clock(), ReportingModel);
+    let ended = running.end().await;
+    let live: Vec<&Event> = ended
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::ModelProgress(_) | Event::MessageDelta { .. }))
+        .collect();
+    assert_eq!(
+        live,
+        [
+            &Event::ModelProgress(ModelProgress::Loading),
+            &Event::ModelProgress(ModelProgress::Reading { read: 2, tokens: 2 }),
+            &Event::MessageDelta {
+                turn: 1,
+                attempt: 1,
+                text: "all done".to_owned(),
+            },
+        ]
+    );
+}
+
 #[tokio::test]
 async fn text_arrives_before_the_reply_it_belongs_to() {
     let (ended, _scratch) = run(vec![done("all done")], limits()).await;
@@ -800,7 +848,10 @@ async fn a_reply_cut_short_ends_the_prompt_and_runs_none_of_its_calls() {
     for (stop, end) in [
         (StopReason::Refused, EndReason::Refused),
         (StopReason::OutputLimit, EndReason::OutputLimit),
-        (StopReason::ContextFull, EndReason::ContextFull),
+        (
+            StopReason::ContextFull,
+            EndReason::ContextFull { largest: None },
+        ),
     ] {
         let script = vec![reply(stop, vec![shell("call_1", "touch ran")])];
         let (ended, scratch) = run(script, limits()).await;
@@ -1082,7 +1133,7 @@ async fn a_garbled_reply_is_tried_once_more() {
 async fn a_request_too_long_for_the_model_ends_the_prompt_as_context_full() {
     let (ended, model) = run_failing(vec![ModelFailure::ContextTooLong], limits()).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
     assert_eq!(model.requests().len(), 1);
 }
 
@@ -2389,7 +2440,7 @@ async fn a_second_refusal_after_the_clear_ends_the_prompt_as_context_full() {
     ];
     let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
     assert_eq!(
         ended.failures(),
         [
@@ -2409,7 +2460,7 @@ async fn a_refusal_with_nothing_left_to_clear_ends_the_prompt_as_context_full() 
     ];
     let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
     assert_eq!(ended.failures(), [(1, ModelFailure::ContextTooLong, None)]);
     assert_eq!(clears(&ended), Vec::<(u64, String)>::new());
     assert_eq!(model.requests().len(), 2);
@@ -2450,6 +2501,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
                 finished_seen |= matches!(line.entry, Entry::ToolCallFinished { .. });
             }
             Event::MessageDelta { .. }
+            | Event::ModelProgress(_)
             | Event::CheckpointProgress(_)
             | Event::CheckpointStore(_)
             | Event::RewindPreview { .. }
@@ -2483,6 +2535,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                     "the command ended before its output was passed on"
                 ),
                 Event::MessageDelta { .. }
+                | Event::ModelProgress(_)
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }

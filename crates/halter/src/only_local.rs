@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use halter_core::model::Provider;
 use halter_core::person_at::PersonAt;
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::ModelSettings;
@@ -66,6 +67,9 @@ pub(crate) fn whose_file(only_local: OnlyLocal) -> &'static str {
 /// server that Halter can't see through counts as local, since the user chose it. Asks the server
 /// as [`check_is_local`] does.
 fn why_not_local(model: &ModelSettings) -> Option<String> {
+    if model.provider == Provider::Local {
+        return None;
+    }
     let Some((address, port)) = address_here(model) else {
         return Some(format!("{} runs elsewhere", model.id));
     };
@@ -80,7 +84,7 @@ fn why_not_local(model: &ModelSettings) -> Option<String> {
 
 /// Whether `model` is reached on this machine. Its server may still send it on.
 pub(crate) fn is_reached_here(model: &ModelSettings) -> bool {
-    address_here(model).is_some()
+    model.provider == Provider::Local || address_here(model).is_some()
 }
 
 /// The address and the port on this machine that `model` is reached on, or none for one that runs
