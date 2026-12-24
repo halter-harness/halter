@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::active_path::active_path;
 use crate::attached_files::tag_not_closed_in;
 use crate::context::last_words;
+use crate::cut_text::both_ends;
 use crate::event::{Entry, Line};
 use crate::helper::{Helper, SharedModel};
 use crate::helper_run::HelperRole;
@@ -19,6 +20,7 @@ mod what_ran;
 
 pub(crate) use faults::{answer_to_a_report, faults_in, report_tool};
 pub(crate) use points::points_in;
+pub(crate) use what_ran::what_ran;
 
 /// What an inspector is told before anything else, when nobody chose other words.
 pub const INSTRUCTIONS: &str = include_str!("prompt/inspector.md");
@@ -52,6 +54,9 @@ pub fn inspector(profile: Profile, model: SharedModel) -> Helper {
     }
 }
 
+/// The most characters of the changes that an inspector is shown, about 40,000 tokens.
+const MOST_CHANGED: usize = 160_000;
+
 /// What an inspection is about.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToInspect {
@@ -72,31 +77,20 @@ pub struct ToInspect {
 }
 
 impl ToInspect {
-    /// The work of the session of `lines`, which left `changed` where `files_before` were.
+    /// The work of the session of `lines`, which left `changed` where `files_before` were. The middle
+    /// of a very long change is left out.
     #[must_use]
-    pub fn of_session(lines: &[Line], changed: String, files_before: BTreeSet<String>) -> Self {
+    pub fn of_session(lines: &[Line], changed: &str, files_before: BTreeSet<String>) -> Self {
         let path = active_path(lines);
-        let messages = path.iter().filter_map(|line| match &line.entry {
-            Entry::PromptStarted { text, attached, .. }
-            | Entry::UserMessage { text, attached, .. } => {
-                let not_shown = if attached.is_empty() {
-                    ""
-                } else {
-                    FILES_NOT_SHOWN
-                };
-                Some(format!("{text}{not_shown}"))
-            }
-            _ => None,
-        });
         let instructions = path.first().and_then(|line| match &line.entry {
             Entry::SessionStarted(manifest) => manifest.project_instructions.clone(),
             _ => None,
         });
         ToInspect {
-            messages: messages.collect(),
+            messages: user_messages(&path, FILES_NOT_SHOWN),
             project_instructions: instructions,
             ran: what_ran::what_ran(&path),
-            changed,
+            changed: both_ends(changed, MOST_CHANGED, ". The project's folder holds it all"),
             claim: last_words(&path),
             files_before,
         }
@@ -128,9 +122,26 @@ impl ToInspect {
     }
 }
 
+/// What the user wrote on `path`, oldest first, each message word for word, with `files_not_shown`
+/// below one that files came with.
+pub(crate) fn user_messages(path: &[&Line], files_not_shown: &str) -> Vec<String> {
+    let messages = path.iter().filter_map(|line| match &line.entry {
+        Entry::PromptStarted { text, attached, .. } | Entry::UserMessage { text, attached, .. } => {
+            let not_shown = if attached.is_empty() {
+                ""
+            } else {
+                files_not_shown
+            };
+            Some(format!("{text}{not_shown}"))
+        }
+        _ => None,
+    });
+    messages.collect()
+}
+
 /// `text` between tags that say what it is. It can't hold the closing one, so nothing in it passes for
 /// words of Halter's.
-fn block(name: &str, text: &str) -> String {
+pub(crate) fn block(name: &str, text: &str) -> String {
     let name = tag_not_closed_in(name, text);
     format!("<{name}>\n{}\n</{name}>\n\n", text.trim_end())
 }

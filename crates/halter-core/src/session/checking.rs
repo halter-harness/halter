@@ -7,6 +7,7 @@ use super::{
     Before, EndReason, Entry, Guard, LEFT_COMMAND_ENDS_WITHIN, Session, SessionError, changed,
     millis,
 };
+use crate::advisor::FAILED_TWICE_TEXT;
 use crate::clock::Clock;
 use crate::event::{CheckSetting, SessionChange};
 use crate::model::ModelClient;
@@ -89,7 +90,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 }
                 Verdict::Failed => {
                     let cut_off = untold_cut_off_jobs(&self.log.lines);
-                    let text = check_failed_message(&command, &run, &cut_off);
+                    let mut text = check_failed_message(&command, &run, &cut_off);
+                    if rounds(&self.log.lines, self.prompt) == 1 && self.can_ask_the_advisor() {
+                        text.push_str(FAILED_TWICE_TEXT);
+                    }
                     self.tell_of_check(Guard::Check, text).await?;
                     Ok(None)
                 }

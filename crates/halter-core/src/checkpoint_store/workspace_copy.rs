@@ -231,6 +231,7 @@ impl WorkspaceCopy {
                 left_out: Vec::new(),
                 unnamed: 0,
                 not_known: NotKnown::default(),
+                changed_unknown: NotKnown::default(),
                 modes: FileModes::from_most(stored.modes.iter().map(|(_, mode)| *mode)),
                 repository: None,
                 outside_rules: Some(before.rules.clone()),
@@ -324,9 +325,9 @@ fn remove_own_file(store: &StoreGit, id: &str) -> Result<(), CheckpointFailure> 
 ///
 /// `progress` hears how far it is when many files changed.
 ///
-/// Returns none when there is no copy yet. It also returns none when a change at one of `paths` can
-/// change what is ignored in the whole workspace, or the rules outside it changed, and then the copy
-/// starts anew.
+/// Returns none when there is no copy yet. It also returns none when a change at one of `paths`
+/// can change what is ignored in the whole workspace, or the rules outside it changed, and then
+/// the copy starts anew.
 ///
 /// All else is as [`take_snapshot_of_changes`] says. Killed or failed at any point, it can be
 /// called again with the same paths.
@@ -358,8 +359,8 @@ pub fn take_snapshot_on_copy(
     Ok(taken)
 }
 
-/// Whether the ignore rules outside the workspace are those that held when the copy with this `note`
-/// began.
+/// Whether the ignore rules outside the workspace are those that held when the copy with this
+/// `note` began.
 fn has_todays_rules(note: &SnapshotNote, git: &WorkspaceGit) -> bool {
     note.outside_rules == Some(git.outside_rules())
 }
