@@ -12,6 +12,9 @@ use serde_json::Value;
 use crate::active_path::active_path;
 use crate::changed_profile::{RepliesNow, profile_now};
 use crate::event::{Entry, Line, ToolStatus};
+use crate::job_ending::JobEnding;
+use crate::job_input::JOB;
+use crate::job_texts::ended_line;
 use crate::manifest::Manifest;
 use crate::message_file::{MessageFile, sent_as_pictures};
 use crate::model::{
@@ -246,6 +249,20 @@ struct Messages<'a> {
     replies: RepliesNow,
     /// How many calls have a new id so far.
     renamed: u32,
+    /// The commands of the jobs that were started so far, by number.
+    job_commands: BTreeMap<u32, String>,
+    /// The call to the job tool that is running.
+    job_call: Option<JobCall>,
+}
+
+/// A running call about a background job. Its result says how the job ended, so a line about that
+/// end is needed only when the call gets no result of its own.
+struct JobCall {
+    call_id: String,
+    /// The job's number, or none until a start has given it one.
+    job: Option<u32>,
+    /// The line about its end, if it has ended since the call began.
+    ended: Option<String>,
 }
 
 struct OpenCall {
@@ -343,6 +360,24 @@ impl Messages<'_> {
                     self.end_turn();
                 }
             }
+            Entry::ToolCallStarted {
+                call_id,
+                name,
+                input,
+                ..
+            } => self.begin_job_call(call_id, name, input),
+            Entry::JobStarted {
+                job,
+                call_id,
+                command,
+                ..
+            } => self.add_started_job(*job, call_id, command),
+            Entry::JobEnded {
+                job,
+                ending,
+                ran_ms,
+                ..
+            } => self.add_ended_job(*job, ending, *ran_ms),
             Entry::ToolCallFinished {
                 call_id,
                 status,
@@ -351,31 +386,13 @@ impl Messages<'_> {
                 pictures,
                 ..
             } => {
-                let saved = output_file
-                    .as_deref()
-                    .or_else(|| self.saved_copy(pictures, line.seq));
-                let (output, pictures) =
-                    self.with_lines_for_left_out(line.seq, output, unnamed(pictures));
-                let cleared = self
-                    .cleared_through
-                    .is_some_and(|through| line.seq <= through);
-                self.answer(
-                    line.seq,
-                    ToolResult {
-                        call_id: call_id.clone(),
-                        output,
-                        is_error: *status != ToolStatus::Completed,
-                        cleared,
-                        cleared_line: None,
-                        pictures,
-                    },
-                    saved,
-                )?;
+                self.end_job_call(call_id, *status);
+                let output_file = output_file.as_deref();
+                self.add_result(line.seq, call_id, *status, output, output_file, pictures)?;
             }
             Entry::SessionStarted(_)
             | Entry::ModelCallFailed { .. }
             | Entry::ModelCallStopped { .. }
-            | Entry::ToolCallStarted { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
@@ -387,8 +404,6 @@ impl Messages<'_> {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
-            | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -396,6 +411,29 @@ impl Messages<'_> {
             | Entry::PromptEnded { .. } => {}
         }
         Ok(())
+    }
+
+    /// Adds the result of the call `call_id` in the line `seq`.
+    fn add_result<'p>(
+        &mut self,
+        seq: u64,
+        call_id: &str,
+        status: ToolStatus,
+        output: &str,
+        output_file: Option<&'p str>,
+        pictures: &'p [SavedPicture],
+    ) -> Result<(), ContextError> {
+        let saved = output_file.or_else(|| self.saved_copy(pictures, seq));
+        let (output, pictures) = self.with_lines_for_left_out(seq, output, unnamed(pictures));
+        let result = ToolResult {
+            call_id: call_id.to_owned(),
+            output,
+            is_error: status != ToolStatus::Completed,
+            cleared: self.cleared_through.is_some_and(|through| seq <= through),
+            cleared_line: None,
+            pictures,
+        };
+        self.answer(seq, result, saved)
     }
 
     /// The words and the pictures of the user's message in the line `seq`, below what the model is
@@ -498,6 +536,49 @@ impl Messages<'_> {
             self.end_turn();
         }
         Ok(())
+    }
+
+    /// Notes that a call began, which may be one to the job tool.
+    fn begin_job_call(&mut self, call_id: &str, name: &str, input: &Value) {
+        self.job_call = (name == JOB).then(|| JobCall {
+            call_id: call_id.to_owned(),
+            job: input["job"].as_u64().and_then(|job| job.try_into().ok()),
+            ended: None,
+        });
+    }
+
+    /// Notes the job that the call `call_id` started.
+    fn add_started_job(&mut self, job: u32, call_id: &str, command: &str) {
+        self.job_commands.insert(job, command.to_owned());
+        if let Some(call) = &mut self.job_call
+            && call.call_id == call_id
+        {
+            call.job = Some(job);
+        }
+    }
+
+    /// Adds the line about a job's end, unless the result of a running call tells of it. A job that
+    /// was started in a part of the conversation that a rewind took back gets none.
+    fn add_ended_job(&mut self, job: u32, ending: &JobEnding, ran_ms: Option<u64>) {
+        let Some(command) = self.job_commands.get(&job) else {
+            return;
+        };
+        let line = ended_line(job, command, ending, ran_ms);
+        match &mut self.job_call {
+            Some(call) if call.job == Some(job) => call.ended = Some(line),
+            Some(_) | None => self.add_to_turn(line, Vec::new()),
+        }
+    }
+
+    /// Ends the running call to the job tool, if it is the one that got its result now. A result
+    /// that a later process wrote says nothing of the job.
+    fn end_job_call(&mut self, call_id: &str, status: ToolStatus) {
+        let ended = self.job_call.take_if(|call| call.call_id == call_id);
+        if let Some(line) = ended.and_then(|call| call.ended)
+            && status == ToolStatus::Unknown
+        {
+            self.add_to_turn(line, Vec::new());
+        }
     }
 
     /// Adds a message that came while a prompt ran, after the turn it came in.

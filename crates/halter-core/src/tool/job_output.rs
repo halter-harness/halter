@@ -12,6 +12,7 @@ use crate::grant::Mask;
 use crate::tool::job_file::JobFile;
 use crate::tool::kept_ends::{KeptEnds, Shown, whole_chars_end};
 use crate::tool::output_file::{NotSaved, OutputFolder};
+use crate::tool::recent_output::RecentOutput;
 use crate::tool::shell::OutputSink;
 
 /// How long an ended job waits for its last output to reach a slow disk.
@@ -30,7 +31,10 @@ pub struct JobOutput {
 struct Printed {
     /// What nobody has taken yet.
     unseen: KeptEnds,
+    recent: RecentOutput,
     bytes: u64,
+    /// How many of the bytes somebody has taken.
+    seen: u64,
     incomplete: Option<Incomplete>,
 }
 
@@ -61,8 +65,10 @@ impl JobOutput {
     /// prints more or ends.
     pub fn take_unseen(&self) -> Unseen {
         let mut unseen = KeptEnds::default();
-        self.printed
-            .send_modify(|printed| unseen = std::mem::take(&mut printed.unseen));
+        self.printed.send_modify(|printed| {
+            unseen = std::mem::take(&mut printed.unseen);
+            printed.seen = printed.bytes;
+        });
         let Shown {
             text,
             left_out,
@@ -90,6 +96,36 @@ impl JobOutput {
         let mut printed = self.printed.subscribe();
         // `self` holds the sender, so the wait cannot fail.
         let _ = printed.wait_for(|printed| !printed.unseen.is_empty()).await;
+    }
+
+    /// Waits until the job has printed `text` in output that nobody has taken yet. One that was
+    /// printed more than 1 MB ago doesn't count.
+    pub async fn printed_text(&self, text: &str) {
+        let mut printed = self.printed.subscribe();
+        let mut looked_through = printed.borrow().seen;
+        loop {
+            {
+                let printed = printed.borrow_and_update();
+                if printed.recent.holds_after(text, looked_through) {
+                    return;
+                }
+                looked_through = printed.bytes;
+            }
+            // `self` holds the sender, so the wait cannot fail.
+            let _ = printed.changed().await;
+        }
+    }
+
+    /// Whether `text` is in output that nobody has taken yet, as [`JobOutput::printed_text`] looks
+    /// for it.
+    pub fn has_unseen(&self, text: &str) -> bool {
+        let printed = self.printed.borrow();
+        printed.recent.holds_after(text, printed.seen)
+    }
+
+    /// Whether `text` is in the last 1 MB that the job printed.
+    pub fn has_printed(&self, text: &str) -> bool {
+        self.printed.borrow().recent.holds_after(text, 0)
     }
 }
 
@@ -173,6 +209,7 @@ impl JobOutput {
         }
         self.printed.send_modify(|printed| {
             printed.unseen.push(bytes);
+            printed.recent.push(bytes);
             printed.bytes += bytes.len() as u64;
         });
     }

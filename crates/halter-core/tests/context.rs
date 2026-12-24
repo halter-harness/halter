@@ -4,6 +4,7 @@ use halter_core::changed_profile::{ChangedProfile, key_variables, profile_now};
 use halter_core::context::{ContextError, build_request, request_sha256};
 use halter_core::event::{Entry, Line, SessionChange, SwitchedSkill, ToolStatus};
 use halter_core::extensions::{Extensions, OfferedSkill, SentNote, SkillPlace};
+use halter_core::job_ending::JobEnding;
 use halter_core::message_file::{MessageFile, MessageFileKind};
 use halter_core::model::{
     Block, CLEARED_LINE, Effort, Message, Provider, ProviderContent, StopReason, ToolResult, Usage,
@@ -1718,4 +1719,134 @@ fn a_cleared_result_of_a_picture_names_its_saved_copy() {
     });
     let gone = "[Old tool output cleared to save context.]".to_owned();
     assert_eq!(shown(&lines), [gone, named("8-1.png")]);
+}
+
+fn job_call_started(call_id: &str, input: serde_json::Value) -> Entry {
+    let mut entry = started(call_id);
+    if let Entry::ToolCallStarted {
+        name, input: given, ..
+    } = &mut entry
+    {
+        "job".clone_into(name);
+        **given = input;
+    }
+    entry
+}
+
+fn job_started(job: u32, call_id: &str) -> Entry {
+    Entry::JobStarted {
+        job,
+        call_id: call_id.to_owned(),
+        command: format!("make part{job}"),
+        ports: Vec::new(),
+        output_file: format!("outputs/job-{job}.txt"),
+        workspace_before: None,
+    }
+}
+
+fn job_ended(job: u32, ending: JobEnding) -> Entry {
+    Entry::JobEnded {
+        job,
+        ending,
+        ran_ms: Some(62_000),
+        output_bytes: Some(0),
+        network: None,
+        workspace_after: None,
+    }
+}
+
+const FAILED: JobEnding = JobEnding::Exited {
+    exit_code: Some(2),
+    signal: None,
+};
+
+/// A session in which the calls `call_1` and `call_2` started two jobs that run on.
+fn two_jobs() -> Vec<Line> {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    let calls = vec![call("call_1"), call("call_2")];
+    push(&mut lines, reply(StopReason::ToolUse, calls));
+    for (job, call_id) in [(1, "call_1"), (2, "call_2")] {
+        push(
+            &mut lines,
+            job_call_started(call_id, json!({"action": "start"})),
+        );
+        push(&mut lines, job_started(job, call_id));
+        push(
+            &mut lines,
+            finished(call_id, ToolStatus::Completed, "running"),
+        );
+    }
+    lines
+}
+
+/// The user messages of the request after `lines`, without the first prompt.
+fn told_after(lines: &[Line]) -> Vec<String> {
+    let messages = messages_after_prompt(lines);
+    let texts = messages.into_iter().filter_map(|message| match message {
+        Message::User { text, .. } => Some(text),
+        _ => None,
+    });
+    texts.collect()
+}
+
+const FIRST_ENDED: &str = "Halter: job 1 (make part1) ended after 1m 2s with exit code 2. Wait for \
+    it to get its output.";
+
+#[test]
+fn the_end_of_a_job_is_told_unless_the_result_of_a_call_about_it_does() {
+    for (waited_for, status, told) in [
+        (1, ToolStatus::Completed, &[][..]),
+        (2, ToolStatus::Completed, &[FIRST_ENDED]),
+        // Halter stopped before the call got its result, so the result says nothing of the job.
+        (1, ToolStatus::Unknown, &[FIRST_ENDED]),
+    ] {
+        let mut lines = two_jobs();
+        push(&mut lines, turn(2));
+        push(&mut lines, reply(StopReason::ToolUse, vec![call("call_3")]));
+        let wait = json!({"action": "wait", "job": waited_for});
+        push(&mut lines, job_call_started("call_3", wait));
+        push(&mut lines, job_ended(1, FAILED));
+        push(&mut lines, finished("call_3", status, "the result"));
+        assert_eq!(told_after(&lines), told, "{waited_for} {status:?}");
+        assert!(matches!(
+            messages_after_prompt(&lines).last(),
+            Some(Message::User { .. } | Message::ToolResults { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_job_that_ends_as_it_starts_is_told_of_by_the_starts_result_only() {
+    let mut lines = first_prompt();
+    push(&mut lines, turn(1));
+    push(&mut lines, reply(StopReason::ToolUse, vec![call("call_1")]));
+    push(
+        &mut lines,
+        job_call_started("call_1", json!({"action": "start"})),
+    );
+    push(&mut lines, job_started(1, "call_1"));
+    push(&mut lines, job_ended(1, FAILED));
+    push(
+        &mut lines,
+        finished("call_1", ToolStatus::Completed, "it ended"),
+    );
+    assert_eq!(told_after(&lines), Vec::<String>::new());
+}
+
+#[test]
+fn a_job_that_somebody_stopped_is_told_of_without_its_output() {
+    let mut lines = two_jobs();
+    push(&mut lines, job_ended(2, JobEnding::StoppedByUser));
+    assert_eq!(
+        told_after(&lines),
+        ["Halter: job 2 (make part2) was stopped by the user after 1m 2s."]
+    );
+}
+
+#[test]
+fn a_job_whose_start_was_taken_back_is_not_told_of() {
+    let mut lines = first_prompt();
+    push(&mut lines, job_ended(1, FAILED));
+    assert_eq!(told_after(&lines), Vec::<String>::new());
 }

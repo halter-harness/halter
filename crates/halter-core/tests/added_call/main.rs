@@ -181,6 +181,7 @@ impl Scratch {
             added_tools,
             hooks: Vec::new(),
             person: PersonAt::Terminal,
+            job_tool: false,
         }
     }
 

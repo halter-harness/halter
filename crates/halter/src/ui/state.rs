@@ -3372,6 +3372,7 @@ fn guard_words(guard: Guard) -> String {
     match guard {
         Guard::FinishCheck => "Asked the model to check its work before it finishes.".to_owned(),
         Guard::Check => "Sent the output of the check back to the model.".to_owned(),
+        Guard::RunningJobs => "Told the model that a job is still running.".to_owned(),
     }
 }
 
@@ -5175,6 +5176,10 @@ mod tests {
         assert_eq!(
             guard_words(Guard::Check),
             "Sent the output of the check back to the model."
+        );
+        assert_eq!(
+            guard_words(Guard::RunningJobs),
+            "Told the model that a job is still running."
         );
     }
 

@@ -14,7 +14,7 @@ use crate::rewind::{
 };
 use crate::rewind_targets::unfinished_rewind;
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Tells the client what the rewind `to` would do, or why it can't be done.
     pub(super) async fn preview_rewind(&mut self, to: RewindTo) -> Result<(), SessionError> {
         let event = match self.prepare_rewind(to).await? {

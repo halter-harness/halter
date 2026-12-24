@@ -278,6 +278,11 @@ impl RunningProxy {
         self.log.take()
     }
 
+    /// The hosts seen for the command now counted, for somebody who looks while it runs.
+    pub(crate) fn log(&self) -> Arc<NetworkLog> {
+        Arc::clone(&self.log)
+    }
+
     /// Lets later requests through to `host`, written as a policy's allowed host, for the
     /// rest of the session. A refused host of the policy still wins over it.
     ///

@@ -19,15 +19,17 @@ pub(super) enum HookVerdict {
     Over(Option<EndReason>),
 }
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Runs the hooks before a shell call or an edit. A call to another tool meets its hooks once
-    /// the session knows that it has the tool.
+    /// the session knows that it has the tool, and that the call can run.
     pub(super) async fn run_hooks_for(&mut self, call: &Call) -> Result<HookVerdict, SessionError> {
         match &call.checked {
             Checked::Shell { input, .. } | Checked::Edit { input, .. } => {
                 self.run_hooks_before(&call.id, &call.name, input).await
             }
-            Checked::Other { .. } | Checked::Rejected(_) => Ok(HookVerdict::GoesOn),
+            Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
+                Ok(HookVerdict::GoesOn)
+            }
         }
     }
 

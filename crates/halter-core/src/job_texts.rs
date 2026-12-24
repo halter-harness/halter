@@ -1,0 +1,305 @@
+//! What the model reads about background jobs: their state, their output and their end.
+
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use crate::duration_words::duration;
+use crate::job_ending::JobEnding;
+use crate::tool::job_output::{Incomplete, Unseen};
+
+/// The line about a job that ended while the model did something else. `{job}` is filled in with
+/// its number and command, and `{ended}` with how it ended.
+pub(crate) const ENDED_LINE: &str = "Halter: {job} {ended}.";
+
+/// What follows when nobody asked for that end, so what it printed may matter.
+pub(crate) const ENDED_OUTPUT_TEXT: &str = " Wait for it to get its output.";
+
+/// The line in place of the output of a job that ran in an earlier process. `{files}` is filled in
+/// with where it was saved.
+pub(crate) const OUTPUT_FROM_BEFORE_LINE: &str = "It ran before this session was opened again. \
+    What it printed was saved in {files}.";
+
+/// What the model is told when it stops while a job runs and the session stays open. `{jobs}` is
+/// filled in with the job.
+pub(crate) const STILL_RUNNING_TEXT: &str = "Halter: {jobs} is still running. Wait for it, stop \
+    it, or say that you are leaving it running.";
+
+/// The same for more than one job.
+pub(crate) const SEVERAL_STILL_RUNNING_TEXT: &str = "Halter: {jobs} are still running. Wait for \
+    them, stop them, or say that you are leaving them running.";
+
+/// What it is told in a session that ends with its prompt.
+pub(crate) const STILL_RUNNING_AT_THE_END_TEXT: &str = "Halter: {jobs} is still running. Wait for \
+    it or stop it. It is stopped once you finish.";
+
+/// The same for more than one job.
+pub(crate) const SEVERAL_STILL_RUNNING_AT_THE_END_TEXT: &str = "Halter: {jobs} are still running. \
+    Wait for them or stop them. They are stopped once you finish.";
+
+/// The line under the result of a command that ran out of its time limit.
+pub(crate) const NO_LIMIT_LINE: &str = "A background job has no time limit. Start one with the \
+    job tool for a command that needs longer.";
+
+/// How much of a command names a job.
+const NAME_CHARS: usize = 80;
+
+/// How the model reads which job is meant: `job 2 (make test)`. A long command is cut, and one of
+/// several lines shows its first.
+pub(crate) fn named(job: u32, command: &str) -> String {
+    let command = command.trim();
+    let line = command.lines().next().unwrap_or_default();
+    let mut name: String = line.chars().take(NAME_CHARS).collect();
+    if name.len() < command.len() {
+        name.push('…');
+    }
+    format!("job {job} ({name})")
+}
+
+/// [`ENDED_LINE`] for one job.
+pub(crate) fn ended_line(
+    job: u32,
+    command: &str,
+    ending: &JobEnding,
+    ran_ms: Option<u64>,
+) -> String {
+    // The command goes in last, since nobody knows what is in it.
+    let mut text = ENDED_LINE
+        .replace("{ended}", &ending.words(ran_ms))
+        .replace("{job}", &named(job, command));
+    if ending.is_by_itself() {
+        text.push_str(ENDED_OUTPUT_TEXT);
+    }
+    text
+}
+
+/// What the model is told when it stops while the `jobs` with these names run, in a session that
+/// `stays_open` after the prompt or ends with it.
+pub(crate) fn still_running(jobs: &[String], stays_open: bool) -> String {
+    let text = match (stays_open, jobs.len()) {
+        (true, 0..=1) => STILL_RUNNING_TEXT,
+        (true, _) => SEVERAL_STILL_RUNNING_TEXT,
+        (false, 0..=1) => STILL_RUNNING_AT_THE_END_TEXT,
+        (false, _) => SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
+    };
+    text.replace("{jobs}", &jobs.join(" and "))
+}
+
+/// Where a job stands when a call about it returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JobState {
+    /// It was started by this call, or before it, this long ago.
+    Running(Duration),
+    /// It has ended, after this many milliseconds.
+    Ended(JobEnding, Option<u64>),
+}
+
+/// What a result says about why its call returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Returned<'a> {
+    /// The text was printed.
+    Printed(&'a str),
+    /// The text was not printed. It was before the last result, if `earlier`.
+    NotPrinted { text: &'a str, earlier: bool },
+    /// The user sent a message.
+    ForAMessage,
+    /// The user stopped the prompt.
+    ForACancel,
+}
+
+/// The first lines of a call's result: where the job stands, and why the call returned.
+pub(crate) fn state_text(name: &str, state: &JobState, returned: Option<Returned<'_>>) -> String {
+    let mut text = match state {
+        JobState::Running(ran) => {
+            format!("{name} is running, {} so far.", duration(ran.as_secs()))
+        }
+        JobState::Ended(ending, ran_ms) => format!("{name} {}.", ending.words(*ran_ms)),
+    };
+    // Every name starts with the word `job`.
+    text.replace_range(..1, "J");
+    let Some(returned) = returned else {
+        return text;
+    };
+    let more = match returned {
+        Returned::Printed(until) => format!("{until:?} appeared."),
+        Returned::NotPrinted {
+            text,
+            earlier: false,
+        } => {
+            format!("{text:?} did not appear.")
+        }
+        Returned::NotPrinted {
+            text,
+            earlier: true,
+        } => format!("{text:?} did not appear again. It is in output from before the last result."),
+        Returned::ForAMessage => "The user sent a message, so this returned early.".to_owned(),
+        Returned::ForACancel => "The user stopped the prompt.".to_owned(),
+    };
+    text.push('\n');
+    text.push_str(&more);
+    text
+}
+
+/// Which output of a job a result shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// All that it has printed until now.
+    First,
+    /// What it printed since the last result.
+    SinceTheLast,
+    /// What the last result with output showed already.
+    Again,
+}
+
+/// The output of a job as a result shows it. `files` says where all of it is saved.
+pub(crate) fn output_text(
+    part: Part,
+    unseen: &Unseen,
+    files: &str,
+    incomplete: Option<&Incomplete>,
+) -> String {
+    let mut text = match part {
+        Part::First if unseen.text.is_empty() => "It has printed nothing yet.".to_owned(),
+        Part::SinceTheLast if unseen.text.is_empty() => {
+            "It has printed nothing since the last result.".to_owned()
+        }
+        Part::First => format!("Output so far, all of it in {files}:\n"),
+        Part::SinceTheLast => format!("Output since the last result, all of it in {files}:\n"),
+        Part::Again => format!("No new output. This is what came last, all of it in {files}:\n"),
+    };
+    text.push_str(&unseen.text);
+    if unseen.left_out > 0 {
+        on_a_new_line(&mut text);
+        let _ = write!(text, "[{} bytes left out]\n{}", unseen.left_out, unseen.end);
+    }
+    if let Some(Incomplete { since, why }) = incomplete {
+        on_a_new_line(&mut text);
+        let since = since.strftime("%H:%M:%S UTC");
+        let _ = write!(text, "[Nothing was saved to its file since {since}: {why}]");
+    }
+    text
+}
+
+/// Ends the last line of `text`, unless it has ended.
+pub(crate) fn on_a_new_line(text: &mut String) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unseen(text: &str) -> Unseen {
+        Unseen {
+            text: text.to_owned(),
+            left_out: 0,
+            end: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_job_goes_by_the_start_of_its_command() {
+        assert_eq!(named(2, "make test"), "job 2 (make test)");
+        assert_eq!(named(2, "\n make test\n"), "job 2 (make test)");
+        assert_eq!(named(2, "cd web\nnpm start"), "job 2 (cd web…)");
+        let long = "é".repeat(80);
+        assert_eq!(named(2, &long), format!("job 2 ({long})"));
+        assert_eq!(named(2, &format!("{long}x")), format!("job 2 ({long}…)"));
+    }
+
+    #[test]
+    fn a_command_with_braces_changes_no_other_part_of_its_line() {
+        let ending = JobEnding::StoppedByUser;
+        assert_eq!(
+            ended_line(3, "echo {ended} {job}", &ending, Some(1000)),
+            "Halter: job 3 (echo {ended} {job}) was stopped by the user after 1s."
+        );
+    }
+
+    #[test]
+    fn a_model_that_stops_reads_what_becomes_of_the_jobs() {
+        let one = ["job 1 (a)".to_owned()];
+        let two = ["job 1 (a)".to_owned(), "job 2 (b)".to_owned()];
+        for (jobs, stays_open, text) in [
+            (
+                &one[..],
+                true,
+                "Halter: job 1 (a) is still running. Wait for it, stop it, or say that you are \
+                 leaving it running.",
+            ),
+            (
+                &two[..],
+                true,
+                "Halter: job 1 (a) and job 2 (b) are still running. Wait for them, stop them, or \
+                 say that you are leaving them running.",
+            ),
+            (
+                &one[..],
+                false,
+                "Halter: job 1 (a) is still running. Wait for it or stop it. It is stopped once \
+                 you finish.",
+            ),
+            (
+                &two[..],
+                false,
+                "Halter: job 1 (a) and job 2 (b) are still running. Wait for them or stop them. \
+                 They are stopped once you finish.",
+            ),
+        ] {
+            assert_eq!(still_running(jobs, stays_open), text);
+        }
+    }
+
+    #[test]
+    fn a_long_output_says_what_is_left_out_and_when_the_saving_stopped() {
+        let long = Unseen {
+            text: "first".to_owned(),
+            left_out: 1200,
+            end: "last".to_owned(),
+        };
+        let incomplete = Incomplete {
+            since: "2026-01-05T09:30:00Z".parse().unwrap(),
+            why: "the disk is nearly full".to_owned(),
+        };
+        assert_eq!(
+            output_text(Part::First, &long, "job-1.txt", Some(&incomplete)),
+            "Output so far, all of it in job-1.txt:\nfirst\n[1200 bytes left out]\nlast\n[Nothing \
+             was saved to its file since 09:30:00 UTC: the disk is nearly full]"
+        );
+        assert_eq!(
+            output_text(Part::SinceTheLast, &unseen("a\n"), "job-1.txt", None),
+            "Output since the last result, all of it in job-1.txt:\na\n"
+        );
+    }
+
+    #[test]
+    fn a_job_that_printed_nothing_says_so() {
+        for (part, text) in [
+            (Part::First, "It has printed nothing yet."),
+            (
+                Part::SinceTheLast,
+                "It has printed nothing since the last result.",
+            ),
+        ] {
+            assert_eq!(output_text(part, &unseen(""), "job-1.txt", None), text);
+        }
+    }
+
+    #[test]
+    fn a_result_names_a_text_as_the_model_wrote_it() {
+        let state = JobState::Running(Duration::from_secs(61));
+        let text = Returned::NotPrinted {
+            text: "say \"ready\"",
+            earlier: false,
+        };
+        assert_eq!(
+            state_text("job 1 (a)", &state, Some(text)),
+            "Job 1 (a) is running, 1m 1s so far.\n\"say \\\"ready\\\"\" did not appear."
+        );
+        assert_eq!(
+            state_text("job 1 (a)", &state, None),
+            "Job 1 (a) is running, 1m 1s so far."
+        );
+    }
+}

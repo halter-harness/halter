@@ -22,7 +22,10 @@ const SANDBOX_MACOS_TEXT: &str = include_str!("prompt/sandbox-macos.md");
 /// is filled in with their names, joined by ", ".
 pub(crate) const GRANTS_TEXT: &str = include_str!("prompt/grants.md");
 
-/// The paragraph the prompt gains when the session has tools beyond the two the base text names.
+/// The paragraph the prompt gains when the session has the job tool.
+const JOBS_TEXT: &str = include_str!("prompt/jobs.md");
+
+/// The paragraph the prompt gains when the session has tools beyond those the texts before it name.
 pub(crate) const ADDED_TOOLS_TEXT: &str = include_str!("prompt/added-tools.md");
 
 /// The paragraph in place of the sandbox paragraph when nothing in the workspace can be
@@ -59,7 +62,8 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> Pro
 
 /// The prompt in the `os` setting: the sandbox paragraph for a writable or a read-only
 /// workspace, the line for the platform it runs on, the line that names the grants when there
-/// are any, and the paragraph about added tools when there are any.
+/// are any, the paragraph about the job tool when the session has it, and the paragraph about
+/// added tools when there are any.
 fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
         WorkspaceAccess::Writable => SANDBOX_TEXT,
@@ -75,7 +79,8 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
     } else {
         ""
     };
-    format!("{TEXT}{paragraph}{platform_line}{grants_line}{added_tools}")
+    let jobs = if facts.has_job_tool { JOBS_TEXT } else { "" };
+    format!("{TEXT}{paragraph}{platform_line}{grants_line}{jobs}{added_tools}")
 }
 
 #[cfg(test)]
@@ -98,6 +103,11 @@ mod tests {
     };
     use crate::called_skill::with_skill;
     use crate::finish_check::FINISH_CHECK_TEXT;
+    use crate::job_texts::{
+        ENDED_LINE, ENDED_OUTPUT_TEXT, NO_LIMIT_LINE, OUTPUT_FROM_BEFORE_LINE,
+        SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
+        STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
+    };
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE,
         MISSING_PICTURE_LINE, PICTURES_OF_CALL_LINE, UNREADABLE_PICTURE_LINE,
@@ -120,7 +130,7 @@ mod tests {
     use crate::tool::shell::{
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
-    use crate::tool::tool_specs;
+    use crate::tool::{tool_specs, tool_specs_with_jobs};
     use crate::viewed::{
         FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
         TOO_MANY_IN_MESSAGE, TOO_MANY_IN_STEP, VIEW_LINE,
@@ -229,7 +239,41 @@ mod tests {
         ]);
         texts.extend(added_tool_texts());
         texts.extend(texts_around_words());
+        texts.extend(job_texts());
         texts
+    }
+
+    /// The texts of a session that has the job tool.
+    fn job_texts() -> Vec<(&'static str, Vec<u8>)> {
+        let specs = serde_json::to_vec(&tool_specs_with_jobs()).expect("the specs convert to JSON");
+        let texts = [
+            ("Paragraph about the job tool", JOBS_TEXT),
+            ("Line for a job that ended", ENDED_LINE),
+            ("What follows when it ended by itself", ENDED_OUTPUT_TEXT),
+            (
+                "Line for the output of a job from before",
+                OUTPUT_FROM_BEFORE_LINE,
+            ),
+            ("Message when a job still runs", STILL_RUNNING_TEXT),
+            (
+                "Message when several jobs still run",
+                SEVERAL_STILL_RUNNING_TEXT,
+            ),
+            (
+                "That message when the session ends with the prompt",
+                STILL_RUNNING_AT_THE_END_TEXT,
+            ),
+            (
+                "That message for several jobs",
+                SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
+            ),
+            ("Line after a time limit about the job tool", NO_LIMIT_LINE),
+        ]
+        .map(|(name, text)| (name, text.as_bytes().to_vec()));
+        [("Tool specs with the job tool", specs)]
+            .into_iter()
+            .chain(texts)
+            .collect()
     }
 
     /// The lines about pictures.
@@ -565,6 +609,7 @@ mod tests {
         let read_only = PromptFacts {
             workspace_access: WorkspaceAccess::ReadOnly,
             has_added_tools: true,
+            has_job_tool: true,
             ..PromptFacts::default()
         };
         let longest = sandbox_prompt(SANDBOX_MACOS_TEXT, &read_only);
@@ -573,12 +618,14 @@ mod tests {
             "system prompt in the sandbox is {} bytes",
             longest.len()
         );
-        let specs = serde_json::to_vec(&tool_specs(SandboxSetting::Os)).unwrap();
-        assert!(
-            specs.len() <= 4 * 1024,
-            "tool specs in the sandbox are {} bytes",
-            specs.len()
-        );
+        for specs in [tool_specs(SandboxSetting::Os), tool_specs_with_jobs()] {
+            let specs = serde_json::to_vec(&specs).unwrap();
+            assert!(
+                specs.len() <= 4 * 1024,
+                "tool specs in the sandbox are {} bytes",
+                specs.len()
+            );
+        }
     }
 
     // A changed prompt changes what the model does, and experiments compare prompts by version.
@@ -648,6 +695,28 @@ mod tests {
         let with = system_prompt(SandboxSetting::Os, &facts);
         assert_eq!(with.text, format!("{}{ADDED_TOOLS_TEXT}", without.text));
         assert_eq!(with.sha256, sha256_hex(with.text.as_bytes()));
+    }
+
+    #[test]
+    fn the_prompt_names_the_job_tool_only_in_a_session_that_has_it() {
+        let jobs = PromptFacts {
+            has_job_tool: true,
+            ..PromptFacts::default()
+        };
+        let both = PromptFacts {
+            has_added_tools: true,
+            ..jobs.clone()
+        };
+        let without = system_prompt(SandboxSetting::Os, &PromptFacts::default()).text;
+        assert!(!without.contains("`job`"));
+        assert_eq!(
+            system_prompt(SandboxSetting::Os, &jobs).text,
+            format!("{without}{JOBS_TEXT}")
+        );
+        assert_eq!(
+            system_prompt(SandboxSetting::Os, &both).text,
+            format!("{without}{JOBS_TEXT}{ADDED_TOOLS_TEXT}")
+        );
     }
 
     #[test]
