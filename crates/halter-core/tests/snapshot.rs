@@ -3,6 +3,8 @@
 
 #[path = "snapshot/changed_files.rs"]
 mod changed_files;
+#[path = "snapshot/killed.rs"]
+mod killed;
 #[path = "snapshot/workspace_copy.rs"]
 mod workspace_copy;
 

@@ -62,6 +62,8 @@ mod output;
 mod own_runtime;
 mod page_command;
 mod page_lines;
+#[cfg(target_os = "linux")]
+mod pass_on;
 mod pasted_key;
 mod pins_file;
 mod policy_file;
@@ -95,10 +97,14 @@ mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+#[cfg(target_os = "linux")]
+mod served_ports;
 mod server_config;
 mod server_review;
 mod server_setup;
 mod session_hooks;
+#[cfg(target_os = "linux")]
+mod shown_ports;
 mod signals;
 mod skill_commands;
 mod skill_copies;
@@ -373,6 +379,12 @@ struct SandboxEntryArgs {
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
+    /// Standard input holds the listeners for the ports that the command serves.
+    #[arg(long)]
+    serves_ports: bool,
+    /// Lead the ports that background jobs serve into the sandbox.
+    #[arg(long)]
+    job_ports: bool,
     /// The command to run with bash.
     command: String,
 }
@@ -635,7 +647,12 @@ fn enter_sandbox(args: &SandboxEntryArgs) -> ExitCode {
         stop: args.stop_fd,
         pause: args.pause,
     };
-    sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes)
+    let ways = sandbox_entry::WaysThrough {
+        bridge_port: args.bridge_port,
+        serves_ports: args.serves_ports,
+        job_ports: args.job_ports,
+    };
+    sandbox_entry::sandbox_entry(&args.command, grace, ways, pipes)
 }
 
 /// Runs the hidden macOS sandbox mode.

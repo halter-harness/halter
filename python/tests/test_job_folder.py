@@ -12,7 +12,12 @@ from harbor.models.job.config import RetryConfig
 from harbor.models.job.lock import HarborLockInfo, JobLock, TaskLock, TrialLock, VerifierLock
 from harbor.models.job.result import JobResult, JobStats
 from harbor.models.task.id import LocalTaskId
-from harbor.models.trial.config import AgentConfig, TaskConfig, TrialConfig
+from harbor.models.trial.config import (
+    AgentConfig,
+    SourceTrialConfig,
+    TaskConfig,
+    TrialConfig,
+)
 from harbor.models.trial.error_policy import ERROR_POLICIES
 from harbor.models.trial.result import AgentInfo, ExceptionInfo, ModelInfo, TrialResult
 from harbor.models.verifier.result import VerifierResult
@@ -51,6 +56,7 @@ class MadeUpTrial:
     with_lock: bool = True
     digest: str = DIGEST
     model_provider: str | None = None
+    grades_again: Path | None = None
 
 
 def write_trial(job: Path, trial: MadeUpTrial) -> None:
@@ -59,6 +65,9 @@ def write_trial(job: Path, trial: MadeUpTrial) -> None:
         task=TaskConfig(path=Path("tasks") / trial.task),
         agent=AgentConfig(name=trial.agent),
         trial_name=trial.name,
+        source_trial=None
+        if trial.grades_again is None
+        else SourceTrialConfig(action="regrade", type="local", path=trial.grades_again),
     )
     context = None
     if trial.tokens is not None:

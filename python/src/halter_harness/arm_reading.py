@@ -86,8 +86,10 @@ def read_reference_arm(
     return ArmReading(manifest=manifest, records={}, recorded_usd=None)
 
 
-def trial_record(trial: Trial) -> SessionRecord | str | None:
+def trial_record(trial: Trial, through_seq: int | None = None) -> SessionRecord | str | None:
     """Read the one session record a trial left, None for a lost trial that left none.
+
+    With `through_seq` only the lines up to the one with that number count.
 
     A lost trial killed right after Halter created its record leaves a file with no complete
     line, which counts as no record.
@@ -100,7 +102,7 @@ def trial_record(trial: Trial) -> SessionRecord | str | None:
         reason = unreadable_reason(paths[0], trial.agent_dir, MOST_RECORD_BYTES)
         if reason is not None:
             return f"{trial.trial_name}: its session record {reason}"
-        read = read_record(paths[0])
+        read = read_record(paths[0], through_seq)
     if read is None:
         if trial.lost_class is not None:
             return None

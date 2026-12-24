@@ -53,7 +53,7 @@ def recomputed_problems(result: Mapping[str, Any], label: str) -> list[str]:
         return [*problems, f"{label}: its task rows can't be counted: {error}"]
     written = {key: value for key, value in result.items() if key not in PROVENANCE_KEYS}
     written["arms"] = {arm: _from_rows(card) for arm, card in result["arms"].items()}
-    found = _differences(written, numbers, "")
+    found = differences(written, numbers, "")
     return problems + [f"{label}: {path} differs from what its task rows give" for path in found]
 
 
@@ -64,7 +64,7 @@ def _from_rows(card: Mapping[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _differences(written: Any, worked_out: Any, path: str) -> list[str]:
+def differences(written: Any, worked_out: Any, path: str) -> list[str]:
     """Walk both values together and name each place they differ, numbers within the tolerance."""
     if isinstance(written, dict) and isinstance(worked_out, dict):
         found = []
@@ -72,14 +72,14 @@ def _differences(written: Any, worked_out: Any, path: str) -> list[str]:
             if key not in written or key not in worked_out:
                 found.append(f"{path}{key}")
             else:
-                found += _differences(written[key], worked_out[key], f"{path}{key}/")
+                found += differences(written[key], worked_out[key], f"{path}{key}/")
         return found
     if isinstance(written, list) and isinstance(worked_out, list):
         if len(written) != len(worked_out):
             return [path.removesuffix("/")]
         found = []
         for index, (one, other) in enumerate(zip(written, worked_out, strict=True)):
-            found += _differences(one, other, f"{path}{index}/")
+            found += differences(one, other, f"{path}{index}/")
         return found
     return [] if _same(written, worked_out) else [path.removesuffix("/")]
 
