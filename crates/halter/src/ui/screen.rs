@@ -4356,6 +4356,32 @@ mod tests {
         assert_fixture("reply-formatted", &buffer);
     }
 
+    #[test]
+    fn a_reply_shows_its_table_lined_up_in_a_wide_and_a_narrow_window() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "list the chapters"));
+        state.take_event(turn_started(2, "00:00.010"));
+        state.take_event(reply(
+            3,
+            "00:04.000",
+            "*A Made-Up Book* has 3 chapters:\n\n| Ch. | Title | Book pages | Page count |\n\
+             |---:|---|---|---:|\n| | **Part I: Foundations** | | |\n| 1 | Introduction | 3–15 \
+             | 13 |\n| 2 | Continuous Integration and Deployment | 17–35 | 19 |\n| | **Part II: \
+             Practice** | | |\n| 10 | Interfaces for Review | 157–174 | 18 |\n| | **Total** | | \
+             **50** |\n\n> The counts leave out blank pages.\n\n---\n\nSee [the \
+             index](https://example.com/index).",
+            3000,
+        ));
+        state.take_event(prompt_ended(4, "00:42.000"));
+
+        assert_fixture("reply-table", &drawn(&mut state, 100, 38, "00:50.000"));
+        assert_fixture(
+            "reply-table-narrow",
+            &drawn(&mut state, 40, 60, "00:50.000"),
+        );
+    }
+
     /// A running prompt whose shell call `command` the gate stopped.
     fn questioned(command: &str) -> State {
         let findings = json!([

@@ -1,17 +1,22 @@
-//! Light formatting of Halter's replies: headings, bold, inline code, lists and fenced code
-//! blocks. Anything else, such as tables and links, is shown as written.
+//! Formats Halter's replies, which models write in Markdown: headings, lists, quotes, tables,
+//! rules and fenced code blocks. A line that is none of them is words.
 
+use std::iter;
 use std::ops::Range;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use crate::ui::code_colours::coloured_lines;
-use crate::ui::item_lines::{display_width, most_columns, pieces};
-use crate::ui::theme::Theme;
+use crate::ui::inline_text::inline;
+use crate::ui::item_lines::display_width;
+use crate::ui::reply_table::{table_at, table_rows};
+use crate::ui::theme::{Theme, marks};
+use crate::ui::wrapped_runs::{Row, wrapped};
 
-/// One row of a reply, as styled pieces no wider than the width they were made for.
-pub(crate) type Row = Vec<Span<'static>>;
+/// The narrowest a quote's words get. Quotes inside quotes stop there, and the rest of their
+/// marks are shown as written.
+const QUOTE_KEEPS: usize = 12;
 
 /// A fenced code block that has opened and not closed yet.
 struct Fence<'text> {
@@ -47,38 +52,79 @@ pub(crate) const COPY_ICON: &str = "⧉";
 /// with the copy of each closed code block. A code block that is still open, as while a
 /// reply streams, runs to the end.
 pub(crate) fn reply_rows(text: &str, width: usize, theme: &Theme) -> (Vec<Row>, Vec<CodeCopy>) {
-    let width = width.max(1);
+    let lines: Vec<&str> = text.split('\n').collect();
+    block_rows(&lines, width.max(1), theme)
+}
+
+/// The rows of `lines` and the copies of the code blocks in them, whose lines are counted from
+/// the first of these.
+fn block_rows(lines: &[&str], width: usize, theme: &Theme) -> (Vec<Row>, Vec<CodeCopy>) {
     let mut rows = Vec::new();
     let mut copies = Vec::new();
-    let mut fence: Option<Fence> = None;
-    for (index, line) in text.split('\n').enumerate() {
-        if let Some(open) = &mut fence {
-            if closes(line, open) {
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        if let Some(mut open) = opens(line) {
+            index += 1;
+            let rest = &lines[index..];
+            let end = rest.iter().position(|line| closes(line, &open));
+            open.lines = rest[..end.unwrap_or(rest.len())].to_vec();
+            let colours = if end.is_some() {
                 // The label row is a lead space, the language and the fill, so the icon sits in
                 // the fill's last column but one when it fits after the language.
                 let room = width.saturating_sub(2 + display_width(open.language));
                 copies.push(CodeCopy {
                     row: rows.len(),
                     column: (room > 1).then(|| width - 2),
-                    lines: index - open.lines.len()..index,
+                    lines: index..index + open.lines.len(),
                 });
-                rows.extend(code_block_rows(open, Colours::ByLanguage, width, theme));
-                fence = None;
+                Colours::ByLanguage
             } else {
-                open.lines.push(line);
-            }
-            continue;
+                Colours::NotYet
+            };
+            rows.extend(code_block_rows(&open, colours, width, theme));
+            index += open.lines.len() + usize::from(end.is_some());
+        } else if let Some((table, taken)) = table_at(&lines[index..], starts_a_block) {
+            rows.extend(table_rows(&table, width, theme));
+            index += taken;
+        } else if width >= QUOTE_KEEPS + 2 && quoted(line).is_some() {
+            let quote: Vec<&str> = lines[index..]
+                .iter()
+                .map_while(|line| quoted(line))
+                .collect();
+            // Its code has no copy, since the lines as written hold the quote's marks.
+            let (inside, _) = block_rows(&quote, width - 2, theme);
+            rows.extend(inside.into_iter().map(|row| {
+                let bar = Span::styled(format!("{} ", marks::RAIL), Style::new().fg(theme.rail));
+                iter::once(bar).chain(row).collect()
+            }));
+            index += quote.len();
+        } else {
+            rows.extend(text_rows(line, width, theme));
+            index += 1;
         }
-        if let Some(open) = opens(line) {
-            fence = Some(open);
-            continue;
-        }
-        rows.extend(text_rows(line, width, theme));
-    }
-    if let Some(open) = &fence {
-        rows.extend(code_block_rows(open, Colours::NotYet, width, theme));
     }
     (rows, copies)
+}
+
+/// Whether the line starts something of its own, and so ends a table above it.
+fn starts_a_block(line: &str) -> bool {
+    opens(line).is_some()
+        || heading(line).is_some()
+        || quoted(line).is_some()
+        || list_item(line.trim_start()).is_some()
+}
+
+/// The words of a quote's line, which starts with `>`.
+fn quoted(line: &str) -> Option<&str> {
+    let words = line.trim_start().strip_prefix('>')?;
+    Some(words.strip_prefix(' ').unwrap_or(words))
+}
+
+/// A reply's line without the marks that format it, for a place that shows only one line.
+pub(crate) fn unmarked(line: &str, theme: &Theme) -> String {
+    let runs = inline(heading(line).unwrap_or(line), Style::new(), theme);
+    let words: String = runs.into_iter().map(|(text, _)| text).collect();
+    words.replace('\n', " ")
 }
 
 /// Whether a code block is coloured. One still streaming waits for its closing fence, so
@@ -186,13 +232,17 @@ fn code_row(runs: Vec<(String, Style)>, width: usize, theme: &Theme) -> Row {
     row
 }
 
-/// A line outside code: a heading in bold, a list item with its mark and the rest hanging
-/// under its words, or words with their bold and inline code.
+/// A line that needs none of the others: a rule, a heading in bold, a list item with its mark
+/// and the rest hanging under its words, or words.
 fn text_rows(line: &str, width: usize, theme: &Theme) -> Vec<Row> {
     let plain = Style::new().fg(theme.text);
+    if is_rule(line) {
+        let rule = Span::styled(marks::RULE.repeat(width), Style::new().fg(theme.rail));
+        return vec![vec![rule]];
+    }
     if let Some(words) = heading(line) {
         let bold = plain.add_modifier(Modifier::BOLD);
-        return wrap_styled(&[(words.to_owned(), bold)], width, "", "");
+        return wrapped(&inline(words, bold, theme), width, "", "");
     }
     let words = line.trim_start_matches(' ');
     // Indentation is capped below half the width, so a long line still has room. A list's
@@ -202,9 +252,19 @@ fn text_rows(line: &str, width: usize, theme: &Theme) -> Vec<Row> {
     if let Some((mark, rest)) = list_item(words) {
         let first = format!("{indent}{mark}");
         let hanging = " ".repeat(display_width(&first).min(most));
-        return wrap_styled(&inline(rest, theme), width, &first, &hanging);
+        return wrapped(&inline(rest, plain, theme), width, &first, &hanging);
     }
-    wrap_styled(&inline(words, theme), width, indent, indent)
+    wrapped(&inline(words, plain, theme), width, indent, indent)
+}
+
+/// Whether the line is a rule across the reply: three or more `-`, `*` or `_` and nothing else.
+fn is_rule(line: &str) -> bool {
+    let mut characters = line.chars().filter(|character| *character != ' ');
+    let Some(first) = characters.next().filter(|first| "-*_".contains(*first)) else {
+        return false;
+    };
+    let more = characters.clone().count();
+    more >= 2 && characters.all(|character| character == first)
 }
 
 /// The words of a heading, which starts with one to six `#` and a space.
@@ -232,118 +292,6 @@ fn list_item(line: &str) -> Option<(String, &str)> {
     (1..=9)
         .contains(&digits)
         .then(|| (format!("{}. ", &line[..digits]), rest))
-}
-
-/// Words split into runs of one style: `inline code` in sand and **bold** in bold. A mark
-/// with no partner is shown as written.
-fn inline(words: &str, theme: &Theme) -> Vec<(String, Style)> {
-    let plain = Style::new().fg(theme.text);
-    let mut runs = Vec::new();
-    let mut rest = words;
-    let mut written = String::new();
-    while !rest.is_empty() {
-        let found = if rest.starts_with('`') {
-            code_span(rest).map(|(inside, after)| (inside, after, Style::new().fg(theme.sand)))
-        } else if let Some(after) = rest.strip_prefix("**") {
-            after.find("**").filter(|end| *end > 0).map(|end| {
-                (
-                    &after[..end],
-                    &after[end + 2..],
-                    plain.add_modifier(Modifier::BOLD),
-                )
-            })
-        } else {
-            None
-        };
-        if let Some((inside, after, style)) = found {
-            if !written.is_empty() {
-                runs.push((std::mem::take(&mut written), plain));
-            }
-            runs.push((inside.to_owned(), style));
-            rest = after;
-        } else {
-            let character = rest.chars().next().expect("the rest is not empty");
-            written.push(character);
-            rest = &rest[character.len_utf8()..];
-        }
-    }
-    if !written.is_empty() || runs.is_empty() {
-        runs.push((written, plain));
-    }
-    runs
-}
-
-/// The inside of the inline code that `text` starts with, and the text after it. The code
-/// opens with a run of backticks and closes at the next run of the same length, so code that
-/// holds a backtick can be written between two. One space just inside each end is dropped
-/// when both are there.
-fn code_span(text: &str) -> Option<(&str, &str)> {
-    let ticks = text
-        .chars()
-        .take_while(|character| *character == '`')
-        .count();
-    let after_open = &text[ticks..];
-    let mut searched = 0;
-    while let Some(start) = after_open[searched..].find('`') {
-        let start = searched + start;
-        let run = after_open[start..]
-            .chars()
-            .take_while(|character| *character == '`')
-            .count();
-        if run == ticks {
-            let inside = &after_open[..start];
-            let inside = inside
-                .strip_prefix(' ')
-                .and_then(|trimmed| trimmed.strip_suffix(' '))
-                .filter(|trimmed| !trimmed.is_empty())
-                .unwrap_or(inside);
-            return Some((inside, &after_open[start + run..]));
-        }
-        searched = start + run;
-    }
-    None
-}
-
-/// Styled runs broken into rows no wider than `width` columns, at spaces where it can. The
-/// first row starts with `first` and the rest with `hanging`.
-fn wrap_styled(runs: &[(String, Style)], width: usize, first: &str, hanging: &str) -> Vec<Row> {
-    let mut rows = Vec::new();
-    let mut row: Row = vec![Span::raw(first.to_owned())];
-    let mut used = display_width(first);
-    let mut at_start = true;
-    let next_row = |row: &mut Row, used: &mut usize, rows: &mut Vec<Row>| {
-        rows.push(std::mem::replace(row, vec![Span::raw(hanging.to_owned())]));
-        *used = display_width(hanging);
-    };
-    for (text, style) in runs {
-        for (index, word) in text.split(' ').enumerate() {
-            // A space parts words inside a run. Between runs the text's own spaces sit at the
-            // runs' edges, and they come through as empty words.
-            let gap = usize::from(index > 0 && !at_start);
-            if !at_start && used + gap + most_columns(word) > width {
-                next_row(&mut row, &mut used, &mut rows);
-                at_start = true;
-            } else if gap == 1 {
-                row.push(Span::styled(" ", *style));
-                used += 1;
-            }
-            if word.is_empty() {
-                continue;
-            }
-            // A word too long for a row fills rows, and its last piece starts the next.
-            let mut parts = pieces(word, width.saturating_sub(used).max(1));
-            let last = parts.pop().unwrap_or_default();
-            for part in parts {
-                row.push(Span::styled(part, *style));
-                next_row(&mut row, &mut used, &mut rows);
-            }
-            used += most_columns(&last);
-            row.push(Span::styled(last, *style));
-            at_start = false;
-        }
-    }
-    rows.push(row);
-    rows
 }
 
 #[cfg(test)]
@@ -641,5 +589,110 @@ mod tests {
             text(&reply_rows("   a\n        b", 10, &DARK).0),
             ["   a", "    b"]
         );
+    }
+
+    #[test]
+    fn the_marks_inside_a_heading_go() {
+        let rows = reply_rows("## **Total** for `make`", 40, &DARK).0;
+
+        assert_eq!(text(&rows), ["Total for make"]);
+        assert_eq!(style_of(&rows, "make").fg, Some(DARK.sand));
+        assert!(style_of(&rows, "for").add_modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn a_word_that_changes_style_part_way_stays_whole() {
+        let rows = reply_rows("one (`two`), three", 9, &DARK).0;
+
+        assert_eq!(text(&rows), ["one", "(two),", "three"]);
+    }
+
+    #[test]
+    fn a_line_break_goes_on_under_the_words_of_its_item() {
+        let rows = reply_rows("- one<br> two\n<br>", 20, &DARK).0;
+
+        assert_eq!(text(&rows), ["• one", "  two", "", ""]);
+    }
+
+    #[test]
+    fn a_long_line_of_brackets_that_never_close_is_drawn_as_written() {
+        let line = "![".repeat(50_000);
+        let rows = reply_rows(&line, 80, &DARK).0;
+
+        assert_eq!(text(&rows).concat(), line);
+    }
+
+    #[test]
+    fn a_long_word_after_a_short_one_fills_whole_rows() {
+        let rows = reply_rows("- `ab`cdefghijkl", 6, &DARK).0;
+
+        assert_eq!(text(&rows), ["• abcd", "  efgh", "  ijkl"]);
+    }
+
+    #[test]
+    fn a_table_stands_between_the_words_around_it() {
+        let reply = "Here:\n| a | b |\n|---|---|\n| 1 | 2 |\n- after | it";
+        let rows = reply_rows(reply, 40, &DARK).0;
+
+        assert_eq!(
+            text(&rows),
+            ["Here:", "a   b", "─────", "1   2", "• after | it"]
+        );
+    }
+
+    #[test]
+    fn code_after_a_table_copies_its_own_lines() {
+        let reply = "| a | b |\n|---|---|\n| 1 | 2 |\n```\nx | y\n```";
+        let (rows, copies) = reply_rows(reply, 40, &DARK);
+
+        assert_eq!(copies[0].row, 3);
+        assert_eq!(copies[0].lines, 4..5);
+        assert_eq!(text(&rows)[4], " x | y");
+    }
+
+    #[test]
+    fn a_quote_has_a_bar_beside_every_row_and_formats_what_it_holds() {
+        let reply = "> **Note** the words go on\n>\n> - one\n> > two\nafter";
+        let rows = reply_rows(reply, 16, &DARK).0;
+
+        assert_eq!(
+            text(&rows),
+            [
+                "│ Note the words",
+                "│ go on",
+                "│",
+                "│ • one",
+                "│ │ two",
+                "after"
+            ]
+        );
+        assert_eq!(rows[0][0].style.fg, Some(DARK.rail));
+    }
+
+    #[test]
+    fn code_in_a_quote_is_drawn_and_has_no_copy() {
+        let (rows, copies) = reply_rows("> ```\n> x\n> ```", 20, &DARK);
+
+        assert_eq!(text(&rows), ["│", "│  x", "│"]);
+        assert_eq!(copies, []);
+    }
+
+    #[test]
+    fn quotes_inside_quotes_stop_where_their_words_get_too_narrow() {
+        let rows = reply_rows(&">".repeat(10_000), 16, &DARK).0;
+
+        assert!(text(&rows)[0].starts_with("│ │ >>"), "{:?}", text(&rows)[0]);
+    }
+
+    #[test]
+    fn three_dashes_stars_or_underscores_alone_draw_a_rule() {
+        for line in ["---", "* * *", "_____"] {
+            let rows = reply_rows(line, 8, &DARK).0;
+            assert_eq!(text(&rows), ["────────"], "{line}");
+            assert_eq!(rows[0][0].style.fg, Some(DARK.rail));
+        }
+        for line in ["--", "--*", "--- a"] {
+            assert_eq!(text(&reply_rows(line, 8, &DARK).0), [line]);
+        }
     }
 }
