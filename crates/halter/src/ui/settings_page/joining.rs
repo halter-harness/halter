@@ -21,7 +21,7 @@ impl InForce {
     /// notes, and one that began with a version of a server gets no other version of it.
     pub(crate) fn can_get(&self, addition: &Addition) -> bool {
         let is_kept_from_it = match addition {
-            Addition::WebSearch | Addition::Explorers => false,
+            Addition::WebSearch | Addition::Explorers | Addition::Advisor => false,
             Addition::ProposedNotes => self.has_outside_text,
             Addition::Server(name) => {
                 self.approved_anew.contains(name) && self.began_with(name) && !self.has(addition)
@@ -41,6 +41,7 @@ impl InForce {
             Addition::WebSearch => self.has_the_search(),
             Addition::ProposedNotes => self.can_propose_notes(),
             Addition::Explorers => self.can_ask_explorers(),
+            Addition::Advisor => self.can_ask_the_advisor(),
             Addition::Server(name) => self.servers.contains(name),
         }
     }

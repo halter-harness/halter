@@ -265,6 +265,16 @@ def test_a_command_that_is_not_text_or_not_the_shells_is_left_out(tmp_path: Path
     assert record.commands == ("pytest -q",)
 
 
+def test_the_command_of_a_background_job_is_one_of_the_commands(tmp_path: Path) -> None:
+    lines = record_lines("2" * 40)
+    start = {"action": "start", "command": "git clone https://example.com/shop.git"}
+    lines.append({"type": "tool_call_started", "name": "job", "input": start})
+    wait = {"action": "wait", "job": 1}
+    lines.append({"type": "tool_call_started", "name": "job", "input": wait})
+    record = read_ok(write_record(tmp_path, lines))
+    assert record.commands == ("pytest -q", "git clone https://example.com/shop.git")
+
+
 def test_a_usage_of_null_adds_nothing(tmp_path: Path) -> None:
     lines = record_lines("2" * 40)
     lines.append({"type": "model_call_stopped", "usage": None, "cost_usd": None})

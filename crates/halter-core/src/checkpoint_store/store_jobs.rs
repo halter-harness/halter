@@ -300,6 +300,19 @@ impl StoreJobs {
         self.read_answer(&job, clock).await
     }
 
+    /// Whether the workspace's ignore rules, as they are now, name each of `paths` or a folder it
+    /// lies in. One behind a link counts as named. It ends within [`READ_LIMIT`].
+    pub(crate) async fn are_ignored(
+        &self,
+        paths: &[WorkspacePath],
+        clock: &impl Clock,
+    ) -> Result<Vec<bool>, CheckpointFailure> {
+        let job = StoreJob::Ignored {
+            paths: paths.to_vec(),
+        };
+        self.read_answer(&job, clock).await
+    }
+
     /// For each of `paths`, the paths in `snapshot` that are not among them and that a disk may
     /// take for it: those that differ from it only in letter case or in how a character is
     /// written. It can name a few more. It ends within [`READ_LIMIT`].

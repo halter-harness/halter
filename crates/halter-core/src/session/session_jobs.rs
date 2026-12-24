@@ -312,6 +312,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         Ok(())
     }
 
+    /// The numbers of the jobs that are paused.
+    pub(super) fn paused(&self) -> impl Iterator<Item = u32> {
+        self.jobs.paused()
+    }
+
     /// Waits until something in a paused job moves all the same, and gives the job's number.
     pub(super) fn moved(&self) -> impl Future<Output = u32> + Send + use<C> {
         self.jobs.moved()

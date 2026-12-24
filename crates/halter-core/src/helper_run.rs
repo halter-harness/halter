@@ -24,8 +24,16 @@ impl HelperRole {
     /// Whether a helper of this role may change files in the workspace.
     pub(crate) fn writes_workspace(self) -> bool {
         match self {
-            HelperRole::Inspector | HelperRole::Advisor => true,
-            HelperRole::Explorer => false,
+            HelperRole::Inspector => true,
+            HelperRole::Explorer | HelperRole::Advisor => false,
+        }
+    }
+
+    /// Whether a helper of this role runs commands. An advisor only gets to read what is said to it.
+    pub(crate) fn runs_commands(self) -> bool {
+        match self {
+            HelperRole::Inspector | HelperRole::Explorer => true,
+            HelperRole::Advisor => false,
         }
     }
 }

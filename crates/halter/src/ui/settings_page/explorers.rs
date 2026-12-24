@@ -19,7 +19,10 @@ pub(super) fn explorers(in_file: bool, in_force: &InForce) -> ToolSwitch {
         lets: "ask explorers",
         about: "Lets the model hand a question about the code to an explorer, which reads the \
                 files and answers. Up to four run at once, and what their model calls cost counts \
-                in the session's cost. /helpers lists them.",
+                in the session's cost. /helpers lists them."
+            .to_owned(),
+        needs_sandbox: true,
+        cannot_be_on: None,
         in_file,
         why_not_here: (!in_force.can_be_given_tools()).then_some(why_not_here),
         change: PolicyChange::Explorers,
@@ -88,7 +91,7 @@ mod tests {
             let shown = text(&page);
             let shown: Vec<&str> = shown.split_whitespace().collect();
             let shown = shown.join(" ");
-            let row = format!("Explorers {value} Lets");
+            let row = format!("❯ Explorers {value} ");
             assert!(shown.contains(&row), "{shown}");
             assert!(shown.contains(says), "{shown}");
             let now = press(&mut page, KeyCode::Enter);

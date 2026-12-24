@@ -16,6 +16,7 @@ use halter_core::session::SessionSetup;
 use uuid::Uuid;
 
 use crate::adapter::{Adapter, ForSession};
+use crate::advisor_setup::advisor;
 use crate::checkpoint_setup::checkpoint_setup;
 use crate::credential_warning::credential_warning;
 use crate::credentials::Credentials;
@@ -149,6 +150,8 @@ fn ready_as(
     )?;
     let tools = explorer(&policy, &profile, &model, in_sandbox, &session, &person)?;
     added.tools.extend(tools);
+    let list_for = |provider| price_list::newest_in_home(provider, now);
+    added.take(advisor(&policy, &person, &utc_day(now), &session, list_for));
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
     let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
@@ -184,7 +187,7 @@ fn ready_as(
         added_tools: added.tools,
         hooks: added.hooks,
         person,
-        job_tool: false,
+        job_tool: true,
         check: None,
     };
     Ok(ReadyToStart {
@@ -212,6 +215,14 @@ pub(crate) struct Added {
 }
 
 impl Added {
+    /// Adds `tool` where there is one, or the sentence for the user about why it can't be used.
+    fn take(&mut self, tool: Result<Option<AddedTool>, String>) {
+        match tool {
+            Ok(tool) => self.tools.extend(tool),
+            Err(why) => self.notices.push(why),
+        }
+    }
+
     /// What line 0 lists, when `extensions` holds the skills and the notes.
     pub(crate) fn listed_in(&self, extensions: Option<Extensions>) -> Option<Extensions> {
         let extensions = with_servers(extensions, self.servers.clone());

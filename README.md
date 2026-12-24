@@ -138,11 +138,34 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
+## Background jobs
+
+A command that has to keep running, such as a dev server or a long test run, can go on as a background job while the model works. The model starts one itself, waits for it or stops it, and hears of its end with the next result. Up to five run at once. Jobs exist in the `os` sandbox only, so a session with `--sandbox outside` has none.
+
+`/jobs` in the terminal UI lists them with their state, their ports and how much they printed. Return opens a job's output and `s` stops the job. The status line shows how many run.
+
+A job names the ports it serves, up to four. Commands and later jobs then reach it at `http://localhost:5173`, and so does your browser. Every other local port stays as closed as before. The page runs in your browser and not in the sandbox, so it can reach any site and gets the cookies of your other `localhost` pages, as with a server you start yourself.
+
+A job runs in a sandbox of its own with the rules of a command, never gets a credential and can't write to `.git`. When the gate stops a command and you are asked about it, every job is paused from the question on until you refuse the command or it has ended. So no job can change what you read before you answer, and a server doesn't answer meanwhile. The question says so. Jobs are also paused while a command with a credential runs. When the command that you allow is itself a job, the others go on once it has started, so they can change a file that it reads later. A hook that runs before a command runs again after your yes, while the jobs stand still, so it must not wait for one. In `halter run` a question that waits for you ends the run and its jobs. With `when_asked = "wait"` they are stopped before the question, so that it shows what they changed as they stopped.
+
+Jobs end with the session. In `halter run` they stop once the prompt has ended. Closing Halter asks first when some run, and a rewind stops them too. When Halter itself is killed, its jobs are killed with it, and a resumed session is told which ones were cut off and starts none again.
+
 ## Explorers
 
 With `[explore]` and `enabled = true` in `~/.halter/policy.toml`, the model in the terminal UI can ask an explorer about the code, such as "where is the retry limit read?". An explorer is a second conversation with the same model. It searches and reads in the sandbox, where it can't change the workspace, and only its answer reaches your session, with files and line numbers. Up to four run at the same time, each for at most 30 model calls and 10 minutes. What they spend counts toward the session's cost and its cap. They are off unless you turn them on, and `halter run`, editors and `--sandbox outside` have none.
 
 `/settings` switches them on and off too, in the open session as well. The status line counts those that run. `/helpers` lists every one with its question, tokens and cost, and `return` there opens its whole conversation in your pager.
+
+## The advisor
+
+Your policy file can name a stronger model that the model in the terminal UI may ask for advice, such as a frontier model beside a cheap one that does the work:
+
+```toml
+[advisor]
+profile = "~/.halter/advisor.toml"
+```
+
+The profile is one like any other, with a key of its own that commands never see, and it lies outside the workspace. The advisor gets your messages, the list of what ran with the end of each output, a diff of what the session changed and the question. That goes to its provider, so there is no advisor until you name one. The diff leaves out what your project ignores, and granted credentials are hidden in all of it. A command that prints an ignored file still shows the end of it in the list of what ran. The advisor can run nothing. The model can ask three times a prompt, and when your check has failed twice Halter reminds it that it can. What the answers cost counts toward the session's cost and its cap. If the advisor can't be reached, the model gets the reason and goes on alone. `halter report` lists each question under what left the machine. `enabled = false` in the table, or `/settings`, switches it off, and `halter run` and editors have none.
 
 ## Notes
 
@@ -363,7 +386,7 @@ ignored_files = true                  # keep small files that git ignores, such 
 keep_days = 30                        # drop the snapshots of sessions older than this
 ```
 
-In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, the explorers, who answers, the checkpoints, whether only local models are allowed, how long to wait for a model that can't be reached, how the screen looks and whether the bell rings. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search, the proposed notes or the explorers counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
+In the terminal UI, `/settings` changes the project's MCP servers, skills, hooks and allowed hosts, the web search, the notes the model proposes, the explorers, the advisor, who answers, the checkpoints, whether only local models are allowed, how long to wait for a model that can't be reached, how the screen looks and whether the bell rings. It writes one key of this file at a time, keeps your comments, and asks first when a change gives the agent more freedom. `e` opens the file in your editor. A host allowed or removed there counts at once, in the open session too, and a connection that is already open goes on. `x` there also takes back a host that you allowed for the open session alone. Switching a server, a tool, a skill, a hook, the web search, the proposed notes, the explorers or the advisor counts at once too, except when the open session was started without what you turn on. Halter then opens the session again when you leave the page, under the same id, and the model has the new tools from the next prompt on. The rest of the policy file counts from then on as well, and one model call reads the whole conversation without the cache. The page shows how many tokens that is and what it costs before you press return. If the session can't be given it, Halter says why and the session goes on as it was. Every other change to the file counts in new sessions, such as the one `/new` starts, and an open one keeps the settings it started with.
 
 The policy file may be a link to one you keep elsewhere, and commands can't see it there either. Halter refuses to start when a command could change that place or a link on the way to it.
 
@@ -373,7 +396,7 @@ The proxy refuses a name that leads to this machine or a private network, so a p
 
 A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
 
-`local_only = true` under `[rules]`, in your file or the project's, allows only models that run on this machine, for the reviewer model too. `/model` then hides the hosted ones, and web search is off. A session on a hosted model still opens at the terminal, with `/model` on the screen, and sends nothing until you pick a local one, and `halter run`, `halter resume` and an editor's session stop with an error. Halter asks the model's server first, and refuses a model that Ollama runs on its own servers. What another server does with the conversation it can't see. This covers models and web search only: commands and MCP servers still reach the hosts you approved. `/settings` has a row for it. A prompt that is running when you turn it on ends on the model it has. A hosted reviewer that answers for you has to be changed first.
+`local_only = true` under `[rules]`, in your file or the project's, allows only models that run on this machine, for the reviewer model and the advisor too. `/model` then hides the hosted ones, and web search is off. A session on a hosted model still opens at the terminal, with `/model` on the screen, and sends nothing until you pick a local one, and `halter run`, `halter resume` and an editor's session stop with an error. Halter asks the model's server first, and refuses a model that Ollama runs on its own servers. What another server does with the conversation it can't see. This covers models and web search only: commands and MCP servers still reach the hosts you approved. `/settings` has a row for it. A prompt that is running when you turn it on ends on the model it has. A hosted reviewer that answers for you has to be changed first.
 
 The gate reads each command before it runs. A command with a destructive effect outside the machine, such as `terraform destroy`, `kubectl delete` or a forced `git push`, or one your rules ask about stops for a decision. In the `outside` setting, so does one whose words Halter can't read before it runs. In the terminal UI you answer it with `y` or `n`, and `v` shows the script files it runs. `--when-asked` says who answers instead: `wait` stops a headless run with exit status 5 until `halter resume --allow` or `--refuse` answers, `refuse` refuses every such command, `review` asks a reviewer model, and `allow` answers yes to all of them with a warning, leaving only your refuse rules and the sandbox.
 

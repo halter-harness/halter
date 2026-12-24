@@ -112,14 +112,29 @@ pub(crate) struct GateQuestion {
 }
 
 impl GateQuestion {
+    /// The question when background jobs run, which stand still while one about a command is open.
+    pub(crate) fn while_jobs_run(mut self) -> GateQuestion {
+        if self.asking == Asking::Command {
+            self.reach.push_str(JOBS_PAUSED);
+        }
+        self
+    }
+
+    /// Takes in that no background job runs any more.
+    pub(crate) fn no_job_runs(&mut self) {
+        if let Some(before) = self.reach.strip_suffix(JOBS_PAUSED) {
+            self.reach = before.to_owned();
+        }
+    }
+
     /// The question an `approval_requested` line asks about the call of `command`, under the
-    /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON. A
-    /// call that starts a job `serves` these ports.
+    /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON.
+    /// `job_ports` are those that a command serves which starts as a background job.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
         command: &str,
-        serves: &[u16],
+        job_ports: Option<&[u16]>,
         boundary: Option<&Boundary>,
     ) -> GateQuestion {
         let (findings, script_files, changed_beside, more_changed_beside, runs_unshown_code) =
@@ -156,7 +171,7 @@ impl GateQuestion {
             command: with_unseen_written_out(command),
             hanging: 0,
             finding: format!("It {}.", with_unseen_written_out(&findings_text(findings))),
-            reach: reach(boundary) + &served(serves),
+            reach: reach(boundary) + &job_ports.map_or_default(runs_on),
             script_files: code_lines(
                 script_files,
                 changed_beside,
@@ -276,6 +291,24 @@ pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
     text
 }
 
+/// What the question about a command says while background jobs run.
+const JOBS_PAUSED: &str = " Your background jobs are paused while this question is open.";
+
+/// What sets a background job that serves `ports` apart from a command: how long it runs, and who
+/// else reaches it.
+fn runs_on(ports: &[u16]) -> String {
+    let until = " It runs on in the background until it ends or this session closes";
+    let named: Vec<String> = ports.iter().map(u16::to_string).collect();
+    match named.as_slice() {
+        [] => format!("{until}."),
+        [port] => format!("{until}, and your browser can open what it serves on port {port}."),
+        [first @ .., last] => format!(
+            "{until}, and your browser can open what it serves on ports {} and {last}.",
+            first.join(", ")
+        ),
+    }
+}
+
 /// What the command can reach if it runs: in the sandbox, the folders it can write, the hosts
 /// and whether this machine's own ports are open; outside one, everything. A credential it asks
 /// for is named in the finding.
@@ -307,18 +340,6 @@ fn reach(boundary: Option<&Boundary>) -> String {
             "There is no sandbox, so it can do anything you can on this machine.".to_owned()
         }
     }
-}
-
-/// What serving `ports` opens, as a sentence that follows another. Empty when there are none.
-fn served(ports: &[u16]) -> String {
-    let named: Vec<String> = ports.iter().map(u16::to_string).collect();
-    let (noun, them) = match named.as_slice() {
-        [] => return String::new(),
-        [_] => ("port", "it"),
-        _ => ("ports", "them"),
-    };
-    let named = named.join(", ");
-    format!(" It serves {noun} {named} on localhost. Later commands and your browser reach {them}.")
 }
 
 /// The lines about the code a command runs.
@@ -394,7 +415,7 @@ mod tests {
     }
 
     fn asked(command: &str, boundary: Option<&Boundary>) -> GateQuestion {
-        GateQuestion::new("call_1", &teardown(), command, &[], boundary)
+        GateQuestion::new("call_1", &teardown(), command, None, boundary)
     }
 
     #[test]
@@ -427,7 +448,7 @@ mod tests {
         let hosts = Question::Hosts {
             hosts: vec!["pypi.org".to_owned(), "files.example:8443".to_owned()],
         };
-        let question = GateQuestion::new("call_1", &hosts, "pip install x", &[], None);
+        let question = GateQuestion::new("call_1", &hosts, "pip install x", None, None);
         assert_eq!(question.asking, Asking::Hosts);
         assert_eq!(question.first_line, HOSTS_REFUSED);
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
@@ -465,7 +486,7 @@ mod tests {
             more_changed_beside: 0,
             runs_unshown_code: false,
         };
-        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", &[], None);
+        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None, None);
         assert!(!question.command.contains('\u{1b}'));
         assert!(!question.finding.contains('\u{1b}'));
         assert!(
@@ -505,7 +526,7 @@ mod tests {
                 more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
-            GateQuestion::new("call_1", &question, "./a.sh", &[], None)
+            GateQuestion::new("call_1", &question, "./a.sh", None, None)
         };
         let four = vec![
             script("a.sh"),
@@ -618,6 +639,50 @@ mod tests {
     }
 
     #[test]
+    fn a_question_about_a_job_says_that_it_runs_on_and_names_its_ports() {
+        for (ports, says) in [
+            ([].as_slice(), "closes."),
+            (
+                &[5173],
+                "closes, and your browser can open what it serves on port 5173.",
+            ),
+            (
+                &[5173, 6006, 8080],
+                "closes, and your browser can open what it serves on ports 5173, 6006 and 8080.",
+            ),
+        ] {
+            let question =
+                GateQuestion::new("call_1", &teardown(), "npm run dev", Some(ports), None);
+            assert_eq!(
+                question.reach,
+                format!(
+                    "There is no sandbox, so it can do anything you can on this machine. It runs on \
+                     in the background until it ends or this session {says}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_question_about_a_command_says_that_the_jobs_are_paused() {
+        let hosts = Question::Hosts {
+            hosts: vec!["metrics.example.org".to_owned()],
+        };
+        for (question, is_said) in [(teardown(), true), (hosts, false)] {
+            let asked = GateQuestion::new("call_1", &question, "terraform destroy", None, None);
+            let before = asked.reach.clone();
+
+            let mut asked = asked.while_jobs_run();
+
+            let says = " Your background jobs are paused while this question is open.";
+            let expected = format!("{before}{}", if is_said { says } else { "" });
+            assert_eq!(asked.reach, expected);
+            asked.no_job_runs();
+            assert_eq!(asked.reach, before);
+        }
+    }
+
+    #[test]
     fn in_the_sandbox_the_question_names_the_folders_hosts_and_ports_the_command_can_reach() {
         let reach = |boundary: Boundary| asked("terraform destroy", Some(&boundary)).reach;
 
@@ -648,27 +713,5 @@ mod tests {
             )),
             "There is no sandbox, so it can do anything you can on this machine."
         );
-    }
-
-    #[test]
-    fn a_question_about_the_start_of_a_job_names_the_ports_it_serves() {
-        let reach = |ports: &[u16]| {
-            GateQuestion::new("call_1", &teardown(), "npm run dev", ports, None).reach
-        };
-        let outside = "There is no sandbox, so it can do anything you can on this machine.";
-        for (ports, more) in [
-            ([].as_slice(), ""),
-            (
-                &[5173],
-                " It serves port 5173 on localhost. Later commands and your browser reach it.",
-            ),
-            (
-                &[5173, 6006],
-                " It serves ports 5173, 6006 on localhost. Later commands and your browser reach \
-                 them.",
-            ),
-        ] {
-            assert_eq!(reach(ports), format!("{outside}{more}"));
-        }
     }
 }

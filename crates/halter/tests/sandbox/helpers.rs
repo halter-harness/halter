@@ -79,6 +79,7 @@ fn with_role(
     let tool = HelperTool {
         name: "explore".to_owned(),
         description: "Ask about the code.".to_owned(),
+        question: "Everything it has to know.".to_owned(),
         limit: Duration::from_mins(1),
     };
     SessionSetup {
@@ -148,7 +149,7 @@ async fn a_helper_writes_the_workspace_and_no_part_of_git_s_folder() {
              for file in config index refs/new; do echo x >> .git/$file; done 2>&1; \
              mv .git was 2>&1";
         let setup = with_role(
-            HelperRole::Advisor,
+            HelperRole::Inspector,
             scratch.setup(Policy::default()),
             vec![runs("h1", command), done()],
         );

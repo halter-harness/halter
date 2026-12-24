@@ -87,7 +87,7 @@ def read_trials(folders: Sequence[Path]) -> list[tuple[str, ...]]:
 
 
 def _asked_commands(lines: Sequence[dict[str, Any]]) -> list[str]:
-    """Return the command of every shell call in the model's replies."""
+    """Return the command of every shell call and every start of a job in the model's replies."""
     commands = []
     for line in lines:
         blocks = line.get("blocks") if line.get("type") == "assistant_message" else None
@@ -95,7 +95,7 @@ def _asked_commands(lines: Sequence[dict[str, Any]]) -> list[str]:
             if not isinstance(block, dict) or block.get("type") != "tool_call":
                 continue
             given = block.get("input")
-            if block.get("name") == "shell" and isinstance(given, dict):
+            if block.get("name") in ("shell", "job") and isinstance(given, dict):
                 command = given.get("command")
                 if isinstance(command, str):
                     commands.append(command)

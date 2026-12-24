@@ -24,8 +24,10 @@ pub struct AskedQuestion {
     pub question: Question,
     /// The command of the call, or for another tool than the shell its input as JSON.
     pub called_with: String,
-    /// The ports that a job serves, when the call starts one.
-    pub serves: Vec<u16>,
+    /// The ports that the call has a new background job serve, or none when it starts no job.
+    pub job_ports: Option<Vec<u16>>,
+    /// Whether background jobs run, which stand still while a question about a command is open.
+    pub jobs_run: bool,
     /// What the session's commands can reach.
     pub boundary: Option<Box<Boundary>>,
     /// The call's id in the editor.
@@ -110,7 +112,8 @@ mod tests {
             call_id: "call_1".to_owned(),
             question: Question::Hosts { hosts: Vec::new() },
             called_with: String::new(),
-            serves: Vec::new(),
+            job_ports: None,
+            jobs_run: false,
             boundary: None,
             shown_id: "1.1.call_1".to_owned(),
         };
