@@ -27,8 +27,11 @@ use tokio::sync::Semaphore;
 use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, resume_setup, send};
 use crate::support::within_3_seconds;
 
+mod killed;
 mod pause;
 mod rewind;
+
+use self::killed::kill_before_an_end;
 
 /// How long a start waits for a job that runs on.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
@@ -784,6 +787,24 @@ async fn a_session_of_one_prompt_stops_its_jobs_and_says_so_before() {
 }
 
 #[tokio::test]
+async fn a_session_of_one_prompt_stops_its_jobs_when_the_prompt_reaches_its_limits() {
+    let scratch = Scratch::new();
+    let mut setup = with_jobs(scratch.setup(Policy::default()));
+    setup.limits.max_turns = 1;
+    let clock = setup.clock.clone();
+    let model = ScriptedModel::new(vec![start_job(LASTING)]);
+    let session = start(setup, "do it".to_owned(), model, None).unwrap();
+    let output = scratch.sessions().join(SESSION).join("outputs/job-1.txt");
+    let time = async {
+        until_up(&output).await;
+        clock.advance_through_sleep(FIRST_LOOK).await;
+    };
+    let (end, ()) = within_3_seconds(async { tokio::join!(session.finish(), time) }).await;
+    assert_eq!(end.unwrap(), EndReason::TurnCap);
+    assert_eq!(endings(&scratch), [(1, JobEnding::SessionClosed)]);
+}
+
+#[tokio::test]
 async fn an_end_while_no_prompt_runs_is_recorded_at_once_and_told_with_the_next_prompt() {
     let scratch = Scratch::new();
     let replies = vec![start_job(GATED), done(), done(), done()];
@@ -973,25 +994,20 @@ async fn a_resumed_session_has_the_job_tool_when_it_had_it_before() {
 }
 
 #[tokio::test]
-async fn nobody_knows_how_a_job_ended_that_halter_was_killed_with() {
+async fn a_wait_for_a_job_that_was_cut_off_says_so() {
     let scratch = Scratch::new();
     let mut open = Open::new(&scratch, vec![start_job(LASTING), done(), done()]);
     assert_eq!(open.prompt(1).await, EndReason::Completed);
     open.close().await;
-    // A kill leaves the record without the lines that closing the session wrote.
-    let record = scratch.sessions().join(SESSION).join("record.jsonl");
-    let text = fs::read_to_string(&record).unwrap();
-    let end = text.find(r#""type":"job_ended""#).unwrap();
-    let whole_lines = text[..end].rfind('\n').unwrap() + 1;
-    fs::write(&record, &text[..whole_lines]).unwrap();
+    kill_before_an_end(&scratch);
 
     let (status, text) = after_a_resume(&scratch, wait(1)).await;
     assert_eq!(status, ToolStatus::Completed);
     assert_eq!(
         text,
         format!(
-            "Job 1 ({LASTING}) ended, and its exit code is not known.\nIt ran before this session \
-             was opened again. What it printed was saved in $HALTER_OUTPUTS/job-1.txt."
+            "Job 1 ({LASTING}) was cut off when Halter stopped.\nIt ran before this session was \
+             opened again. What it printed was saved in $HALTER_OUTPUTS/job-1.txt."
         )
     );
 }
