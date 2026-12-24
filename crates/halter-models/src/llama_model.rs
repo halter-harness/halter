@@ -16,6 +16,7 @@ use halter_core::model::{
 };
 use halter_core::model_list::{LocalModel, ModelList, ModelTest, ToolCalls};
 use halter_core::model_process::{ModelProcess, ModelRun};
+use halter_core::model_socket::ModelSocket;
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use reqwest::{Client, StatusCode};
 use tokio::sync::Semaphore;
@@ -125,7 +126,8 @@ impl LlamaSetup {
         // What an earlier run left there, its socket included.
         empty(folder).map_err(failed)?;
         let run = self.run(&program).map_err(failed)?;
-        let model = OpenaiCompatibleModel::on_socket(&self.model.id, &run.socket())
+        let socket = run.way_to_the_socket().map_err(failed)?;
+        let model = OpenaiCompatibleModel::on_socket(&self.model.id, socket.path())
             .map_err(|error| stopped(error.to_string()))?;
         // The list of models is there, and it is nothing the program may read.
         let outside = ModelList::file_in(&self.home);
@@ -133,6 +135,7 @@ impl LlamaSetup {
         Ok(Running {
             process: process.map_err(|error| stopped(error.to_string()))?,
             model,
+            socket,
             is_ready: false,
             _lock: lock,
         })
@@ -204,6 +207,8 @@ struct State {
 struct Running {
     process: ModelProcess,
     model: OpenaiCompatibleModel,
+    /// What `model` reaches the program by.
+    socket: ModelSocket,
     /// Whether it has read its model.
     is_ready: bool,
     /// Held as long as the program runs. It comes last, so the program is told to end first.
@@ -274,11 +279,11 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
     }
 
     /// Tests the model where it had no test, and fails when it can't call tools.
-    async fn make_sure_of_tools(&self) -> Result<(), ModelFailure> {
+    async fn make_sure_of_tools(&self, socket: &ModelSocket) -> Result<(), ModelFailure> {
         let test = if let Some(test) = self.known_test() {
             test
         } else {
-            let test = tried(&self.client()?, &self.clock).await?;
+            let test = tried(&client_on(socket)?, &self.clock).await?;
             self.with_state(|state| state.test = Some(test));
             if let Some(file) = self.file_sha256() {
                 // Safe to drop: without the note the next session tests it again.
@@ -290,12 +295,6 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
             ToolCalls::Work | ToolCalls::Unclear => Ok(()),
             ToolCalls::Fail => Err(stopped(NO_TOOL_CALLS.to_owned())),
         }
-    }
-
-    /// What reaches the program over its socket.
-    fn client(&self) -> Result<Client, ModelFailure> {
-        let socket = self.setup.folder().join(ModelRun::SOCKET);
-        socket_client(&socket).map_err(|error| stopped(error.to_string()))
     }
 
     /// Makes the call in `held`, which has a program or gets one, or only the test when there is no
@@ -323,16 +322,17 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
             let Running {
                 process,
                 model,
+                socket,
                 is_ready,
                 ..
             } = running;
             let answer = async {
                 if !*is_ready {
-                    self.wait_until_ready().await?;
+                    self.wait_until_ready(socket).await?;
                     *is_ready = true;
                 }
                 if needs_tools {
-                    self.make_sure_of_tools().await?;
+                    self.make_sure_of_tools(socket).await?;
                 }
                 match request {
                     Some(request) => model.call(request, deltas).await.map(Some),
@@ -413,9 +413,9 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
         })
     }
 
-    /// Waits until the program says that it has read its model.
-    async fn wait_until_ready(&self) -> Result<(), ModelFailure> {
-        let client = self.client()?;
+    /// Waits until the program that listens on `socket` says that it has read its model.
+    async fn wait_until_ready(&self, socket: &ModelSocket) -> Result<(), ModelFailure> {
+        let client = client_on(socket)?;
         let ready = async {
             loop {
                 let asked = client.get("http://localhost/health").send().await;
@@ -464,6 +464,11 @@ impl<C: Clock + Clone + 'static> Drop for Held<'_, C> {
             state.starting = starting;
         });
     }
+}
+
+/// What reaches the program over its socket.
+fn client_on(socket: &ModelSocket) -> Result<Client, ModelFailure> {
+    socket_client(socket.path()).map_err(|error| stopped(error.to_string()))
 }
 
 fn stopped(message: String) -> ModelFailure {

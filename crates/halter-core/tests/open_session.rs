@@ -150,6 +150,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
         hooks: Vec::new(),
         person: PersonAt::Terminal,
         job_tool: false,
+        check: None,
     }
 }
 
@@ -1034,6 +1035,7 @@ fn resume_setup(when_asked: WhenAsked) -> ResumeSetup<ManualClock> {
         skills: None,
         person: PersonAt::Terminal,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     }
