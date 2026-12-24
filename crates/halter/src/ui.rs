@@ -1375,7 +1375,7 @@ fn stop_open_program(open_program: &foreground::OpenProgram, editor_file: &Path)
 fn carry_on_command(activity: Activity, session_id: &str, session_dir: Option<&Path>) -> String {
     let command = match activity {
         Activity::CutOff => format!("halter --resume {session_id}"),
-        Activity::Idle | Activity::Working | Activity::Waiting(_) => {
+        Activity::Idle | Activity::Working | Activity::Waiting(..) => {
             format!("halter resume {session_id} \"...\"")
         }
     };

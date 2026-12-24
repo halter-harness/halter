@@ -28,7 +28,7 @@ use halter_core::job_ending::JobEnding;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
-use halter_core::model::{Block, ModelFailure};
+use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
@@ -512,7 +512,8 @@ pub(crate) enum Activity {
     /// No prompt runs: it is the user's turn.
     Idle,
     /// A prompt runs, and its model call started at this time with no text back yet.
-    Waiting(Timestamp),
+    /// A model on this machine says how far it is until then.
+    Waiting(Timestamp, Option<ModelProgress>),
     /// A prompt runs, and text is coming back or a step runs.
     Working,
     /// The session was opened again on a prompt that never ended, and nothing of it runs until
@@ -882,6 +883,11 @@ impl State {
                 }
                 self.streaming = true;
             }
+            Event::ModelProgress(now) => {
+                if let Activity::Waiting(_, progress) = &mut self.activity {
+                    *progress = Some(now);
+                }
+            }
             Event::ToolOutput {
                 call_seq,
                 text,
@@ -1076,7 +1082,7 @@ impl State {
                 }),
                 _,
             ) => Some(Doing::Edit(path.clone())),
-            (None, _, Activity::Waiting(_)) if !gave_up => Some(Doing::ModelCall),
+            (None, _, Activity::Waiting(..)) if !gave_up => Some(Doing::ModelCall),
             (None, _, _) => None,
         };
         let asked = question.and(path.iter().rev().find_map(|line| match &line.entry {
@@ -1224,7 +1230,7 @@ impl State {
                 self.prompt_recorded(line.ts, text, attached);
             }
             Entry::TurnStarted { .. } => {
-                self.activity = Activity::Waiting(line.ts);
+                self.activity = Activity::Waiting(line.ts, None);
                 self.place_read_messages();
             }
             Entry::AssistantMessage { blocks, .. } => self.reply_recorded(blocks),
@@ -1619,7 +1625,7 @@ impl State {
     fn runs(&self) -> bool {
         match self.activity {
             Activity::Idle | Activity::CutOff => false,
-            Activity::Waiting(_) | Activity::Working => true,
+            Activity::Waiting(..) | Activity::Working => true,
         }
     }
 
@@ -1628,7 +1634,7 @@ impl State {
     pub(crate) fn counting(&self) -> bool {
         match self.activity {
             Activity::Idle => false,
-            Activity::Waiting(_) | Activity::CutOff => true,
+            Activity::Waiting(..) | Activity::CutOff => true,
             // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
                 self.items
@@ -4101,7 +4107,7 @@ mod tests {
     #[test]
     fn streamed_text_grows_one_reply_that_the_whole_reply_replaces() {
         let mut state = working();
-        assert!(matches!(state.activity, Activity::Waiting(_)));
+        assert!(matches!(state.activity, Activity::Waiting(..)));
         state.take_event(delta("I'll run "));
         state.take_event(delta("the tests."));
         assert_eq!(state.activity, Activity::Working);
@@ -6545,6 +6551,7 @@ mod tests {
             .map(|event| match event {
                 Event::Recorded(line) => line,
                 Event::MessageDelta { .. }
+                | Event::ModelProgress(_)
                 | Event::ToolOutput { .. }
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)

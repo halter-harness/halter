@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
-use halter_core::model::{Block, DeltaSink, Message, ModelClient, ModelFailure, ModelRequest};
+use halter_core::model::{
+    Block, DeltaSink, Message, ModelClient, ModelFailure, ModelProgress, ModelRequest,
+};
 use halter_core::model_list::{LocalFile, LocalModel, ModelList};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::server_url::ServerUrl;
@@ -40,6 +42,9 @@ my $asked = 0;
 while (accept(my $client, $server)) {
     my ($head, $body) = ("", "");
     while ($head !~ /\r\n\r\n/) { sysread($client, $head, 65536, length $head) or last }
+    ($head, $body) = split(/\r\n\r\n/, $head, 2);
+    my ($length) = ($head =~ /content-length: (\d+)/i, 0);
+    while (length $body < $length) { sysread($client, $body, 65536, length $body) or last }
     my ($status, $type, $answer) = ("200 OK", "text/event-stream", "");
     if ($head =~ m{^GET /health }) {
         # Not at the first time, as while a model loads.
@@ -47,11 +52,13 @@ while (accept(my $client, $server)) {
     } else {
         die "it is out of memory\n" if $does eq "crash";
         my $said = "$given{'--alias'} $given{'-c'} $template";
-        $answer = qq(data: {"model":"made-up","choices":[{"index":0,"delta":{"content":"$said"}}]}\n\n)
+        $answer = qq(data: {"choices":[],"prompt_progress":{"total":9,"cache":1,"processed":7}}\n\n)
+            if $body =~ /"return_progress":true/;
+        $answer .= qq(data: {"model":"made-up","choices":[{"index":0,"delta":{"content":"$said"}}]}\n\n)
             . qq(data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n);
         $answer .= "data: [DONE]\n\n" unless $does eq "cut";
     }
-    my $length = length $answer;
+    $length = length $answer;
     $length += 9 if $does eq "cut";
     syswrite($client, "HTTP/1.1 $status\r\ncontent-type: $type\r\nconnection: close\r\n"
         . "content-length: $length\r\n\r\n$answer");
@@ -152,6 +159,16 @@ async fn ask(
     scratch: &Scratch,
 ) -> Result<String, ModelFailure> {
     let (deltas, _text) = DeltaSink::channel();
+    ask_with(&deltas, model, clock, scratch).await
+}
+
+/// Does what [`ask`] does, with the live part of the reply in `deltas`.
+async fn ask_with(
+    deltas: &DeltaSink,
+    model: &LlamaModel<ManualClock>,
+    clock: &ManualClock,
+    scratch: &Scratch,
+) -> Result<String, ModelFailure> {
     let request = request();
     let time_goes_on = async {
         loop {
@@ -163,7 +180,7 @@ async fn ask(
     };
     let asked = async {
         tokio::select! {
-            reply = model.call(&request, &deltas) => reply,
+            reply = model.call(&request, deltas) => reply,
             () = time_goes_on => unreachable!(),
         }
     };
@@ -197,6 +214,27 @@ async fn the_first_call_starts_the_model_and_the_next_ones_use_it() {
     now_does(&scratch, "broken");
     let reply = ask(&model, &clock, &scratch).await;
     assert_eq!(reply.unwrap(), "example-8b 65536 a template");
+}
+
+#[tokio::test]
+async fn a_call_says_how_much_of_the_conversation_the_model_has_read() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
+    let (deltas, _text) = DeltaSink::channel();
+    ask_with(&deltas, &model, &clock, &scratch).await.unwrap();
+    let read = ModelProgress::Reading { read: 7, tokens: 9 };
+    assert_eq!(*deltas.progress().borrow(), Some(read));
+    // It is loaded, so a call that ends before the model has read a word says nothing.
+    now_does(&scratch, "broken");
+    let (deltas, _text) = DeltaSink::channel();
+    let request = request();
+    tokio::select! {
+        biased;
+        _ = model.call(&request, &deltas) => panic!("it has not read anything yet"),
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(*deltas.progress().borrow(), None);
 }
 
 #[tokio::test]
@@ -299,6 +337,7 @@ async fn a_model_that_does_not_load_is_given_up() {
         }
     };
     assert_eq!(within_3_seconds(asked).await, too_long);
+    assert_eq!(*deltas.progress().borrow(), Some(ModelProgress::Loading));
 }
 
 #[tokio::test]

@@ -65,6 +65,7 @@ impl OpenaiCompatibleModel {
                 PicturePlace::UserMessage
             },
             needs_reasoning: is_one_of(HOSTS_THAT_NEED_REASONING),
+            reports_reading: false,
         };
         Ok(Self {
             client: client_for(&url)?,
@@ -82,6 +83,10 @@ impl OpenaiCompatibleModel {
         let on_this_machine = OpenaiCompatibleModel::new(model, "http://localhost/v1", None)?;
         Ok(Self {
             client: socket_client(path)?,
+            habits: HostHabits {
+                reports_reading: true,
+                ..on_this_machine.habits
+            },
             ..on_this_machine
         })
     }

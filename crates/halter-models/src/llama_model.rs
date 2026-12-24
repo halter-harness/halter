@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::file_lock::FileLock;
-use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest};
+use halter_core::model::{
+    DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest,
+};
 use halter_core::model_list::{LocalModel, ModelList};
 use halter_core::model_process::{ModelProcess, ModelRun};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
@@ -125,6 +127,9 @@ impl<C: Clock> LlamaModel<C> {
         request: &ModelRequest,
         deltas: &DeltaSink,
     ) -> Result<ModelReply, ModelFailure> {
+        if held.running.as_ref().is_none_or(|it| !it.is_ready) {
+            deltas.report_progress(ModelProgress::Loading);
+        }
         if held.running.is_none() {
             held.running = Some(self.start().await?);
         }

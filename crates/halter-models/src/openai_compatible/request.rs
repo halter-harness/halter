@@ -25,6 +25,9 @@ pub(super) struct HostHabits {
     pub(super) pictures_in: PicturePlace,
     /// Whether it refuses an earlier reply without the field that holds the model's reasoning.
     pub(super) needs_reasoning: bool,
+    /// Whether it can say how much of the conversation it has read, as llama.cpp does. Another
+    /// server may refuse to be asked.
+    pub(super) reports_reading: bool,
 }
 
 /// The JSON body for one streamed call to `model`.
@@ -44,6 +47,9 @@ pub(super) fn body(model: &str, request: &ModelRequest, host: HostHabits) -> Val
         // Effort's own names are the ones this field takes. A server that knows fewer levels
         // maps the rest or refuses the request with a message that says so.
         body["reasoning_effort"] = json!(effort);
+    }
+    if host.reports_reading {
+        body["return_progress"] = json!(true);
     }
     body
 }
@@ -223,11 +229,13 @@ mod tests {
     const IN_RESULTS: HostHabits = HostHabits {
         pictures_in: PicturePlace::ToolResult,
         needs_reasoning: false,
+        reports_reading: false,
     };
 
     const IN_USER_MESSAGES: HostHabits = HostHabits {
         pictures_in: PicturePlace::UserMessage,
         needs_reasoning: false,
+        reports_reading: false,
     };
 
     /// The bytes a value is sent as. Two values can be equal and still be sent as different
@@ -576,6 +584,17 @@ mod tests {
             body("m", &asked, IN_RESULTS)["messages"][1],
             json!({"role": "assistant", "content": "Done."})
         );
+    }
+
+    #[test]
+    fn only_a_host_that_reports_its_reading_is_asked_to() {
+        let host = HostHabits {
+            reports_reading: true,
+            ..IN_RESULTS
+        };
+        let asked = request(Vec::new());
+        assert_eq!(body("m", &asked, host)["return_progress"], json!(true));
+        assert_eq!(body("m", &asked, IN_RESULTS).get("return_progress"), None);
     }
 
     #[test]

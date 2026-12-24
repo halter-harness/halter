@@ -308,6 +308,7 @@ impl Running {
                     Event::CheckpointProgress(progress) => return progress,
                     Event::Recorded(line) => self.lines.push(line),
                     Event::MessageDelta { .. }
+                    | Event::ModelProgress(_)
                     | Event::ToolOutput { .. }
                     | Event::CheckpointStore(_)
                     | Event::RewindPreview { .. }
