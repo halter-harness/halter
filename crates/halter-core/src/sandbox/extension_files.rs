@@ -161,16 +161,21 @@ pub(crate) fn extension_files(
 /// like at any time while it runs. A program that runs once needs no such check: what it left is
 /// looked at before the next command or program starts, as it is after a command.
 pub(crate) fn refuse_without_repository(rules: &FileRules) -> Result<(), FileRulesError> {
-    let git = rules.workspace.join(".git");
-    let may_write = rules.protected.contains(&git);
-    // A linked worktree has a file there, which Git never passes over.
-    let is_worktree = git.is_file() && !is_left_stand_in(&rules.workspace, &git);
-    if may_write && !is_worktree && !is_repository(&git) {
+    let may_write = rules.protected.contains(&rules.workspace.join(".git"));
+    if may_write && !has_repository(&rules.workspace) {
         return Err(FileRulesError::NoRepository {
             workspace: rules.workspace.clone(),
         });
     }
     Ok(())
+}
+
+/// Whether `workspace` has a repository of its own, so that Git run there looks no further.
+pub(crate) fn has_repository(workspace: &Path) -> bool {
+    let git = workspace.join(".git");
+    // A linked worktree has a file there, which Git never passes over.
+    let is_worktree = git.is_file() && !is_left_stand_in(workspace, &git);
+    is_worktree || is_repository(&git)
 }
 
 /// Whether Git takes the folder `git` for a repository. It asks for these three and passes over

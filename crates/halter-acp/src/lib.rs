@@ -10,12 +10,15 @@ mod event_updates;
 mod listed_sessions;
 mod markdown;
 mod offered_servers;
+mod prompt_pictures;
 mod prompt_words;
 mod question;
+mod shown_pictures;
 mod tool_call_view;
 
 pub use connection::{
     CallableSkill, ConnectionError, OpenedSession, Opening, Questions, TakesAnAnswer, serve,
 };
 pub use listed_sessions::EarlierSession;
+pub use prompt_pictures::ReadsPicture;
 pub use question::{AskedQuestion, QuestionPart, QuestionWords};

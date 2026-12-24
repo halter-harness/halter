@@ -412,7 +412,10 @@ fn ran_to_its_end(run: ShellRun) -> Result<ShellRun, StartupCheckError> {
         Ending::CouldNotStart(reason) | Ending::Abandoned(reason) => {
             Err(StartupCheckError::CouldNotStart { reason })
         }
-        Ending::Signalled(_) | Ending::TimedOut(_) | Ending::Cancelled => {
+        Ending::Signalled(_)
+        | Ending::TimedOut(_)
+        | Ending::Cancelled
+        | Ending::ClosedFileOpened(_) => {
             Err(StartupCheckError::DidNotFinish { output: run.output })
         }
     }

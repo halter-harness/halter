@@ -562,3 +562,11 @@ async fn a_picture_from_the_clipboard_is_saved_and_named_by_its_copy_whoever_rea
         assert_eq!(can_look_closer, reads_pictures == Some(true), "{text}");
     }
 }
+
+#[tokio::test]
+async fn a_picture_without_a_file_has_the_size_limit_of_one() {
+    let scratch = with_files(&[]);
+    let bytes = vec![0; 50 * 1024 * 1024 + 1];
+    let picked = picker(&scratch).pick_from_memory("picture-1", bytes).await;
+    assert_eq!(picked.unwrap_err().to_string(), "it is larger than 50 MB");
+}
