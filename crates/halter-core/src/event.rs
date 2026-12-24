@@ -56,6 +56,8 @@ pub enum Guard {
     FinishCheck,
     /// Sends the model the output of the user's check when that failed.
     Check,
+    /// Tells the model once in a prompt that it would end while jobs are still running.
+    RunningJobs,
 }
 
 /// One line of the session record.

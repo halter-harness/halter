@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::job_input::job_spec;
 use crate::sandbox_setting::SandboxSetting;
 
 mod answered_files;
@@ -15,6 +16,7 @@ pub mod job_output;
 pub(crate) mod kept_ends;
 pub mod live_output;
 pub mod output_file;
+pub(crate) mod recent_output;
 pub mod script_read;
 pub mod shell;
 
@@ -44,6 +46,10 @@ const JOBS_OUTSIDE: &str = "A job started with & keeps running after the call re
 const JOBS_IN_SANDBOX: &str = "A job started with & is stopped when the call returns, so start a \
     server and use it in the same command.";
 
+/// What it says in the `os` setting of a session that has the job tool.
+const JOBS_BESIDE_THE_JOB_TOOL: &str = "A job started with & is stopped when the call returns. \
+    Start a server or anything else that has to keep running with the job tool.";
+
 /// What the shell tool's description says of granted credentials in the `os` setting, where
 /// the tool has the `grants` field.
 const GRANTS_IN_SANDBOX: &str = "A command gets a credential the user granted only when grants \
@@ -53,9 +59,19 @@ const GRANTS_IN_SANDBOX: &str = "A command gets a credential the user granted on
 const SHELL_END: &str = "The time limit is 120 seconds unless timeout_seconds sets another, up \
     to 3600. Long output is shortened in the middle.";
 
-/// The tools a session in `sandbox` offers, in the order the model sees them.
+/// The tools every session in `sandbox` offers, in the order the model sees them.
 pub(crate) fn tool_specs(sandbox: SandboxSetting) -> Vec<ToolSpec> {
-    let mut specs = vec![shell_spec(sandbox), edit_spec()];
+    in_one_order(vec![shell_spec(sandbox), edit_spec()])
+}
+
+/// The tools of Halter's own that a session in the `os` setting offers when the model can start
+/// background jobs.
+pub(crate) fn tool_specs_with_jobs() -> Vec<ToolSpec> {
+    let shell = shell_spec_in_sandbox(JOBS_BESIDE_THE_JOB_TOOL);
+    in_one_order(vec![shell, edit_spec(), job_spec()])
+}
+
+fn in_one_order(mut specs: Vec<ToolSpec>) -> Vec<ToolSpec> {
     for spec in &mut specs {
         // The specs' bytes are part of a request's hash, so their fields have one order.
         spec.input_schema.sort_all_objects();
@@ -65,20 +81,7 @@ pub(crate) fn tool_specs(sandbox: SandboxSetting) -> Vec<ToolSpec> {
 
 fn shell_spec(sandbox: SandboxSetting) -> ToolSpec {
     match sandbox {
-        SandboxSetting::Os => ToolSpec {
-            name: "shell".to_owned(),
-            description: format!("{SHELL_START} {JOBS_IN_SANDBOX} {GRANTS_IN_SANDBOX} {SHELL_END}"),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string"},
-                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
-                    "grants": {"type": "array", "items": {"type": "string"}}
-                },
-                "required": ["command"],
-                "additionalProperties": false
-            }),
-        },
+        SandboxSetting::Os => shell_spec_in_sandbox(JOBS_IN_SANDBOX),
         SandboxSetting::Outside => ToolSpec {
             name: "shell".to_owned(),
             description: format!("{SHELL_START} {JOBS_OUTSIDE} {SHELL_END}"),
@@ -92,6 +95,24 @@ fn shell_spec(sandbox: SandboxSetting) -> ToolSpec {
                 "additionalProperties": false
             }),
         },
+    }
+}
+
+/// The shell tool in the `os` setting, whose description says `about_jobs`.
+fn shell_spec_in_sandbox(about_jobs: &str) -> ToolSpec {
+    ToolSpec {
+        name: "shell".to_owned(),
+        description: format!("{SHELL_START} {about_jobs} {GRANTS_IN_SANDBOX} {SHELL_END}"),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string"},
+                "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
+                "grants": {"type": "array", "items": {"type": "string"}}
+            },
+            "required": ["command"],
+            "additionalProperties": false
+        }),
     }
 }
 

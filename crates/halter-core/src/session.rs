@@ -6,12 +6,15 @@ mod file_keeper;
 mod hook_run;
 mod hooks_after;
 mod hooks_before;
+mod job_call;
 mod masked_line;
 mod rewinding;
+mod session_jobs;
 mod viewed_call;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, pending};
+use std::ops::ControlFlow;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,6 +25,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
+use self::session_jobs::SessionJobs;
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
@@ -51,6 +55,7 @@ use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
+use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
@@ -163,6 +168,9 @@ pub struct SessionSetup<C> {
     pub hooks: Vec<Hook>,
     /// Where a person answers while the session stays open. A session of one prompt has nobody.
     pub person: PersonAt,
+    /// Whether the model is offered the tool that runs commands in the background. The `outside`
+    /// setting leaves it out, since nothing there holds a job.
+    pub job_tool: bool,
 }
 
 /// What a session tells its client.
@@ -492,7 +500,8 @@ where
     let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
-        session.run_prompt(1, prompt.into()).await
+        let ended = session.run_prompt(1, prompt.into()).await;
+        session.close_jobs(ended).await
     }))
 }
 
@@ -525,7 +534,8 @@ where
     let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer)?;
     Ok(spawn_open(parts, move |mut session| async move {
         session.announce(first_line).await;
-        session.serve().await
+        let ended = session.serve().await;
+        session.close_jobs(ended).await
     }))
 }
 
@@ -559,8 +569,10 @@ fn create<C: Clock, M>(
     );
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
+    let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
         has_added_tools: !added_tools.is_empty(),
+        has_job_tool: offers_jobs,
         ..sandbox_facts.unwrap_or_default()
     };
     let mut manifest = Manifest::new(
@@ -622,6 +634,8 @@ fn create<C: Clock, M>(
         review,
         finish_check,
         reads_pictures,
+        offers_jobs,
+        stays_open: mode == Mode::Interactive,
         person: match mode {
             Mode::Interactive => setup.person,
             Mode::Headless => PersonAt::Nowhere,
@@ -754,6 +768,10 @@ pub(crate) struct Parts<C, M> {
     pub(crate) finish_check: bool,
     /// Whether the model reads pictures, or none when nobody has kept.
     pub(crate) reads_pictures: Option<bool>,
+    /// Whether the model is offered the job tool.
+    pub(crate) offers_jobs: bool,
+    /// Whether the session waits for the next prompt once one has ended.
+    pub(crate) stays_open: bool,
     /// Where a person answers as the session runs.
     pub(crate) person: PersonAt,
     /// When line 0 was written.
@@ -920,23 +938,30 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         mask,
         files,
         shell: match &parts.sandbox {
-            Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs),
-            None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs),
+            Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
+            None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs.clone()),
         },
-        workspace: parts.workspace,
         gate: parts.gate,
         limits: parts.limits,
         model: parts.model,
         review: parts.review,
         finish_check: parts.finish_check,
+        stays_open: parts.stays_open,
         person: parts.person,
         inbox: Inbox {
+            jobs: SessionJobs::new(
+                parts.sandbox.filter(|_| parts.offers_jobs),
+                parts.workspace.clone(),
+                outputs,
+                parts.clock.clone(),
+            ),
             commands,
             open: true,
             cancel_waiting: false,
             closing: false,
             open_question: None,
         },
+        workspace: parts.workspace,
         prompt: last_prompt,
         prompt_started: Timestamp::UNIX_EPOCH,
         opened: parts.clock.now(),
@@ -1095,9 +1120,11 @@ pub(crate) struct Session<C, M> {
     model: M,
     review: Option<Review<M>>,
     finish_check: bool,
+    /// Whether the session waits for the next prompt once one has ended.
+    stays_open: bool,
     /// Where a person answers as the session runs.
     person: PersonAt,
-    inbox: Inbox,
+    inbox: Inbox<C>,
     prompt: u32,
     prompt_started: Timestamp,
     /// When this process took the session on.
@@ -1222,7 +1249,7 @@ enum AttemptEnd {
     OutOfTime,
 }
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Takes prompts one after another until the session is closed.
     async fn serve(&mut self) -> Result<(), SessionError> {
         loop {
@@ -1238,10 +1265,25 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 WhileIdle::Preview(to) => self.preview_rewind(to).await?,
                 WhileIdle::Differences(to) => self.tell_differences(to).await,
                 WhileIdle::Changes => self.tell_changes().await?,
-                WhileIdle::Changed(entry) => self.write(entry).await?,
+                WhileIdle::Line(entry) => self.write(entry).await?,
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
             }
         }
+    }
+
+    /// Stops every job of a session that `ended` so, and writes how each one ended. The session's own
+    /// failure counts before one to write these lines.
+    pub(crate) async fn close_jobs<T>(
+        &mut self,
+        ended: Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        let lines = self.inbox.jobs.close().await;
+        for line in lines {
+            if let Err(error) = self.write(line).await {
+                return ended.and(Err(error));
+            }
+        }
+        ended
     }
 
     /// Runs the prompt with this number until something ends it, and returns why it ended.
@@ -1318,7 +1360,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 Some(WithCutOff::Preview(to)) => self.preview_rewind(to).await?,
                 Some(WithCutOff::Differences(to)) => self.tell_differences(to).await,
                 Some(WithCutOff::Changes) => self.tell_changes().await?,
-                Some(WithCutOff::Changed(entry)) => self.write(entry).await?,
+                Some(WithCutOff::Line(entry)) => self.write(entry).await?,
                 // The prompt stays as it is for a rewind that can't be done.
                 Some(WithCutOff::Choice(Choice::Rewind(to))) if !self.is_target(to).await => {}
                 Some(WithCutOff::Choice(choice)) => return Ok(Some(choice)),
@@ -1554,6 +1596,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 self.tell_of_cut_off_hooks(&call_id, &name, &mut text);
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }
+            // Every job stopped with the process that ran it.
+            Checked::Job { .. } => {
+                let text = CUT_OFF_BY_A_STOP.to_owned();
+                closed_late(finished(call_id, ToolStatus::Unknown, text), None)
+            }
             // A rejected call writes no intent line, so it is never in doubt.
             Checked::Rejected(reason) => finished(call_id, ToolStatus::Rejected, reason),
         };
@@ -1570,7 +1617,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 return self.end_unless_checked(cap).await;
             }
             match self.run_turn(turn).await? {
-                Some(EndReason::Completed) if self.ask_to_check_finish().await? => {}
+                Some(EndReason::Completed)
+                    if self.goes_on_for_a_job().await? || self.ask_to_check_finish().await? => {}
                 Some(reason) => return self.end_unless_checked(reason).await,
                 None => {}
             }
@@ -1826,76 +1874,16 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 limit,
                 grants,
             } => {
-                let earlier = Earlier::of(&self.log.lines);
-                let mut findings = match self.gate.check(&command, &grants, &earlier) {
-                    GateStep::Run => Vec::new(),
-                    GateStep::Ask(findings) => findings,
-                    GateStep::Refuse(text) => {
-                        self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
-                            .await?;
-                        return Ok(None);
-                    }
+                let gated = GatedCommand {
+                    input: &input,
+                    for_hooks: &input,
+                    command: &command,
+                    grants: &grants,
                 };
-                // Whether a command that loses files can be undone is known once the snapshot
-                // before it was tried.
-                let mut before = None;
-                let losses = self.losses_to_ask_about(&command);
-                if !losses.is_empty() {
-                    before = match self.checkpoint_before(&call.id).await? {
-                        Before::Ready(snapshot) => snapshot,
-                        Before::Ended(end) => return self.end_before(call.id, end).await,
-                    };
-                    if before.is_none() {
-                        findings.extend_from_slice(&losses);
-                    }
-                }
-                let shown = if findings.is_empty() {
-                    None
-                } else if let Some(shown) = allowed {
-                    Some(shown)
-                } else {
-                    // The files may change while the question is open.
-                    before = None;
-                    let shown = match self.ask(&call.id, &input, &command, findings).await? {
-                        Answer::Allowed(shown) => shown,
-                        Answer::Refused(ends) => return Ok(ends),
-                    };
-                    // What a hook looks at may have changed too.
-                    let hooks = self.run_hooks_before(&call.id, &call.name, &input).await?;
-                    if let HookVerdict::Over(ends) = hooks {
-                        return Ok(ends);
-                    }
-                    Some(shown)
+                let before = match self.pass_gate(&call.id, gated, allowed).await? {
+                    ControlFlow::Continue(before) => before,
+                    ControlFlow::Break(ends) => return Ok(ends),
                 };
-                if before.is_none() {
-                    before = match self.checkpoint_before(&call.id).await? {
-                        Before::Ready(snapshot) => snapshot,
-                        Before::Ended(end) => return self.end_before(call.id, end).await,
-                    };
-                }
-                // An answer covers only what its question named.
-                let was_shown = |loss| {
-                    shown
-                        .as_ref()
-                        .is_some_and(|shown| shown.findings.contains(loss))
-                };
-                if before.is_none() && !losses.iter().all(was_shown) {
-                    let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
-                    self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
-                        .await?;
-                    return Ok(None);
-                }
-                // An answer covers the script files as the question showed them, so each is
-                // read again just before the call starts.
-                if let Some(shown) = shown
-                    && let Some(text) = self
-                        .scripts_not_as_shown(&command, &shown.script_files)
-                        .await
-                {
-                    self.write(finished(call.id, ToolStatus::RefusedByBoundary, text))
-                        .await?;
-                    return Ok(None);
-                }
                 let line = started(&call.id, call.name.clone(), input.clone(), None, before);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
@@ -1903,11 +1891,121 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     .await
             }
             Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
+            Checked::Job { input, asked } => {
+                self.run_job_call(call.id, input, asked, allowed).await
+            }
             Checked::Other { input } => {
                 self.run_added(call.id, call.name, input, allowed.is_some())
                     .await
             }
         }
+    }
+
+    /// Takes a command to where it can start: past the gate, the question about it if there is one,
+    /// the hooks once more after a yes, and the snapshot. Goes on with the snapshot before it, or
+    /// none when none was taken. Breaks with how the prompt goes on when the command must not run,
+    /// once its call has its result.
+    async fn pass_gate(
+        &mut self,
+        call_id: &str,
+        gated: GatedCommand<'_>,
+        allowed: Option<Shown>,
+    ) -> Result<ControlFlow<Option<EndReason>, Option<String>>, SessionError> {
+        let GatedCommand {
+            input,
+            for_hooks,
+            command,
+            grants,
+        } = gated;
+        let earlier = Earlier::of(&self.log.lines);
+        let mut findings = match self.gate.check(command, grants, &earlier) {
+            GateStep::Run => Vec::new(),
+            GateStep::Ask(findings) => findings,
+            GateStep::Refuse(text) => {
+                self.write(finished(
+                    call_id.to_owned(),
+                    ToolStatus::RefusedByBoundary,
+                    text,
+                ))
+                .await?;
+                return Ok(ControlFlow::Break(None));
+            }
+        };
+        // Whether a command that loses files can be undone is known once the snapshot
+        // before it was tried.
+        let mut before = None;
+        let losses = self.losses_to_ask_about(command);
+        if !losses.is_empty() {
+            before = match self.checkpoint_before(call_id).await? {
+                Before::Ready(snapshot) => snapshot,
+                Before::Ended(end) => {
+                    let over = self.end_before(call_id.to_owned(), end).await?;
+                    return Ok(ControlFlow::Break(over));
+                }
+            };
+            if before.is_none() {
+                findings.extend_from_slice(&losses);
+            }
+        }
+        let shown = if findings.is_empty() {
+            None
+        } else if let Some(shown) = allowed {
+            Some(shown)
+        } else {
+            // The files may change while the question is open.
+            before = None;
+            let shown = match self.ask(call_id, input, command, findings).await? {
+                Answer::Allowed(shown) => shown,
+                Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
+            };
+            // What a hook looks at may have changed too.
+            let hooks = self.run_hooks_before(call_id, "shell", for_hooks).await?;
+            if let HookVerdict::Over(ends) = hooks {
+                return Ok(ControlFlow::Break(ends));
+            }
+            Some(shown)
+        };
+        if before.is_none() {
+            before = match self.checkpoint_before(call_id).await? {
+                Before::Ready(snapshot) => snapshot,
+                Before::Ended(end) => {
+                    let over = self.end_before(call_id.to_owned(), end).await?;
+                    return Ok(ControlFlow::Break(over));
+                }
+            };
+        }
+        // An answer covers only what its question named.
+        let was_shown = |loss| {
+            shown
+                .as_ref()
+                .is_some_and(|shown| shown.findings.contains(loss))
+        };
+        if before.is_none() && !losses.iter().all(was_shown) {
+            let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
+            self.write(finished(
+                call_id.to_owned(),
+                ToolStatus::RefusedByBoundary,
+                text,
+            ))
+            .await?;
+            return Ok(ControlFlow::Break(None));
+        }
+        // An answer covers the script files as the question showed them, so each is
+        // read again just before the call starts.
+        if let Some(shown) = shown
+            && let Some(text) = self
+                .scripts_not_as_shown(command, &shown.script_files)
+                .await
+        {
+            self.write(finished(
+                call_id.to_owned(),
+                ToolStatus::RefusedByBoundary,
+                text,
+            ))
+            .await?;
+            return Ok(ControlFlow::Break(None));
+        }
+        Ok(ControlFlow::Continue(before))
     }
 
     /// What a question says about files of the workspace that `command` would lose. Empty when it
@@ -1959,12 +2057,12 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                 } => {
                     let from = self.clock.now();
                     let decided = match &call.checked {
-                        Checked::Shell { .. } | Checked::Other { .. }
+                        Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
                             if self.gate.when_asked == WhenAsked::Ask =>
                         {
                             self.wait_for_person(&call.id).await?
                         }
-                        Checked::Shell { input, .. } => {
+                        Checked::Shell { input, .. } | Checked::Job { input, .. } => {
                             self.reviewed_or_fallback(
                                 &call.id,
                                 input,
@@ -2224,7 +2322,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
-                    Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
+                    Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { call_id: answered, decision } => {
                         if answered == call_id {
                             break (Reviewed::ByPerson(decision), dropped(), sink.usage_seen());
@@ -2392,7 +2490,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
-                    Some(Arrival::Changed(entry)) => self.log.write_now(&self.clock, entry)?,
+                    Some(Arrival::Line(entry)) => self.log.write_now(&self.clock, entry)?,
                     Some(Arrival::Decide { call_id: answered, decision }) => {
                         if answered == call_id {
                             return Ok((decision, self.answered_by()));
@@ -2424,6 +2522,11 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
             Ending::TimedOut(TimeLimit::PromptTime(_)) => Some(EndReason::TimeCap),
+            Ending::TimedOut(TimeLimit::Command(_)) if self.inbox.jobs.are_offered() => {
+                on_a_new_line(&mut run.output);
+                run.output.push_str(NO_LIMIT_LINE);
+                None
+            }
             Ending::TimedOut(TimeLimit::Command(_))
             | Ending::Exited(_)
             | Ending::Signalled(_)
@@ -2441,7 +2544,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
         if after.stopped {
             ends = Some(EndReason::Cancelled);
         }
-        let hosts = hosts_to_ask_about(run.network.as_ref());
+        let refused = run.network.as_ref().map(|network| &network.refused);
+        let hosts = hosts_to_ask_about(refused.map_or(&[], Vec::as_slice));
         if self.asks_about_hosts() && ends.is_none() && !hosts.is_empty() {
             let input = serde_json::to_vec(input).expect("a JSON value converts to JSON");
             let (allowed, cancelled) = self
@@ -2954,7 +3058,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                                 let entry = kept.during(self.prompt);
                                 self.log.write_now(&self.clock, entry)?;
                             }
-                            Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
+                            Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                             Arrival::Decide { .. } => {}
                         },
                         () = &mut waited => break,
@@ -3022,7 +3126,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                         let entry = kept.during(self.prompt);
                         self.log.write_now(&self.clock, entry)?;
                     }
-                    Arrival::Changed(entry) => self.log.write_now(&self.clock, entry)?,
+                    Arrival::Line(entry) => self.log.write_now(&self.clock, entry)?,
                     Arrival::Decide { .. } => {}
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
@@ -3217,7 +3321,7 @@ async fn until_done<T>(
     running: impl Future<Output = T>,
     stop: oneshot::Sender<()>,
     mut watched: Watched,
-    inbox: &mut Inbox,
+    inbox: &mut Inbox<impl Clock + Clone + 'static>,
     log: &mut Log,
     clock: &impl Clock,
     prompt: u32,
@@ -3238,7 +3342,7 @@ async fn until_done<T>(
                     }
                 }
                 Arrival::Message(kept) => log.write_now(clock, kept.during(prompt))?,
-                Arrival::Changed(entry) => log.write_now(clock, entry)?,
+                Arrival::Line(entry) => log.write_now(clock, entry)?,
                 Arrival::Decide { .. } => {}
             },
             () = log.send_one() => {}
@@ -3257,7 +3361,7 @@ async fn until_done<T>(
 /// cancel drops `work` and returns none. One that comes as `work` ends is left for the next step.
 async fn unless_cancelled<T>(
     work: impl Future<Output = T>,
-    inbox: &mut Inbox,
+    inbox: &mut Inbox<impl Clock + Clone + 'static>,
     log: &mut Log,
     clock: &impl Clock,
     prompt: u32,
@@ -3270,7 +3374,7 @@ async fn unless_cancelled<T>(
             arrival = inbox.next() => match arrival {
                 Arrival::Cancel => return Ok(None),
                 Arrival::Message(kept) => log.write_now(clock, kept.during(prompt))?,
-                Arrival::Changed(entry) => log.write_now(clock, entry)?,
+                Arrival::Line(entry) => log.write_now(clock, entry)?,
                 // No question is open while a snapshot is taken.
                 Arrival::Decide { .. } => {}
             },
@@ -3280,7 +3384,10 @@ async fn unless_cancelled<T>(
 }
 
 /// The commands channel, as the loop reads it.
-struct Inbox {
+/// Everything that can happen beside the session's own work: what the client sends, and the end of a
+/// job.
+struct Inbox<C> {
+    jobs: SessionJobs<C>,
     commands: Receiver<Command>,
     // False once every sender is gone, after which no command can come.
     open: bool,
@@ -3329,8 +3436,8 @@ enum Arrival {
         call_id: String,
         decision: Decision,
     },
-    /// The line of a setting that the person changed.
-    Changed(Entry),
+    /// The line of a setting that the person changed, or of a job that ended.
+    Line(Entry),
 }
 
 /// What can come in while no prompt runs or waits.
@@ -3340,8 +3447,8 @@ enum WhileIdle {
     Preview(RewindTo),
     Differences(RewindTo),
     Changes,
-    /// The line of a setting that the person changed.
-    Changed(Entry),
+    /// The line of a setting that the person changed, or of a job that ended.
+    Line(Entry),
     Rewind(RewindTo),
 }
 
@@ -3351,8 +3458,8 @@ enum WithCutOff {
     Preview(RewindTo),
     Differences(RewindTo),
     Changes,
-    /// The line of a setting that the person changed.
-    Changed(Entry),
+    /// The line of a setting that the person changed, or of a job that ended.
+    Line(Entry),
 }
 
 /// What the person wants done with a prompt that was cut off.
@@ -3363,6 +3470,17 @@ enum Choice {
     Stop,
     /// Stop, and then take the session back.
     Rewind(RewindTo),
+}
+
+/// A command that a call wants to start.
+struct GatedCommand<'a> {
+    /// The call's input as the model wrote it.
+    input: &'a serde_json::Value,
+    /// The input of a shell call with the command, which the hooks see.
+    for_hooks: &'a serde_json::Value,
+    command: &'a str,
+    /// The granted credentials that the call lists.
+    grants: &'a [String],
 }
 
 /// A call about to run, and what the record shows it was asked before.
@@ -3470,9 +3588,10 @@ impl AskedAbout {
     /// that does not fit its tool.
     fn before(checked: &Checked) -> AskedAbout {
         match checked {
-            Checked::Shell { .. } | Checked::Edit { .. } | Checked::Rejected(_) => {
-                AskedAbout::Command
-            }
+            Checked::Shell { .. }
+            | Checked::Job { .. }
+            | Checked::Edit { .. }
+            | Checked::Rejected(_) => AskedAbout::Command,
             Checked::Other { .. } => AskedAbout::ToolCall,
         }
     }
@@ -3496,47 +3615,51 @@ enum Reviewed {
     Cancelled,
 }
 
-impl Inbox {
-    /// Resolves with the next cancel or message while a prompt runs, and never once no command
-    /// can come. A close counts as a cancel.
+impl<C: Clock + Clone + 'static> Inbox<C> {
+    /// Resolves with the next cancel, message or line while a prompt runs, and never once no command
+    /// can come and no job runs. A close counts as a cancel.
     async fn next(&mut self) -> Arrival {
         if self.take_cancel() {
             return Arrival::Cancel;
         }
         match self.next_while_open().await {
             Some(arrival) => arrival,
-            None => pending().await,
+            None => Arrival::Line(self.jobs.next_line().await),
         }
     }
 
-    /// Resolves with the next cancel, message or answer, or with none once no command can
+    /// Resolves with the next cancel, message, answer or line, or with none once no command can
     /// come. A close counts as a cancel.
     async fn next_while_open(&mut self) -> Option<Arrival> {
         if self.take_cancel() {
             return Some(Arrival::Cancel);
         }
         while self.open {
-            match self.commands.recv().await {
-                Some(command) => {
-                    if let Some(arrival) = self.arrival(command) {
-                        return Some(arrival);
+            tokio::select! {
+                biased;
+                command = self.commands.recv() => match command {
+                    Some(command) => {
+                        if let Some(arrival) = self.arrival(command) {
+                            return Some(arrival);
+                        }
                     }
-                }
-                None => self.open = false,
+                    None => self.open = false,
+                },
+                line = self.jobs.next_line() => return Some(Arrival::Line(line)),
             }
         }
         None
     }
 
     /// Takes every command already in the channel, and returns the lines that the messages and
-    /// the changed settings among them get in prompt `prompt`. A cancel among them waits for
-    /// `take_cancel`.
+    /// the changed settings among them get in prompt `prompt`, and then those of the jobs that have
+    /// ended. A cancel among them waits for `take_cancel`.
     fn take_lines(&mut self, prompt: u32) -> Vec<Entry> {
         let mut lines = Vec::new();
         while let Ok(command) = self.commands.try_recv() {
             match self.arrival(command) {
                 Some(Arrival::Message(kept)) => lines.push(kept.during(prompt)),
-                Some(Arrival::Changed(entry)) => lines.push(entry),
+                Some(Arrival::Line(entry)) => lines.push(entry),
                 Some(Arrival::Cancel) => self.cancel_waiting = true,
                 // No other question is open between steps.
                 Some(Arrival::Decide { call_id, decision }) => {
@@ -3548,6 +3671,9 @@ impl Inbox {
                 }
                 None => {}
             }
+        }
+        while let Some(line) = self.jobs.next_line_already() {
+            lines.push(line);
         }
         lines
     }
@@ -3561,14 +3687,19 @@ impl Inbox {
     /// session is to end: after a close, or once every sender is gone. A cancel is dropped.
     async fn next_while_idle(&mut self) -> Option<WhileIdle> {
         while self.open && !self.closing {
-            match self.commands.recv().await {
+            let command = tokio::select! {
+                biased;
+                command = self.commands.recv() => command,
+                line = self.jobs.next_line() => return Some(WhileIdle::Line(line)),
+            };
+            match command {
                 Some(Command::Message(text)) => return Some(WhileIdle::Prompt(text.into())),
                 Some(Command::MessageWithFiles(kept)) => return Some(WhileIdle::Prompt(kept)),
                 Some(Command::PreviewRewind(to)) => return Some(WhileIdle::Preview(to)),
                 Some(Command::ReadDifferences(to)) => return Some(WhileIdle::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WhileIdle::Changes),
                 Some(Command::Change(change)) => {
-                    return Some(WhileIdle::Changed(changed(change)));
+                    return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
@@ -3582,7 +3713,12 @@ impl Inbox {
     /// the session is to end with nothing chosen: after a close, or once every sender is gone.
     async fn next_choice(&mut self) -> Option<WithCutOff> {
         while self.open {
-            let choice = match self.commands.recv().await {
+            let command = tokio::select! {
+                biased;
+                command = self.commands.recv() => command,
+                line = self.jobs.next_line() => return Some(WithCutOff::Line(line)),
+            };
+            let choice = match command {
                 Some(Command::CarryOn) => Choice::CarryOn,
                 Some(Command::Message(text)) => Choice::CarryOnWith(text.into()),
                 Some(Command::MessageWithFiles(kept)) => Choice::CarryOnWith(kept),
@@ -3592,7 +3728,7 @@ impl Inbox {
                 Some(Command::ReadDifferences(to)) => return Some(WithCutOff::Differences(to)),
                 Some(Command::ReadChanges) => return Some(WithCutOff::Changes),
                 Some(Command::Change(change)) => {
-                    return Some(WithCutOff::Changed(changed(change)));
+                    return Some(WithCutOff::Line(changed(change)));
                 }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
@@ -3619,7 +3755,7 @@ impl Inbox {
                 Some(Arrival::Cancel)
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
-            Command::Change(change) => Some(Arrival::Changed(changed(change))),
+            Command::Change(change) => Some(Arrival::Line(changed(change))),
         }
     }
 }

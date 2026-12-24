@@ -1,0 +1,379 @@
+//! The background jobs of an open session: which run, what the model was told of each, and the
+//! record's line for each end.
+
+use std::collections::BTreeMap;
+use std::future::pending;
+use std::path::PathBuf;
+
+use super::masked_line::masked_line;
+use super::millis;
+use crate::clock::Clock;
+use crate::event::{Entry, Guard, Line};
+use crate::grant::Mask;
+use crate::job_ending::JobEnding;
+use crate::job_texts::Part;
+use crate::jobs::{EndedJob, Jobs, TooManyJobs};
+use crate::network_use::{NetworkUse, RefusedHost};
+use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::tool::job_output::{Found, JobOutput, Unseen};
+use crate::tool::output_file::OutputFolder;
+
+/// The jobs that this process has started.
+pub(super) struct SessionJobs<C> {
+    jobs: Jobs<C>,
+    /// What each job's own sandbox is made from, or none when the model is offered no jobs.
+    sandbox: Option<SessionSandbox>,
+    workspace: PathBuf,
+    outputs: OutputFolder,
+    /// Hides the credentials the session was granted.
+    mask: Mask,
+    told: BTreeMap<u32, Told>,
+}
+
+/// What a job of this process has printed, and what the model has seen of the job.
+struct Told {
+    output: JobOutput,
+    /// The output in the last result that had some.
+    last_shown: Option<Unseen>,
+    /// The refused hosts that a result has named.
+    hosts: Vec<String>,
+    /// What it asked of its proxy, once it has ended.
+    network: Option<NetworkUse>,
+}
+
+/// The output for the next result about a job.
+pub(super) struct ForAResult {
+    /// The new output, or the last result's when there is none.
+    pub(super) output: Unseen,
+    /// Which part of all its output that is.
+    pub(super) part: Part,
+    /// Where the text that the call waited for was, if it named one.
+    pub(super) found: Option<Found>,
+}
+
+impl<C: Clock + Clone + 'static> SessionJobs<C> {
+    /// No jobs yet. They will start in `workspace` and save what they print in `outputs`. Without a
+    /// `sandbox` the model is offered none.
+    pub(super) fn new(
+        sandbox: Option<SessionSandbox>,
+        workspace: PathBuf,
+        outputs: OutputFolder,
+        clock: C,
+    ) -> SessionJobs<C> {
+        SessionJobs {
+            jobs: Jobs::new(outputs.clone(), clock),
+            mask: sandbox
+                .as_ref()
+                .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
+            sandbox,
+            workspace,
+            outputs,
+            told: BTreeMap::new(),
+        }
+    }
+
+    /// Whether one more job can start now.
+    pub(super) fn check_room(&self) -> Result<(), TooManyJobs> {
+        self.jobs.check_room()
+    }
+
+    /// Whether the model is offered the job tool.
+    pub(super) fn are_offered(&self) -> bool {
+        self.sandbox.is_some()
+    }
+
+    /// Starts `command` as the job with the number `job`, whose `job_started` line is in the
+    /// record. Fails with why it can't start, and then no line about its end follows by itself.
+    pub(super) fn start(&mut self, job: u32, command: String) -> Result<(), String> {
+        let Some(sandbox) = &self.sandbox else {
+            return Err("this session has no sandbox for a job".to_owned());
+        };
+        let shell = sandbox
+            .job_shell(job, self.workspace.clone(), self.outputs.clone())
+            .map_err(|error| format!("its proxy did not start: {error}"))?;
+        let started = self.jobs.start(job, command, shell);
+        let told = Told {
+            output: started.map_err(|full| full.to_string())?,
+            last_shown: None,
+            hosts: Vec::new(),
+            network: None,
+        };
+        self.told.insert(job, told);
+        Ok(())
+    }
+
+    /// Whether the job with the number `job` runs.
+    pub(super) fn runs(&self, job: u32) -> bool {
+        self.jobs.is_running(job)
+    }
+
+    /// The numbers of the jobs that run, in order.
+    pub(super) fn running(&self) -> impl Iterator<Item = u32> {
+        self.jobs.running()
+    }
+
+    /// Asks the job with the number `job` to stop. Its line comes once none of its processes is left.
+    pub(super) fn stop(&mut self, job: u32, ending: JobEnding) {
+        self.jobs.stop(job, ending);
+    }
+
+    /// What the job with the number `job` prints, or none when another process ran it.
+    pub(super) fn output(&self, job: u32) -> Option<JobOutput> {
+        Some(self.told.get(&job)?.output.clone())
+    }
+
+    /// Takes the output that the next result about the job with the number `job` shows, and says
+    /// where `until` was in it. Returns none when another process ran the job.
+    pub(super) fn take_for_a_result(
+        &mut self,
+        job: u32,
+        until: Option<&str>,
+    ) -> Option<ForAResult> {
+        let told = self.told.get_mut(&job)?;
+        let (new, found) = match until {
+            Some(until) => {
+                let (new, found) = told.output.take_and_find(until);
+                (new, Some(found))
+            }
+            None => (told.output.take_unseen(), None),
+        };
+        let (output, part) = match told.last_shown.take() {
+            None => (new, Part::First),
+            // A job that has ended prints nothing more, so its last words are shown again.
+            Some(last) if new.text.is_empty() && !self.jobs.is_running(job) => (last, Part::Again),
+            Some(last) if new.text.is_empty() => {
+                told.last_shown = Some(last);
+                return Some(ForAResult {
+                    output: new,
+                    part: Part::SinceTheLast,
+                    found,
+                });
+            }
+            Some(_) => (new, Part::SinceTheLast),
+        };
+        if !output.text.is_empty() {
+            told.last_shown = Some(output.clone());
+        }
+        Some(ForAResult {
+            output,
+            part,
+            found,
+        })
+    }
+
+    /// The hosts that the job with the number `job` was refused and no result has named yet. They
+    /// count as named from now on.
+    pub(super) fn take_refused_hosts(&mut self, job: u32) -> Vec<RefusedHost> {
+        let now = self.jobs.network(job);
+        let Some(told) = self.told.get_mut(&job) else {
+            return Vec::new();
+        };
+        let Some(network) = now.or_else(|| told.network.clone()) else {
+            return Vec::new();
+        };
+        let mut refused = network.refused;
+        refused.retain(|refused| !told.hosts.contains(&refused.host));
+        told.hosts
+            .extend(refused.iter().map(|refused| refused.host.clone()));
+        refused
+    }
+
+    /// Waits for the next job to end and returns the line about it. It never resolves while no job
+    /// runs, and dropping it loses no job.
+    pub(super) async fn next_line(&mut self) -> Entry {
+        match self.jobs.next_ended().await {
+            Some(ended) => self.line_of(ended),
+            None => pending().await,
+        }
+    }
+
+    /// The line about a job that has ended already, or none when there is none now.
+    pub(super) fn next_line_already(&mut self) -> Option<Entry> {
+        let ended = self.jobs.next_ended_already()?;
+        Some(self.line_of(ended))
+    }
+
+    /// Stops every job because the session closes. Returns their lines once none of their processes
+    /// is left.
+    pub(super) async fn close(&mut self) -> Vec<Entry> {
+        let ended = self.jobs.close().await;
+        ended.into_iter().map(|ended| self.line_of(ended)).collect()
+    }
+
+    fn line_of(&mut self, ended: EndedJob) -> Entry {
+        if let Some(told) = self.told.get_mut(&ended.job) {
+            told.network.clone_from(&ended.network);
+        }
+        let line = Entry::JobEnded {
+            job: ended.job,
+            ending: ended.ending,
+            ran_ms: ended.ran.map(millis),
+            output_bytes: Some(ended.output.bytes()),
+            network: ended.network.map(Box::new),
+            workspace_after: None,
+        };
+        masked_line(line, &self.mask)
+    }
+}
+
+/// What the record says of a job.
+pub(super) struct RecordedJob<'a> {
+    /// The command.
+    pub(super) command: &'a str,
+    /// Whether it serves a port.
+    pub(super) serves: bool,
+    /// The line that started it.
+    pub(super) started: &'a Line,
+    /// How it ended and after how many milliseconds, or none when no line says that it has.
+    pub(super) ended: Option<(&'a JobEnding, Option<u64>)>,
+}
+
+/// What `lines` say of the job with the number `number`, or none when there was no such job.
+pub(super) fn recorded_job(lines: &[Line], number: u32) -> Option<RecordedJob<'_>> {
+    let mut found = None;
+    for line in lines {
+        match &line.entry {
+            Entry::JobStarted {
+                job,
+                command,
+                ports,
+                ..
+            } if *job == number => {
+                found = Some(RecordedJob {
+                    command,
+                    serves: !ports.is_empty(),
+                    started: line,
+                    ended: None,
+                });
+            }
+            Entry::JobEnded {
+                job,
+                ending,
+                ran_ms,
+                ..
+            } if *job == number => {
+                if let Some(found) = &mut found {
+                    found.ended = Some((ending, *ran_ms));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The number for the next job. No number comes twice in a record, whatever a rewind took back.
+pub(super) fn next_job_number(lines: &[Line]) -> u32 {
+    let numbers = lines.iter().filter_map(|line| match line.entry {
+        Entry::JobStarted { job, .. } => Some(job),
+        _ => None,
+    });
+    numbers.max().unwrap_or(0) + 1
+}
+
+/// Whether a job with no port ended by itself after the last request was made, so the model has not
+/// read of it.
+pub(super) fn an_end_is_unseen(lines: &[Line]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .take_while(|line| !matches!(line.entry, Entry::TurnStarted { .. }))
+        .any(|line| match &line.entry {
+            Entry::JobEnded { job, ending, .. } => {
+                ending.is_by_itself() && recorded_job(lines, *job).is_some_and(|job| !job.serves)
+            }
+            _ => false,
+        })
+}
+
+/// Whether the model was told in the prompt with the number `prompt` that jobs were still running.
+pub(super) fn was_told_of_running_jobs(lines: &[Line], prompt: u32) -> bool {
+    lines.iter().any(|line| {
+        matches!(
+            line.entry,
+            Entry::GuardMessage {
+                prompt: told_in,
+                guard: Guard::RunningJobs,
+                ..
+            } if told_in == prompt
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn lines(entries: Vec<Entry>) -> Vec<Line> {
+        let numbered = (0..).zip(entries);
+        numbered
+            .map(|(seq, entry): (u64, Entry)| Line {
+                seq,
+                parent: seq.checked_sub(1),
+                ts: Timestamp::UNIX_EPOCH,
+                entry,
+            })
+            .collect()
+    }
+
+    fn started(job: u32, command: &str, ports: &[u16]) -> Entry {
+        Entry::JobStarted {
+            job,
+            call_id: "call_1".to_owned(),
+            command: command.to_owned(),
+            ports: ports.to_vec(),
+            output_file: format!("outputs/job-{job}.txt"),
+            workspace_before: None,
+        }
+    }
+
+    fn ended(job: u32, ending: JobEnding) -> Entry {
+        Entry::JobEnded {
+            job,
+            ending,
+            ran_ms: Some(5),
+            output_bytes: Some(0),
+            network: None,
+            workspace_after: None,
+        }
+    }
+
+    const EXITED: JobEnding = JobEnding::Exited {
+        exit_code: Some(0),
+        signal: None,
+    };
+
+    #[test]
+    fn each_job_has_its_own_command_and_its_own_end() {
+        let lines = lines(vec![
+            started(1, "make", &[]),
+            started(2, "npm run dev", &[5173]),
+            ended(1, EXITED),
+        ]);
+        let first = recorded_job(&lines, 1).unwrap();
+        assert_eq!((first.command, first.serves), ("make", false));
+        assert_eq!(first.ended, Some((&EXITED, Some(5))));
+        let second = recorded_job(&lines, 2).unwrap();
+        assert_eq!((second.command, second.serves), ("npm run dev", true));
+        assert_eq!(second.ended, None);
+        assert!(recorded_job(&lines, 3).is_none());
+    }
+
+    #[test]
+    fn only_the_end_of_a_job_that_nobody_stopped_and_that_serves_nothing_goes_unseen() {
+        let after_a_request = |ports: &[u16], ending| {
+            let turn = Entry::TurnStarted {
+                turn: 1,
+                request_sha256: "0".repeat(64),
+            };
+            let ended = ended(1, ending);
+            an_end_is_unseen(&lines(vec![started(1, "make", ports), turn, ended]))
+        };
+        assert!(after_a_request(&[], EXITED));
+        assert!(!after_a_request(&[5173], EXITED));
+        assert!(!after_a_request(&[], JobEnding::StoppedByModel));
+        assert!(!an_end_is_unseen(&lines(vec![ended(1, EXITED)])));
+    }
+}

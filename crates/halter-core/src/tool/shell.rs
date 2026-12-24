@@ -30,6 +30,7 @@ use crate::clock::Clock;
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
+use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
 use crate::refused_hosts::refused_hosts_line;
@@ -376,6 +377,15 @@ impl Shell {
         // A command can put a granted value in a host name.
         self.mask.network(&mut seen);
         Some(seen)
+    }
+
+    /// What a job that runs in this shell has asked of its proxy, for somebody who looks while it
+    /// runs, or none when there is no proxy.
+    pub(crate) fn network_so_far(&self) -> Option<NetworkSoFar> {
+        Some(NetworkSoFar {
+            log: self.proxy.as_ref()?.log(),
+            mask: self.mask.clone(),
+        })
     }
 
     /// Lets later commands reach `host`, written as a policy's allowed host, for the rest of
@@ -1111,6 +1121,22 @@ where
             result = read => *reading = Reading::Ended(result),
             () = clock.sleep(DRAIN) => {}
         }
+    }
+}
+
+/// The hosts that a running command has reached and was refused.
+#[derive(Debug)]
+pub(crate) struct NetworkSoFar {
+    log: Arc<NetworkLog>,
+    mask: Mask,
+}
+
+impl NetworkSoFar {
+    /// They as they are now, masked like the command's output.
+    pub(crate) fn now(&self) -> NetworkUse {
+        let mut seen = self.log.so_far();
+        self.mask.network(&mut seen);
+        seen
     }
 }
 

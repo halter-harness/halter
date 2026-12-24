@@ -10,6 +10,7 @@ use crate::event::Line;
 use crate::past_calls::past_calls;
 use crate::rewind::message::quoted;
 
+mod jobs_listed;
 mod standing;
 mod what_ran;
 
