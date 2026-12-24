@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   │  looks up the real length of the
+   │  month, and the test passes.
+   ╰─ Done. It took 42s and cost
+      $0.0041.
+      …er-one/shown.txt  312 bytes
+      shots/bar.png      88.1 KB
+      …bar at night.png  1.2 MB
+   ┃  make the bar like @sho
+   ↑ ↓ choose            cost $0.0041
+--- fills
+
+
+
+
+
+
+
+   hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwcwwwwwwww
+

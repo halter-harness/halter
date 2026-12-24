@@ -28,7 +28,7 @@ use crate::tool::shell::Shell;
 use crate::tool_word::ToolWord;
 pub use crate::view_input::VIEW;
 use crate::view_input::{ViewInput, tool_spec};
-use crate::viewed::{Made, Viewed};
+use crate::viewed::{Made, Viewed, for_a_person};
 
 /// How long one call may take. The two processes that decode a file have 20 seconds each.
 const CALL_LIMIT: Duration = Duration::from_secs(60);
@@ -42,6 +42,12 @@ pub fn spec() -> ToolSpec {
 /// refuses is given as it is.
 pub fn asked_for(input: &Value) -> String {
     ViewInput::read(input).map_or_else(|_| input.to_string(), |asked| asked.named())
+}
+
+/// What a screen shows of `output`, which is what a call gave the model. It says what was sent, where
+/// the model reads what it was shown.
+pub fn shown_to_a_person(output: &str) -> String {
+    for_a_person(output)
 }
 
 /// Whether a session that began as `manifest` says has the tool.

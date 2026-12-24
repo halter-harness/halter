@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
+use halter_core::unseen_characters::with_unseen_written_out;
 use halter_core::web_tools::WebTool;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -18,10 +19,12 @@ use ratatui::text::{Line, Span};
 use ratatui_textarea::WrapMode;
 
 use crate::meter_line::grouped;
+use crate::page_lines::size_words;
 use crate::text_log::shown;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
+use crate::ui::file_list::ListedFile;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::item_lines::{
     MARGIN, TEXT_START, conversation_lines, display_width, dollars, duration, most_columns, pieces,
@@ -34,6 +37,7 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::ModelPage;
 use crate::ui::model_page::switch::SwitchPage;
+use crate::ui::named_rows::{Reader, named_rows};
 use crate::ui::notes_page::{HOW_TO_ADD_A_NOTE, NotesPage};
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::rewind_page::RewindPage;
@@ -43,7 +47,7 @@ use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
 use crate::ui::state::{Activity, ConversationView, CopyRow, Page, State};
 use crate::ui::status_page::{self, status_page_lines};
-use crate::ui::step_lines::cut;
+use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
 
 /// The smallest window the screen can be used in. A smaller one shows only a request for a
@@ -188,9 +192,7 @@ fn draw_everything(
         .unwrap_or_else(|| Spacing::for_rows(area.height));
     let pad = spacing.padding();
     let writing_rows = writing_rows(state, area, spacing, look);
-    // The writing area sits above an empty row, when there is room for one, and the status
-    // line.
-    let writing_top = area.height - 1 - pad - writing_rows;
+    let writing_top = draw_named(buffer, state, facts, writing_rows, spacing, look);
     // The command list sits above the writing area, with an empty row between.
     let list_top = draw_command_list(frame.buffer_mut(), state, writing_top, pad, look);
     let buffer = frame.buffer_mut();
@@ -252,6 +254,49 @@ fn draw_everything(
     let status = status_line(state, facts, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
+}
+
+/// Draws what goes with the message under where the writing area of `writing_rows` rows is, and gives
+/// the row that this starts at.
+fn draw_named(
+    buffer: &mut Buffer,
+    state: &State,
+    facts: &Facts,
+    writing_rows: u16,
+    spacing: Spacing,
+    look: &Look,
+) -> u16 {
+    let area = buffer.area;
+    let pad = spacing.padding();
+    // The conversation keeps a few rows.
+    let room = area
+        .height
+        .saturating_sub(HEADER_ROWS + 4 + 4 * pad + writing_rows);
+    // The list needs the room while it is open, so the files are only counted then.
+    let room = if state.has_a_list() {
+        room.min(1)
+    } else {
+        room
+    };
+    let model = state.model(&facts.model);
+    let named = named_rows(
+        &state.named_files(),
+        Reader {
+            model: &model.id,
+            reads_pictures: model.reads_pictures,
+        },
+        usize::from(area.width),
+        usize::from(room),
+        spacing,
+        &look.theme,
+    );
+    let height = u16::try_from(named.len()).unwrap_or(0);
+    // An empty row, when there is room for one, parts each of these from the status line below.
+    let top = area.height - 1 - pad - height;
+    for (row, line) in (top..).zip(&named) {
+        put(buffer, area, row, line);
+    }
+    top - u16::from(height > 0) * pad - writing_rows
 }
 
 /// Notes that the conversation and what waits for a key beside it are drawn at `now`, from which
@@ -543,6 +588,9 @@ const LABEL_WIDTH: usize = 12;
 /// The empty columns between a label and what it does.
 const LABEL_GAP: usize = 2;
 
+/// The columns kept for the size of a file in the list behind an `@`.
+const SIZE_WIDTH: usize = 9;
+
 /// Draws the command list above the writing area, when the text being written has choices,
 /// and says the row the list starts at, or `writing_top` when nothing is listed. The list
 /// shows as many rows as fit above the conversation's few rows, the chosen one among them.
@@ -553,7 +601,11 @@ fn draw_command_list(
     pad: u16,
     look: &Look,
 ) -> u16 {
-    let (choices, chosen) = state.command_list();
+    let ListRows {
+        rows: choices,
+        chosen,
+        label_width,
+    } = listed_rows(state, usize::from(buffer.area.width));
     let room = usize::from(writing_top.saturating_sub(HEADER_ROWS + 3 + 3 * pad));
     let shown = choices.len().min(room);
     if shown == 0 {
@@ -566,7 +618,6 @@ fn draw_command_list(
     let margin = u16::try_from(MARGIN).unwrap_or(0);
     let panel = Rect::new(margin, top, width.saturating_sub(2 * margin), rows);
     let theme = &look.theme;
-    let label_width = label_width(&choices, usize::from(width));
     buffer.set_style(panel, Style::new().bg(theme.writing_fill));
     for (row, (index, choice)) in
         (top + pad..).zip(choices.iter().enumerate().skip(first).take(shown))
@@ -587,17 +638,59 @@ fn draw_command_list(
     top
 }
 
-/// The columns the labels of `choices` get in a window of `width` columns: enough for the longest,
-/// up to half the window.
-fn label_width(choices: &[Choice], width: usize) -> usize {
-    let longest = choices.iter().map(|choice| choice.label.len()).max();
+/// A row of the list above the writing area, as it is drawn.
+struct ListRow {
+    label: String,
+    about: String,
+}
+
+/// The list above the writing area, as it is drawn.
+struct ListRows {
+    rows: Vec<ListRow>,
+    /// The row that Enter picks.
+    chosen: usize,
+    /// The columns each label gets, with the gap after it.
+    label_width: usize,
+}
+
+/// The list that is open, of commands or of files, for a window of `width` columns.
+fn listed_rows(state: &State, width: usize) -> ListRows {
+    let (labels, chosen, most) = if let Some((files, chosen)) = state.file_list() {
+        let row = |file: &ListedFile| {
+            let about = file.size.map_or_else(String::new, size_words);
+            (with_unseen_written_out(&file.name), about)
+        };
+        // A path says more than its size does.
+        let most = width.saturating_sub(TEXT_START + 2 * MARGIN + SIZE_WIDTH);
+        (files.into_iter().map(row).collect(), chosen, most)
+    } else {
+        let (choices, chosen) = state.command_list();
+        let row = |choice: Choice| (choice.label.into_owned(), choice.about.into_owned());
+        let rows: Vec<_> = choices.into_iter().map(row).collect();
+        (rows, chosen, width / 2)
+    };
+    let longest = labels.iter().map(|(label, _)| display_width(label)).max();
     let wanted = longest.unwrap_or_default() + LABEL_GAP;
-    wanted.min(width / 2).max(LABEL_WIDTH)
+    let label_width = wanted.min(most).max(LABEL_WIDTH);
+    let rows = labels.into_iter().map(|(label, about)| ListRow {
+        // The end of a path says most.
+        label: if state.typing_command() {
+            cut(&label, label_width - LABEL_GAP)
+        } else {
+            cut_front(&label, label_width - LABEL_GAP)
+        },
+        about,
+    });
+    ListRows {
+        rows: rows.collect(),
+        chosen,
+        label_width,
+    }
 }
 
 /// One row of the command list: its label in `label_width` columns, and what it does cut to fit.
 fn choice_line(
-    choice: &Choice,
+    choice: &ListRow,
     label_width: usize,
     picked: bool,
     width: usize,
@@ -613,10 +706,10 @@ fn choice_line(
         (label, Style::new().fg(theme.quiet))
     };
     let room = width.saturating_sub(TEXT_START + label_width + 2 * MARGIN);
-    let shown = cut(&choice.label, label_width - LABEL_GAP);
+    let gap = " ".repeat(label_width.saturating_sub(display_width(&choice.label)));
     Line::from(vec![
         Span::raw(" ".repeat(TEXT_START - MARGIN)),
-        Span::styled(format!("{shown:<label_width$}"), label),
+        Span::styled(format!("{}{gap}", choice.label), label),
         Span::styled(cut(&choice.about, room.max(1)), about),
     ])
 }
@@ -1192,7 +1285,10 @@ fn draw_writing(
     if state.writing.is_empty() {
         // The cursor sits where text will start, and the placeholder waits one space after it.
         buffer.set_string(text.x, text.y, " ", cursor);
-        let words = Line::styled(format!(" {}", placeholder(state)), fill.fg(theme.faint));
+        let words = Line::styled(
+            format!(" {}", placeholder(state, usize::from(text.width))),
+            fill.fg(theme.faint),
+        );
         buffer.set_line(text.x + 1, text.y, &words, text.width.saturating_sub(1));
         return;
     }
@@ -1221,10 +1317,17 @@ fn cursor_style(theme: &Theme) -> Style {
     }
 }
 
-/// What an empty writing area is for at this moment.
-fn placeholder(state: &State) -> &'static str {
+/// What an empty writing area says where its width has room for all of it.
+const NEW_PROMPT: &str = "Type what you want done, or @ to add a file";
+const NEXT_PROMPT: &str = "Type what you want done next, or @ to add a file";
+
+/// What an empty writing area of `width` columns is for at this moment.
+fn placeholder(state: &State, width: usize) -> &'static str {
+    let fits = |words: &str| display_width(words) < width;
     match (state.activity, state.has_conversation()) {
+        (Activity::Idle | Activity::CutOff, false) if fits(NEW_PROMPT) => NEW_PROMPT,
         (Activity::Idle | Activity::CutOff, false) => "Type what you want done",
+        (Activity::Idle | Activity::CutOff, true) if fits(NEXT_PROMPT) => NEXT_PROMPT,
         (Activity::Idle | Activity::CutOff, true) => "Type what you want done next",
         (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
@@ -1338,6 +1441,8 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
         keys
     } else if let Some(page) = &state.page {
         page_keys(page, state.page_fits, keys)
+    } else if state.file_list().is_some_and(|(rows, _)| !rows.is_empty()) {
+        vec![KeyHint::new("↑ ↓", "choose"), send("add"), escape("close")]
     } else if !state.command_list().0.is_empty() {
         vec![KeyHint::new("↑ ↓", "choose"), send("run"), escape("close")]
     } else if state.typing_command() {
@@ -1533,7 +1638,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use ratatui::Terminal;
@@ -1552,6 +1657,7 @@ mod tests {
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
+    use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
         call_finished, changed_to, command_started, delta, edit_started, line, own_call_started,
@@ -1567,7 +1673,9 @@ mod tests {
     use halter_core::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
+    use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
     use halter_core::notes::NoteAnswer;
+    use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
     use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
     use halter_core::session::Event;
@@ -1584,6 +1692,7 @@ mod tests {
                 id: "deepseek-flash".to_owned(),
                 window_known: true,
                 prices_known: true,
+                reads_pictures: Some(true),
                 price_of_a_cache_miss: Some(0.14),
             },
             model_from: "Set in ~/.halter/profile.toml.".to_owned(),
@@ -5159,5 +5268,167 @@ mod tests {
                 .expect("the writing area has its bar");
             assert_eq!(colour_at(&buffer, 3, bar_row).0, DARK.red);
         }
+    }
+
+    /// A session where the list behind an `@` is open.
+    fn picking_a_file() -> State {
+        let mut state = finished();
+        typed(&mut state, "make the bar like @sho");
+        state.due();
+        let files = [
+            ("shots/bar at night.png", 1_204_224),
+            ("shots/bar.png", 88_064),
+            (
+                "tests/fixtures/windows/a-very-long-name-of-a-test/another-one/shown.txt",
+                312,
+            ),
+        ];
+        let files = files.map(|(name, size)| ListedFile::new(name.to_owned(), Some(size)));
+        state.files_listed(None, files.into());
+        state
+    }
+
+    fn a_picture(name: &str, original: (u32, u32), size: (u32, u32)) -> Answer {
+        let pixels = |(width, height)| PixelSize { width, height };
+        let picture = WrittenPicture {
+            format: PictureFormat::Png,
+            size: pixels(size),
+            original: pixels(original),
+            is_flawed: false,
+        };
+        Answer::File(Box::new(NamedFile {
+            name: name.to_owned(),
+            leads_to: None,
+            read: Ok(PickedFile::picture(name, Path::new(name), picture, vec![1])),
+        }))
+    }
+
+    /// A session where the message being written names two pictures and a text file.
+    fn naming_files() -> State {
+        let mut state = finished();
+        typed(&mut state, "compare @shots/bar.png @old.png @src/dates.py ");
+        let text = Answer::File(Box::new(NamedFile {
+            name: "src/dates.py".to_owned(),
+            leads_to: None,
+            read: Err(NotPicked::AnotherKind(FileKind::Text)),
+        }));
+        for (name, answer) in [
+            (
+                "shots/bar.png",
+                a_picture("shots/bar.png", (3000, 1876), (1568, 981)),
+            ),
+            ("old.png", a_picture("old.png", (1385, 866), (1385, 866))),
+            ("src/dates.py", text),
+        ] {
+            assert_eq!(state.due(), Some(Action::ReadFile(name.to_owned())));
+            state.file_read(name, answer);
+        }
+        state
+    }
+
+    /// The sizes of window that a page is looked at in.
+    const SIZES: [(u16, u16); 3] = [(100, 30), (80, 24), (40, 12)];
+
+    #[test]
+    fn the_list_of_files_is_above_the_writing_area() {
+        for (width, height) in SIZES {
+            let buffer = drawn(&mut picking_a_file(), width, height, "01:00.000");
+            assert_fixture(&format!("file-list-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn what_goes_with_the_message_is_under_the_writing_area() {
+        for (width, height) in SIZES {
+            let buffer = drawn(&mut naming_files(), width, height, "01:00.000");
+            assert_fixture(&format!("named-files-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn an_open_list_is_in_sight_whatever_goes_with_the_message() {
+        for (width, height) in SIZES {
+            let mut state = naming_files();
+            typed(&mut state, "@bar");
+            state.due();
+            let file = ListedFile::new("bar.txt".to_owned(), Some(1));
+            state.files_listed(None, vec![file]);
+
+            let shown = text(&drawn(&mut state, width, height, "01:00.000"));
+
+            assert!(shown.contains("      bar.txt "), "{shown}");
+            assert!(shown.contains("3 files go with this message"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_shows_its_files_in_its_band() {
+        for (width, height) in SIZES {
+            let mut state = State::new();
+            state.take_event(session_started());
+            let saved = json!({
+                "file": "pictures/1.png", "sha256": "0".repeat(64), "bytes": 900,
+                "format": "png", "size": {"width": 1385, "height": 866},
+                "source_sha256": "0".repeat(64)
+            });
+            let files = json!([
+                {
+                    "path": "shots/bar at night.png", "bytes": 900, "sha256": "0".repeat(64),
+                    "kind": "picture", "picture": saved
+                },
+                {
+                    "path": "bill.pdf", "bytes": 900, "sha256": "0".repeat(64),
+                    "kind": "pdf", "pages": 12
+                },
+                {
+                    "path": "old.png", "bytes": 900, "sha256": "0".repeat(64), "kind": "picture"
+                }
+            ]);
+            let prompt = json!({
+                "prompt": 1, "attached": files,
+                "text": "make the bar like @shots/bar at night.png"
+            });
+            state.take_event(line(1, "00:00.000", "prompt_started", prompt));
+            state.take_event(turn_started(2, "00:00.010"));
+            let buffer = drawn(&mut state, width, height, "00:01.000");
+            assert_fixture(&format!("prompt-with-files-{width}"), &buffer);
+        }
+    }
+
+    #[test]
+    fn an_empty_writing_area_names_the_at_sign_only_where_the_cursor_fits_after_it() {
+        for (state, whole, short) in [
+            (State::new(), NEW_PROMPT, "Type what you want done"),
+            (finished(), NEXT_PROMPT, "Type what you want done next"),
+        ] {
+            assert_eq!(placeholder(&state, whole.len() + 1), whole);
+            assert_eq!(placeholder(&state, whole.len()), short);
+        }
+    }
+
+    #[test]
+    fn a_long_message_leaves_fewer_rows_for_its_files() {
+        let files_shown = |lines: usize, height: u16| {
+            let mut state = finished();
+            for _ in 0..lines {
+                state.take_paste("words\n");
+            }
+            typed(
+                &mut state,
+                "@a.png @b.png @c.png @d.png @e.png @f.png @g.png ",
+            );
+            while let Some(Action::ReadFile(name)) = state.due() {
+                let answer = a_picture(&name, (10, 10), (10, 10));
+                state.file_read(&name, answer);
+            }
+            let rows = drawn(&mut state, 100, height, "01:00.000");
+            let rows = rows_of(&rows, 0..usize::from(height));
+            rows.iter().filter(|row| row.contains("~1 token")).count()
+        };
+
+        assert_eq!(files_shown(0, 16), 7);
+        assert_eq!(files_shown(4, 16), 3);
+        // With empty rows around it, the conversation keeps those as well.
+        assert_eq!(files_shown(4, 24), 4);
     }
 }

@@ -119,7 +119,7 @@ fn leaving_the_first_start_makes_no_file_and_no_session() {
 }
 
 /// Starts Halter with the user's own profile file.
-fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+pub(crate) fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
     let own = own_profile(scratch);
     fs::create_dir_all(own.parent().unwrap()).unwrap();
     fs::copy(scratch.path().join("profile.toml"), own).unwrap();

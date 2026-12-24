@@ -13,7 +13,9 @@ mod driver;
 mod edit_diff;
 mod editor;
 mod exit_print;
+mod file_answers;
 mod file_differences;
+mod file_list;
 mod first_start;
 mod foreground;
 pub(crate) mod gate_question;
@@ -26,6 +28,8 @@ mod key_names;
 mod layout;
 mod model_facts;
 mod model_page;
+mod named_files;
+mod named_rows;
 pub(crate) mod note_words;
 mod notes_page;
 mod outline_lines;
@@ -57,6 +61,7 @@ mod web_question;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
+use std::ops::ControlFlow;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,6 +77,7 @@ use halter_core::event::{Line, SessionChange};
 use halter_core::extensions::OfferedSkill;
 use halter_core::grant::GrantedValues;
 use halter_core::hook::Hook;
+use halter_core::manifest::Manifest;
 use halter_core::model_list::{ModelList, UsedModel};
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -95,7 +101,7 @@ use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::JoinHandle;
 
 use crate::OpenArgs;
 use crate::adapter::Adapter;
@@ -124,6 +130,7 @@ use crate::stored_keys::stored_keys;
 use crate::ui::background::Shade;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::driver::News;
+use crate::ui::file_answers::{FileAnswers, FileWork, MessageFiles};
 use crate::ui::first_start::{FirstStart, Machine};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::model_facts::ModelFacts;
@@ -203,6 +210,8 @@ struct Opening {
     offered: Vec<OfferedSkill>,
     /// The credentials the session is granted.
     granted: GrantedValues,
+    /// Finds and reads the files that a message names.
+    files: FileAnswers,
 }
 
 impl Opening {
@@ -214,6 +223,7 @@ impl Opening {
             mut begins,
             offered,
             granted,
+            files,
         } = self;
         let skills_copy = sessions_dir(shown.session_dir.clone())
             .map_err(Outcome::CannotRun)?
@@ -236,6 +246,7 @@ impl Opening {
                     shown,
                     begins,
                     skills,
+                    files,
                 })
             }
             Err(error) => {
@@ -271,6 +282,8 @@ struct Started {
     begins: Begins,
     /// The skills the user can call.
     skills: Vec<SkillCommand>,
+    /// Finds and reads the files that a message names.
+    files: FileAnswers,
 }
 
 impl Started {
@@ -655,13 +668,7 @@ fn ready_again(
     );
     in_force.hooks = session_hooks(&setup.hooks);
     in_force.reviewer = settings_of(reviewer.as_ref());
-    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
-    in_force.skills = given
-        .map(|skill| SessionSkill {
-            is_on: offered.contains(skill),
-            skill: skill.clone(),
-        })
-        .collect();
+    in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
     in_force.told_of = manifest
@@ -686,6 +693,11 @@ fn ready_again(
         Path::new(&manifest.workspace),
         &sessions_folder.join(session_id),
     );
+    let files = FileAnswers::new(
+        setup.os_sandbox.as_ref(),
+        Path::new(&manifest.workspace),
+        &sessions_folder.join(session_id),
+    )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
     let not_local = why_prompts_wait(setup.policy.only_local, &settings);
@@ -712,6 +724,7 @@ fn ready_again(
         },
         offered,
         granted,
+        files,
     })
 }
 
@@ -798,6 +811,17 @@ fn servers_of(tools: &[AddedTool]) -> Vec<String> {
     servers.into_iter().map(str::to_owned).collect()
 }
 
+/// The skills that the session of `manifest` was given, of which `offered` can still be used.
+fn skills_given(manifest: &Manifest, offered: &[OfferedSkill]) -> Vec<SessionSkill> {
+    let given = manifest.extensions.iter().flat_map(|now| &now.skills);
+    given
+        .map(|skill| SessionSkill {
+            is_on: offered.contains(skill),
+            skill: skill.clone(),
+        })
+        .collect()
+}
+
 /// The model of the reviewer that a session has.
 fn settings_of(reviewer: Option<&Reviewer<Adapter>>) -> Option<ModelSettings> {
     reviewer.map(|reviewer| reviewer.profile.model.clone())
@@ -858,6 +882,11 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
     let settings = setup.profile.model.clone();
+    let files = FileAnswers::new(
+        setup.os_sandbox.as_ref(),
+        &setup.workspace,
+        &setup.sessions_dir.join(&setup.session_id),
+    )?;
     let not_local = why_prompts_wait(setup.policy.only_local, &settings);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
@@ -883,6 +912,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         },
         offered,
         granted,
+        files,
     })
 }
 
@@ -1136,8 +1166,7 @@ async fn open_again(
     match started_again(&shown, args, anew).await {
         Ok(started) => Ok((started, left.for_the_next_session())),
         Err(outcome) => {
-            let printed = give_back_and_print(Ok(left.state), shown).await;
-            printed.map_err(|_| Outcome::Bug("the closing thread panicked".to_owned()))?;
+            give_back_and_print(Ok(left.state), shown).await?;
             Err(outcome)
         }
     }
@@ -1582,7 +1611,9 @@ async fn run_both(
         shown,
         begins,
         skills,
+        files,
     } = session;
+    let mut files = MessageFiles::new(files);
     let OnScreen {
         thread,
         news,
@@ -1604,18 +1635,29 @@ async fn run_both(
                 }
                 None => break,
             },
-            action = actions.recv() => {
+            done = files.next() => match done {
+                FileWork::Told(told) => {
+                    let _ = news.send(told);
+                }
+                // The send fails only once the session has ended, as below.
+                FileWork::Kept(message) => {
+                    let _ = handle.commands.send(Command::MessageWithFiles(*message)).await;
+                }
+            },
+            // What the user asks for after a message waits until its files are saved.
+            mut action = actions.recv(), if !files.is_keeping() => {
+                note_first_use(&mut used, action.as_ref(), &shown, args).await;
+                if files.starts(&mut action, &handle.files) {
+                    continue;
+                }
                 if !leaving && let Some(task) = in_place_of(&shown, args, action.as_ref()) {
                     getting_ready = Some(task);
                     continue;
                 }
                 leaving |= leaves(action.as_ref());
-                let first_use = !used && matches!(action, Some(Action::Send(_)));
                 // The send fails only once the session has ended, and then its events close.
-                let _ = handle.commands.send(session_command(action)).await;
-                if first_use {
-                    used = true;
-                    note_use(&shown, args).await;
+                if let Some(command) = session_command(action) {
+                    let _ = handle.commands.send(command).await;
                 }
             }
             ready = got_ready(&mut getting_ready), if !leaving => match ready.and_then(Ready::start) {
@@ -1628,10 +1670,7 @@ async fn run_both(
             request = signals.next() => match request {
                 Request::Cancel => {
                     leaving = true;
-                    // The screen's thread waits for an open pager or editor or for a pick from
-                    // the list of sessions, and must see the end.
-                    stop_picking.store(true, Ordering::Relaxed);
-                    open_program.stop();
+                    free_the_screen(&stop_picking, &open_program);
                     let _ = handle.commands.send(Command::Close).await;
                 }
                 Request::ExitAtOnce => exit_at_once_from_the_screen(&open_program, &editor_file),
@@ -1658,35 +1697,28 @@ async fn run_both(
         .map_err(|_| Outcome::Bug("the closing thread panicked".to_owned()))
         .and_then(|screen| closed_with(finished, screen));
     leaving |= quits_still(&mut actions);
-    let closed = match (closed, next) {
-        (Ok(left), Some(Next::Another(next))) if !leaving => {
-            shown.tidy();
-            return Ended::Replaced {
-                next,
-                left: Box::new(left),
-            };
-        }
-        (Ok(left), Some(Next::Same(anew))) if !leaving => {
-            return Ended::ToOpenAgain(Box::new(ToOpenAgain { shown, left, anew }));
-        }
-        (closed, next) => {
-            close_unseen(next).await;
-            closed.map(|left| left.state)
-        }
+    let (closed, shown) = match Box::pin(carried_on(closed, next, leaving, shown)).await {
+        ControlFlow::Break(ended) => return ended,
+        ControlFlow::Continue(nothing_more) => nothing_more,
     };
     let outcome = outcome_of(&closed);
     tokio::select! {
-        printed = leave(closed, shown, getting_ready) => Ended::Left(printed.map_or_else(
-            |_| Outcome::Bug("the closing thread panicked".to_owned()),
-            |()| outcome,
-        )),
+        printed = leave(closed, shown, getting_ready) => {
+            Ended::Left(printed.map_or_else(|bug| bug, |()| outcome))
+        }
         _ = signals.next() => leave_without_waiting(&outcome, &open_program, &editor_file),
     }
 }
 
-/// Keeps the model of the session `shown` as the last one used, for the list of `/model`. A session
-/// that `--profile` gave its model leaves no trace there.
-async fn note_use(shown: &Shown, args: &OpenArgs) {
+/// Keeps the model of the session `shown` as the last one used, for the list of `/model`, when
+/// `action` sends the first message to it. From then on it is `used`. A session that `--profile`
+/// gave its model leaves no trace there.
+async fn note_first_use(used: &mut bool, action: Option<&Action>, shown: &Shown, args: &OpenArgs) {
+    let sends = matches!(action, Some(Action::Send(_) | Action::SendWithFiles(..)));
+    if *used || !sends {
+        return;
+    }
+    *used = true;
     if args.session.profile.is_some() {
         return;
     }
@@ -1694,6 +1726,33 @@ async fn note_use(shown: &Shown, args: &OpenArgs) {
         let model = shown.used_model(SystemClock.now());
         // Only the order of the list depends on it, and the page says when the file is damaged.
         let _ = ModelList::note_use(&home, model, &SystemClock).await;
+    }
+}
+
+/// What goes on once a session has `closed`, when there is a `next` one and the user is not `leaving`.
+/// Otherwise its screen and what was `shown` of it come back, to be given up.
+async fn carried_on(
+    closed: Result<Drawn, Outcome>,
+    next: Option<Next>,
+    leaving: bool,
+    shown: Shown,
+) -> ControlFlow<Ended, (Result<State, Outcome>, Shown)> {
+    match (closed, next) {
+        (Ok(left), Some(Next::Another(next))) if !leaving => {
+            shown.tidy();
+            ControlFlow::Break(Ended::Replaced {
+                next,
+                left: Box::new(left),
+            })
+        }
+        (Ok(left), Some(Next::Same(anew))) if !leaving => {
+            let again = ToOpenAgain { shown, left, anew };
+            ControlFlow::Break(Ended::ToOpenAgain(Box::new(again)))
+        }
+        (closed, next) => {
+            close_unseen(next).await;
+            ControlFlow::Continue((closed.map(|left| left.state), shown))
+        }
     }
 }
 
@@ -1711,6 +1770,9 @@ fn in_place_of(
         Some(Action::ChangeModel(to)) => Some(another_model_for(shown, args, (**to).clone())),
         Some(
             Action::Send(_)
+            | Action::SendWithFiles(..)
+            | Action::ReadFile(_)
+            | Action::ListFiles(_)
             | Action::CarryOn
             | Action::Cancel
             | Action::Decide { .. }
@@ -1738,7 +1800,7 @@ async fn leave(
     closed: Result<State, Outcome>,
     shown: Shown,
     getting_ready: Option<JoinHandle<Result<Ready, Outcome>>>,
-) -> Result<(), JoinError> {
+) -> Result<(), Outcome> {
     let printed = give_back_and_print(closed, shown).await;
     if let Some(task) = getting_ready
         && let Ok(Ok(Ready::Another(opening))) = task.await
@@ -1750,15 +1812,24 @@ async fn leave(
 
 /// Gives the terminal back off the async thread and prints the conversation the screen `closed`
 /// on, since both wait on a terminal that may have stopped reading.
-fn give_back_and_print(closed: Result<State, Outcome>, shown: Shown) -> JoinHandle<()> {
-    tokio::task::spawn_blocking(move || {
+async fn give_back_and_print(closed: Result<State, Outcome>, shown: Shown) -> Result<(), Outcome> {
+    let printing = tokio::task::spawn_blocking(move || {
         terminal::give_back();
         // A session that failed has no conversation worth carrying on, so nothing is printed.
         if let Ok(state) = &closed {
             print_conversation(state, &shown);
         }
         shown.tidy();
-    })
+    });
+    let printed = printing.await;
+    printed.map_err(|_| Outcome::Bug("the closing thread panicked".to_owned()))
+}
+
+/// Ends what keeps the screen's thread from seeing the session's end: an open pager or editor, or a
+/// pick from the list of sessions.
+fn free_the_screen(stop_picking: &AtomicBool, open_program: &foreground::OpenProgram) {
+    stop_picking.store(true, Ordering::Relaxed);
+    open_program.stop();
 }
 
 /// Whether a quit pressed as the session closed is still in the channel.
@@ -1823,29 +1894,30 @@ fn editor_file(temp: &Path, session_id: &str) -> PathBuf {
     std::path::absolute(&file).unwrap_or(file)
 }
 
-/// What the screen's `action` asks of the session. A screen that has gone ends the session as a
-/// quit does.
-fn session_command(action: Option<Action>) -> Command {
-    match action {
-        Some(Action::Send(text)) => Command::Message(text),
-        Some(Action::CarryOn) => Command::CarryOn,
-        Some(Action::Cancel) => Command::Cancel,
-        Some(Action::Decide { call_id, decision }) => Command::Decide { call_id, decision },
-        Some(Action::PreviewRewind(to)) => Command::PreviewRewind(to),
-        Some(Action::ReadDifferences(to)) => Command::ReadDifferences(to),
-        Some(Action::ReadChanges) => Command::ReadChanges,
-        Some(Action::Change(change)) => Command::Change(change),
-        Some(Action::Rewind(to)) => Command::Rewind(to),
+/// What the screen's `action` asks of the session, or none for what is done here with the files of a
+/// message. A screen that has gone ends the session as a quit does.
+fn session_command(action: Option<Action>) -> Option<Command> {
+    let Some(action) = action else {
+        return Some(Command::Close);
+    };
+    Some(match action {
+        Action::Send(text) => Command::Message(text),
+        Action::CarryOn => Command::CarryOn,
+        Action::Cancel => Command::Cancel,
+        Action::Decide { call_id, decision } => Command::Decide { call_id, decision },
+        Action::PreviewRewind(to) => Command::PreviewRewind(to),
+        Action::ReadDifferences(to) => Command::ReadDifferences(to),
+        Action::ReadChanges => Command::ReadChanges,
+        Action::Change(change) => Command::Change(change),
+        Action::Rewind(to) => Command::Rewind(to),
         // A session that takes this one's place closes it.
-        Some(
-            Action::NewSession
-            | Action::OpenSession(_)
-            | Action::GiveMore(_)
-            | Action::ChangeModel(_)
-            | Action::Quit,
-        )
-        | None => Command::Close,
-    }
+        Action::NewSession
+        | Action::OpenSession(_)
+        | Action::GiveMore(_)
+        | Action::ChangeModel(_)
+        | Action::Quit => Command::Close,
+        Action::SendWithFiles(..) | Action::ReadFile(_) | Action::ListFiles(_) => return None,
+    })
 }
 
 #[cfg(test)]
@@ -1880,15 +1952,15 @@ mod tests {
                     call_id: "call_7".to_owned(),
                     decision,
                 })),
-                Command::Decide {
+                Some(Command::Decide {
                     call_id: "call_7".to_owned(),
                     decision,
-                }
+                })
             );
         }
         assert_eq!(
             session_command(Some(Action::Send("more".to_owned()))),
-            Command::Message("more".to_owned())
+            Some(Command::Message("more".to_owned()))
         );
         let to = RewindTo {
             target: 8,
@@ -1906,13 +1978,19 @@ mod tests {
             (Action::Rewind(to), Command::Rewind(to)),
             (Action::Change(change.clone()), Command::Change(change)),
         ] {
-            assert_eq!(session_command(Some(action)), command);
+            assert_eq!(session_command(Some(action)), Some(command));
         }
-        assert_eq!(session_command(Some(Action::CarryOn)), Command::CarryOn);
-        assert_eq!(session_command(Some(Action::Cancel)), Command::Cancel);
-        assert_eq!(session_command(Some(Action::Quit)), Command::Close);
-        assert_eq!(session_command(Some(Action::NewSession)), Command::Close);
-        assert_eq!(session_command(None), Command::Close);
+        assert_eq!(
+            session_command(Some(Action::CarryOn)),
+            Some(Command::CarryOn)
+        );
+        assert_eq!(session_command(Some(Action::Cancel)), Some(Command::Cancel));
+        assert_eq!(session_command(Some(Action::Quit)), Some(Command::Close));
+        assert_eq!(
+            session_command(Some(Action::NewSession)),
+            Some(Command::Close)
+        );
+        assert_eq!(session_command(None), Some(Command::Close));
     }
 
     #[test]

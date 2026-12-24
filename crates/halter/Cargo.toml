@@ -21,6 +21,7 @@ halter-core = { path = "../halter-core" }
 halter-mcp = { path = "../halter-mcp" }
 halter-models = { path = "../halter-models" }
 halter-reader = { path = "../halter-reader" }
+ignore.workspace = true
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 nix = { workspace = true, features = ["fs", "poll", "process", "resource", "signal", "term"] }
 ratatui.workspace = true
