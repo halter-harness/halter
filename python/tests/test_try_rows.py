@@ -93,6 +93,18 @@ def test_a_reviewers_calls_add_their_recorded_cost_and_no_tokens(tmp_path: Path)
     )
 
 
+def test_a_helpers_calls_add_their_recorded_cost_and_no_tokens(tmp_path: Path) -> None:
+    helped = read_record(REPO / "crates/halter-core/tests/fixtures/helper_record.jsonl")
+    assert isinstance(helped, SessionRecord)
+    alone = replace(helped, helper_cost_usd=0.0)
+
+    row = try_row(trial(tmp_path), helped, PRICES, MARKS)
+
+    unhelped = try_row(trial(tmp_path), alone, PRICES, MARKS)
+    assert row["tokens"] == unhelped["tokens"]
+    assert row["cost_usd"] == pytest.approx(unhelped["cost_usd"] + 0.023)
+
+
 def test_a_try_without_a_record_takes_harbors_counts_and_has_no_end_reason(
     tmp_path: Path,
 ) -> None:

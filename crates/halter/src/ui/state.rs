@@ -29,6 +29,7 @@ use halter_core::event::{
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
+use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
 use halter_core::job_input;
 use halter_core::manifest::Manifest;
@@ -1298,6 +1299,7 @@ impl State {
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
+                | Entry::HelperEnded { .. }
         );
         match line.entry {
             Entry::Compacted { .. } => self.just_sent = false,
@@ -1399,25 +1401,7 @@ impl State {
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
-            Entry::ToolCallFinished {
-                call_id,
-                status,
-                output,
-                exit_code,
-                duration_ms,
-                pictures,
-                ..
-            } => self.end_call(
-                call_id,
-                StepEnd {
-                    status: *status,
-                    exit_code: *exit_code,
-                    duration_ms: *duration_ms,
-                    output: output.clone(),
-                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
-                    picture: pictures.last().cloned(),
-                },
-            ),
+            Entry::ToolCallFinished { .. } => self.call_ended(&line.entry),
             Entry::PromptEnded {
                 end,
                 prompt_totals,
@@ -1430,7 +1414,8 @@ impl State {
             | Entry::Compacted { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. } => {
+            | Entry::JobEnded { .. }
+            | Entry::Inspected { .. } => {
                 self.is_compacted |= matches!(line.entry, Entry::Compacted { .. });
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
@@ -1461,7 +1446,10 @@ impl State {
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
             Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
-            Entry::RewindStarted { .. } | Entry::NotesWritten { .. } => {}
+            Entry::RewindStarted { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. } => {}
             Entry::CheckStarted { command, .. } => {
                 self.start_check(line.seq, line.ts, command);
             }
@@ -1595,6 +1583,32 @@ impl State {
             live: String::new(),
             end: None,
         });
+    }
+
+    /// Takes in how a tool call ended.
+    fn call_ended(&mut self, entry: &Entry) {
+        if let Entry::ToolCallFinished {
+            call_id,
+            status,
+            output,
+            exit_code,
+            duration_ms,
+            pictures,
+            ..
+        } = entry
+        {
+            self.end_call(
+                call_id,
+                StepEnd {
+                    status: *status,
+                    exit_code: *exit_code,
+                    duration_ms: *duration_ms,
+                    output: output.clone(),
+                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
+                    picture: pictures.last().cloned(),
+                },
+            );
+        }
     }
 
     /// Takes in how a run of the user's check ended.
@@ -4234,6 +4248,9 @@ fn guard_words(guard: Guard) -> String {
         Guard::CheckSet => "Told the model of the check and of its first run.".to_owned(),
         Guard::Check => "Sent the output of the check back to the model.".to_owned(),
         Guard::RunningJobs => "Told the model that a job is still running.".to_owned(),
+        Guard::Inspection => {
+            "Sent the faults that the inspection showed back to the model.".to_owned()
+        }
     }
 }
 
@@ -4257,6 +4274,14 @@ fn notice_words(entry: &Entry) -> Option<String> {
             ..
         } => Some(compacted_words(*calls, digest, *user_messages)),
         Entry::CheckpointFailed { failure, .. } => Some(failed_checkpoint_words(failure)),
+        Entry::Inspected {
+            not_put_back,
+            repository_moved,
+            ..
+        } => {
+            let words = left_changed(not_put_back, *repository_moved)?;
+            Some(crate::text_log::shown(&words))
+        }
         _ => job_words(entry),
     }
 }
@@ -4447,6 +4472,7 @@ mod tests {
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::extensions::HookTime;
     use halter_core::file_reader::request::FileKind;
+    use halter_core::meter::CallOutcome;
     use halter_core::picked_file::NotPicked;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
@@ -6000,6 +6026,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_inspection_that_left_a_file_changed_shows_as_a_notice() {
+        let inspected = |files: &[&str]| {
+            let fields = serde_json::json!({"helper": 1, "points": [], "findings": [],
+                "dropped": [], "put_back": [], "not_put_back": files, "repository_moved": false});
+            line(3, "00:02.000", "inspected", fields)
+        };
+        let mut state = working();
+        let before = state.items.len();
+        state.take_event(inspected(&[]));
+        assert_eq!(state.items.len(), before);
+        state.take_event(inspected(&["a\u{1b}.db"]));
+        let expected = "The inspection changed these files, and Halter could not put them back: \
+                        a\\u{1b}.db.";
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == expected),
+            "got {:?}",
+            state.items.last()
+        );
+    }
+
     /// The line of a hook that ended, before or after a call.
     fn hook_finished(when: &str, ending: &serde_json::Value) -> Event {
         line(
@@ -6531,6 +6578,10 @@ mod tests {
         assert_eq!(
             guard_words(Guard::RunningJobs),
             "Told the model that a job is still running."
+        );
+        assert_eq!(
+            guard_words(Guard::Inspection),
+            "Sent the faults that the inspection showed back to the model."
         );
     }
 
@@ -7803,6 +7854,27 @@ mod tests {
             fields[name] = value.clone();
         }
         line(seq, at, "session_resumed", fields)
+    }
+
+    #[test]
+    fn the_meter_counts_a_helper_as_soon_as_it_ends() {
+        let record = include_str!("../../../halter-core/tests/fixtures/helper_record.jsonl");
+        let lines: Vec<Line> = record
+            .lines()
+            .map(|text| serde_json::from_str(text).expect("the fixture is valid"))
+            .collect();
+        let mut state = State::new();
+        for line in lines {
+            let ended = matches!(line.entry, Entry::HelperEnded { .. });
+            state.take_event(Event::Recorded(line));
+            if ended {
+                assert_eq!(state.meter, meter_now(&state.lines));
+                assert_eq!(
+                    state.meter.as_ref().map(|row| row.outcome),
+                    Some(CallOutcome::Helper)
+                );
+            }
+        }
     }
 
     #[test]

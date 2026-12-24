@@ -12,10 +12,7 @@ from typing import Any
 from halter_harness.job_folder import Trial
 from halter_harness.profile_match import profile_differences
 from halter_harness.session_record import SessionRecord, read_record
-from halter_harness.trial_files import unreadable_reason
-
-# Far above the longest record a real trial writes, and far below the memory of the machine.
-MOST_RECORD_BYTES = 1 << 30
+from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
 
 @dataclass(frozen=True)

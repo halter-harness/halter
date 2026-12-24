@@ -467,6 +467,9 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         }
         | Entry::JobStarted {
             workspace_before, ..
+        }
+        | Entry::HelperStarted {
+            workspace_before, ..
         } => workspace_before.is_some(),
         Entry::ToolCallFinished {
             workspace_after,
@@ -477,6 +480,9 @@ fn oldest_version_with(entry: &Entry) -> u32 {
             workspace_after, ..
         }
         | Entry::JobEnded {
+            workspace_after, ..
+        }
+        | Entry::Inspected {
             workspace_after, ..
         } => workspace_after.is_some(),
         Entry::SessionResumed { checkpoints, .. } => checkpoints.is_some(),
@@ -501,6 +507,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::PicturesMissing { .. }
         | Entry::NotesWritten { .. }
         | Entry::Compacted { .. }
+        | Entry::HelperEnded { .. }
         | Entry::PromptEnded { .. } => false,
     };
     if needs_the_checkpoint_format {

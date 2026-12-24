@@ -4,6 +4,7 @@ use halter_core::approval::{DecidedBy, Question};
 use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
 use halter_core::grant::GrantedValues;
+use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
 use halter_core::receipt::RewindKind;
 use halter_core::report::{
@@ -548,19 +549,31 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
             ReportRow::at(*seq, format!("{what} back to #{target}.{part}"))
         }
         NeedsALook::CompactedWithoutNotes { seq, failure } => {
-            let why = match failure {
-                None => "the model was not asked for any".to_owned(),
-                Some(NotesFailure::ModelError { failure }) => {
-                    format!("the call for them failed: {failure}")
-                }
-                Some(NotesFailure::Stopped) => "the call for them was stopped".to_owned(),
-                Some(NotesFailure::NoText) => "the model wrote none".to_owned(),
-            };
+            let why = why_no_notes(failure.as_ref());
             ReportRow::at(
                 *seq,
                 format!("Older turns left the model's view with no notes: {why}."),
             )
         }
+        NeedsALook::InspectionLeftAChange {
+            seq,
+            files,
+            repository_moved,
+        } => {
+            let words = left_changed(files, *repository_moved);
+            ReportRow::at(*seq, words.unwrap_or_default())
+        }
+    }
+}
+
+fn why_no_notes(failure: Option<&NotesFailure>) -> String {
+    match failure {
+        None => "the model was not asked for any".to_owned(),
+        Some(NotesFailure::ModelError { failure }) => {
+            format!("the call for them failed: {failure}")
+        }
+        Some(NotesFailure::Stopped) => "the call for them was stopped".to_owned(),
+        Some(NotesFailure::NoText) => "the model wrote none".to_owned(),
     }
 }
 
@@ -584,6 +597,7 @@ fn time(report: &SessionReport) -> Vec<ReportRow> {
         model_ms,
         commands_ms,
         check_ms,
+        inspection_ms,
         model_waits_ms,
         questions_ms,
         between_prompts_ms,
@@ -594,6 +608,7 @@ fn time(report: &SessionReport) -> Vec<ReportRow> {
         ("model", model_ms),
         ("commands", commands_ms),
         ("check", check_ms),
+        ("inspection", inspection_ms),
         ("waiting to call the model again", model_waits_ms),
         ("waiting for your answers", questions_ms),
         ("between prompts", between_prompts_ms),
@@ -1072,6 +1087,15 @@ mod tests {
                 is_whole,
             })
         };
+        let inspected = NeedsALook::InspectionLeftAChange {
+            seq: 9,
+            files: vec!["a.db".to_owned()],
+            repository_moved: false,
+        };
+        assert_eq!(
+            look(&inspected),
+            "The inspection changed these files, and Halter could not put them back: a.db."
+        );
         assert_eq!(
             rewound(RewindKind::Files, true),
             "The files went back to #4."
