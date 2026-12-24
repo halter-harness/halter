@@ -6,6 +6,7 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::thread;
+use std::time::Instant;
 
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -20,9 +21,34 @@ use super::{BETWEEN_LOOKS, EVERY_PROCESS, Kept, Line, Other, State, signal};
 /// inside stops it.
 const FIRST_IN_SANDBOX: i32 = 1;
 
-/// Every process in the sandbox that has not ended, but this one and bubblewrap's first. Fails when
-/// the list can't be read, as when a program in the sandbox has used up what this process can open.
-pub(super) fn others() -> io::Result<Vec<Other>> {
+/// Finds and stops the other processes in the sandbox. `/proc` shows them all.
+pub(crate) struct Processes;
+
+#[expect(
+    clippy::unused_self,
+    reason = "on macOS it holds what it needs for the same, and both have one caller"
+)]
+impl Processes {
+    /// Every process in the sandbox that has not ended, but this one and bubblewrap's first. Fails
+    /// when the list can't be read, as when a program in the sandbox has used up what this process
+    /// can open.
+    pub(super) fn others(&mut self, _line: &Line, _end: Instant) -> io::Result<Vec<Other>> {
+        others()
+    }
+
+    /// Stops all of them with one signal, which the kernel sends to every process at once. So one
+    /// that starts others without end can't outrun it.
+    pub(super) fn stop_all(&mut self, _seen: &[Other]) {
+        signal(EVERY_PROCESS, Signal::SIGSTOP);
+    }
+
+    /// The processes that may be stopped since the last pause began.
+    pub(super) fn stopped_now(&mut self) -> io::Result<Vec<Pid>> {
+        others().map(|others| others.iter().map(|other| other.pid).collect())
+    }
+}
+
+fn others() -> io::Result<Vec<Other>> {
     let me = Pid::this();
     let mut others = Vec::new();
     for entry in fs::read_dir("/proc")? {
@@ -42,12 +68,6 @@ pub(super) fn others() -> io::Result<Vec<Other>> {
         }
     }
     Ok(others)
-}
-
-/// Stops all of them with one signal, which the kernel sends to every process at once. So one that
-/// starts others without end can't outrun it.
-pub(super) fn stop_all(_seen: &[Other]) {
-    signal(EVERY_PROCESS, Signal::SIGSTOP);
 }
 
 /// The threads that this one holds as a debugger does.

@@ -42,6 +42,7 @@ use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
 use crate::sandbox::pause_pipes::PausePipes;
+use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
@@ -880,8 +881,9 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on. That mode gets `pause` too.
-    fn bash(&self, pause: Option<PausePipes>) -> Result<(Command, Option<Receiver>), Ending> {
+    /// writes how bash ended on. That mode gets `pause` too, and with it a way to ask for the
+    /// system's processes.
+    fn bash(&self, pause: Option<PausePipes>) -> Result<Bash, Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -894,22 +896,40 @@ impl Shell {
                 // Each is passed at the number it has here, which the arguments name, so nothing is
                 // moved onto a number in the new process that the standard library may be using
                 // there.
-                let numbers = pause.as_ref().map(PausePipes::numbers);
-                let arguments = seatbelt.arguments(GRACE.as_millis(), writer.as_raw_fd(), numbers);
+                let (lister, lists) = match &pause {
+                    Some(_) => list_pipes().map(|(lister, lists)| (Some(lister), Some(lists))),
+                    None => Ok((None, None)),
+                }
+                .map_err(could_not_start)?;
+                let arguments = seatbelt.arguments(
+                    GRACE.as_millis(),
+                    writer.as_raw_fd(),
+                    pause.as_ref().map(PausePipes::numbers),
+                    lists.as_ref().map(ListPipes::numbers),
+                );
                 let mut passed: Vec<OwnedFd> = vec![writer.into()];
                 passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
+                passed.extend(lists.into_iter().flat_map(ListPipes::into_files));
                 bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
                     .preserved_fds(passed);
-                Ok((bash, Some(reader)))
+                Ok(Bash {
+                    command: bash,
+                    status: Some(reader),
+                    lister,
+                })
             }
             Launch::Plain | Launch::Bubblewrap { .. } => {
                 let mut bash = Command::new("bash");
                 for name in &self.hidden_env {
                     bash.env_remove(name);
                 }
-                Ok((bash, None))
+                Ok(Bash {
+                    command: bash,
+                    status: None,
+                    lister: None,
+                })
             }
         }
     }
@@ -928,7 +948,11 @@ impl Shell {
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
         let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
-        let (mut bash, status) = self.bash(pause)?;
+        let Bash {
+            command: mut bash,
+            status,
+            lister,
+        } = self.bash(pause)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -988,8 +1012,18 @@ impl Shell {
             group,
             jobs,
             status,
+            lister,
         })
     }
+}
+
+/// The command that starts bash, and what Halter keeps of the pipes it passes on.
+struct Bash {
+    command: Command,
+    /// Its status pipe in a Seatbelt sandbox.
+    status: Option<Receiver>,
+    /// What gives a job's Seatbelt sandbox the system's processes.
+    lister: Option<ProcessLister>,
 }
 
 /// What happens to the jobs a command leaves in its group when bash exits.
@@ -1010,12 +1044,30 @@ struct Running {
     /// The status pipe of a command in a Seatbelt sandbox, which says how bash ended. The
     /// process Halter waits for there may have ended itself with SIGKILL once it had written.
     status: Option<Receiver>,
+    /// What gives a job's Seatbelt sandbox the system's processes.
+    lister: Option<ProcessLister>,
 }
 
 impl Running {
     /// Waits for the command to end, or stops it when `stop` gives a reason. Returns how it ended,
     /// and the pipe if a process that it left still holds it open.
     async fn finish(
+        mut self,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        output: &mut impl OutputSink,
+    ) -> (Ending, Option<Receiver>) {
+        let Some(lister) = self.lister.take() else {
+            return self.finish_without_lists(clock, stop, output).await;
+        };
+        tokio::select! {
+            ended = self.finish_without_lists(clock, stop, output) => ended,
+            never = lister.serve(clock) => match never {},
+        }
+    }
+
+    /// The same for a command that is given no list of processes.
+    async fn finish_without_lists(
         mut self,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,

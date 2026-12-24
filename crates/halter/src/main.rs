@@ -293,6 +293,8 @@ struct SeatbeltEntryArgs {
     status_fd: i32,
     #[command(flatten)]
     pause: sandbox_pause::PauseNumbers,
+    #[command(flatten)]
+    lists: sandbox_pause::ListNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -548,19 +550,38 @@ fn version_line() -> String {
     format!("{} (commit {COMMIT}{dirty})", env!("CARGO_PKG_VERSION"))
 }
 
+/// Runs the hidden sandbox mode.
+#[cfg(target_os = "linux")]
+fn enter_sandbox(args: &SandboxEntryArgs) -> ExitCode {
+    let grace = std::time::Duration::from_millis(args.grace_ms);
+    let pipes = sandbox_entry::PipeNumbers {
+        status: args.status_fd,
+        stop: args.stop_fd,
+        pause: args.pause,
+    };
+    sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes)
+}
+
+/// Runs the hidden macOS sandbox mode.
+#[cfg(target_os = "macos")]
+fn enter_seatbelt(args: &SeatbeltEntryArgs) -> ExitCode {
+    let grace = std::time::Duration::from_millis(args.grace_ms);
+    seatbelt_entry::seatbelt_entry(
+        &args.bash_arguments,
+        grace,
+        args.status_fd,
+        args.pause,
+        args.lists,
+    )
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // This mode's standard error is bubblewrap's, which Halter reads only for why a sandbox
     // never started, so it skips the last line every other command prints there.
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
-        let grace = std::time::Duration::from_millis(args.grace_ms);
-        let pipes = sandbox_entry::PipeNumbers {
-            status: args.status_fd,
-            stop: args.stop_fd,
-            pause: args.pause,
-        };
-        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
+        return enter_sandbox(args);
     }
     // This mode's standard error is the program's, read for why it ended.
     if let Some(Command::ProgramEntry(args)) = &cli.command {
@@ -589,13 +610,7 @@ fn main() -> ExitCode {
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
-        let grace = std::time::Duration::from_millis(args.grace_ms);
-        return seatbelt_entry::seatbelt_entry(
-            &args.bash_arguments,
-            grace,
-            args.status_fd,
-            args.pause,
-        );
+        return enter_seatbelt(args);
     }
     let ready =
         inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());

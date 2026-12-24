@@ -30,9 +30,13 @@ mod linux;
 mod macos;
 
 #[cfg(target_os = "linux")]
-use linux::{Holds, Watch, others, stop_all};
+pub(crate) use linux::Processes;
+#[cfg(target_os = "linux")]
+use linux::{Holds, Watch};
 #[cfg(target_os = "macos")]
-use macos::{Holds, Watch, others, stop_all};
+use macos::{Holds, Watch};
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{ListNumbers, Processes};
 
 /// What stands for every process a signal can reach.
 const EVERY_PROCESS: Pid = Pid::from_raw(-1);
@@ -42,6 +46,10 @@ const BETWEEN_LOOKS: Duration = Duration::from_millis(1);
 
 /// How long the first try to stop everything may take. Each later one gets twice as long.
 const FIRST_TRY: Duration = Duration::from_millis(50);
+
+/// How many looks each try takes at least, however long they last: one that finds what runs, one
+/// that finds it stopped, one that finds the same again, and one more.
+const LEAST_LOOKS: u32 = 4;
 
 /// The pipes for pauses, for a sandbox that may be paused.
 #[derive(Clone, Copy, Args)]
@@ -221,8 +229,9 @@ impl PausePipes {
     }
 
     /// Does what Halter asks for over the pipes until it closes them. Then everything goes on. Halter
-    /// hears of it when something moves in a pause. The process with the number `bash` runs the command.
-    pub(crate) fn serve(self, bash: u32) {
+    /// hears of it when something moves in a pause. The process with the number `bash` runs the
+    /// command, and `processes` finds the others.
+    pub(crate) fn serve(self, bash: u32, mut processes: Processes) {
         let bash = Pid::from_raw(bash.cast_signed());
         let line = &self.0;
         let mut pause: Option<Pause> = None;
@@ -237,8 +246,8 @@ impl PausePipes {
             };
             match request {
                 PAUSE => {
-                    pause.take().into_iter().for_each(Pause::end);
-                    let is_heard = match Pause::begin(line) {
+                    end(pause.take(), &mut processes);
+                    let is_heard = match Pause::begin(line, &mut processes) {
                         Ok(begun) => {
                             let bash_was_held = begun.stopped.iter().any(|other| other.pid == bash);
                             pause = Some(begun);
@@ -263,14 +272,21 @@ impl PausePipes {
                     }
                 }
                 GO_ON => {
-                    pause.take().into_iter().for_each(Pause::end);
+                    end(pause.take(), &mut processes);
                     *line.phase() = Phase::Off;
                 }
                 _ => {}
             }
         }
-        pause.take().into_iter().for_each(Pause::end);
+        end(pause, &mut processes);
         *line.phase() = Phase::Off;
+    }
+}
+
+/// Ends `pause`, if there is one.
+fn end(pause: Option<Pause>, processes: &mut Processes) {
+    if let Some(pause) = pause {
+        pause.end(processes);
     }
 }
 
@@ -288,10 +304,11 @@ struct Pause {
 impl Pause {
     /// Stops every other process, or fails with the answer for Halter when one did not stop in time
     /// or can't be held, and when another request comes over `line`. Then all go on.
-    fn begin(line: &Line) -> Result<Pause, PauseAnswer> {
+    fn begin(line: &Line, processes: &mut Processes) -> Result<Pause, PauseAnswer> {
         // This runs in its own process, outside the clock Halter passes around.
         let end = Instant::now() + PAUSE_LIMIT;
-        let seen = others().map_err(|_| PauseAnswer::NotPaused)?;
+        let seen = processes.others(line, end);
+        let seen = seen.map_err(|_| PauseAnswer::NotPaused)?;
         let stopped = seen
             .into_iter()
             .filter(|other| other.state == State::Stopped);
@@ -304,11 +321,11 @@ impl Pause {
                 holds: Holds::default(),
                 watch: None,
             };
-            let stopped = pause.stop_everything(end.min(Instant::now() + time), line);
+            let stopped = pause.stop_everything(line, processes, Instant::now() + time, end);
             if stopped == PauseAnswer::Paused {
                 return Ok(pause);
             }
-            pause.end();
+            pause.end(processes);
             if stopped == PauseAnswer::CannotBeHeld {
                 return Err(stopped);
             }
@@ -321,16 +338,28 @@ impl Pause {
         Err(PauseAnswer::NotPaused)
     }
 
-    /// Stops every other process, and gives the answer for Halter: whether they all did before
-    /// `end` and before another request came over `line`, or why not.
-    fn stop_everything(&mut self, end: Instant, line: &Line) -> PauseAnswer {
+    /// Stops every other process, and gives the answer for Halter: whether they all did in this try
+    /// and before another request came over `line`, or why not. The try lasts until `end_of_try` and
+    /// for [`LEAST_LOOKS`], but never beyond `end`.
+    fn stop_everything(
+        &mut self,
+        line: &Line,
+        processes: &mut Processes,
+        end_of_try: Instant,
+        end: Instant,
+    ) -> PauseAnswer {
         let mut seen_still = None;
         let mut answer = PauseAnswer::NotPaused;
-        while Instant::now() < end && !line.has_request() {
+        let mut looks = 0;
+        while (Instant::now() < end_of_try || looks < LEAST_LOOKS)
+            && Instant::now() < end
+            && !line.has_request()
+        {
+            looks += 1;
             // One that can't be seen may run.
-            let kept = others().map(|now| {
+            let kept = processes.others(line, end).map(|now| {
                 if now.iter().any(|other| other.state == State::Running) {
-                    stop_all(&now);
+                    processes.stop_all(&now);
                     (Kept::NotYet, now)
                 } else {
                     (self.holds.keep_stopped(&now), now)
@@ -374,12 +403,12 @@ impl Pause {
     }
 
     /// Lets every other process go on but those that had stopped before.
-    fn end(mut self) {
+    fn end(mut self, processes: &mut Processes) {
         self.holds.let_go();
-        if let Ok(others) = others() {
-            for other in others {
-                if !self.stopped_before.contains(&other.pid) {
-                    signal(other.pid, Signal::SIGCONT);
+        if let Ok(stopped) = processes.stopped_now() {
+            for pid in stopped {
+                if !self.stopped_before.contains(&pid) {
+                    signal(pid, Signal::SIGCONT);
                 }
             }
         } else {

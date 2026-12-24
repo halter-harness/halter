@@ -16,6 +16,7 @@ pub(crate) mod kept_output;
 pub(crate) mod model_sandbox;
 pub mod pause_pipes;
 mod process_filter;
+pub mod process_lists;
 pub(crate) mod program_run;
 pub(crate) mod reader_sandbox;
 pub mod running_program;
