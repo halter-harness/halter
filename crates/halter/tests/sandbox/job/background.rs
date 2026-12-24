@@ -182,9 +182,7 @@ async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
 #[tokio::test]
 async fn such_a_program_ends_beside_hundreds_of_others() {
     // They take no SIGTERM either, so the search at the end has to kill them all.
-    let others = "(trap '' TERM; for other in $(seq OTHERS); do sleep 600 & done) > held";
-    let count = std::env::var("OTHERS").unwrap_or("200".into());
-    let others = others.replace("OTHERS", &count);
+    let others = "(trap '' TERM; for other in {1..200}; do sleep 600 & done) > held";
     ends_with_its_job(format!("{others}; {STARTS_SUCCESSORS}")).await;
 }
 
