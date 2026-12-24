@@ -1,13 +1,12 @@
 
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
-   !  The check failed with exit code 2.
-   │
    !  Sent the output of the check back to the model.
    │
    ●  The other test needs a server.                                                           ⧉
    │
-   !  The check failed with exit code 2.
+   ◈  check make test                                                                             ⧉
+   │  ✗ failed with exit code 2 after 1.1s
    │
    ╰─ The check still fails. It took 17s and cost $0.0035.
 
@@ -19,7 +18,8 @@
    │
    ●  The server is up.                                                                        ⧉
    │
-   !  The check did not run to its end.
+   ◈  check make test                                                                             ⧉
+   │  ✗ starting after 3.0s
    │
    ╰─ The check did not run to its end. It took 4s and cost $0.0004.
 
@@ -27,7 +27,7 @@
    ┃    Type what you want done next, or @ to add a file
    ┃
 
-   return read the digest   ? all keys   / commands   ⌃J new line        cache 76%   cost $0.0040
+   return read the digest   ? all keys   / commands      cache 76%   check not run   cost $0.0040
 --- fills
 
 
@@ -41,10 +41,10 @@
 
 
 
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 
 
