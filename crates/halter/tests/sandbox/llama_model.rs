@@ -51,6 +51,7 @@ while (accept(my $client, $server)) {
         # Not at the first time, as while a model loads.
         $status = "503 Loading" if $asked++ == 0 || $does eq "slow";
     } else {
+        die "it has not loaded\n" if $asked < 2;
         die "it is out of memory\n" if $does eq "crash";
         my $said = "$given{'--alias'} $given{'-c'} $template";
         $answer = qq(data: {"choices":[],"prompt_progress":{"total":9,"cache":1,"processed":7}}\n\n)
