@@ -11,6 +11,7 @@ mod hidden_credential;
 mod hook;
 mod host_question;
 mod job;
+mod job_tool;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

@@ -1,5 +1,6 @@
 //! What the editor is told of each thing a session does.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -198,7 +199,7 @@ impl EventUpdates {
         }
         if let Entry::PromptEnded { end, .. } = &line.entry {
             let words = match prompt_end(end) {
-                Ok((_, words)) => words.map(str::to_owned),
+                Ok((_, words)) => words.map(Cow::into_owned),
                 Err(problem) => Some(format!("The prompt failed: {problem}.")),
             };
             return words.map(Told::Notice).into_iter().collect();
@@ -519,8 +520,10 @@ fn retry_words(failure: &ModelFailure, wait_ms: u64, cut_off: bool) -> String {
 
 /// How a prompt's end is told: the protocol's reason, with a sentence where that reason says too
 /// little. `Err` is why the prompt failed.
-pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static str>), String> {
-    Ok(match end {
+pub(crate) fn prompt_end(
+    end: &EndReason,
+) -> Result<(StopReason, Option<Cow<'static, str>>), String> {
+    let (stop, words) = match end {
         EndReason::Completed => (StopReason::EndTurn, None),
         EndReason::Cancelled => (StopReason::Cancelled, None),
         EndReason::TurnCap => (
@@ -543,7 +546,16 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
             StopReason::MaxTokens,
             Some("The reply was cut off at its length limit."),
         ),
-        EndReason::ContextFull => (
+        EndReason::ContextFull {
+            largest: Some(largest),
+        } => {
+            let words = format!(
+                "The next request is over the context limit even with the older turns compacted. \
+                 Its largest part is {largest}. Start a new session."
+            );
+            return Ok((StopReason::MaxTokens, Some(words.into())));
+        }
+        EndReason::ContextFull { largest: None } => (
             StopReason::MaxTokens,
             Some("The conversation is longer than the model's window. Start a new session."),
         ),
@@ -563,14 +575,15 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
         EndReason::ModelError { failure } => {
             return Err(format!("the model call failed: {failure}"));
         }
-    })
+    };
+    Ok((stop, words.map(Cow::Borrowed)))
 }
 
 #[cfg(test)]
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
     use halter_core::approval::Finding;
-    use halter_core::event::{SessionChange, ToolStatus};
+    use halter_core::event::{LargestPart, RequestPart, SessionChange, ToolStatus};
     use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
@@ -762,6 +775,24 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_whose_request_stays_too_large_says_what_takes_the_room() {
+        let end = EndReason::ContextFull {
+            largest: Some(LargestPart {
+                part: RequestPart::UserMessage,
+                seq: Some(1),
+                tokens: 350_000,
+            }),
+        };
+        let words = "The next request is over the context limit even with the older turns \
+                     compacted. Its largest part is one of your messages, about 350K tokens. \
+                     Start a new session.";
+        assert_eq!(
+            prompt_end(&end),
+            Ok((StopReason::MaxTokens, Some(words.into())))
+        );
+    }
+
+    #[test]
     fn a_prompt_that_the_check_ended_ends_the_turn_and_says_that_it_did_not_pass() {
         let failed = "Stopped: the check still fails after the model's last try.";
         let not_run =
@@ -770,7 +801,10 @@ mod tests {
             (EndReason::CheckFailed, failed),
             (EndReason::CheckNotRun, not_run),
         ] {
-            assert_eq!(prompt_end(&end), Ok((StopReason::EndTurn, Some(words))));
+            assert_eq!(
+                prompt_end(&end),
+                Ok((StopReason::EndTurn, Some(words.into())))
+            );
         }
     }
 

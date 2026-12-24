@@ -7,8 +7,10 @@ use std::process::Command;
 
 use halter_core::policy::ServerWorkspace;
 
-use super::{NOT_SEEN, NOT_WRITTEN, OBEYS, Place, TOKEN, TOKEN_NAME, shown};
-use crate::support::{SECRET, look_for_in_the_start_of, run, write_program};
+use super::{NOT_SEEN, NOT_WRITTEN, OBEYS, Place, Server, TOKEN, TOKEN_NAME, nothing_holds, shown};
+use crate::support::{
+    SECRET, clock, look_for_in_the_start_of, run, within_3_seconds, write_program,
+};
 
 #[tokio::test]
 async fn a_hidden_file_saved_as_a_new_file_or_made_later_stays_hidden() {
@@ -52,17 +54,19 @@ async fn a_hidden_file_whose_folder_got_another_name_is_told_of() {
 async fn a_server_that_kills_what_holds_it_is_ended_all_the_same() {
     let place = Place::new();
     let mut server = place.start(&place.settings());
-    // It pays no heed to its input's end, and the mode that would end it is gone.
-    let said = server
-        .does("trap '' HUP TERM; sleep 60 & echo $!; kill -9 $PPID")
+    // The sleep pays no heed to the server's end, and the mode that would end it is gone. It holds
+    // the output open for as long as it runs.
+    server
+        .does("trap '' HUP TERM; sleep 60 & kill -9 $PPID")
         .await;
-    let sleeps = said.lines().next().expect("a process id").to_owned();
-    server.end().await;
-    let left = Command::new("/bin/ps")
-        .args(["-p", &sleeps])
-        .output()
-        .unwrap();
-    assert!(!left.status.success(), "{sleeps} still runs");
+    let Server {
+        running,
+        input,
+        output,
+    } = server;
+    drop(input);
+    within_3_seconds(running.end(&clock())).await;
+    nothing_holds(output).await;
 }
 
 #[tokio::test]

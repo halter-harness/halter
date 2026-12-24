@@ -420,6 +420,10 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
             "project[0].hidden[0]",
         ),
         (
+            "[[project]]\npath = \"~/code/x\"\nleft_readable = [\".env\", \"../.env\"]\n",
+            "project[0].left_readable[1]",
+        ),
+        (
             "[[project]]\npath = \"~/code/x\"\ngrant_use = { CI_TOKEN = \"ask\", ci_token = \"free\" }\n",
             "project[0].grant_use, entry 1",
         ),

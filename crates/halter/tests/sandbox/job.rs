@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use crate::server::{NOT_WRITTEN, Place};
 use crate::support::{LIMIT, clock, exit_code, run, within_3_seconds};
 
+mod background;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -23,10 +24,14 @@ const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
 /// The shell of the job with the number 1.
 fn job_shell(place: &Place) -> Shell {
+    numbered_job_shell(place, 1)
+}
+
+fn numbered_job_shell(place: &Place, job: u32) -> Shell {
     let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
     place
         .session(&search_path)
-        .job_shell(1, place.paths.workspace.clone(), place.scratch.outputs())
+        .job_shell(job, place.paths.workspace.clone(), place.scratch.outputs())
         .expect("the job's proxy starts")
 }
 
