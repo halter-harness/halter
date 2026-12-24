@@ -1,5 +1,7 @@
 //! `halter run`: starts a new session on a prompt and drives it until the prompt ends.
 
+use crate::local_run::fill_local;
+use halter_core::model::Provider;
 use std::path::Path;
 
 use halter_core::clock::{Clock, SystemClock};
@@ -10,7 +12,7 @@ use halter_core::session::{SessionSetup, start};
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::credentials::Credentials;
 use crate::drive::run_session;
@@ -34,9 +36,8 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
-use crate::skills_setup::FoundAndApproved;
+use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::start_warnings::warn_before_the_start;
-use crate::stored_keys::stored_keys;
 use crate::web_search_setup::AskingAboutSearch;
 use crate::when_asked_choice::{warn_of_allow, when_asked_setting};
 use crate::{RunArgs, build_info};
@@ -63,23 +64,24 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         |provider| price_list::newest_in_home(provider, now),
     )?;
     check_is_local(policy.only_local, &profile.model)?;
-    let stored = stored_keys(sandbox);
-    let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
+    // A version 7 id starts with the time, so session folders list in the order they began.
+    let session_id = Uuid::now_v7().to_string();
+    let session = ForSession::of(&session_id, sandbox);
+    let model = Adapter::new(&profile.model, &session).map_err(Outcome::CannotRun)?;
     warn_of_unapplied_settings(sandbox, &policy);
     let when_asked = when_asked_setting(args.when_asked, &policy, &PersonAt::Nowhere)?;
     warn_of_allow(when_asked, sandbox);
-    let reviewer = reviewer(
+    let mut reviewer = reviewer(
         when_asked,
         &policy,
         fallback(args.when_asked, &PersonAt::Nowhere),
         &utc_day(now),
-        stored.as_ref(),
+        &session,
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    model.share_with(&mut reviewer)?;
     warn_about_reviewer(reviewer.as_ref(), &profile.model.id);
     let sessions_dir = sessions_dir(args.common.session_dir).map_err(Outcome::CannotRun)?;
-    // A version 7 id starts with the time, so session folders list in the order they began.
-    let session_id = Uuid::now_v7().to_string();
     let workspace = args.workspace.canonicalize().unwrap_or(args.workspace);
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let credentials = Credentials::of_this_user();
@@ -110,13 +112,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     warn_of_no_checkpoints(no_checkpoints);
-    let (extensions, about_extensions) = extensions_setup(
-        &workspace,
-        &skills,
-        os_sandbox.as_ref(),
-        &sessions_dir,
-        &session_id,
-    );
+    let (extensions, about_extensions) =
+        extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, &session_id);
     warn_before_the_start(&about_extensions);
     warn_before_the_start(&added.notices);
     let setup = SessionSetup {
@@ -133,7 +130,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         policy,
         environment_names: environment_names(),
         gate_environment: gate_environment(),
-        os_sandbox,
+        os_sandbox: sandbox_with(skills_in(extensions.as_ref()), os_sandbox),
         credential_files,
         checkpoints,
         extensions: added.listed_in(extensions),
@@ -177,6 +174,9 @@ pub(crate) fn profile(
     }
     if let Some(base_url) = base_url {
         profile.model.base_url = Some(base_url);
+    }
+    if profile.model.provider == Provider::Local {
+        fill_local(&mut profile);
     }
     // A start that needs no price waits for no download, unless the model is a new one.
     let mut defaults = model_catalog::fill_pictures_from_built_in(&mut profile, today, wanted);

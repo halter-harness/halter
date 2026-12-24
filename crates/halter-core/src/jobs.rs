@@ -541,3 +541,30 @@ fn job_ending(ending: Ending, asked: Option<JobEnding>) -> JobEnding {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::clock::ManualClock;
+    use crate::tool::output_file::OutputLimits;
+
+    #[tokio::test]
+    async fn a_job_whose_last_look_takes_too_long_counts_as_one_that_moved() {
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
+        let mut jobs = Jobs::new(outputs, clock.clone());
+        // What is inside never answers.
+        let (line, _inside) = pause_pipes().unwrap();
+        jobs.ended_in_pause.insert(1, Some(line));
+
+        let (moved, ()) = tokio::join!(jobs.has_moved(), clock.advance_through_sleep(ANSWER_TIME));
+
+        assert_eq!(moved, Some(1));
+        // Nobody waits for it once more.
+        assert_eq!(jobs.has_moved().await, None);
+    }
+}

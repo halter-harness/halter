@@ -33,6 +33,8 @@ pub(super) struct SessionJobs<C> {
     snapshots: Option<Snapshots>,
     /// The lines about snapshots that failed, for which the lines of their jobs are there already.
     failed_snapshots: VecDeque<Entry>,
+    /// The paused job that moved too late to stop the command for it.
+    moved_too_late: Option<u32>,
 }
 
 /// What a job of this process has printed, and what the model has seen of the job.
@@ -77,6 +79,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             told: BTreeMap::new(),
             snapshots,
             failed_snapshots: VecDeque::new(),
+            moved_too_late: None,
         }
     }
 
@@ -146,13 +149,23 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.jobs.moved()
     }
 
-    /// The first paused job in which something moved that [`SessionJobs::moved`] has not told of.
+    /// The first paused job in which something moved that no command was stopped for.
     pub(super) async fn has_moved(&mut self) -> Option<u32> {
-        self.jobs.has_moved().await
+        match self.moved_too_late {
+            Some(job) => Some(job),
+            None => self.jobs.has_moved().await,
+        }
+    }
+
+    /// Notes that the job with the number `job` moved in its pause, which [`SessionJobs::moved`]
+    /// told of when the command had just ended.
+    pub(super) fn note_moved_too_late(&mut self, job: u32) {
+        self.moved_too_late = Some(job);
     }
 
     /// Lets the paused jobs go on, and returns their numbers.
     pub(super) fn go_on(&mut self) -> Vec<u32> {
+        self.moved_too_late = None;
         let paused = self.jobs.paused().collect();
         self.jobs.go_on();
         paused
@@ -404,9 +417,13 @@ pub(super) fn was_told_of_running_jobs(lines: &[Line], prompt: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use jiff::Timestamp;
 
     use super::*;
+    use crate::clock::ManualClock;
+    use crate::tool::output_file::OutputLimits;
 
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
         let numbered = (0..).zip(entries);
@@ -440,6 +457,20 @@ mod tests {
             network: None,
             workspace_after: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_move_that_came_too_late_is_told_of_until_the_pause_is_over() {
+        let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let mut jobs = SessionJobs::new(None, None, PathBuf::from("/work"), outputs, clock);
+        assert_eq!(jobs.has_moved().await, None);
+
+        jobs.note_moved_too_late(1);
+
+        assert_eq!(jobs.has_moved().await, Some(1));
+        jobs.go_on();
+        assert_eq!(jobs.has_moved().await, None);
     }
 
     const EXITED: JobEnding = JobEnding::Exited {

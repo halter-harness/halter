@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::watch;
 
 use crate::picture::Picture;
 use crate::tool::ToolSpec;
@@ -23,6 +24,8 @@ pub enum Provider {
     OpenaiCompatible,
     /// Any server that speaks OpenAI's Responses format, OpenAI's own API included.
     OpenaiResponses,
+    /// A model file on this machine, which Halter runs itself.
+    Local,
 }
 
 /// How hard the model is asked to think before it answers.
@@ -186,6 +189,11 @@ pub enum ModelFailure {
         /// What the server said.
         message: String,
     },
+    /// The program that runs the model on this machine did not start, or ended twice.
+    LocalModelStopped {
+        /// Why, or the last words of the program.
+        message: String,
+    },
     /// The reply could not be understood.
     BadReply {
         /// What was wrong with it.
@@ -226,6 +234,9 @@ impl fmt::Display for ModelFailure {
                     f,
                     "the server answered with HTTP status {status} ({message})"
                 )
+            }
+            ModelFailure::LocalModelStopped { message } => {
+                write!(f, "the model on this machine doesn't run ({message})")
             }
             ModelFailure::BadReply { message } => {
                 write!(f, "the reply could not be understood ({message})")
@@ -438,6 +449,21 @@ pub struct DeltaSink {
     /// The latest token counts the call reported. The provider bills a call that fails part way
     /// too, so the caller reads these after a failure or a cancel.
     usage: Mutex<Option<Usage>>,
+    progress: watch::Sender<Option<ModelProgress>>,
+}
+
+/// What a model that runs on this machine does before its reply begins, which can take minutes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProgress {
+    /// It is being started, and reads its file into memory.
+    Loading,
+    /// It reads the conversation.
+    Reading {
+        /// How many of the tokens it has read, those that it still knew included.
+        read: u64,
+        /// How many tokens the conversation has.
+        tokens: u64,
+    },
 }
 
 impl DeltaSink {
@@ -447,6 +473,7 @@ impl DeltaSink {
         let sink = Self {
             sender,
             usage: Mutex::new(None),
+            progress: watch::Sender::new(None),
         };
         (sink, receiver)
     }
@@ -460,6 +487,17 @@ impl DeltaSink {
     /// The latest token counts reported, or none if the call reported none.
     pub fn usage_seen(&self) -> Option<Usage> {
         *self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says how far the model is. A later report replaces an earlier one that nobody has seen yet.
+    pub fn report_progress(&self, progress: ModelProgress) {
+        self.progress.send_replace(Some(progress));
+    }
+
+    /// Gets each report of how far the model is that comes from now on, or the newest of those that
+    /// came since it last looked.
+    pub fn progress(&self) -> watch::Receiver<Option<ModelProgress>> {
+        self.progress.subscribe()
     }
 
     /// Passes on a piece of the reply's text.

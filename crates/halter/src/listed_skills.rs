@@ -40,7 +40,7 @@ pub(crate) enum SkillProblem {
 }
 
 /// The skills there are for a session in `workspace`, which `policy` is for, in the order of their
-/// names, and then those of `in_session` that are gone from their folders.
+/// names with Halter's own last, and then those of `in_session` that are gone from their folders.
 pub(crate) fn listed_skills(
     policy: &Policy,
     workspace: &Path,
@@ -48,7 +48,7 @@ pub(crate) fn listed_skills(
 ) -> Vec<ListedSkill> {
     let home = home_folder();
     let pins = pins_path().and_then(|path| Pins::read(&path).map_err(|error| error.to_string()));
-    let found = find_skills(workspace, home.as_deref());
+    let found = find_skills(workspace, home.as_deref()).with_built_in();
     let mut listed = in_folders(found, policy, workspace, &pins);
     add_those_gone(&mut listed, policy, workspace, home.as_deref(), in_session);
     listed
@@ -126,8 +126,8 @@ fn problem(standing: &Standing) -> Option<SkillProblem> {
         Standing::NotApproved => Some(SkillProblem::NotApproved),
         Standing::Changed(changes) => Some(SkillProblem::Changed(changed(changes))),
         Standing::Unusable(why) => Some(SkillProblem::CanNotBeUsed(why.clone())),
-        Standing::BehindTheProjects => Some(SkillProblem::CanNotBeUsed(
-            "this project has a skill of the same name".to_owned(),
+        Standing::BehindAnother => Some(SkillProblem::CanNotBeUsed(
+            "another skill of the same name goes before it".to_owned(),
         )),
         Standing::PastTheLimit => Some(SkillProblem::CanNotBeUsed(past_the_limit())),
         Standing::Off(otherwise) => problem(otherwise),

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::compaction::LEAST_LIMIT;
 use crate::guards::Guards;
 use crate::model::{Effort, Provider};
+use crate::sha256::is_sha256_hex;
 use crate::sha256::sha256_hex;
 use crate::unknown_key::first_unknown_key;
 
@@ -126,6 +127,12 @@ pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub reads_pictures: Option<bool>,
+    /// The SHA-256 checksum of the model's file, or of its first part, in small letters. Only a
+    /// model that Halter runs has one, in place of an endpoint and a key.
+    // Left out of the JSON when absent, for the same reasons as the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub file_sha256: Option<String>,
 }
 
 /// Prices in US dollars per million tokens, one for each kind of token in `Usage`.
@@ -178,6 +185,18 @@ pub enum ProfileError {
         "api_key_env must name an environment variable, such as EXAMPLE_API_KEY: capital letters, digits and '_', not starting with a digit"
     )]
     BadKeyVariable,
+    /// A local profile without the checksum of a file, or with something else in its place.
+    #[error("a local profile must give the SHA-256 checksum of its model's file in file_sha256")]
+    NoFileChecksum,
+    /// A local profile without its context window, which decides how much memory the model takes.
+    #[error("a local profile must give window_tokens in [model]")]
+    NoLocalWindow,
+    /// A local profile with an endpoint or a key.
+    #[error("a local profile takes no base_url and no api_key_env, since Halter runs the model")]
+    ServerOfLocalModel,
+    /// The checksum of a file for a model that Halter does not run.
+    #[error("file_sha256 is only for a profile whose provider is local")]
+    FileOfServer,
     /// The reply limit is 0.
     #[error("max_output_tokens must be more than 0")]
     NoOutputTokens,
@@ -271,6 +290,7 @@ impl Profile {
         {
             return Err(ProfileError::BadKeyVariable);
         }
+        check_file(model)?;
         if model.max_output_tokens == 0 {
             return Err(ProfileError::NoOutputTokens);
         }
@@ -437,6 +457,26 @@ fn collect_strings<'a>(value: &'a toml::Value, strings: &mut Vec<&'a str>) {
         | toml::Value::Boolean(_)
         | toml::Value::Datetime(_) => {}
     }
+}
+
+/// Checks that a model that Halter runs names its file and nothing else, and that no other does.
+fn check_file(model: &ModelSettings) -> Result<(), ProfileError> {
+    if model.provider != Provider::Local {
+        return match model.file_sha256 {
+            Some(_) => Err(ProfileError::FileOfServer),
+            None => Ok(()),
+        };
+    }
+    if model.base_url.is_some() || model.api_key_env.is_some() {
+        return Err(ProfileError::ServerOfLocalModel);
+    }
+    if !model.file_sha256.as_deref().is_some_and(is_sha256_hex) {
+        return Err(ProfileError::NoFileChecksum);
+    }
+    if model.window_tokens.is_none() {
+        return Err(ProfileError::NoLocalWindow);
+    }
+    Ok(())
 }
 
 /// Says what is wrong with an endpoint, if anything.

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use crate::inherited_files::{close_inherited, take_pipe, take_status_pipe};
 use crate::proxy_bridge::start_bridge;
-use crate::sandbox_pause::{PauseNumbers, PausePipes};
+use crate::sandbox_pause::{PauseNumbers, PausePipes, Processes};
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
@@ -135,7 +135,7 @@ fn run(
     if let Some(pause) = pause {
         open_more_files();
         let bash = bash.id();
-        thread::spawn(move || pause.serve(bash));
+        thread::spawn(move || pause.serve(bash, Processes));
     }
     let ended = wait_for(&bash).map_err(|error| format!("waiting for bash failed: {error}"));
     if let Some(line) = line {
