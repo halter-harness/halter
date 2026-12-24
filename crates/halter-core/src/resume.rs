@@ -193,9 +193,12 @@ impl StoppedSession {
 ///   Without one, the last prompt must be unfinished, and it is carried on. Anything else is
 ///   an `Err`, and the only line written then is a `session_resumed` that keeps the count of
 ///   torn bytes `StoppedSession::open` cut, when it cut any.
-/// - The first line written is `session_resumed`. Then a call that was running when the
-///   harness stopped gets its result line before anything else happens: a shell command gets
-///   `unknown` with a list of what changed on disk since it started, and an edit is made,
+/// - The first line written is `session_resumed`. Each background job that was running when the
+///   harness stopped gets a line that says it was cut off, and none is started again. A process
+///   of such a job can still be ending for up to 3 seconds after this function was called.
+/// - Then a call that was running when the harness stopped gets its result line before anything
+///   else happens: a shell command gets `unknown` with a list of what changed on disk since it
+///   started, and an edit is made,
 ///   reported as made, or reported `unknown`, by the file's hash. When a snapshot was taken
 ///   before the call and this process takes them too, the line comes no sooner than 3 seconds
 ///   after this function was called and holds a snapshot from then, marked as closed late. Calls
@@ -235,8 +238,9 @@ where
 /// with the model its manifest names.
 ///
 /// A caller can rely on this:
-/// - The first line written is `session_resumed`. Nothing of the session's earlier prompts is
-///   sent as an event: `StoppedSession::lines` has it.
+/// - The first line written is `session_resumed`, and the lines about background jobs that were
+///   cut off follow as for `resume`. Nothing of the session's earlier prompts is sent as an event:
+///   `StoppedSession::lines` has it.
 /// - When the last prompt was cut off, nothing more happens until the client says what to do
 ///   with it. `CarryOn` does what `resume` with no prompt does, and a `Message` does the same
 ///   with one more message for the model. When only the prompt's last line was missing, that
@@ -302,8 +306,9 @@ where
 /// A caller can rely on this:
 /// - When `to` names no line to go back to, nothing is written but a `session_resumed` that keeps
 ///   the count of torn bytes `StoppedSession::open` cut, when it cut any.
-/// - Otherwise the first line written is `session_resumed`. A rewind that was cut off is
-///   finished then, and a prompt that was cut off ends as cancelled, with nothing more of it run.
+/// - Otherwise the first line written is `session_resumed`, and the lines about background jobs
+///   that were cut off follow as for `resume`. A rewind that was cut off is finished then, and a
+///   prompt that was cut off ends as cancelled, with nothing more of it run.
 ///   A rewind refused after that, as when no snapshot can be taken, touches no file.
 /// - A rewind that is itself cut off, as when the future is dropped, is finished by the next
 ///   process that carries the session on.

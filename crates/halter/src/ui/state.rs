@@ -66,7 +66,7 @@ pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
 use crate::held_prompts::HeldPrompts;
-use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
+use crate::hub_work::{Came, DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
@@ -2009,16 +2009,16 @@ impl State {
         self.page = None;
     }
 
-    /// Tells the user that the download `ended`. Returns a note instead when the page of models is
-    /// shown and can be made anew with the model that came.
-    pub(crate) fn download_ended(&mut self, ended: Result<String, String>) -> Option<String> {
+    /// Tells the user that the download `ended`. Returns the model that came instead when the page of
+    /// models is shown and can be made anew with it.
+    pub(crate) fn download_ended(&mut self, ended: Result<Came, String>) -> Option<Came> {
         let is_shown_and_idle = match (&ended, &mut self.page) {
             (Ok(_), Some(Page::Models(page))) => page.a_model_came(),
             _ => false,
         };
         match ended {
-            Ok(id) if is_shown_and_idle => return Some(format!("{id} is ready.")),
-            Ok(id) => self.tell_of_the_download(format!("{id} is ready. /model changes to it.")),
+            Ok(came) if is_shown_and_idle => return Some(came),
+            Ok(came) => self.tell_of_the_download(came.in_full()),
             Err(why) => self.tell_of_the_download(why),
         }
         None
@@ -7778,6 +7778,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         }));
         typed(&mut state, "go");
         assert_eq!(state.take_key(enter()), None, "it would go to the old one");
@@ -7841,6 +7842,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         }));
         assert_eq!(state.due(), None, "the prompt keeps its model");
         state.show_models(made_up_choices(), None);

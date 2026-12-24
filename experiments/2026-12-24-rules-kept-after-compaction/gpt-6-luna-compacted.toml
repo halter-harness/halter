@@ -1,0 +1,17 @@
+# GPT-6 Luna on OpenAI's own API, in the Responses format. The prices were checked on 24 Dec 2026.
+schema_version = 1
+
+[model]
+provider = "openai-responses"
+id = "gpt-6-luna"
+api_key_env = "OPENAI_API_KEY"
+window_tokens = 1_050_000
+
+[price_usd_per_million_tokens]
+input = 0.10
+output = 0.50
+cache_read = 0.01
+cache_write = 0.125
+
+[compaction]
+limit_tokens = 51_200
