@@ -40,7 +40,7 @@ pub fn batch_before_turn(lines: &[Line], settings: &ContextSettings, window: u64
     if retry_promised(&path) {
         return Some(batch);
     }
-    let estimate = estimated_tokens(&path);
+    let estimate = estimated_tokens(lines, &path);
     let now = Cleared::on(&path);
     let after = Cleared {
         results: Some(batch.through_seq),

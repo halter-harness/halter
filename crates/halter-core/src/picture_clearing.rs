@@ -163,6 +163,31 @@ pub(crate) fn cleared_through(path: &[&Line]) -> Option<u64> {
         .max()
 }
 
+/// The pictures whose files are gone, so that a request says so in their place.
+#[derive(Debug)]
+pub(crate) struct MissingPictures<'a> {
+    /// The last line that says it of each file. A picture that came after it was saved again.
+    said_by: HashMap<&'a str, u64>,
+}
+
+impl<'a> MissingPictures<'a> {
+    pub(crate) fn on(path: &[&'a Line]) -> MissingPictures<'a> {
+        let mut said_by = HashMap::new();
+        for line in path {
+            if let Entry::PicturesMissing { files } = &line.entry {
+                said_by.extend(files.iter().map(|file| (file.as_str(), line.seq)));
+            }
+        }
+        MissingPictures { said_by }
+    }
+
+    /// Whether `picture`, which came with `line`, is one of them.
+    pub(crate) fn has(&self, line: &Line, picture: &SavedPicture) -> bool {
+        let said_by = self.said_by.get(picture.file.as_str());
+        said_by.is_some_and(|by| *by >= line.seq)
+    }
+}
+
 /// What each line with a picture in the next request holds, in the order of the lines.
 fn held_by_line(path: &[&Line], provider: Provider) -> Vec<(u64, Held)> {
     let cleared = cleared_through(path);
@@ -171,13 +196,7 @@ fn held_by_line(path: &[&Line], provider: Provider) -> Vec<(u64, Held)> {
         Provider::Anthropic => None,
         Provider::OpenaiCompatible | Provider::OpenaiResponses => results_cleared_through(path),
     };
-    // The last line that says that a file is missing. A picture that came after it was saved again.
-    let mut missing: HashMap<&str, u64> = HashMap::new();
-    for line in path {
-        if let Entry::PicturesMissing { files } = &line.entry {
-            missing.extend(files.iter().map(|file| (file.as_str(), line.seq)));
-        }
-    }
+    let missing = MissingPictures::on(path);
     let covered = Covered::on(path);
     path.iter()
         .filter(|line| !covered.covers(line.seq))
@@ -187,11 +206,8 @@ fn held_by_line(path: &[&Line], provider: Provider) -> Vec<(u64, Held)> {
                 || cleared_results.is_none_or(|through| line.seq > through)
         })
         .map(|line| {
-            let there = pictures_on(line).into_iter().filter(|picture| {
-                missing
-                    .get(picture.file.as_str())
-                    .is_none_or(|by| *by < line.seq)
-            });
+            let there = pictures_on(line).into_iter();
+            let there = there.filter(|picture| !missing.has(line, picture));
             (line.seq, held(there))
         })
         .filter(|(_, held)| held.pictures > 0)

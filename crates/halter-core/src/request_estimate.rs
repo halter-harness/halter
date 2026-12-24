@@ -1,16 +1,16 @@
 //! How large the next request is, estimated from the record, and which part of it is the largest.
 
-use std::collections::HashSet;
-
 use crate::active_path::active_path;
-use crate::changed_profile::is_same_model;
+use crate::changed_profile::RepliesNow;
 use crate::compacted_view::{Covered, compacted_view, is_message};
-use crate::context::{is_complete, opening};
+use crate::context::{goes_back, opening};
 use crate::event::{Entry, LargestPart, Line, RequestPart};
 use crate::message_file::sent_as_pictures;
 use crate::model::{Provider, Usage};
-use crate::picture_clearing::{cleared_through, pictures_on, results_cleared_through};
-use crate::profile::Profile;
+use crate::more_tools::{offered_tools, system_prompt_now};
+use crate::picture_clearing::{
+    MissingPictures, cleared_through, pictures_on, results_cleared_through,
+};
 use crate::tool::ToolSpec;
 
 /// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
@@ -27,28 +27,33 @@ pub fn conversation_tokens(lines: &[Line]) -> Option<u64> {
     let path = active_path(lines);
     path.iter()
         .any(|line| reported_tokens(line).is_some())
-        .then(|| estimated_tokens(&path))
+        .then(|| estimated_tokens(lines, &path))
 }
 
-/// The next request's size in tokens, from the active `path` of the record.
+/// The next request's size in tokens, from the active `path` of the record `lines`.
 ///
 /// It is the size the provider reported for the last call that reported one, its reply's output
 /// included, plus a token for every 4 bytes of text and 1,600 for every picture the record gained
-/// since, less what was cleared since. With no reported size since the last compaction, or none at
-/// all, everything that the request holds is counted that way, the system prompt, the tool specs,
-/// the project's instructions, the list of skills and the user's notes included.
-pub(crate) fn estimated_tokens(path: &[&Line]) -> u64 {
+/// since, less what was cleared since. With no reported size since the last compaction, with none at
+/// all, or when another model than the one now reported it, everything that the request holds is
+/// counted that way, the system prompt, the tool specs, the project's instructions, the list of
+/// skills and the user's notes included.
+pub(crate) fn estimated_tokens(lines: &[Line], path: &[&Line]) -> u64 {
+    let sizes = LineSizes::on(lines, path);
     let last_report = path
         .iter()
         .enumerate()
         .rev()
         .take_while(|(_, line)| !matches!(line.entry, Entry::Compacted { .. }))
-        .find_map(|(at, line)| reported_tokens(line).map(|tokens| (at + 1, tokens)));
-    let Some((start, base)) = last_report else {
-        let bytes: u64 = parts(path).iter().map(|part| part.bytes).sum();
+        .find_map(|(at, line)| reported_tokens(line).map(|tokens| (at + 1, line.seq, tokens)))
+        .filter(|(_, by, _)| !sizes.replies.of_other_models.contains(by));
+    let Some((start, by, base)) = last_report else {
+        let bytes: u64 = parts(lines, path).iter().map(|part| part.bytes).sum();
         return bytes / BYTES_PER_TOKEN;
     };
-    let mut added = 0_u64;
+    // A rewind takes back no tools that the session was given, so they count from every branch.
+    let since = lines.iter().filter(|line| line.seq > by);
+    let mut added: u64 = since.map(bytes_of_more_tools).sum();
     let mut cleared = 0_u64;
     for line in &path[start..] {
         match &line.entry {
@@ -64,8 +69,10 @@ pub(crate) fn estimated_tokens(path: &[&Line]) -> u64 {
 }
 
 /// The part of the next request that takes the most room, each with its size counted from its text.
-pub(crate) fn largest_part(path: &[&Line]) -> Option<LargestPart> {
-    let largest = parts(path).into_iter().max_by_key(|part| part.bytes)?;
+pub(crate) fn largest_part(lines: &[Line], path: &[&Line]) -> Option<LargestPart> {
+    let largest = parts(lines, path)
+        .into_iter()
+        .max_by_key(|part| part.bytes)?;
     Some(LargestPart {
         part: largest.kind,
         seq: largest.seq,
@@ -81,32 +88,23 @@ struct Part {
 }
 
 /// What the next request holds, part by part, without what was cleared or compacted.
-fn parts(path: &[&Line]) -> Vec<Part> {
+fn parts(lines: &[Line], path: &[&Line]) -> Vec<Part> {
     let covered = Covered::on(path);
-    let cleared = Cleared::on(path);
-    // Only a reply without a reported size is counted here before the first compaction, and none of
-    // those has reasoning to count.
-    let reasoning = ReasoningSent::once_compacted(path);
-    let mut fixed = 0_u64;
+    let sizes = LineSizes::on(lines, path);
     let mut parts = Vec::new();
     for line in path {
         let kind = match &line.entry {
             Entry::PromptStarted { .. } | Entry::UserMessage { .. } => RequestPart::UserMessage,
             Entry::AssistantMessage { .. } => RequestPart::Reply,
             Entry::ToolCallFinished { .. } => RequestPart::ToolResult,
-            Entry::SessionStarted(_) | Entry::SessionChanged(_) => RequestPart::Fixed,
             Entry::GuardMessage { .. } | Entry::Rewound { .. } => RequestPart::HalterMessage,
             _ => continue,
         };
-        if kind == RequestPart::Fixed {
-            fixed = fixed.saturating_add(text_bytes(&line.entry));
-            continue;
-        }
         if !covered.covers(line.seq) {
             parts.push(Part {
                 kind,
                 seq: Some(line.seq),
-                bytes: cleared.left_of(line, reasoning.bytes_of(line)),
+                bytes: sizes.with_reasoning(line),
             });
         }
     }
@@ -126,76 +124,79 @@ fn parts(path: &[&Line]) -> Vec<Part> {
     parts.push(Part {
         kind: RequestPart::Fixed,
         seq: None,
-        bytes: fixed,
+        bytes: fixed_bytes(lines),
     });
     parts
 }
 
 /// How many bytes of text the lines after `after_seq` up to `through_seq` have in the next request,
 /// but for the user's first message.
-pub(crate) fn bytes_between(path: &[&Line], after_seq: u64, through_seq: u64) -> u64 {
-    let cleared = Cleared::on(path);
+pub(crate) fn bytes_between(
+    lines: &[Line],
+    path: &[&Line],
+    after_seq: u64,
+    through_seq: u64,
+) -> u64 {
+    let sizes = LineSizes::on(lines, path);
     let first_message = path.iter().find(|line| is_message(line));
     path.iter()
         .filter(|line| line.seq > after_seq && line.seq <= through_seq)
         .filter(|line| first_message.is_none_or(|first| line.seq != first.seq))
-        .filter(|line| !matches!(line.entry, Entry::SessionChanged(_)))
-        .map(|line| cleared.left_of(line, text_bytes(&line.entry)))
+        .map(|line| sizes.text(line))
         .sum()
 }
 
-/// Which replies go back with their reasoning once older turns have left the view. What comes before
-/// every reply that stays is another then, so no reply of Anthropic's does.
+/// What each line of a path adds to the next request.
 #[derive(Debug)]
-pub(crate) struct ReasoningSent {
-    /// The `seq` of each reply that another model than the one now gave.
-    of_other_models: HashSet<u64>,
+pub(crate) struct LineSizes<'a> {
+    replies: RepliesNow,
+    missing: MissingPictures<'a>,
+    cleared: Cleared,
 }
 
-impl ReasoningSent {
-    /// In a request right after a compaction.
-    pub(crate) fn once_compacted(path: &[&Line]) -> ReasoningSent {
-        let mut given_under = Vec::new();
-        let mut now = None;
-        for line in path {
-            match &line.entry {
-                Entry::SessionStarted(manifest) => now = Some(&manifest.profile),
-                Entry::SessionChanged(change) => {
-                    now = change.profile.as_ref().map(|new| &new.settings).or(now);
-                }
-                Entry::AssistantMessage { .. } => given_under.push((line.seq, now)),
-                _ => {}
-            }
-        }
-        let is_other = |under: Option<&Profile>| {
-            under
-                .zip(now)
-                .is_some_and(|(under, now)| !is_same_model(under, now))
-        };
-        ReasoningSent {
-            of_other_models: given_under
-                .into_iter()
-                .filter_map(|(seq, under)| is_other(under).then_some(seq))
-                .collect(),
+impl<'a> LineSizes<'a> {
+    /// On the active `path` of the record `lines`.
+    pub(crate) fn on(lines: &[Line], path: &[&'a Line]) -> LineSizes<'a> {
+        LineSizes {
+            replies: RepliesNow::of(lines),
+            missing: MissingPictures::on(path),
+            cleared: Cleared::on(path),
         }
     }
 
-    /// The bytes a line adds to the request. A reply with its reasoning counts by the tokens that the
-    /// provider reported for it.
-    pub(crate) fn bytes_of(&self, line: &Line) -> u64 {
+    /// The bytes of the line's text and pictures, less what was cleared or is left out.
+    fn text(&self, line: &Line) -> u64 {
+        if self.cleared.took_result(line) {
+            return 0;
+        }
+        let pictures = pictures_on(line);
+        let gone = if self.replies.leaves_pictures_out || self.cleared.took_pictures(line) {
+            pictures.len()
+        } else {
+            let missing = pictures.iter().filter(|one| self.missing.has(line, one));
+            missing.count()
+        };
+        text_bytes(&line.entry).saturating_sub(picture_bytes(widen(gone)))
+    }
+
+    /// The same, with the reasoning that a reply goes back with once older turns have left the view.
+    /// It counts by the tokens that the provider reported for the reply. What comes before every
+    /// reply that stays is another then, so no reply of Anthropic's goes back with any.
+    pub(crate) fn with_reasoning(&self, line: &Line) -> u64 {
         match &line.entry {
             Entry::AssistantMessage {
                 stop,
+                blocks,
                 usage: Some(usage),
                 provider_content,
                 ..
-            } if is_complete(*stop)
-                && !self.of_other_models.contains(&line.seq)
+            } if goes_back(*stop, blocks)
+                && !self.replies.of_other_models.contains(&line.seq)
                 && provider_content.provider != Provider::Anthropic =>
             {
                 usage.output_tokens.saturating_mul(BYTES_PER_TOKEN)
             }
-            entry => text_bytes(entry),
+            _ => self.text(line),
         }
     }
 }
@@ -235,17 +236,6 @@ impl Cleared {
     fn took_result(self, line: &Line) -> bool {
         matches!(line.entry, Entry::ToolCallFinished { .. }) && Some(line.seq) <= self.results
     }
-
-    /// How many of the `bytes` of `line` are still sent.
-    fn left_of(self, line: &Line, bytes: u64) -> u64 {
-        if self.took_result(line) {
-            0
-        } else if self.took_pictures(line) {
-            bytes.saturating_sub(picture_bytes(widen(pictures_on(line).len())))
-        } else {
-            bytes
-        }
-    }
 }
 
 /// The tokens a call's request held and its reply added, when the provider reported them.
@@ -253,10 +243,11 @@ fn reported_tokens(line: &Line) -> Option<u64> {
     let (usage, output) = match &line.entry {
         Entry::AssistantMessage {
             stop,
+            blocks,
             usage: Some(usage),
             ..
-        } if is_complete(*stop) => (usage, usage.output_tokens),
-        // A reply that was cut off is not sent again, so only its request counts.
+        } if goes_back(*stop, blocks) => (usage, usage.output_tokens),
+        // A reply that isn't sent again counts with its request alone.
         Entry::AssistantMessage {
             usage: Some(usage), ..
         }
@@ -318,23 +309,23 @@ pub(crate) fn picture_bytes(pictures: u64) -> u64 {
 /// tokens.
 fn text_bytes(entry: &Entry) -> u64 {
     match entry {
-        Entry::SessionStarted(manifest) => byte_count(&manifest.prompt.text)
-            .saturating_add(tool_bytes(&manifest.tools))
-            .saturating_add(byte_count(&opening(manifest))),
         Entry::PromptStarted { text, attached, .. } | Entry::UserMessage { text, attached, .. } => {
             byte_count(text)
                 .saturating_add(picture_bytes(widen(sent_as_pictures(attached).count())))
         }
         Entry::GuardMessage { text, .. } => byte_count(text),
         Entry::Rewound { message, .. } => message.as_deref().map_or(0, byte_count),
-        Entry::AssistantMessage { stop, blocks, .. } if is_complete(*stop) => {
+        Entry::AssistantMessage { stop, blocks, .. } if goes_back(*stop, blocks) => {
             serde_json::to_string(blocks).map_or(0, |json| widen(json.len()))
         }
         Entry::ToolCallFinished {
             output, pictures, ..
         } => byte_count(output).saturating_add(picture_bytes(widen(pictures.len()))),
-        // A reply that was cut off is not sent again.
-        Entry::AssistantMessage { .. }
+        // What came with the session's start and with its changes is counted as one part.
+        Entry::SessionStarted(_)
+        | Entry::SessionChanged(_)
+        // A reply that is not sent again.
+        | Entry::AssistantMessage { .. }
         | Entry::TurnStarted { .. }
         | Entry::ModelCallFailed { .. }
         | Entry::ModelCallStopped { .. }
@@ -356,14 +347,29 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ApprovalReviewed { .. }
         | Entry::ApprovalDecided { .. }
         | Entry::PromptEnded { .. } => 0,
-        Entry::SessionChanged(change) => {
-            let more = change.more_tools.as_ref();
-            more.map_or(0, |more| {
-                let prompt_end = more.prompt_end.as_deref().map_or(0, byte_count);
-                tool_bytes(&more.specs).saturating_add(prompt_end)
-            })
-        }
     }
+}
+
+/// The bytes that stand in every request of the session `lines`: the system prompt, the tool specs, the
+/// project's instructions, the list of skills and the user's notes.
+fn fixed_bytes(lines: &[Line]) -> u64 {
+    let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) else {
+        return 0;
+    };
+    byte_count(&system_prompt_now(manifest, lines))
+        .saturating_add(tool_bytes(&offered_tools(manifest, lines)))
+        .saturating_add(byte_count(&opening(manifest)))
+}
+
+/// The bytes of the tools that the session was given with this line.
+fn bytes_of_more_tools(line: &Line) -> u64 {
+    let Entry::SessionChanged(change) = &line.entry else {
+        return 0;
+    };
+    change.more_tools.as_ref().map_or(0, |more| {
+        let prompt_end = more.prompt_end.as_deref().map_or(0, byte_count);
+        tool_bytes(&more.specs).saturating_add(prompt_end)
+    })
 }
 
 /// The bytes that the texts of `tools` take in a request.

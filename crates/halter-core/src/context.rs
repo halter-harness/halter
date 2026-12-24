@@ -375,7 +375,7 @@ impl Messages<'_> {
                 ..
             } => {
                 self.close_reply()?;
-                if is_complete(*stop) && !blocks.is_empty() {
+                if goes_back(*stop, blocks) {
                     self.add_reply(line.seq, blocks, provider_content);
                 }
                 if self.open.is_empty() {
@@ -604,6 +604,12 @@ fn cleared_line(output_file: Option<&str>) -> String {
         || CLEARED_NOT_SAVED_LINE.to_owned(),
         |name| CLEARED_SAVED_LINE.replace("{file}", name),
     )
+}
+
+/// Whether a reply goes back to the model: it was not cut off and holds a text or a call. One with
+/// nothing but reasoning does not.
+pub(crate) fn goes_back(stop: StopReason, blocks: &[Block]) -> bool {
+    is_complete(stop) && !blocks.is_empty()
 }
 
 /// Whether a reply was finished, so its tool calls run and it is sent back on later turns.

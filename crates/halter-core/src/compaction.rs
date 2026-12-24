@@ -7,12 +7,12 @@ use crate::active_path::active_path;
 use crate::changed_profile::profile_now;
 use crate::clearing::{can_clear_after_too_long, retry_promised};
 use crate::compacted_view::compacted_view;
-use crate::context::is_complete;
+use crate::context::goes_back;
 use crate::event::{CompactionCause, Entry, LargestPart, Line};
 use crate::model::ModelFailure;
 use crate::profile::Profile;
 use crate::request_estimate::{
-    BYTES_PER_TOKEN, ReasoningSent, bytes_between, estimated_tokens, largest_part,
+    BYTES_PER_TOKEN, LineSizes, bytes_between, estimated_tokens, largest_part,
 };
 
 /// The lowest limit. Under it the digests and the turns that stay would leave too little room to
@@ -39,8 +39,8 @@ const MESSAGE_PART: u64 = 10;
 pub enum Due {
     /// The older turns leave the model's view first.
     Compact(Compaction),
-    /// A compaction has just been made and the request is still above the limit, so the prompt can't
-    /// go on. It holds the part that takes the most room.
+    /// A compaction has just been made and the request still doesn't fit, so the prompt can't go on.
+    /// It holds the part that takes the most room.
     TooLarge(Option<LargestPart>),
 }
 
@@ -77,18 +77,25 @@ impl Compaction {
 /// With no older turn to take out, the request goes as it is and the provider decides.
 ///
 /// The limit is the `limit_tokens` of the profile's `[compaction]` table, or else 80% of the window
-/// and at most 400,000 tokens. It also leaves room for the longest reply, as long as that keeps it at
-/// 40,000 tokens or more. A request that the model refused as too long shows how large its window
-/// is at most, so the limit is then at most 80% of that size. Below 40,000 tokens, with the table's `on`
-/// set to false, or with neither a window nor a refusal to go by, nothing is ever due.
+/// and at most 400,000 tokens. Both leave room for the longest reply, as long as that keeps the limit
+/// at 40,000 tokens or more. A request that the model refused as too long shows how large its window
+/// is at most, so the limit is then at most 80% of that size, and never under 40,000 tokens for it when
+/// the profile gives one. With a limit below 40,000 tokens otherwise, with the table's `on` set to
+/// false, or with neither a limit, a window nor a refusal to go by, nothing is ever due.
 ///
-/// No two compactions follow each other without a reply of the model's in between.
+/// No two compactions follow each other without a reply of the model's in between. After one, a
+/// request over the limit still goes when only the newest turns put it there, since they leave next.
+/// It is too large when the rest of it reaches the limit by itself, or all of it the window.
 pub fn due_before_turn(lines: &[Line]) -> Option<Due> {
     let path = active_path(lines);
-    let limit = limit(profile_now(lines)?, smallest_refused(lines, &path))?;
-    let tokens_before = estimated_tokens(&path);
+    let profile = profile_now(lines)?;
+    let limit = limit(profile, smallest_refused(lines, &path))?;
+    let tokens_before = estimated_tokens(lines, &path);
     if compacted_since_reply(&path) {
-        return (tokens_before >= limit).then(|| Due::TooLarge(largest_part(&path)));
+        let rest = tokens_before.saturating_sub(newest_tokens(lines, &path));
+        let window = profile.model.window_tokens;
+        let is_too_large = rest >= limit || window.is_some_and(|window| tokens_before >= window);
+        return is_too_large.then(|| Due::TooLarge(largest_part(lines, &path)));
     }
     let because = if retry_promised(&path) {
         CompactionCause::TooLong
@@ -98,8 +105,8 @@ pub fn due_before_turn(lines: &[Line]) -> Option<Due> {
         return None;
     };
     let after_seq = compacted_view(&path).map_or(0, |view| view.through_seq);
-    let through_seq = through_seq(&path, after_seq, limit)?;
-    let bytes_removed = bytes_between(&path, after_seq, through_seq);
+    let through_seq = through_seq(lines, &path, after_seq, limit)?;
+    let bytes_removed = bytes_between(lines, &path, after_seq, through_seq);
     Some(Due::Compact(Compaction {
         because,
         limit,
@@ -122,13 +129,13 @@ fn can_compact_after_too_long(lines: &[Line]) -> bool {
     let path = active_path(lines);
     let refused = smallest_refused(lines, &path)
         .into_iter()
-        .chain([estimated_tokens(&path)])
+        .chain([estimated_tokens(lines, &path)])
         .min();
     let Some(limit) = profile_now(lines).and_then(|profile| limit(profile, refused)) else {
         return false;
     };
     let after_seq = compacted_view(&path).map_or(0, |view| view.through_seq);
-    !compacted_since_reply(&path) && through_seq(&path, after_seq, limit).is_some()
+    !compacted_since_reply(&path) && through_seq(lines, &path, after_seq, limit).is_some()
 }
 
 /// The limit under `profile`, once a request of `refused` tokens was too long for its model.
@@ -139,16 +146,22 @@ fn limit(profile: &Profile, refused: Option<u64>) -> Option<u64> {
     }
     let window = profile.model.window_tokens;
     let own = |window: u64| (window.saturating_mul(LIMIT_PERCENT) / 100).min(HIGHEST_LIMIT);
+    // A server can refuse a request that leaves no room for the longest reply.
+    let room = window.map(|window| {
+        let room = window.saturating_sub(profile.model.max_output_tokens.into());
+        room.max(LEAST_LIMIT).min(window)
+    });
     let given = settings.and_then(|settings| settings.limit_tokens);
-    let limit = match given {
-        Some(given) => Some(window.map_or(given, |window| given.min(window))),
-        // A server can refuse a request that leaves no room for the longest reply.
-        None => window.map(|window| {
-            let room = window.saturating_sub(profile.model.max_output_tokens.into());
-            own(window).min(room.max(LEAST_LIMIT))
-        }),
+    let of_profile = given.or(window.map(own)).into_iter().chain(room).min();
+    let refused = refused.map(own);
+    let limit = match of_profile {
+        Some(limit) if limit >= LEAST_LIMIT => {
+            // The size that was refused is an estimate, and text that is dense in tokens has more.
+            refused.map_or(limit, |refused| limit.min(refused.max(LEAST_LIMIT)))
+        }
+        Some(_) => return None,
+        None => refused?,
     };
-    let limit = limit.into_iter().chain(refused.map(own)).min()?;
     (limit >= LEAST_LIMIT).then_some(limit)
 }
 
@@ -172,8 +185,19 @@ fn smallest_refused(lines: &[Line], path: &[&Line]) -> Option<u64> {
                 }
             )
         })
-        .map(|(at, _)| estimated_tokens(&path[..at]))
+        .map(|(at, line)| {
+            let before = lines.partition_point(|earlier| earlier.seq < line.seq);
+            estimated_tokens(&lines[..before], &path[..at])
+        })
         .min()
+}
+
+/// How many tokens of the next request are lines that came after those the last compaction took out.
+fn newest_tokens(lines: &[Line], path: &[&Line]) -> u64 {
+    let through_seq = compacted_view(path).map_or(0, |view| view.through_seq);
+    let sizes = LineSizes::on(lines, path);
+    let newest = path.iter().filter(|line| line.seq > through_seq);
+    newest.map(|line| sizes.with_reasoning(line)).sum::<u64>() / BYTES_PER_TOKEN
 }
 
 /// Whether the model has not replied since the last compaction.
@@ -188,15 +212,15 @@ fn compacted_since_reply(path: &[&Line]) -> bool {
 ///
 /// It is the last line of a turn or of a prompt. What was written to the model between that line and
 /// the first turn that stays has not been answered in a turn that leaves, so it stays in its place.
-fn through_seq(path: &[&Line], after_seq: u64, limit: u64) -> Option<u64> {
+fn through_seq(lines: &[Line], path: &[&Line], after_seq: u64, limit: u64) -> Option<u64> {
     let most = (limit / NEWEST_TURNS_PART).min(MOST_NEWEST_TOKENS);
     let mut first_kept = path.len();
     let mut kept_bytes = 0_u64;
-    let reasoning = ReasoningSent::once_compacted(path);
-    // A reply that was cut off isn't sent, so it is no turn that the model could go on from.
+    let sizes = LineSizes::on(lines, path);
+    // A reply that isn't sent again is no turn that the model could go on from.
     let replies = path.iter().enumerate().rev().filter(|(_, line)| {
         line.seq > after_seq
-            && matches!(line.entry, Entry::AssistantMessage { stop, .. } if is_complete(stop))
+            && matches!(&line.entry, Entry::AssistantMessage { stop, blocks, .. } if goes_back(*stop, blocks))
     });
     for (reply_at, _) in replies {
         let start = path[..reply_at]
@@ -204,7 +228,7 @@ fn through_seq(path: &[&Line], after_seq: u64, limit: u64) -> Option<u64> {
             .rposition(|line| matches!(line.entry, Entry::TurnStarted { .. }))?;
         let bytes = path[start..first_kept]
             .iter()
-            .map(|line| reasoning.bytes_of(line))
+            .map(|line| sizes.with_reasoning(line))
             .sum::<u64>();
         let is_newest = first_kept == path.len();
         if !is_newest && (kept_bytes + bytes) / BYTES_PER_TOKEN > most {

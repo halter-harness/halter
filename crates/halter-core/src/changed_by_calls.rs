@@ -97,7 +97,13 @@ mod tests {
     #[test]
     fn the_calls_since_the_last_check_are_compared_however_old_they_are() {
         let check = json!({"type": "check_started", "command": "make test"});
-        let old = [&call("a")[..], &[check.clone()], &call("b"), &call("c")].concat();
+        let old = [
+            &call("a")[..],
+            std::slice::from_ref(&check),
+            &call("b"),
+            &call("c"),
+        ]
+        .concat();
         let numbers = |lines: &[Value], after_seq, through_seq| {
             let around = around(lines, after_seq, through_seq);
             around.iter().map(|(number, _)| *number).collect::<Vec<_>>()
