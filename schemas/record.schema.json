@@ -2083,13 +2083,13 @@
           "type": "object",
           "properties": {
             "bytes": {
-              "description": "How many bytes they hold.",
+              "description": "How many bytes they hold, or 0 when the files were so many that none was looked at.",
               "type": "integer",
               "format": "uint64",
               "minimum": 0
             },
             "files": {
-              "description": "How many files there are to store.",
+              "description": "How many files there are to store. When `bytes` is 0 it is how many are listed, and some\nof them could be too big or unreadable.",
               "type": "integer",
               "format": "uint64",
               "minimum": 0
