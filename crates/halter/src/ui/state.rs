@@ -3748,6 +3748,7 @@ fn what_helps(failure: &ModelFailure, variable: Option<&str>) -> String {
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::LocalModelStopped { .. }
         | ModelFailure::UnexpectedStatus { .. }
         | ModelFailure::BadReply { .. } => "/model picks another model.",
         ModelFailure::ContextTooLong => "/model can pick one with a larger context window.",

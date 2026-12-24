@@ -5,6 +5,7 @@
 //! gets what it needs for its work and nothing else, and Halter talks to it over a Unix socket.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, PipeWriter};
 use std::net::TcpListener;
@@ -87,6 +88,9 @@ pub enum ModelStartError {
 }
 
 impl ModelRun {
+    /// The name of the socket in the folder that the program may write to.
+    pub const SOCKET: &str = "model.sock";
+
     /// A run of `program` with the model in `files`, the first part first, and with `folder` as
     /// the only place it may write.
     ///
@@ -140,7 +144,12 @@ impl ModelRun {
     /// Where the program is to make its socket. One that an earlier run left there has to be
     /// removed first.
     pub fn socket(&self) -> PathBuf {
-        self.folder.join("model.sock")
+        self.folder.join(ModelRun::SOCKET)
+    }
+
+    /// The folder it may write to, by its real path.
+    pub fn folder(&self) -> &Path {
+        &self.folder
     }
 }
 
@@ -199,6 +208,15 @@ fn folder_of(path: &Path) -> io::Result<&Path> {
 pub struct ModelProcess {
     mode: EntryProcess,
     errors: KeptOutput,
+}
+
+impl fmt::Debug for ModelProcess {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ModelProcess")
+            .field("id", &self.mode.child.id())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ModelProcess {

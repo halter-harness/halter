@@ -1,0 +1,317 @@
+//! A model that runs on this machine, in a program that Halter starts, watches and stops.
+
+use std::ffi::OsString;
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use halter_core::clock::Clock;
+use halter_core::file_lock::FileLock;
+use halter_core::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest};
+use halter_core::model_process::{ModelProcess, ModelRun};
+use halter_core::sandbox::session_sandbox::SandboxProgram;
+use reqwest::StatusCode;
+use tokio::sync::Semaphore;
+
+use crate::client::socket_client;
+use crate::openai_compatible::OpenaiCompatibleModel;
+
+/// How often the program is asked whether it has read its model.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// How long the program may take to read its model, which can be tens of GB on a slow disk.
+const LOAD_LIMIT: Duration = Duration::from_mins(10);
+
+/// How long a program that dropped its connection has to end, before it counts as running.
+const END_LIMIT: Duration = Duration::from_secs(1);
+
+/// The most characters of the program's last words that a failure repeats.
+const MOST_WORDS: usize = 300;
+
+/// What it takes to run a model.
+#[derive(Debug, Clone)]
+pub struct LlamaSetup {
+    /// The model's name, which the program is told.
+    pub id: String,
+    /// The program, llama.cpp's server.
+    pub program: PathBuf,
+    /// The model's files, the first part first.
+    pub files: Vec<PathBuf>,
+    /// The size of the context window in tokens.
+    pub window_tokens: u64,
+    /// The chat template to use in place of the file's own.
+    pub template: Option<String>,
+    /// The one folder the program may write to. It holds nothing else: each start empties it. One
+    /// model runs at a time in all sessions that share it.
+    pub folder: PathBuf,
+    /// A file that Halter can read and the program must not.
+    pub outside: PathBuf,
+    /// What builds the program's sandbox.
+    pub sandbox: SandboxProgram,
+    /// The session's id, which another session is told while this one has the model.
+    pub session: String,
+}
+
+/// A model that runs on this machine.
+///
+/// The first call starts the program and waits until it has read the model. It then runs until
+/// this value is dropped, and ends with Halter however Halter ends. Calls take turns.
+///
+/// When the program ends during a call, the call fails with `ConnectionLost`, and the next one
+/// starts it again. When it ends once more before it gave a whole reply, the call fails with
+/// `LocalModelStopped`, as it does at once when the program can't be started or another session
+/// runs a model.
+#[derive(Debug)]
+pub struct LlamaModel<C> {
+    setup: LlamaSetup,
+    clock: C,
+    /// One permit, for the call whose turn it is.
+    turns: Semaphore,
+    state: Mutex<State>,
+}
+
+/// What is left from one call to the next.
+#[derive(Debug, Default)]
+struct State {
+    running: Option<Running>,
+    /// How often the program ended since its last whole reply.
+    crashes: u32,
+}
+
+/// A program that was started.
+#[derive(Debug)]
+struct Running {
+    process: ModelProcess,
+    model: OpenaiCompatibleModel,
+    /// Whether it has read its model.
+    is_ready: bool,
+    /// Held as long as the program runs. It comes last, so the program is told to end first.
+    _lock: FileLock,
+}
+
+impl<C: Clock> LlamaModel<C> {
+    /// Sets up the model. Nothing is started yet.
+    pub fn new(setup: LlamaSetup, clock: C) -> LlamaModel<C> {
+        LlamaModel {
+            setup,
+            clock,
+            turns: Semaphore::new(1),
+            state: Mutex::default(),
+        }
+    }
+
+    /// Takes the program out of the state for the call whose turn it is.
+    fn take_running(&self) -> Option<Running> {
+        self.with_state(|state| state.running.take())
+    }
+
+    fn with_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        change(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Makes the call in `held`, which has a program or gets one.
+    async fn call_in(
+        &self,
+        held: &mut Held<'_, C>,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        if held.running.is_none() {
+            held.running = Some(self.start().await?);
+        }
+        let running = held.running.as_mut().expect("it was started above");
+        let answered = {
+            let Running {
+                process,
+                model,
+                is_ready,
+                ..
+            } = running;
+            let answer = async {
+                if !*is_ready {
+                    self.wait_until_ready().await?;
+                    *is_ready = true;
+                }
+                model.call(request, deltas).await
+            };
+            tokio::select! {
+                // Biased, so a whole reply counts even when the program ended right after it.
+                biased;
+                answer = answer => match answer {
+                    Err(ModelFailure::ConnectionLost) => self.ended_soon(process).await,
+                    answer => Ok(answer),
+                },
+                words = process.ended(&self.clock) => Err(words),
+            }
+        };
+        match answered {
+            Ok(answer) => {
+                match &answer {
+                    Ok(_) => self.with_state(|state| state.crashes = 0),
+                    // It still runs, and would keep its memory.
+                    Err(ModelFailure::LocalModelStopped { .. }) => held.running = None,
+                    Err(_) => {}
+                }
+                answer
+            }
+            Err(words) => {
+                held.running = None;
+                Err(self.crashed(&words))
+            }
+        }
+    }
+
+    /// Why the connection dropped: the last words of a program that has ended, or a lost
+    /// connection to one that still runs.
+    async fn ended_soon(
+        &self,
+        process: &mut ModelProcess,
+    ) -> Result<Result<ModelReply, ModelFailure>, String> {
+        tokio::select! {
+            biased;
+            words = process.ended(&self.clock) => Err(words),
+            () = self.clock.sleep(END_LIMIT) => Ok(Err(ModelFailure::ConnectionLost)),
+        }
+    }
+
+    /// Counts the end of the program and gives the failure for it.
+    fn crashed(&self, words: &str) -> ModelFailure {
+        self.with_state(|state| {
+            state.crashes += 1;
+            if state.crashes < 2 {
+                return ModelFailure::ConnectionLost;
+            }
+            state.crashes = 0;
+            let last = words.lines().rfind(|line| !line.trim().is_empty());
+            let said: String = last.unwrap_or_default().chars().take(MOST_WORDS).collect();
+            stopped(if said.is_empty() {
+                "it ended twice and said nothing".to_owned()
+            } else {
+                format!("it ended twice, the last time with: {said}")
+            })
+        })
+    }
+
+    /// Starts the program in an empty folder of its own, once no other session runs a model.
+    async fn start(&self) -> Result<Running, ModelFailure> {
+        let folder = &self.setup.folder;
+        let failed = |error: io::Error| stopped(error.to_string());
+        let holder = folder.with_added_extension("session");
+        if let Some(parent) = folder.parent() {
+            make_folder(parent).map_err(failed)?;
+        }
+        let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
+        let Some(lock) = lock else {
+            // It can be missing for the moment before its session has written it.
+            let session = fs::read_to_string(holder).unwrap_or_default();
+            return Err(stopped(format!(
+                "session {session} runs a model, and one runs at a time"
+            )));
+        };
+        fs::write(&holder, &self.setup.session).map_err(failed)?;
+        // What an earlier run left there, its socket included.
+        empty(folder).map_err(failed)?;
+        let run = self.run().map_err(failed)?;
+        let model = OpenaiCompatibleModel::on_socket(&self.setup.id, &run.socket())
+            .map_err(|error| stopped(error.to_string()))?;
+        let (sandbox, outside) = (&self.setup.sandbox, &self.setup.outside);
+        let process = ModelProcess::start(sandbox, &run, outside, &self.clock).await;
+        Ok(Running {
+            process: process.map_err(|error| stopped(error.to_string()))?,
+            model,
+            is_ready: false,
+            _lock: lock,
+        })
+    }
+
+    /// The program with its arguments. Everything that would reach out of its sandbox or serve
+    /// somebody else is off.
+    fn run(&self) -> io::Result<ModelRun> {
+        let setup = &self.setup;
+        let run = ModelRun::new(&setup.program, &setup.files, &setup.folder)?;
+        let first = run.first_file().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut arguments: Vec<OsString> = vec!["-m".into(), first.into()];
+        arguments.extend(["--host".into(), run.socket().into()]);
+        arguments.extend(["--alias".into(), OsString::from(&setup.id)]);
+        arguments.extend(["-c".into(), setup.window_tokens.to_string().into()]);
+        // One conversation gets the whole window.
+        arguments
+            .extend(["--parallel", "1", "--offline", "--no-ui", "--no-slots"].map(OsString::from));
+        if let Some(template) = &setup.template {
+            let path = run.folder().join("template.jinja");
+            fs::write(&path, template)?;
+            arguments.extend(["--chat-template-file".into(), path.into()]);
+        }
+        Ok(run.with_arguments(arguments))
+    }
+
+    /// Waits until the program says that it has read its model.
+    async fn wait_until_ready(&self) -> Result<(), ModelFailure> {
+        let socket = self.setup.folder.join(ModelRun::SOCKET);
+        let client = socket_client(&socket).map_err(|error| stopped(error.to_string()))?;
+        let ready = async {
+            loop {
+                let asked = client.get("http://localhost/health").send().await;
+                if asked.is_ok_and(|answer| answer.status() == StatusCode::OK) {
+                    return;
+                }
+                self.clock.sleep(LOOK_AGAIN).await;
+            }
+        };
+        tokio::select! {
+            () = ready => Ok(()),
+            () = self.clock.sleep(LOAD_LIMIT) => {
+                let minutes = LOAD_LIMIT.as_secs() / 60;
+                Err(stopped(format!("it did not load within {minutes} minutes")))
+            }
+        }
+    }
+}
+
+impl<C: Clock> ModelClient for LlamaModel<C> {
+    async fn call(
+        &self,
+        request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        let _turn = self.turns.acquire().await;
+        let mut held = Held {
+            of: self,
+            running: self.take_running(),
+        };
+        self.call_in(&mut held, request, deltas).await
+    }
+}
+
+/// The program while a call uses it. It goes back when the call ends or is dropped.
+struct Held<'a, C: Clock> {
+    of: &'a LlamaModel<C>,
+    running: Option<Running>,
+}
+
+impl<C: Clock> Drop for Held<'_, C> {
+    fn drop(&mut self) {
+        let running = self.running.take();
+        self.of.with_state(|state| state.running = running);
+    }
+}
+
+fn stopped(message: String) -> ModelFailure {
+    ModelFailure::LocalModelStopped { message }
+}
+
+fn make_folder(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// Makes `folder` new and empty.
+fn empty(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        Ok(()) | Err(_) => {}
+    }
+    make_folder(folder)
+}

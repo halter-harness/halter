@@ -3553,6 +3553,24 @@
           ]
         },
         {
+          "description": "The program that runs the model on this machine did not start, or ended twice.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local_model_stopped"
+            },
+            "message": {
+              "description": "Why, or the last words of the program.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
           "description": "The reply could not be understood.",
           "type": "object",
           "properties": {

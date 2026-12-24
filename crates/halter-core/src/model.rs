@@ -186,6 +186,11 @@ pub enum ModelFailure {
         /// What the server said.
         message: String,
     },
+    /// The program that runs the model on this machine did not start, or ended twice.
+    LocalModelStopped {
+        /// Why, or the last words of the program.
+        message: String,
+    },
     /// The reply could not be understood.
     BadReply {
         /// What was wrong with it.
@@ -226,6 +231,9 @@ impl fmt::Display for ModelFailure {
                     f,
                     "the server answered with HTTP status {status} ({message})"
                 )
+            }
+            ModelFailure::LocalModelStopped { message } => {
+                write!(f, "the model on this machine doesn't run ({message})")
             }
             ModelFailure::BadReply { message } => {
                 write!(f, "the reply could not be understood ({message})")

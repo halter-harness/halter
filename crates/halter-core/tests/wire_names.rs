@@ -127,6 +127,10 @@ fn model_failures_are_written_under_kind_with_their_details() {
             json!({"kind": "bad_request", "message": "made-up message"}),
         ),
         (
+            ModelFailure::LocalModelStopped { message: message() },
+            json!({"kind": "local_model_stopped", "message": "made-up message"}),
+        ),
+        (
             ModelFailure::UnexpectedStatus {
                 status: 409,
                 message: message(),
@@ -150,6 +154,7 @@ fn model_failures_are_written_under_kind_with_their_details() {
             | ModelFailure::ContextTooLong
             | ModelFailure::CertificateRejected { .. }
             | ModelFailure::BadRequest { .. }
+            | ModelFailure::LocalModelStopped { .. }
             | ModelFailure::UnexpectedStatus { .. }
             | ModelFailure::BadReply { .. } => {}
         }
