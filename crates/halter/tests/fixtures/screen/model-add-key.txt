@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Add an API key
+
+      A key in an environment variable comes before one that Halter saved, so a provider with
+      such a variable is not in this list.
+
+      Provider       API key           Make a key at
+
+   ❯  OpenAI         none              platform.openai.com/api-keys
+      Google         none              aistudio.google.com/api-keys
+      xAI            none              console.x.ai/team/default/api-keys
+      DeepSeek       saved by Halter   platform.deepseek.com/api_keys
+      Mistral        none              console.mistral.ai/api-keys
+      Groq           none              console.groq.com/keys
+      Together       none              api.together.ai/settings/projects/~current/api-keys
+      Fireworks      none              app.fireworks.ai/settings/users/api-keys
+      Moonshot       none              platform.kimi.ai/console/api-keys
+      Z.ai           none              z.ai/manage-apikey/apikey-list
+      Cerebras       none              cloud.cerebras.ai
+      DeepInfra      none              deepinfra.com/dash/api_keys
+      NVIDIA         none              build.nvidia.com/settings/api-keys
+      Hugging Face   none              huggingface.co/settings/tokens
+      OpenRouter     none              openrouter.ai/settings/keys
+
+      return   paste a key
+
+   esc go back                                               context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

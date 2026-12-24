@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      example-local      localhost:8080            unknown   unknown
+      claude-example-5   Anthropic        max      $4.00     $20.00
+
+
+      Provider    Models   API key
+
+      Anthropic   1        ANTHROPIC_API_KEY
+      DeepSeek    3        saved by Halter
+
+
+      Or add another
+
+   ❯  Add an API key   For OpenAI, Google, xAI and 11 more.
+
+      return   choose a provider
+      /        search all models
+      w        show what Halter looked at
+      e        open profile.toml, where this is saved
+
+   esc close                             context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+

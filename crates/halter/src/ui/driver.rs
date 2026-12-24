@@ -46,6 +46,7 @@ use crate::halter_home::ProfilePlace;
 use crate::halter_home::home_folder;
 use crate::hook_scripts;
 use crate::kept_model::keep_for_new_sessions;
+use crate::key_test::KeyTest;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
 use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
@@ -204,6 +205,7 @@ pub(crate) fn run_screen(
             // As for a key, below.
             let _ = actions.blocking_send(action);
         }
+        changed |= take_tested_key(state, facts, handover, clock.now());
         let now = clock.now();
         let since_frame = last_frame.map_or(Duration::MAX, |then| since(then, now));
         let ticking = state.counting() && since_frame >= TICK;
@@ -375,8 +377,30 @@ fn do_with_models(
                 }
             }
         }
+        ModelsAsk::TestKey(of, key) => {
+            state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
+        }
     }
     Ok(())
+}
+
+/// Stores the key that its provider has answered about, when it takes it, and shows that
+/// provider's models. When something else came onto the screen meanwhile, a note says what became
+/// of the key. Returns whether the screen changed.
+fn take_tested_key(state: &mut State, facts: &Facts, handover: &Handover, now: Timestamp) -> bool {
+    let Some(test) = state.key_test.take_if(|test| test.is_done()) else {
+        return false;
+    };
+    let provider = test.provider();
+    let saved = stored_keys(facts.in_force.sandbox)
+        .ok_or_else(|| "Halter has no place to save a key in this session.".to_owned())
+        .and_then(|store| test.finish(&handover.runtime, &store));
+    if let Some(said) = state.take_key_answer(provider, saved) {
+        find_models(state, facts, handover, now, None);
+        state.show_provider(provider.name);
+        state.note.get_or_insert(said);
+    }
+    true
 }
 
 /// Finds the models that the session can change to, and shows them or takes the one that `name`

@@ -34,6 +34,15 @@ scripts/check.sh                # every check a change must pass
 cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it was built from>)
 ```
 
+## Guides
+
+- [Installing packages](docs/package-managers.md): the hosts each package manager needs
+- [Working with a database](docs/databases.md)
+- [Projects that use Docker](docs/docker-projects.md)
+- [Dev containers](docs/dev-containers.md)
+- [Other machines over SSH](docs/other-machines.md)
+- [Notebooks](docs/notebooks.md)
+
 ## Run it
 
 A profile names the model and the variable that holds its key:
@@ -76,6 +85,8 @@ When the session has a conversation, Halter asks what becomes of it. You can kee
 Halter closes the session and opens it again with the new model, under the same id. Reasoning that belongs to the old model is left out. Each call is priced with the model that made it, and a rewind keeps the new model. When the model can't be used, for example because its key is missing or the session has a cost cap and the model has no known price, Halter says why and the session stays as it was.
 
 A model server that runs on your machine stands on the page too: Ollama, LM Studio, llama.cpp, vLLM or Docker Model Runner on its usual port, or on the ports in `HALTER_MODEL_PORTS`, such as `8000,11500`. Its list says which models Halter can work with and why not the others. A model needs tool calling and a context window of at least 32K. Ollama and LM Studio often set a smaller one than the model allows, so raise it there. Any program can answer on such a port, so Halter asks before the first conversation goes to one and remembers your yes for that address. It asks each time about a model that Ollama runs in its cloud, and never makes one the model of new sessions.
+
+`Add an API key` on the page takes a key for one of 16 providers. You paste it, Halter tests it with one free request to that provider, and saves it only when the provider takes it: in the macOS Keychain, or on Linux in `~/.halter/keys.json`, which only you can read. The key never shows on the screen or in the session record, and commands can't read it. An environment variable such as `OPENAI_API_KEY` comes before a saved key. With `--sandbox outside` Halter saves no key, since a command could read it there.
 
 From hosted providers the page shows only models with tool calling, since Halter needs it. `w` shows what Halter looked at: your environment variables, the keys Halter stored and those ports. Nothing it finds leaves your machine. `~/.halter/models.toml` holds which models you used last, and never a key.
 
@@ -308,7 +319,7 @@ writable = ["~/.cache/shop"]
 allowed_hosts = ["staging.shop.example"]
 public_hosts = ["api.shop.example"]   # more hosts, reached only at public addresses
 skills_off = ["pdf"]                  # approved skills that stay off here
-loopback = "open"                     # let commands reach the machine's own ports (closed by default)
+loopback = "open"                     # on macOS: let commands reach the machine's own ports (closed by default)
 
 [rules]
 refuse = [["terraform", "destroy"]]   # never run, whatever the answer setting
@@ -328,7 +339,7 @@ The policy file may be a link to one you keep elsewhere, and commands can't see 
 
 Checkpoints are kept in a folder per project under `$HALTER_HOME/checkpoints`. A session drops the old ones of its own project only, so delete the folder of a project you no longer open, which starts with the project's name.
 
-The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports set `loopback = "open"` for the project.
+The proxy refuses a name that leads to this machine or a private network, so a public name can't be pointed inside. A host you list by its exact name, such as `registry.corp.example` or `registry.internal:8080`, may lead there, though never to a link-local or cloud metadata address; a `*.` entry or a host allowed from the terminal UI may not. Most programs skip the proxy for `localhost` itself, so to reach the machine's own ports on macOS set `loopback = "open"` for the project. On Linux a command has a network of its own, and [the page on databases](docs/databases.md) shows how it gets to a port outside.
 
 A project can keep rules of its own in `.halter/policy.toml` in its workspace. That file may only add rules under `[rules]`, so it can tighten the boundary and never widen it.
 
