@@ -67,7 +67,7 @@ const LIKE_ASCII: [(char, &str); 13] = [
 /// such as `\u{2260}`. Telling which characters those are takes a table of all of Unicode, so in a
 /// folder or file name with any such character everything that can carry a mark is left out, and
 /// only the rest has to be the same.
-fn loose_spelling(path: &[u8]) -> Vec<u8> {
+pub(crate) fn loose_spelling(path: &[u8]) -> Vec<u8> {
     if path.is_ascii() {
         return path.to_ascii_lowercase();
     }
@@ -75,7 +75,8 @@ fn loose_spelling(path: &[u8]) -> Vec<u8> {
     parts.join(&b'/')
 }
 
-fn loose_part(name: &[u8]) -> Vec<u8> {
+/// As [`loose_spelling`], of one folder or file name.
+pub(crate) fn loose_part(name: &[u8]) -> Vec<u8> {
     let mut plain = String::from_utf8_lossy(name).into_owned();
     for (character, spelled) in LIKE_ASCII {
         plain = plain.replace(character, spelled);
