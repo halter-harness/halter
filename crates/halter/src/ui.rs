@@ -1951,6 +1951,7 @@ fn in_place_of(
             | Action::ReadChanges
             | Action::Change(_)
             | Action::Rewind(_)
+            | Action::Compact(_)
             | Action::Quit,
         )
         | None => None,
@@ -2085,6 +2086,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::ReadChanges => Command::ReadChanges,
         Action::Change(change) => Command::Change(change),
         Action::Rewind(to) => Command::Rewind(to),
+        Action::Compact(keep) => Command::Compact { keep },
         // A session that takes this one's place closes it.
         Action::NewSession
         | Action::OpenSession(_)
@@ -2158,6 +2160,12 @@ mod tests {
             (Action::ReadChanges, Command::ReadChanges),
             (Action::Rewind(to), Command::Rewind(to)),
             (Action::Change(change.clone()), Command::Change(change)),
+            (
+                Action::Compact(Some("the parser".to_owned())),
+                Command::Compact {
+                    keep: Some("the parser".to_owned()),
+                },
+            ),
         ] {
             assert_eq!(session_command(Some(action)), Some(command));
         }
