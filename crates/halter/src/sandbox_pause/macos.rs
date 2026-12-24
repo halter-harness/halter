@@ -185,12 +185,12 @@ impl Processes {
             }
             // Half of the time is left for a search without a list.
             let listed = self.others(line, began + (end - began) / 2);
-            // What starts from now on gets the numbers after the reader's.
-            let reader = self.last_reader.filter(|_| listed.is_ok());
-            let newest = reader.or_else(start_the_newest);
             let has_list = listed.is_ok();
-            let all = listed.unwrap_or_else(|_| look_without_a_list(newest, end));
-            let mut newest = newest.map(Newest::known);
+            let all = listed.unwrap_or_else(|_| look_without_a_list(end));
+            // What starts from now on gets the numbers after the reader's. Without one it takes a newer
+            // process, since a search without a list takes so long that thousands can have started.
+            let reader = self.last_reader.filter(|_| has_list);
+            let mut newest = reader.or_else(start_the_newest).map(Newest::known);
             // All get it at one moment, since a stopped one can run again when another ends, and one
             // that can't end yet may wait for another.
             for other in &all {
@@ -204,7 +204,8 @@ impl Processes {
             found_none = finds_none;
             let mut left: Vec<Pid> = all.iter().map(|other| other.pid).collect();
             let mut last_change = Instant::now();
-            while !left.is_empty()
+            // A search without a list may not have got to a program that always starts its successor.
+            while (!left.is_empty() || !has_list)
                 && last_change.elapsed() < NOTHING_CHANGES
                 && Instant::now() < end
             {
@@ -331,17 +332,12 @@ fn start_the_newest() -> Option<(u32, Instant)> {
     Some((process.id(), then))
 }
 
-/// The other processes in the sandbox that a search without a list finds. It takes half of the time
-/// until `end` at most, and then looks at those that started since `newest` too. So it sees a program
-/// that always starts its successor, however far it got.
-fn look_without_a_list(newest: Option<(u32, Instant)>, end: Instant) -> Vec<Other> {
+/// The other processes in the sandbox that a search without a list finds in half of the time until
+/// `end`. The rest is left to follow what they start.
+fn look_without_a_list(end: Instant) -> Vec<Other> {
     // This runs in its own process, outside the clock Halter passes around.
     let now = Instant::now();
-    let halfway = now + end.saturating_duration_since(now) / 2;
-    let mut others: Vec<_> = look_for_every_other(halfway).collect();
-    let started = newest.map(|newest| started_since(newest, end));
-    others.extend(started.into_iter().flatten());
-    others
+    look_for_every_other(now + end.saturating_duration_since(now) / 2).collect()
 }
 
 /// Every other process in the sandbox, found by asking for each number there is until `end`.
