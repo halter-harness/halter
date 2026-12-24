@@ -1,12 +1,12 @@
-//! Reads the tables that set up servers, hooks, the web search, notes and helpers.
+//! Reads the tables that set up servers, hooks, the web search, notes and explorers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use halter_core::extensions::{HookTime, SearchService};
 use halter_core::policy::{
-    AdvisorSettings, ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings,
-    ServerPlace, ServerSettings, ServerWorkspace, offered_tool_name,
+    ExtensionSettings, HookSettings, LocalServer, NoteSettings, SearchSettings, ServerPlace,
+    ServerSettings, ServerWorkspace, offered_tool_name,
 };
 use halter_core::tool_word::ToolWord;
 
@@ -293,31 +293,7 @@ fn the_model_can_ask_explorers_only_when_the_users_file_has_their_table() {
 }
 
 #[test]
-fn the_advisor_is_the_one_the_users_file_names_out_of_reach_of_commands() {
-    for (more, enabled) in [("", true), ("enabled = false\n", false)] {
-        let scratch = Scratch::new();
-        scratch.write_user(&format!(
-            "[advisor]\nprofile = \"/srv/advisor.toml\"\n{more}"
-        ));
-        let expected = AdvisorSettings {
-            profile: "/srv/advisor.toml".into(),
-            enabled,
-        };
-        assert_eq!(scratch.read().unwrap().advisor, Some(expected));
-    }
-    let scratch = Scratch::new();
-    let writable = "[advisor]\nprofile = \"/srv/data/advisor.toml\"\n\
-                    [[project]]\npath = \"/\"\nwritable = [\"/srv/data\"]\n";
-    scratch.write_user(writable);
-    let error = scratch.read().unwrap_err();
-    assert!(
-        matches!(&error, PolicyError::BadValue { key, .. } if key == "advisor.profile"),
-        "{error}"
-    );
-}
-
-#[test]
-fn a_repository_cannot_add_a_server_a_hook_a_search_a_helper_or_a_note_setting() {
+fn a_repository_cannot_add_a_server_a_hook_a_search_an_explorer_or_a_note_setting() {
     for (key, text) in [
         ("mcp", "[mcp.github]\ncommand = [\"/opt/github\"]\n"),
         (
@@ -327,7 +303,6 @@ fn a_repository_cannot_add_a_server_a_hook_a_search_a_helper_or_a_note_setting()
         ("search", "[search]\nprovider = \"parallel\"\n"),
         ("notes", "[notes]\npropose = true\n"),
         ("explore", "[explore]\nenabled = true\n"),
-        ("advisor", "[advisor]\nprofile = \"/srv/a.toml\"\n"),
     ] {
         let scratch = Scratch::new();
         scratch.write_project(text);

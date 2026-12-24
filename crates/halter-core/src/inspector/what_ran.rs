@@ -18,7 +18,7 @@ const MOST_BYTES: usize = 60_000;
 
 /// The calls that ran on `path`, oldest first, each with how it ended and the end of what it printed.
 /// When there are too many, the oldest are left out and a line says how many.
-pub(crate) fn what_ran(path: &[&Line]) -> String {
+pub(super) fn what_ran(path: &[&Line]) -> String {
     let calls = past_calls(path);
     let items: Vec<String> = calls
         .values()

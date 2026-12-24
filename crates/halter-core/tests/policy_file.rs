@@ -411,7 +411,6 @@ fn a_value_that_cannot_be_used_stops_and_names_its_key() {
         ("when_asked = \"allow\"\n", "when_asked"),
         ("when_asked = \"review\"\n", "when_asked"),
         ("[review]\nprofile = \"reviewer.toml\"\n", "review.profile"),
-        ("[advisor]\nprofile = \"advisor.toml\"\n", "advisor.profile"),
         (
             "[[project]]\npath = \"~/code/x\"\nhidden = [\".env\", \"../.env\"]\n",
             "project[0].hidden[1]",

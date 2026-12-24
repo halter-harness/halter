@@ -62,13 +62,10 @@ pub fn take_snapshot(
     let reference = session_reference(session)?;
     remove_leftovers(git.store_git().store())?;
     remove_half_packs(git.store_git().store()).map_err(|error| cannot_pack(&error))?;
-    let mut note = update_store(git, coverage, progress)?;
+    let note = update_store(git, coverage, progress)?;
     let tree = write_tree(git.store_git())?;
-    let last = last_snapshot(git.store_git(), &reference)?;
-    // A damaged note is found by whoever compares the two.
-    let note_of_last = last.as_ref().and_then(|last| last.note().ok());
-    note.changed_unknown = note_of_last.map_or_default(|last| last.not_known);
     let message = serde_json::to_string(&note).map_err(|error| failure(&error.to_string()))?;
+    let last = last_snapshot(git.store_git(), &reference)?;
     if let Some(last) = &last
         && last.tree == tree
         && last.message == message
@@ -161,7 +158,6 @@ fn update_store(
         left_out,
         unnamed: no_room.len() as u64,
         not_known: NotKnown::default(),
-        changed_unknown: NotKnown::default(),
         modes,
         repository: repository_state(git.workspace()),
         outside_rules: None,
@@ -230,8 +226,6 @@ fn is_plain_id(id: &str) -> bool {
 /// A snapshot as the store keeps it.
 pub(crate) struct StoredSnapshot {
     pub(crate) id: String,
-    /// The session's snapshot before it, or the group of a copy it goes on from.
-    pub(crate) parent: Option<String>,
     pub(crate) tree: String,
     pub(crate) message: String,
     pub(crate) taken: Timestamp,
@@ -290,7 +284,6 @@ pub(crate) fn read_commit(id: String, commit: &str) -> Option<StoredSnapshot> {
     // The time comes before the zone: `Halter <> 1700000000 +0000`.
     let seconds = field("committer ")?.rsplit(' ').nth(1)?.parse().ok()?;
     Some(StoredSnapshot {
-        parent: field("parent ").map(str::to_owned),
         tree: field("tree ")?.to_owned(),
         message: message.to_owned(),
         taken: Timestamp::from_second(seconds).ok()?,

@@ -240,21 +240,6 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             "[notes]\npropose = false # at most three\n",
         ),
         (
-            "[notes]\npropose = true\n",
-            PolicyChange::Explorers(true),
-            "[notes]\npropose = true\n\n[explore]\nenabled = true\n",
-        ),
-        (
-            "[explore] # helpers\n",
-            PolicyChange::Explorers(false),
-            "[explore] # helpers\nenabled = false\n",
-        ),
-        (
-            "[advisor]\nprofile = \"/srv/advisor.toml\"\n",
-            PolicyChange::Advisor(false),
-            "[advisor]\nprofile = \"/srv/advisor.toml\"\nenabled = false\n",
-        ),
-        (
             "[rules] # mine\nask = []\n",
             PolicyChange::OnlyLocal(true),
             "[rules] # mine\nask = []\nlocal_only = true\n",
@@ -668,22 +653,6 @@ async fn a_yes_to_one_reviewer_puts_no_other_in_charge() {
 
     scratch.change(&review).await.unwrap();
     assert_eq!(scratch.read().when_asked, Some(WhenAsked::Review));
-}
-
-#[tokio::test]
-async fn a_yes_to_one_advisor_sends_nothing_to_another() {
-    let naming = |profile: &str| format!("[advisor]\nprofile = \"{profile}\"\nenabled = false\n");
-    let scratch = Scratch::with(&naming("/srv/first.toml"));
-    let shown = scratch.read();
-    let theirs = naming("/srv/other.toml");
-    fs::write(scratch.file(), &theirs).unwrap();
-    let on = PolicyChange::Advisor(true);
-    let outcome = scratch.change_shown(&shown, &on).await.unwrap();
-    assert_eq!(outcome, ChangeOutcome::NotWritten(scratch.read()));
-    assert_eq!(scratch.text(), theirs);
-
-    scratch.change(&on).await.unwrap();
-    assert!(scratch.read().advisor.unwrap().enabled);
 }
 
 #[tokio::test]

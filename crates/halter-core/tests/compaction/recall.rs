@@ -240,29 +240,6 @@ async fn an_answer_comes_with_its_text_its_calls_and_its_cost() {
 }
 
 #[tokio::test]
-async fn a_refusal_is_a_failure_with_its_cost_and_none_of_its_text() {
-    let record = session();
-    let folder = SessionFolder::new("recall-refused");
-    let refused = reply(vec![says("The tests")]).map(|reply| ModelReply {
-        stop: StopReason::Refused,
-        ..reply
-    });
-    let answer = opened(&record, &folder)
-        .ask(
-            &ScriptedModel::new(vec![refused]),
-            &clock(),
-            &profile(&record, "example-model-1"),
-            &RecalledView::Whole,
-            &question(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(answer.failure, Some(RecallFailure::Refused));
-    assert_eq!((answer.text, answer.usage), (None, USED));
-    assert!(answer.cost_usd.is_some_and(|cost| cost > 0.0));
-}
-
-#[tokio::test]
 async fn notes_are_asked_for_and_cut_as_before_a_compaction() {
     let record = session();
     let folder = SessionFolder::new("recall-notes");

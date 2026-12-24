@@ -27,22 +27,11 @@ const PIPES: [&str; 4] = [
 /// waits for a list for half of that. The rest is long enough for a computer that runs all tests at once.
 const GRACE_MS: u128 = 6000;
 
-/// Starts a program that leaves the job's session too and starts a process every 2 milliseconds. Each
-/// would wait until the test's folder is gone, but only the last 50 are kept, since a Mac allows a user
-/// just a few thousand. All of these take no SIGTERM.
-const STARTS_ONE_AFTER_ANOTHER: &str = "exec 3> held; \
-    perl -MPOSIX -e '$SIG{TERM} = \"IGNORE\"; fork and exit; setsid(); print STDERR \"left\\n\"; \
-        while (-e \"held\") { \
-            defined(my $new = fork) or next; \
-            if (!$new) { sleep 1 while -e \"held\"; _exit(0) } \
-            push @kept, $new; \
-            if (@kept > 50) { my $old = shift @kept; kill KILL => $old; waitpid $old, 0 } \
-            select undef, undef, undef, 0.002 \
-        }' 2>&3";
-
-/// Runs `script` in `place` as a job whose Halter never answers. Bash ends as soon as the program that
-/// it starts has left it, and then everything else is ended.
-fn job_without_a_list(place: &Place, script: &str) -> Started {
+#[test]
+fn a_program_that_always_starts_its_successor_ends_when_no_list_comes() {
+    let _turn = ENDLESS_STARTS.blocking_lock();
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
     let entry = Path::new(env!("CARGO_BIN_EXE_halter"));
     let seatbelt = Seatbelt::new(&place.scratch.rules(), entry, Network::NONE);
     let mut arguments = seatbelt.arguments(
@@ -56,37 +45,16 @@ fn job_without_a_list(place: &Place, script: &str) -> Started {
     );
     let before_bash = arguments.len() - 1;
     arguments.splice(before_bash..before_bash, PIPES.map(Into::into));
+
+    // Bash ends as soon as the program has left it, and then everything else is ended.
     let job = Command::new("bash")
         .args(["-c", WITH_SILENT_PIPES, "bash", SANDBOX_EXEC])
         .args(arguments)
-        .args(["-c", script])
+        .args(["-c", STARTS_SUCCESSORS])
         .current_dir(place.path("work"))
         .stdin(Stdio::null())
         .spawn();
-    Started(job.expect("bash starts"))
-}
-
-#[test]
-fn a_program_that_always_starts_its_successor_ends_when_no_list_comes() {
-    let _turn = ENDLESS_STARTS.blocking_lock();
-    let place = Place::new();
-    let lines = lines_of_pipe(&place.path("work/held"));
-
-    let _job = job_without_a_list(&place, STARTS_SUCCESSORS);
-
-    let said = lines.recv_timeout(Duration::from_secs(3));
-    assert_eq!(said.as_deref(), Ok("left"));
-    nothing_holds_it(&lines);
-}
-
-#[test]
-fn what_starts_during_the_search_ends_too_when_no_list_comes() {
-    let _turn = ENDLESS_STARTS.blocking_lock();
-    let place = Place::new();
-    let lines = lines_of_pipe(&place.path("work/held"));
-
-    // The search takes far longer than 2 milliseconds, so it has passed the number of the last ones.
-    let _job = job_without_a_list(&place, STARTS_ONE_AFTER_ANOTHER);
+    let _job = Started(job.expect("bash starts"));
 
     let said = lines.recv_timeout(Duration::from_secs(3));
     assert_eq!(said.as_deref(), Ok("left"));

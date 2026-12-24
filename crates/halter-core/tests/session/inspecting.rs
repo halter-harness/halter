@@ -70,7 +70,7 @@ fn report_with(name: &str, value: &str) -> serde_json::Value {
 }
 
 fn start_inspecting(scratch: &Scratch, clock: &ManualClock, inspector: Helper) -> Running {
-    let handle = inspect(setup(scratch, limits(), clock), inspector, work(), &[]).unwrap();
+    let handle = inspect(setup(scratch, limits(), clock), inspector, work()).unwrap();
     Running {
         handle,
         events: Vec::new(),
@@ -544,7 +544,7 @@ async fn no_command_of_an_inspector_asks_the_user_or_sees_the_key_of_the_session
     let inspector = inspector_with(ScriptedModel::new(script));
     let of_the_session = setup.profile.clone();
     assert_ne!(inspector.profile, of_the_session);
-    let handle = inspect(setup, inspector, work(), &[]).unwrap();
+    let handle = inspect(setup, inspector, work()).unwrap();
     let running = Running {
         handle,
         events: Vec::new(),
@@ -581,7 +581,7 @@ async fn with_no_sandbox_an_inspector_runs_an_unreadable_command_only_where_nobo
         ];
         let inspector = inspector_with(ScriptedModel::new(script));
         let running = Running {
-            handle: inspect(setup, inspector, work(), &[]).unwrap(),
+            handle: inspect(setup, inspector, work()).unwrap(),
             events: Vec::new(),
         };
         assert_eq!(running.end().await.end, EndReason::Completed);
@@ -619,7 +619,7 @@ async fn words_of_an_attached_file_back_no_fault_and_the_inspector_knows_it_sees
     *text = with_attached("Fix the date bug in [1].", &[file]);
     let picture = json!({"path": "a.png", "bytes": 10, "sha256": "77aa", "kind": "picture"});
     files.push(serde_json::from_value(picture).unwrap());
-    let work = ToInspect::of_session(&lines, "", BTreeSet::new());
+    let work = ToInspect::of_session(&lines, String::new(), BTreeSet::new());
     let message = &work.messages[0];
     assert!(message.contains(of_file), "{message}");
     assert!(
@@ -636,7 +636,7 @@ async fn words_of_an_attached_file_back_no_fault_and_the_inspector_knows_it_sees
     ]);
     let scratch = Scratch::new();
     let setup = setup(&scratch, limits(), &clock());
-    let handle = inspect(setup, inspector_with(model), work, &[]).unwrap();
+    let handle = inspect(setup, inspector_with(model), work).unwrap();
     let running = Running {
         handle,
         events: Vec::new(),
@@ -660,7 +660,7 @@ async fn nothing_the_other_agent_wrote_can_end_the_block_it_stands_in() {
         ..work()
     };
     let setup = setup(&scratch, limits(), &clock());
-    let handle = inspect(setup, inspector_with(model.clone()), work, &[]).unwrap();
+    let handle = inspect(setup, inspector_with(model.clone()), work).unwrap();
     let running = Running {
         handle,
         events: Vec::new(),
@@ -785,7 +785,7 @@ async fn a_sessions_own_record_says_what_there_is_to_inspect() {
     );
     let session = running.end().await;
     let files = BTreeSet::from(["src/dates.py".to_owned()]);
-    let work = ToInspect::of_session(&session.lines, "a diff", files.clone());
+    let work = ToInspect::of_session(&session.lines, "a diff".to_owned(), files.clone());
 
     assert_eq!(
         work.messages,
