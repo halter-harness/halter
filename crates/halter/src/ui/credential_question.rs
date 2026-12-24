@@ -7,7 +7,6 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::credential_files::{CredentialFiles, MOST_ENTRIES_SEARCHED};
@@ -25,7 +24,7 @@ use ratatui::text::{Line, Span};
 use crate::credential_warning::readable_files;
 use crate::policy_settings::PolicySettings;
 use crate::sandbox_choice::{SandboxChoice, sandbox_setting};
-use crate::ui::driver::{FRAME, wait_for_the_terminal};
+use crate::ui::driver::{FRAME, input_came, wait_for_the_terminal};
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, display_width, wrap};
 use crate::ui::key_hints::{KeyHint, one_to_a_row, side_by_side};
@@ -190,7 +189,7 @@ impl CredentialQuestion {
                 changed = false;
             }
             wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
-            while event::poll(Duration::ZERO)? {
+            while input_came()? {
                 changed = true;
                 if let TerminalEvent::Key(key) = event::read()?
                     && let Some(asked) = self.take_key(key, clock.now())
