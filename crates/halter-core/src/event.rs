@@ -440,6 +440,10 @@ pub enum Entry {
         kind: RewindKind,
         /// Whether it also puts back what changed while a command was cut off.
         include_interrupted: bool,
+        /// Whether to put back what changed between two calls while a background job ran as well.
+        // Left out of the line when it is not, so a rewind without it writes the line as before.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_job_changes: bool,
         /// The snapshot of the workspace taken before the rewind, or none when there is none.
         workspace_before: Option<String>,
     },

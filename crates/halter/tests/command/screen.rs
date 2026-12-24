@@ -144,6 +144,12 @@ impl Written {
         self.wait_for_seen(wanted, |seen| shows(seen, wanted));
     }
 
+    /// Waits until some row of the screen shows one of `wanted`.
+    pub(crate) fn wait_for_a_row_with_any(&mut self, wanted: &[&str]) {
+        let is_there = |seen: &[u8]| wanted.iter().any(|wanted| shows(seen, wanted));
+        self.wait_for_seen(&wanted.join(" or "), is_there);
+    }
+
     /// Whether some row of the screen shows `wanted` now.
     pub(crate) fn has_a_row(&self, wanted: &str) -> bool {
         shows(&self.seen, wanted)

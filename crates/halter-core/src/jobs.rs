@@ -9,13 +9,15 @@ use std::sync::PoisonError;
 use std::task::Poll;
 use std::time::Duration;
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 
+use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::job_ending::JobEnding;
 use crate::network_use::NetworkUse;
 use crate::sandbox::pause_pipes::{PAUSE_LIMIT, PauseAnswer, PauseLine, pause_pipes};
+use crate::session_checkpoints::Snapshots;
 use crate::tool::job_file::job_file;
 use crate::tool::job_output::{JobOutput, JobPrinter};
 use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder};
@@ -39,7 +41,7 @@ pub const MOST_AT_ONCE: usize = 5;
 ///   proxy.
 /// - Dropping this ends every job as [`Shell::run`] says of a command that is dropped, and nobody
 ///   hears how it ended. The empty files that a job's sandbox keeps in the workspace on Linux then
-///   stay there, so a session that Halter outlives has to be ended with [`Jobs::close`]. Halter's
+///   stay there, so a session that Halter outlives has to be ended with [`Jobs::stop_all`]. Halter's
 ///   own death stops the jobs too, as [`Shell::run`] says as well.
 #[derive(Debug)]
 pub struct Jobs<C> {
@@ -51,8 +53,12 @@ pub struct Jobs<C> {
     ended_in_pause: BTreeMap<u32, Option<PauseLine>>,
     // One task for each job. It returns once the job has ended.
     tasks: JoinSet<EndedJob>,
-    /// The jobs that a dropped [`Jobs::close`] saw the end of.
+    /// The jobs that a dropped [`Jobs::stop_all`] saw the end of.
     untold: VecDeque<EndedJob>,
+    /// Takes a snapshot of the workspace after each job, if any are taken.
+    snapshots: Option<Snapshots>,
+    /// Whether one snapshot is taken after all jobs, so that none takes its own.
+    stopping_all: watch::Sender<bool>,
 }
 
 /// A job that is running.
@@ -64,6 +70,8 @@ struct RunningJob {
     /// Over which it is paused, or none when that did not work before.
     pause: Option<PauseLine>,
     is_paused: bool,
+    /// Whether none of its processes is left, though its snapshot may not be taken yet.
+    is_over: watch::Receiver<bool>,
     /// Sends how the job is to count as ended. None once it was asked to stop.
     stop: Option<oneshot::Sender<JobEnding>>,
 }
@@ -84,6 +92,9 @@ pub struct EndedJob {
     /// The hosts it reached and was refused, with granted credentials masked, or none when it
     /// asked for no host.
     pub network: Option<NetworkUse>,
+    /// How the snapshot of the workspace went that was taken once it had ended. None when none was
+    /// taken: it never started, all jobs were being stopped, or the session takes none.
+    pub snapshot: Option<Result<(), CheckpointFailure>>,
 }
 
 /// Why no job was started: as many run as may.
@@ -150,7 +161,14 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             ended_in_pause: BTreeMap::new(),
             tasks: JoinSet::new(),
             untold: VecDeque::new(),
+            snapshots: None,
+            stopping_all: watch::Sender::new(false),
         }
+    }
+
+    /// These jobs, with a snapshot of the workspace taken after each one that ends.
+    pub(crate) fn followed_by(self, snapshots: Option<Snapshots>) -> Jobs<C> {
+        Jobs { snapshots, ..self }
     }
 
     /// Whether one more job can start now.
@@ -159,12 +177,16 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     ///
     /// Fails with the running jobs when there are [`MOST_AT_ONCE`].
     pub fn check_room(&self) -> Result<(), TooManyJobs> {
-        if self.running.len() < MOST_AT_ONCE {
+        let running = self.running.iter();
+        let running: Vec<_> = running
+            .filter(|(_, running)| !*running.is_over.borrow())
+            .collect();
+        if running.len() < MOST_AT_ONCE {
             return Ok(());
         }
-        let running = self.running.iter();
         Err(TooManyJobs {
             running: running
+                .into_iter()
                 .map(|(job, running)| (*job, running.command.clone()))
                 .collect(),
         })
@@ -189,6 +211,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             JobPrinter::new(job, self.outputs.clone(), shell.fresh_mask(), clock.clone());
         let output = printer.output();
         let (stop, stopped) = oneshot::channel();
+        let (over, is_over) = watch::channel(false);
         let (pause, pause_inside) = {
             // The lock guards no data, so one a panicking thread left poisoned is still sound.
             let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -203,10 +226,13 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             network: shell.network_so_far(),
             pause,
             is_paused: false,
+            is_over,
             stop: Some(stop),
         };
         self.running.insert(job, running);
         let all_of_it = output.clone();
+        let snapshots = self.snapshots.clone();
+        let mut stopping_all = self.stopping_all.subscribe();
         self.tasks.spawn(async move {
             let mut asked = None;
             let stop = async {
@@ -220,12 +246,22 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 .run_job(&command, &clock, stop, pause_inside, &mut printer)
                 .await;
             printer.finish().await;
+            over.send_replace(true);
             let JobRun {
                 ending,
                 ran,
                 network,
             } = run;
             let started = !matches!(ending, Ending::CouldNotStart(_));
+            let snapshot = match &snapshots {
+                Some(snapshots) if started => tokio::select! {
+                    biased;
+                    // It fails only when `Jobs` is gone, and this task with it.
+                    _ = stopping_all.wait_for(|stopping| *stopping) => None,
+                    taken = snapshots.take(&clock) => taken,
+                },
+                Some(_) | None => None,
+            };
             EndedJob {
                 job,
                 command,
@@ -233,6 +269,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 ran: started.then_some(ran),
                 output: all_of_it,
                 network,
+                snapshot: snapshot.map(|taken| taken.map(|_| ())),
             }
         });
         Ok(output)
@@ -306,7 +343,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         job: u32,
         time: &mut (impl Future<Output = ()> + Unpin),
     ) -> Result<(), Obstacle> {
-        while let Some(running) = self.running.get_mut(&job) {
+        if let Some(running) = self.running.get_mut(&job) {
             let Some(line) = &mut running.pause else {
                 return Err(Obstacle::TooSlow);
             };
@@ -323,17 +360,17 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 Some(PauseAnswer::Paused) => return Ok(()),
                 Some(PauseAnswer::NotPaused) => return Err(Obstacle::TooSlow),
                 Some(PauseAnswer::CannotBeHeld) => return Err(Obstacle::CannotBeHeld),
-                // The program inside has ended, and the job ends with it.
+                // The program inside has ended, and nothing of the job is left soon after. The
+                // snapshot that follows can take longer than a pause may.
                 None => {
-                    let joined = tokio::select! {
+                    let over = tokio::select! {
                         biased;
-                        joined = self.tasks.join_next() => joined,
-                        () = &mut *time => return Err(Obstacle::TooSlow),
+                        // It fails when the task is gone, which has told of the end by then.
+                        _ = running.is_over.wait_for(|over| *over) => Ok(()),
+                        () = &mut *time => Err(Obstacle::TooSlow),
                     };
-                    if let Some(joined) = joined {
-                        let ended = self.ended(joined);
-                        self.untold.push_back(ended);
-                    }
+                    running.is_paused = false;
+                    return over;
                 }
             }
         }
@@ -459,18 +496,20 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         ended
     }
 
-    /// Stops every job because the session closes, and returns how each one ended, once none of
-    /// their processes is left.
+    /// Stops every job, to count as ended as `ending`, and returns how each one ended, once none of
+    /// their processes is left. None of them takes a snapshot of its own from now on.
     ///
     /// Dropping the future loses no job: they still stop, and [`Jobs::next_ended`] tells of each.
-    pub async fn close(&mut self) -> Vec<EndedJob> {
+    pub async fn stop_all(&mut self, ending: JobEnding) -> Vec<EndedJob> {
+        self.stopping_all.send_replace(true);
         let running: Vec<u32> = self.running().collect();
         for job in running {
-            self.stop(job, JobEnding::SessionClosed);
+            self.stop(job, ending.clone());
         }
         while let Some(ended) = self.join_next().await {
             self.untold.push_back(ended);
         }
+        self.stopping_all.send_replace(false);
         std::mem::take(&mut self.untold).into()
     }
 }
@@ -500,6 +539,7 @@ fn job_ending(ending: Ending, asked: Option<JobEnding>) -> JobEnding {
         // A job has no time limit.
         Ending::TimedOut(_) | Ending::Abandoned(_) => nobody_knows,
         Ending::CouldNotStart(reason) => JobEnding::FailedToStart { reason },
+        Ending::DiskFilled(_) => JobEnding::DiskLimit,
         Ending::ClosedFileOpened(path) => JobEnding::ClosedFileOpened {
             path: path.display().to_string(),
         },

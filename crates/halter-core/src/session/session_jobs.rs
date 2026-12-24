@@ -1,7 +1,7 @@
 //! The background jobs of an open session: which run, what the model was told of each, and the
 //! record's line for each end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
 use std::path::PathBuf;
 
@@ -15,6 +15,7 @@ use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
 use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::session_checkpoints::Snapshots;
 use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
 
@@ -28,6 +29,10 @@ pub(super) struct SessionJobs<C> {
     /// Hides the credentials the session was granted.
     mask: Mask,
     told: BTreeMap<u32, Told>,
+    /// Takes the snapshot after each job, if any are taken.
+    snapshots: Option<Snapshots>,
+    /// The lines about snapshots that failed, for which the lines of their jobs are there already.
+    failed_snapshots: VecDeque<Entry>,
     /// The paused job that moved too late to stop the command for it.
     moved_too_late: Option<u32>,
 }
@@ -55,15 +60,16 @@ pub(super) struct ForAResult {
 
 impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// No jobs yet. They will start in `workspace` and save what they print in `outputs`. Without a
-    /// `sandbox` the model is offered none.
+    /// `sandbox` the model is offered none. `snapshots` takes one after each of them.
     pub(super) fn new(
         sandbox: Option<SessionSandbox>,
+        snapshots: Option<Snapshots>,
         workspace: PathBuf,
         outputs: OutputFolder,
         clock: C,
     ) -> SessionJobs<C> {
         SessionJobs {
-            jobs: Jobs::new(outputs.clone(), clock),
+            jobs: Jobs::new(outputs.clone(), clock).followed_by(snapshots.clone()),
             mask: sandbox
                 .as_ref()
                 .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
@@ -71,6 +77,8 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             workspace,
             outputs,
             told: BTreeMap::new(),
+            snapshots,
+            failed_snapshots: VecDeque::new(),
             moved_too_late: None,
         }
     }
@@ -113,6 +121,21 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// The numbers of the jobs that run, in order.
     pub(super) fn running(&self) -> impl Iterator<Item = u32> {
         self.jobs.running()
+    }
+
+    /// Stands in for the lines that a rewind writes when it stops the running jobs, with `now` as
+    /// the snapshot after them, for a client that asks what the rewind would do.
+    pub(super) fn lines_if_rewound(&self, now: Option<&str>) -> Vec<Entry> {
+        let running = self.jobs.running();
+        let lines = running.map(|job| Entry::JobEnded {
+            job,
+            ending: JobEnding::Rewound,
+            ran_ms: None,
+            output_bytes: None,
+            network: self.jobs.network(job).map(Box::new),
+            workspace_after: now.map(str::to_owned),
+        });
+        lines.collect()
     }
 
     /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
@@ -214,31 +237,70 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         refused
     }
 
-    /// Waits for the next job to end and returns the line about it. It never resolves while no job
-    /// runs, and dropping it loses no job.
+    /// Waits for the next job to end and returns the line about it, or the one about the snapshot
+    /// after it when that failed. It never resolves while no job runs, and dropping it loses no job.
     pub(super) async fn next_line(&mut self) -> Entry {
+        if let Some(failed) = self.failed_snapshots.pop_front() {
+            return failed;
+        }
         match self.jobs.next_ended().await {
             Some(ended) => self.line_of(ended),
             None => pending().await,
         }
     }
 
-    /// The line about a job that has ended already, or none when there is none now.
+    /// The line about a job that has ended already or about the snapshot after it, or none when
+    /// there is none now.
     pub(super) fn next_line_already(&mut self) -> Option<Entry> {
+        if let Some(failed) = self.failed_snapshots.pop_front() {
+            return Some(failed);
+        }
         let ended = self.jobs.next_ended_already()?;
         Some(self.line_of(ended))
     }
 
-    /// Stops every job because the session closes. Returns their lines once none of their processes
-    /// is left.
-    pub(super) async fn close(&mut self) -> Vec<Entry> {
-        let ended = self.jobs.close().await;
-        ended.into_iter().map(|ended| self.line_of(ended)).collect()
+    /// Stops every job, to count as ended as `ending`. Returns how each one ended, once none of
+    /// their processes is left, for [`SessionJobs::lines_of_all`].
+    pub(super) async fn stop_all(&mut self, ending: JobEnding) -> Vec<EndedJob> {
+        self.jobs.stop_all(ending).await
+    }
+
+    /// The lines about the jobs that all ended before the snapshot `after`, if one was taken.
+    pub(super) fn lines_of_all(&mut self, ended: Vec<EndedJob>, after: Option<&str>) -> Vec<Entry> {
+        let mut lines: Vec<Entry> = self.failed_snapshots.drain(..).collect();
+        for ended in ended {
+            let after = after.map(str::to_owned);
+            let after = after.or_else(|| self.newest_after(&ended));
+            let has_started = ended.ran.is_some();
+            lines.push(self.line_with(ended, after.filter(|_| has_started)));
+            lines.extend(self.failed_snapshots.drain(..));
+        }
+        lines
     }
 
     fn line_of(&mut self, ended: EndedJob) -> Entry {
+        let after = self.newest_after(&ended);
+        self.line_with(ended, after)
+    }
+
+    /// The last snapshot, when one was taken after the job. The session may have taken a later one
+    /// than the job did, and a line may not name a snapshot older than those of the lines above it.
+    fn newest_after(&self, ended: &EndedJob) -> Option<String> {
+        match &ended.snapshot {
+            Some(Ok(())) => self.snapshots.as_ref()?.newest(),
+            Some(Err(_)) | None => None,
+        }
+    }
+
+    fn line_with(&mut self, ended: EndedJob, workspace_after: Option<String>) -> Entry {
         if let Some(told) = self.told.get_mut(&ended.job) {
             told.network.clone_from(&ended.network);
+        }
+        if let Some(Err(failure)) = ended.snapshot {
+            self.failed_snapshots.push_back(Entry::CheckpointFailed {
+                call_id: None,
+                failure,
+            });
         }
         let line = Entry::JobEnded {
             job: ended.job,
@@ -246,7 +308,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             ran_ms: ended.ran.map(millis),
             output_bytes: Some(ended.output.bytes()),
             network: ended.network.map(Box::new),
-            workspace_after: None,
+            workspace_after,
         };
         masked_line(line, &self.mask)
     }
@@ -296,6 +358,23 @@ pub(super) fn recorded_job(lines: &[Line], number: u32) -> Option<RecordedJob<'_
         }
     }
     found
+}
+
+/// The numbers of the jobs that have started and have no line about their end, in order.
+pub(super) fn jobs_without_an_end(lines: &[Line]) -> Vec<u32> {
+    let mut without = BTreeSet::new();
+    for line in lines {
+        match &line.entry {
+            Entry::JobStarted { job, .. } => {
+                without.insert(*job);
+            }
+            Entry::JobEnded { job, .. } => {
+                without.remove(job);
+            }
+            _ => {}
+        }
+    }
+    without.into_iter().collect()
 }
 
 /// The number for the next job. No number comes twice in a record, whatever a rewind took back.
@@ -384,7 +463,7 @@ mod tests {
     async fn a_move_that_came_too_late_is_told_of_until_the_pause_is_over() {
         let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
         let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let mut jobs = SessionJobs::new(None, PathBuf::from("/work"), outputs, clock);
+        let mut jobs = SessionJobs::new(None, None, PathBuf::from("/work"), outputs, clock);
         assert_eq!(jobs.has_moved().await, None);
 
         jobs.note_moved_too_late(1);

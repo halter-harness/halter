@@ -25,8 +25,10 @@ mod hook_page;
 mod hook_scripts;
 mod hooks;
 mod hosted_servers;
+mod hub_work;
 mod inherited_files;
 mod install_facts;
+mod job_numbers;
 mod kept_model;
 mod key_in_word;
 mod key_test;
@@ -52,6 +54,7 @@ mod note_proposals;
 mod notes;
 mod notes_setup;
 mod only_local;
+mod open_models;
 mod os_sandbox;
 mod output;
 mod own_runtime;
@@ -453,9 +456,19 @@ struct RewindWhat {
     /// Put the files back and leave the conversation as it is
     #[arg(long, requires = "to")]
     files: bool,
+    #[command(flatten)]
+    also: RewindAlso,
+}
+
+/// The files that `halter rewind` leaves alone unless a flag asks for them.
+#[derive(Args)]
+struct RewindAlso {
     /// Put back what changed while a command was cut off too, whoever changed it
     #[arg(long, requires = "to", conflicts_with = "conversation")]
     include_interrupted: bool,
+    /// Put back what changed between two calls while a background job ran too, whoever changed it
+    #[arg(long, requires = "to", conflicts_with = "conversation")]
+    with_job_changes: bool,
 }
 
 /// What `halter resume` takes.

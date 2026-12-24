@@ -9,10 +9,11 @@ use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_jobs::StoreJobs;
 use halter_core::event::{Entry, Line, ToolStatus};
+use halter_core::job_ending::JobEnding;
 use halter_core::receipt::{FilesUntouched, LeftAloneReason, NotTracked, RestoreAction};
 use halter_core::record::{Record, read_lines};
 use halter_core::rewind_plan::other_calls::{OtherCall, calls_of_other_sessions};
-use halter_core::rewind_plan::{RewindPlan, RewindRequest, plan_rewind};
+use halter_core::rewind_plan::{Include, RewindPlan, RewindRequest, plan_rewind};
 use halter_core::workspace_path::WorkspacePath;
 use jiff::Timestamp;
 
@@ -98,7 +99,7 @@ async fn plan(
         lines,
         target: 0,
         now,
-        include_interrupted: false,
+        include: Include::default(),
     };
     within_3_seconds(plan_rewind(&request, others, jobs, &clock())).await
 }
@@ -224,6 +225,94 @@ async fn another_sessions_lost_snapshot_leaves_only_what_was_beside_it_alone() {
     let left_alone: Vec<_> = planned.left_alone.iter().map(|(path, _)| path).collect();
     assert_eq!(restored, [&WorkspacePath::new("apart").unwrap()]);
     assert_eq!(left_alone, [&WorkspacePath::new("beside").unwrap()]);
+}
+
+fn start_job(record: &mut Record, second: i64, before: &str) {
+    let started = Entry::JobStarted {
+        job: 1,
+        call_id: "call".to_owned(),
+        command: "npm run dev".to_owned(),
+        ports: Vec::new(),
+        output_file: "outputs/job-1.txt".to_owned(),
+        workspace_before: Some(before.to_owned()),
+    };
+    let written = record.append(at(second), started);
+    written.expect("the scratch folder is writable");
+}
+
+fn end_job(record: &mut Record, second: i64, ending: JobEnding, after: &str) {
+    let ended = Entry::JobEnded {
+        job: 1,
+        ending,
+        ran_ms: None,
+        output_bytes: None,
+        network: None,
+        workspace_after: Some(after.to_owned()),
+    };
+    let written = record.append(at(second), ended);
+    written.expect("the scratch folder is writable");
+}
+
+#[tokio::test]
+async fn what_changed_while_a_job_of_another_session_ran_is_left_alone() {
+    let scratch = Scratch::new();
+    let work = scratch.path("work");
+    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
+    within_3_seconds(jobs.open(&clock())).await.unwrap();
+    let mut own = session(&scratch, "own", "work");
+    // One job ended, one still runs, one died with Halter and one was found cut off later.
+    let [mut ended, mut running, mut died, mut found] =
+        ["ended", "running", "died", "found"].map(|id| session(&scratch, id, "work"));
+    let mut snapshots = vec![snapshot(&jobs, "own").await];
+    for (second, name) in [(10, "a"), (20, "b"), (30, "c"), (40, "d"), (50, "e")] {
+        begin(&mut own, second, snapshots.last().unwrap());
+        fs::write(work.join(name), "new").unwrap();
+        snapshots.push(snapshot(&jobs, "own").await);
+        end(&mut own, second + 5, snapshots.last().unwrap());
+    }
+    start_job(&mut ended, 11, &snapshots[0]);
+    end_job(&mut ended, 13, JobEnding::StoppedByModel, &snapshots[1]);
+    start_job(&mut died, 21, &snapshots[1]);
+    drop(died);
+    let record = sessions(&scratch).join("died/record.jsonl");
+    let record = fs::File::options().append(true).open(record).unwrap();
+    let last_written = SystemTime::try_from(at(23)).unwrap();
+    record.set_modified(last_written).unwrap();
+    start_job(&mut found, 31, &snapshots[2]);
+    let resumed = serde_json::json!({
+        "type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
+        "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
+        "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null},
+    });
+    let resumed = serde_json::from_value(resumed).unwrap();
+    found.append(at(33), resumed).unwrap();
+    end_job(&mut found, 33, JobEnding::CutOff, &snapshots[5]);
+    start_job(&mut running, 41, &snapshots[3]);
+    let lines = read_lines(&sessions(&scratch), "own").unwrap();
+    let now = snapshots.last().unwrap();
+
+    let others =
+        calls_of_other_sessions(&sessions(&scratch), &work, "own", at(0), (now, at(60))).unwrap();
+    let planned = plan(&jobs, &lines, now, &others).await.unwrap();
+
+    let left_alone: Vec<_> = planned
+        .left_alone
+        .iter()
+        .map(|(path, why)| (path.to_string(), why.clone()))
+        .collect();
+    let by = |session: &str| LeftAloneReason::OtherSession {
+        session_id: session.to_owned(),
+    };
+    let expected = [
+        ("a", by("ended")),
+        ("b", LeftAloneReason::CutOff),
+        ("c", LeftAloneReason::CutOff),
+        ("d", by("running")),
+        ("e", by("running")),
+    ]
+    .map(|(path, why)| (path.to_owned(), why));
+    assert_eq!(left_alone, expected);
+    assert_eq!(planned.restore, []);
 }
 
 #[test]

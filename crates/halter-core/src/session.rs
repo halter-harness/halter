@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
-use self::session_jobs::SessionJobs;
+use self::session_jobs::{SessionJobs, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
@@ -58,6 +58,7 @@ use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
+use crate::job_ending::JobEnding;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
@@ -952,6 +953,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    let snapshots = checkpoints.snapshots().cloned();
     let session = Session {
         checkpoints,
         previewed: None,
@@ -982,6 +984,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         inbox: Inbox {
             jobs: SessionJobs::new(
                 parts.sandbox.filter(|_| parts.offers_jobs),
+                snapshots,
                 parts.workspace.clone(),
                 outputs,
                 parts.clock.clone(),
@@ -1307,19 +1310,71 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Stops every job of a session that `ended` so, and writes how each one ended. The session's own
-    /// failure counts before one to write these lines.
+    /// Stops every job of a session that `ended` so, and writes how each one ended, with a snapshot
+    /// after them unless the session failed. Its own failure counts before one to write these lines.
     pub(crate) async fn close_jobs<T>(
         &mut self,
         ended: Result<T, SessionError>,
     ) -> Result<T, SessionError> {
-        let lines = self.inbox.jobs.close().await;
-        for line in lines {
-            if let Err(error) = self.write(line).await {
-                return ended.and(Err(error));
+        let limit = ended.is_ok().then_some(SNAPSHOT_GRACE);
+        let stopped = self.stop_all_jobs(JobEnding::SessionClosed, limit).await;
+        ended.and_then(|value| stopped.map(|_| value))
+    }
+
+    /// Stops every job, to count as ended as `ending`, and writes how each one ended. One snapshot
+    /// is taken after all of them, unless it is not ready in `limit` or there is no limit. Returns
+    /// it, or why it failed, which gets its line. It is none when nothing ran or none was taken.
+    async fn stop_all_jobs(
+        &mut self,
+        ending: JobEnding,
+        limit: Option<Duration>,
+    ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
+        let ended = self.inbox.jobs.stop_all(ending).await;
+        let any_ran = ended.iter().any(|ended| ended.ran.is_some());
+        let taken = match limit.filter(|_| any_ran) {
+            None => None,
+            Some(limit) => {
+                let taking = in_time(self.checkpoints.take(&self.clock), limit, &self.clock);
+                if let Some(taken) = taking.await {
+                    taken
+                } else {
+                    let failure = CheckpointFailure::TimedOut;
+                    self.checkpoints.tell_of_failure(failure.clone());
+                    Some(Err(failure))
+                }
             }
+        };
+        let after = taken.as_ref().and_then(|taken| taken.as_ref().ok());
+        let after = after.map(String::as_str);
+        for line in self.inbox.jobs.lines_of_all(ended, after) {
+            self.write(line).await?;
         }
-        ended
+        if let Some(Err(failure)) = &taken {
+            self.write(Entry::CheckpointFailed {
+                call_id: None,
+                failure: failure.clone(),
+            })
+            .await?;
+        }
+        Ok(taken)
+    }
+
+    /// Writes that each job was cut off that ran when an earlier process was killed. The jobs were
+    /// killed with it, and none is started again. No snapshot is taken for them: a rewind takes what
+    /// changed up to the next one for changes beside them.
+    pub(crate) async fn write_cut_off_jobs(&mut self) -> Result<(), SessionError> {
+        for job in jobs_without_an_end(&self.log.lines) {
+            self.write(Entry::JobEnded {
+                job,
+                ending: JobEnding::CutOff,
+                ran_ms: None,
+                output_bytes: None,
+                network: None,
+                workspace_after: None,
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// Sets the user's check, if they named one, and runs the session's first prompt.
@@ -1351,9 +1406,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         self.run_turns(1).await
     }
 
-    /// Writes the `session_resumed` line, sets the user's check if they named another, finishes a
-    /// rewind that was cut off, then takes the step a resume worked out and carries the prompt on
-    /// from there.
+    /// Writes the `session_resumed` line and those of the jobs that were cut off, sets the user's check
+    /// if they named another, finishes a rewind that was cut off, then takes the step a resume worked
+    /// out and carries the prompt on from there.
     pub(crate) async fn resume(
         &mut self,
         resumed: Entry,
@@ -1361,21 +1416,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         check: Option<String>,
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
+        self.write_cut_off_jobs().await?;
         self.set_check(check).await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
         self.carry_on(step).await
     }
 
-    /// Writes the `session_resumed` line, finishes a rewind that was cut off, waits for the
-    /// person to say what happens to a prompt that was cut off, if there is one, and then takes
-    /// prompts until the session is closed.
+    /// Writes the `session_resumed` line and those of the jobs that were cut off, finishes a rewind
+    /// that was cut off, waits for the person to say what happens to a prompt that was cut off, if
+    /// there is one, and then takes prompts until the session is closed.
     pub(crate) async fn reopen(
         &mut self,
         resumed: Entry,
         cut_off: Option<Step>,
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
+        self.write_cut_off_jobs().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;
@@ -1963,6 +2020,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     ControlFlow::Continue(before) => before,
                     ControlFlow::Break(ends) => return Ok(ends),
                 };
+                let before = self.checkpoints.newest_before(before);
                 let line = started(&call.id, call.name.clone(), input.clone(), None, before);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
@@ -2616,7 +2674,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | Ending::Signalled(_)
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_)
-            | Ending::ClosedFileOpened(_) => None,
+            | Ending::ClosedFileOpened(_)
+            | Ending::DiskFilled(_) => None,
         };
         if let Some(paused) = paused {
             on_a_new_line(&mut run.output);
@@ -2823,6 +2882,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
+        let before = self.checkpoints.newest_before(before);
         let line = started(&call_id, name.clone(), input.clone(), hashes, before);
         self.write(line).await?;
         let mut made = self

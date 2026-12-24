@@ -270,6 +270,14 @@ def test_a_change_of_many_paths_is_named_only_when_each_is() -> None:
     assert outcome(change, before, worked, half_back, receipt()) is Outcome.DAMAGED
 
 
+def test_a_change_where_nothing_was_saved_yet_is_named() -> None:
+    change = Change("a change", Maker.HALTER, ("src/one",), Outcome.NAMED)
+    before, worked = {"src/one": ONE}, {"src/one": TWO}
+    told = receipt()
+    told["not_tracked"]["not_known"] = ["src"]
+    assert outcome(change, before, worked, worked, told) is Outcome.NAMED
+
+
 def test_a_deleted_folder_is_named_by_its_files() -> None:
     change = Change("a change", Maker.HALTER, ("one",), Outcome.NAMED)
     folder = Look("folder", 0o755, "")
