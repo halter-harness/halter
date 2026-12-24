@@ -1171,9 +1171,9 @@ mod tests {
         assert_eq!(cut_off, [left("x", whole.clone()), left("y", whole)]);
         // So does one that a later process closed.
         story.did.push(Did::JobWasCutOff(2, None));
-        story.did.push(Did::CallEnds(Some("after the job")));
-        let closed = story.plan("now");
-        assert_eq!(restored(&closed), [put_back("x", "3", "1")]);
+        story.did.push(Did::CallEnds(Some("now")));
+        let closed = restored(&story.plan("now"));
+        assert_eq!(closed, [put_back("x", "3", "1"), put_back("y", "2", "1")]);
     }
 
     #[test]
@@ -1221,6 +1221,18 @@ mod tests {
         story.target = 2;
         let plan = story.plan("d");
         assert_eq!(left_alone(&plan), [left("y", beside(&[1]))]);
+
+        // What changed before the target's first call is no change of the session's.
+        let did = vec![
+            Did::JobStarts(1, Some("a")),
+            Did::JobEnds(1, Some("b")),
+            Did::Call("c", "d"),
+        ];
+        let mut story = Story::new(ONE_MORE_EACH_TIME, did);
+        story.target = 4;
+        let plan = story.plan("d");
+        assert_eq!(restored(&plan), [put_back("z", "2", "1")]);
+        assert_eq!(left_alone(&plan), []);
     }
 
     #[test]
