@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ◫  view bill.pdf, page 1           ⧉
+   │  ✓ sent at 1385x866 in 0.2s
+   ◫  view bill.pdf, page 2           ⧉
+   │  ✓ sent at 1385x866 in 0.2s
+   │  Click it or press ⌃S to open it
+   │  in your viewer
+   ┆  waiting for the model, 2s
+   ┃    Add a message. Halter reads
+   esc esc stop          cost $0.0000
+--- fills
+
+
+
+
+
+
+
+
+
+
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+

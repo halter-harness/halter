@@ -14,20 +14,20 @@
       ⌃G             write in your editor          ⌃T             open the conversation in
       /              list the commands                            your pager
       @              add a file, such as a         ⌃Y             copy the latest reply
-                     picture or a PDF              drag           select and copy text
-      tab            complete a command or a       ⧉              click it to copy the text
-                     file's name                                  beside it
-      esc esc        rewind, if nothing is typed   ⌃L             redraw the screen
-                                                   ?              show this list
+                     picture or a PDF              ⌃S             open the newest picture
+      ⌃V             add the picture on the        drag           select and copy text
+                     clipboard                     ⧉              click it to copy the text
+      tab            complete a command or a                      beside it
+                     file's name                   ⌃L             redraw the screen
+      esc esc        rewind, if nothing is typed   ?              show this list
 
-      While Halter works
-                                                   Leaving
-      return         add a message
-      esc esc        stop the run                  ⌃D             quit, if nothing is typed
-      ⌃C             stop the run with one press   ⌃C ⌃C          quit, if nothing runs or is
-                                                                  typed
+
+      While Halter works                           Leaving
+
+      return         add a message                 ⌃D             quit, if nothing is typed
+      esc esc        stop the run                  ⌃C ⌃C          quit, if nothing runs or is
+      ⌃C             stop the run with one press                  typed
                                                    /quit          quit
-
 
 
 

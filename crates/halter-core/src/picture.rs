@@ -28,6 +28,22 @@ pub struct SavedPicture {
     pub source_sha256: String,
 }
 
+impl SavedPicture {
+    /// Whether its copy in the session in `session_folder` is still the picture that was saved there:
+    /// the same bytes, in no link, that start as a PNG or a JPEG does. Only such a file is safe to
+    /// open in a program of the user's.
+    pub fn is_intact(&self, session_folder: &Path) -> bool {
+        let starts: &[u8] = match self.format {
+            PictureFormat::Png => b"\x89PNG\r\n\x1a\n",
+            PictureFormat::Jpeg => &[0xff, 0xd8, 0xff],
+            // Halter saves no copy in these.
+            PictureFormat::Gif | PictureFormat::WebP => return false,
+        };
+        read_unchanged(&session_folder.join(&self.file), self.bytes, &self.sha256)
+            .is_some_and(|bytes| bytes.starts_with(starts))
+    }
+}
+
 /// A picture in a request to a model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Picture {

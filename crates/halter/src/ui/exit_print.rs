@@ -42,6 +42,7 @@ pub(crate) fn exit_print(
     let layout = Layout {
         view: state.view,
         spacing: Spacing::Roomy,
+        picture_hint: None,
     };
     let mut lines =
         conversation_lines(&state.items, Activity::Idle, now, width, layout, theme).lines;
@@ -248,6 +249,7 @@ mod tests {
             Layout {
                 view: View::Folded,
                 spacing: Spacing::Roomy,
+                picture_hint: None,
             },
             &DARK,
         )
