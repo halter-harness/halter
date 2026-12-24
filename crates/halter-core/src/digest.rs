@@ -16,7 +16,7 @@ mod standing;
 mod what_ran;
 
 pub(crate) use shortening::fitting;
-pub(crate) use what_ran::in_workspace;
+pub(crate) use what_ran::{called, end, in_workspace};
 
 /// Where commands find the results that Halter saved, by a call's number.
 const FILES_LINE: &str = "Each result of a call that ran is a file: $HALTER_OUTPUTS/<number>.txt";
@@ -164,7 +164,7 @@ fn notes_section(notes: Option<DigestNotes<'_>>) -> String {
 const OTHER_LINE_ENDS: [char; 6] = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
 /// `text` with each line set in, and a line break at its end.
-fn set_in(text: &str) -> String {
+pub(crate) fn set_in(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace(OTHER_LINE_ENDS, "\n");
     let mut lines = String::new();
     for line in text.lines().map(str::trim_end) {
