@@ -23,10 +23,11 @@ pub struct SavedResults {
 /// the line `after_seq` and up to `through_seq`, and each of the user's messages up to there that is
 /// longer than `most_characters` or came with the text of a file that has no copy.
 ///
-/// Each file is `<number>.txt`, with the text as the record holds it. The full output of a long
-/// command has its file already and keeps it. A call that never ran gets none, since the digest says
-/// all of it. What can't be saved is left out of the answer, and the rest is saved. Doing it again
-/// changes nothing, so a session that stopped part way starts over. It waits for the disk.
+/// Each file is `<number>.txt`, with the text as the record holds it. A long output has its file
+/// already and keeps it, and what the model was shown of it goes to `<number>-shown.txt`. A call that
+/// never ran gets none, since the digest says all of it. What can't be saved is left out of the
+/// answer, and the rest is saved. Doing it again gives the same files and the same answer, so a
+/// session that stopped part way starts over. It waits for the disk.
 pub fn save_results(
     outputs: &OutputFolder,
     path: &[&Line],
@@ -42,7 +43,7 @@ pub fn save_results(
             | Entry::UserMessage { text, attached, .. } => {
                 let is_long = text.chars().count() > most_characters;
                 let is_needed = is_long || drops_a_text(text, attached);
-                if is_needed && is_saved(outputs, line.seq, text) {
+                if is_needed && is_saved(outputs, &file_name(line.seq), text) {
                     saved.messages.insert(line.seq);
                 }
             }
@@ -56,15 +57,11 @@ pub fn save_results(
                     continue;
                 };
                 let number = call.number;
-                let name = file_name(number);
-                let has_own_file = output_file.as_deref()
-                    == Some(format!("{OUTPUTS_FOLDER}/{name}").as_str())
-                    && outputs.path().join(&name).is_file();
-                let result = if has_own_file {
-                    let is_whole = !output.contains(&part_is_in(number));
-                    Some(whole_if(is_whole))
+                let result = if *bytes_left_out == 0 {
+                    // Also when it has a file already, which can lack what came after the output.
+                    is_saved(outputs, &file_name(number), output).then_some(SavedResult::Whole)
                 } else {
-                    is_saved(outputs, number, output).then(|| whole_if(*bytes_left_out == 0))
+                    long_output(outputs, number, output, output_file.as_deref())
                 };
                 if let Some(result) = result {
                     saved.results.insert(number, result);
@@ -76,10 +73,28 @@ pub fn save_results(
     saved
 }
 
-fn is_saved(outputs: &OutputFolder, number: u64, text: &str) -> bool {
-    outputs
-        .save_once(&file_name(number), text.as_bytes())
-        .is_ok()
+/// Saves what the model was shown of a long output, beside the file that holds the output when that
+/// is still there.
+fn long_output(
+    outputs: &OutputFolder,
+    number: u64,
+    shown: &str,
+    output_file: Option<&str>,
+) -> Option<SavedResult> {
+    let name = file_name(number);
+    let has_shown = is_saved(outputs, &format!("{number}-shown.txt"), shown);
+    let has_own_file = output_file == Some(format!("{OUTPUTS_FOLDER}/{name}").as_str())
+        && outputs.path().join(&name).is_file();
+    if has_own_file {
+        let has_all = !shown.contains(&part_is_in(number));
+        Some(SavedResult::Long { has_all, has_shown })
+    } else {
+        has_shown.then_some(SavedResult::Shown)
+    }
+}
+
+fn is_saved(outputs: &OutputFolder, name: &str, text: &str) -> bool {
+    outputs.save_once(name, text.as_bytes()).is_ok()
 }
 
 /// How the shown part of an output ends when a limit stopped the saving of the rest.
@@ -88,12 +103,4 @@ fn part_is_in(number: u64) -> String {
         .split_once("{saved}")
         .unwrap_or_default();
     end.replace("{file}", &file_name(number))
-}
-
-fn whole_if(is_whole: bool) -> SavedResult {
-    if is_whole {
-        SavedResult::Whole
-    } else {
-        SavedResult::Part
-    }
 }

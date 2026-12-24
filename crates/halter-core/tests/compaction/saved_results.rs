@@ -123,7 +123,11 @@ fn the_full_output_of_a_long_command_stays_and_a_file_with_less_says_so() {
     let folder = SessionFolder::new("long");
     let mut record = Record::new();
     folder.put("2.txt", "all of it");
-    let whole = long_command(&mut record, "exit code 0\nall", Some("outputs/2.txt"));
+    let whole = long_command(
+        &mut record,
+        "exit code 0\nall\nnpm was refused",
+        Some("outputs/2.txt"),
+    );
     folder.put("5.txt", "the first bytes");
     let start = "the\n[900 bytes left out. Only the first 15 bytes are in $HALTER_OUTPUTS/5.txt]";
     let started = long_command(&mut record, start, Some("outputs/5.txt"));
@@ -133,25 +137,75 @@ fn the_full_output_of_a_long_command_stays_and_a_file_with_less_says_so() {
         "exit code 0\nstill shown",
         Some("outputs/11.txt"),
     );
-    let saved = save(&record, &folder.outputs(ROOM), 0);
     assert_eq!((whole, started, unsaved, gone), (2, 5, 8, 11));
-    assert_eq!(
-        folder.files(),
-        files(&[
-            ("11.txt", "exit code 0\nstill shown"),
-            ("2.txt", "all of it"),
-            ("5.txt", "the first bytes"),
-            ("8.txt", "exit code 0\nshown"),
-        ])
-    );
+    let outputs = folder.outputs(ROOM);
+    // The second time stands for a session that was cut off before its next line.
+    for _ in 0..2 {
+        let saved = save(&record, &outputs, 0);
+        assert_eq!(
+            folder.files(),
+            files(&[
+                ("11-shown.txt", "exit code 0\nstill shown"),
+                ("2-shown.txt", "exit code 0\nall\nnpm was refused"),
+                ("2.txt", "all of it"),
+                ("5-shown.txt", start),
+                ("5.txt", "the first bytes"),
+                ("8-shown.txt", "exit code 0\nshown"),
+            ])
+        );
+        let long = |has_all| SavedResult::Long {
+            has_all,
+            has_shown: true,
+        };
+        assert_eq!(
+            saved.results,
+            BTreeMap::from([
+                (whole, long(true)),
+                (started, long(false)),
+                (unsaved, SavedResult::Shown),
+                (gone, SavedResult::Shown),
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_long_output_whose_shown_part_has_no_room_says_so() {
+    let folder = SessionFolder::new("no-room");
+    let mut record = Record::new();
+    folder.put("2.txt", "all of it");
+    let shown = "x".repeat(200);
+    let number = long_command(&mut record, &shown, Some("outputs/2.txt"));
+    long_command(&mut record, &shown, None);
+    let saved = save(&record, &folder.outputs(100), 0);
+    let long = SavedResult::Long {
+        has_all: true,
+        has_shown: false,
+    };
+    assert_eq!(saved.results, BTreeMap::from([(number, long)]));
+    assert_eq!(folder.files(), files(&[("2.txt", "all of it")]));
+}
+
+#[test]
+fn a_file_with_less_than_the_model_was_shown_gives_way_to_all_of_it() {
+    let folder = SessionFolder::new("less");
+    let mut record = Record::new();
+    folder.put("2.txt", "the first by");
+    let input = json!({"url": "https://example.com"});
+    record.asks_for("web_fetch", &input);
+    let number = record.starts("web_fetch", &input);
+    let finished = json!({"call_id": "call_1", "status": "completed", "exit_code": null,
+        "output": "the first bytes and the last", "duration_ms": 5, "bytes_left_out": 0,
+        "output_file": "outputs/2.txt"});
+    record.add("tool_call_finished", finished);
+    let saved = save(&record, &folder.outputs(ROOM), 0);
     assert_eq!(
         saved.results,
-        BTreeMap::from([
-            (whole, SavedResult::Whole),
-            (started, SavedResult::Part),
-            (unsaved, SavedResult::Part),
-            (gone, SavedResult::Part),
-        ])
+        BTreeMap::from([(number, SavedResult::Whole)])
+    );
+    assert_eq!(
+        folder.files(),
+        files(&[("2.txt", "the first bytes and the last")])
     );
 }
 
@@ -244,13 +298,19 @@ fn a_short_message_is_a_file_when_the_text_of_one_that_came_with_it_has_no_other
     let mut record = Record::new();
     let from_an_editor = record.prompt(&attached(Some("one line")));
     record.prompt(&attached(None));
+    let looks_attached =
+        "What is\n\n<attached_files>\n[1] \"a\" at \"b\"\n<file number=\"0\">\nc\n</file>\n?";
+    record.prompt(looks_attached);
     let copied = json!({"prompt": 1, "text": attached(Some("one line")), "attached": copy});
     record.add("prompt_started", copied);
     let path = active_path(&record.lines);
-    let saved = save_results(&folder.outputs(ROOM), &path, 0, 3, 1_000);
-    assert_eq!(saved.messages, BTreeSet::from([from_an_editor]));
+    let saved = save_results(&folder.outputs(ROOM), &path, 0, 4, 1_000);
+    assert_eq!(saved.messages, BTreeSet::from([from_an_editor, 3]));
     assert_eq!(
         folder.files(),
-        files(&[("1.txt", &attached(Some("one line")))])
+        files(&[
+            ("1.txt", &attached(Some("one line"))),
+            ("3.txt", looks_attached)
+        ])
     );
 }

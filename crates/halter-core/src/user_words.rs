@@ -96,7 +96,8 @@ fn shortened_skill(skill: &str, most: usize, rest_is_in: &str) -> String {
 /// Whether a file came with the message whose text is in no saved copy, so that the block drops it.
 pub(crate) fn drops_a_text(written: &str, attached: &[MessageFile]) -> bool {
     let has_copy = |number: &usize| {
-        let file = attached.get(number - 1);
+        // A user can write text of the same form, with any number in it.
+        let file = number.checked_sub(1).and_then(|at| attached.get(at));
         file.is_some_and(|file| !saved_copies(file).is_empty())
     };
     !numbers_with_text(written).iter().all(has_copy)
