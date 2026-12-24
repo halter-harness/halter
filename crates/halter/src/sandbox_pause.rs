@@ -32,9 +32,9 @@ mod macos;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Processes;
 #[cfg(target_os = "linux")]
-use linux::{Holds, Watch};
+use linux::{Holds, Watch, are_all};
 #[cfg(target_os = "macos")]
-use macos::{Holds, Watch};
+use macos::{Holds, Watch, are_all};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{ListNumbers, Processes};
 
@@ -264,10 +264,7 @@ impl PausePipes {
                     }
                 }
                 LOOK => {
-                    if pause.as_ref().is_some_and(Pause::has_moved) {
-                        line.tell_of_a_move();
-                    }
-                    if !line.tell_of_a_look() {
+                    if !look(line, pause.as_ref()) {
                         break;
                     }
                 }
@@ -281,6 +278,15 @@ impl PausePipes {
         end(pause, &mut processes);
         *line.phase() = Phase::Off;
     }
+}
+
+/// Tells Halter whether something in `pause` has moved, and that this look is over. Returns false
+/// when Halter reads no more.
+fn look(line: &Line, pause: Option<&Pause>) -> bool {
+    if pause.is_some_and(Pause::has_moved) {
+        line.tell_of_a_move();
+    }
+    line.tell_of_a_look()
 }
 
 /// Ends `pause`, if there is one.
@@ -307,8 +313,7 @@ impl Pause {
     fn begin(line: &Line, processes: &mut Processes) -> Result<Pause, PauseAnswer> {
         // This runs in its own process, outside the clock Halter passes around.
         let end = Instant::now() + PAUSE_LIMIT;
-        let seen = processes.others(line, end);
-        let seen = seen.map_err(|_| PauseAnswer::NotPaused)?;
+        let seen = first_look(line, processes, end).ok_or(PauseAnswer::NotPaused)?;
         let stopped = seen
             .into_iter()
             .filter(|other| other.state == State::Stopped);
@@ -370,7 +375,8 @@ impl Pause {
                 // A process that one of them was starting may have been passed over, so a second
                 // look has to see the same ones.
                 Ok((Kept::All, now)) => {
-                    if seen_still.as_ref() == Some(&now) {
+                    // Another process may have woken one while the rest were looked at.
+                    if seen_still.as_ref() == Some(&now) && are_all(&now) && !self.has_moved() {
                         self.stopped = now;
                         return PauseAnswer::Paused;
                     }
@@ -421,6 +427,18 @@ impl Pause {
     }
 }
 
+/// Every other process in the sandbox. A look that fails is taken again, and there is none at all
+/// when `end` or another request over `line` comes first.
+fn first_look(line: &Line, processes: &mut Processes, end: Instant) -> Option<Vec<Other>> {
+    while Instant::now() < end && !line.has_request() {
+        if let Ok(others) = processes.others(line, end) {
+            return Some(others);
+        }
+        thread::sleep(BETWEEN_LOOKS);
+    }
+    None
+}
+
 /// Whether nothing can wake the stopped processes.
 enum Kept {
     /// Nothing can.
@@ -437,6 +455,10 @@ enum Kept {
 struct Other {
     pid: Pid,
     state: State,
+    /// How many system calls it has made. One that ran and stopped again in between made more, since
+    /// it takes one to start, wake or stop a process.
+    #[cfg(target_os = "macos")]
+    system_calls: i32,
 }
 
 /// What the threads of a process do. When they differ, the later one here counts.
@@ -461,6 +483,7 @@ fn signal(pid: Pid, signal: Signal) {
 mod tests {
     use std::io::{self, PipeReader, PipeWriter};
     use std::os::fd::OwnedFd;
+    use std::process::Command;
 
     use super::*;
 
@@ -474,7 +497,7 @@ mod tests {
     };
 
     /// A line in this phase, and Halter's ends of its pipes.
-    fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
+    pub(super) fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
         let (requests, halter) = io::pipe().unwrap();
         let (answers, inside) = io::pipe().unwrap();
         let line = Line {
@@ -491,6 +514,31 @@ mod tests {
         let mut told = Vec::new();
         answers.read_to_end(&mut told).unwrap();
         told
+    }
+
+    #[test]
+    fn a_look_tells_of_a_process_that_ended_before_it() {
+        let (line, _halter, answers) = line(HELD);
+        let mut child = Command::new("sleep").arg("1000").spawn().unwrap();
+        let pid = Pid::from_raw(child.id().cast_signed());
+        let watch = Watch::new(&[Other {
+            pid,
+            state: State::Stopped,
+            #[cfg(target_os = "macos")]
+            system_calls: 0,
+        }]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let pause = Pause {
+            stopped_before: Vec::new(),
+            stopped: Vec::new(),
+            holds: Holds::default(),
+            watch: Some(watch.unwrap()),
+        };
+
+        assert!(look(&line, Some(&pause)));
+        assert!(look(&line, None));
+        assert_eq!(told(line, answers), [MOVED, LOOKED, LOOKED]);
     }
 
     #[test]

@@ -48,6 +48,11 @@ impl Processes {
     }
 }
 
+/// Whether there are no others than `seen`. The one signal has reached them all.
+pub(super) fn are_all(_seen: &[Other]) -> bool {
+    true
+}
+
 fn others() -> io::Result<Vec<Other>> {
     let me = Pid::this();
     let mut others = Vec::new();

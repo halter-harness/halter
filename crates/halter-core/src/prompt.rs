@@ -108,7 +108,7 @@ mod tests {
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
-    use crate::handover_notes::NOTES_REQUEST;
+    use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
         CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE, MOVED_REASON,
         NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
@@ -296,7 +296,7 @@ mod tests {
 
     /// What the model is asked before turns leave its view, and what stands in their place for a
     /// made-up session.
-    fn texts_after_a_compaction() -> [(&'static str, Vec<u8>); 3] {
+    fn texts_after_a_compaction() -> [(&'static str, Vec<u8>); 4] {
         let lines: Vec<Line> = include_str!("../tests/fixtures/long_run_record.jsonl")
             .lines()
             .map(|line| serde_json::from_str(line).expect("the fixture holds record lines"))
@@ -322,6 +322,10 @@ mod tests {
             (
                 "Request for notes before a compaction",
                 NOTES_REQUEST.as_bytes().to_vec(),
+            ),
+            (
+                "What the user asks to keep in those notes",
+                KEEP_REQUEST.as_bytes().to_vec(),
             ),
             ("A digest of a made-up session", digest.into_bytes()),
             (

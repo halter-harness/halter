@@ -61,7 +61,8 @@ use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
-    DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
+    DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, StopReason,
+    Usage,
 };
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
@@ -193,6 +194,9 @@ pub enum Event {
         /// The new text.
         text: String,
     },
+    /// How far a model on this machine is with the call that runs, before its reply begins. It is
+    /// for watching only and never recorded.
+    ModelProgress(ModelProgress),
     /// Output from a running command as it arrives, for watching only.
     ///
     /// It is never recorded: the call's `tool_call_finished` line holds what the model reads. A
@@ -281,6 +285,14 @@ pub enum Command {
         call_id: String,
         /// Run it once, or don't run it.
         decision: Decision,
+    },
+    /// Take the older turns out of the model's view before its next turn, however far under its limit
+    /// the session is. A `compacted` line answers it. With no older turn to take out by then, nothing
+    /// happens. One that comes while a prompt runs acts in that prompt, and else in the next one of
+    /// this process. When a cancel or a cap stops it, it acts in the prompt after that.
+    Compact {
+        /// What the model is asked to keep in its notes, in the user's words.
+        keep: Option<String>,
     },
     /// Say what a rewind would do, and do none of it. A `RewindPreview` or a `RewindRefused`
     /// answers it. It is dropped while a prompt runs.
@@ -966,6 +978,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             cancel_waiting: false,
             closing: false,
             open_question: None,
+            asked_to_compact: None,
         },
         workspace: parts.workspace,
         prompt: last_prompt,
@@ -3152,6 +3165,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let time_left = self.limits.time_left(self.prompt_time());
         let out_of_time = self.clock.sleep(time_left);
         let (sink, mut deltas) = DeltaSink::channel();
+        let mut progress = sink.progress();
         let call = self.model.call(request, &sink);
         tokio::pin!(out_of_time, call);
         let ended = loop {
@@ -3167,6 +3181,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Arrival::Decide { .. } => {}
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
+                // Before the text, which ends it.
+                Ok(()) = progress.changed() => {
+                    let newest = *progress.borrow_and_update();
+                    self.log.unsent.extend(newest.map(Event::ModelProgress));
+                }
                 Some(text) = deltas.recv() => {
                     self.log.unsent.push_back(Event::MessageDelta { turn, attempt, text });
                 }
@@ -3434,6 +3453,14 @@ struct Inbox<C> {
     closing: bool,
     /// The question a cut-off prompt was carried on with, until its call's turn comes.
     open_question: Option<OpenQuestion>,
+    /// A compaction that the user asked for, until the next turn.
+    asked_to_compact: Option<AskedToCompact>,
+}
+
+/// What came with the ask for a compaction.
+struct AskedToCompact {
+    /// What the model is to keep in its notes.
+    keep: Option<String>,
 }
 
 /// A question that was open when the session stopped, which the person can answer as soon as
@@ -3739,6 +3766,9 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::Compact { keep }) => {
+                    self.asked_to_compact = Some(AskedToCompact { keep });
+                }
                 Some(Command::Cancel | Command::CarryOn | Command::Decide { .. }) => {}
                 Some(Command::Close) | None => return None,
             }
@@ -3767,6 +3797,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 Some(Command::Change(change)) => {
                     return Some(WithCutOff::Line(changed(change)));
                 }
+                Some(Command::Compact { keep }) => {
+                    self.asked_to_compact = Some(AskedToCompact { keep });
+                    continue;
+                }
                 // No question is open before the prompt is carried on.
                 Some(Command::Decide { .. }) => continue,
                 Some(Command::Close) | None => return None,
@@ -3787,6 +3821,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             | Command::ReadDifferences(_)
             | Command::ReadChanges
             | Command::Rewind(_) => None,
+            Command::Compact { keep } => {
+                self.asked_to_compact = Some(AskedToCompact { keep });
+                None
+            }
             Command::Close => {
                 self.closing = true;
                 Some(Arrival::Cancel)
@@ -3822,6 +3860,7 @@ pub(crate) fn end_after(failure: &ModelFailure, lines: &[Line]) -> EndReason {
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::LocalModelStopped { .. }
         | ModelFailure::UnexpectedStatus { .. }
         | ModelFailure::BadReply { .. } => EndReason::ModelError {
             failure: failure.clone(),

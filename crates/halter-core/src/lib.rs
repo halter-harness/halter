@@ -18,7 +18,7 @@ pub mod clearing;
 pub mod clock;
 mod command_walk;
 pub mod compacted_line;
-mod compacted_view;
+pub mod compacted_view;
 pub mod compaction;
 pub mod context;
 #[cfg(feature = "crash-points")]
