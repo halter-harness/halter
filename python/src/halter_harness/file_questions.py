@@ -200,8 +200,9 @@ def how_it_ended(lines: Sequence[dict[str, Any]]) -> str | None:
     model call that failed for the request or the reply gives its own kind."""
     ends = [line for line in lines if line["type"] == "prompt_ended"]
     end = ends[-1]["reason"] if ends else None
-    # A background job that still ran is stopped, and has its line, after the prompt's end.
-    of_prompts = [line["type"] for line in lines if line["type"] != "job_ended"]
+    # A background job can end at any time, after the prompt too, and the snapshot then can fail.
+    beside = {"job_ended", "checkpoint_failed"}
+    of_prompts = [line["type"] for line in lines if line["type"] not in beside]
     if end != "completed" and of_prompts[-2:-1] == ["model_call_failed"]:
         # A provider that asks for a longer wait than is left ends the prompt at its time limit.
         return "model_error"

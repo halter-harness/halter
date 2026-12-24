@@ -286,8 +286,10 @@ def test_a_lost_session_is_paid_for_and_asked_again(
 def test_a_job_that_ends_after_the_prompt_hides_no_lost_model_call() -> None:
     lines: list[dict[str, Any]] = [
         {"type": "model_call_failed"},
+        {"type": "job_ended"},
         {"type": "prompt_ended", "reason": "time_cap"},
         {"type": "job_ended"},
+        {"type": "checkpoint_failed"},
     ]
 
     assert how_it_ended(lines) == "model_error"
