@@ -40,7 +40,7 @@ def sorted_trials(
     A trial is refused when its task is not one of the plan's, its digest differs from the split
     file's, or its agent is neither arm's. A job is refused when its tasks span two benchmarks or
     another job already ran its benchmark. Every planned task must have exactly the planned
-    number of tries in each arm, and every job must name the same Harbor version.
+    number of tries in each arm of `agent_arms`, and every job must name the same Harbor version.
     """
     task_of = {task.name: task for task in tasks}
     problems = [
@@ -58,7 +58,8 @@ def sorted_trials(
                 found[placed].append(trial)
     benchmarks = _benchmarks_of_jobs(jobs, task_of)
     problems += [problem for problem in benchmarks if isinstance(problem, str)]
-    problems += _missing_tries(found, tasks, tries_per_task)
+    arms = [arm for arm in Arm if arm in agent_arms.values()]
+    problems += _missing_tries(found, tasks, arms, tries_per_task)
     version = _harbor_version(jobs)
     if isinstance(version, list) or problems:
         return problems + (version if isinstance(version, list) else [])
@@ -110,6 +111,7 @@ def _benchmarks_of_jobs(
 def _missing_tries(
     found: Mapping[tuple[PlannedTask, Arm], Sequence[Trial]],
     tasks: Sequence[PlannedTask],
+    arms: Sequence[Arm],
     tries_per_task: int,
 ) -> list[str]:
     """Name each planned task and arm with another number of tries than the plan's."""
@@ -117,7 +119,7 @@ def _missing_tries(
         f"{task.benchmark}/{task.name} has {len(found.get((task, arm), ()))} tries of the {arm}, "
         f"the plan {tries_per_task}"
         for task in tasks
-        for arm in Arm
+        for arm in arms
         if len(found.get((task, arm), ())) != tries_per_task
     ]
 

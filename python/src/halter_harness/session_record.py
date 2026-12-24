@@ -77,8 +77,11 @@ class _WrongShape(Exception):
     """A field the eval tool reads is missing or of the wrong type."""
 
 
-def read_record(path: Path) -> SessionRecord | str | None:
+def read_record(path: Path, through_seq: int | None = None) -> SessionRecord | str | None:
     """Read a session record, say why it can't be read, or return None when it holds no line.
+
+    With `through_seq` only the lines up to the one with that number count, so the tokens are those
+    the session had used by then.
 
     None means the record has no complete line at all, which a kill right after Halter created
     the file leaves. The end reason is the last prompt's, or None when the session was killed
@@ -101,6 +104,8 @@ def read_record(path: Path) -> SessionRecord | str | None:
     if lines[0].get("type") != "session_started":
         return f"{path}: does not start with the session's first line"
     try:
+        if through_seq is not None:
+            lines = [line for line in lines if _field(line, "seq", int) <= through_seq]
         return _session_record(lines, _helper_records(path.parent, lines))
     except _WrongShape as error:
         return f"{path}: {error}"

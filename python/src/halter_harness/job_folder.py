@@ -64,6 +64,8 @@ class Trial:
     minutes: float
     result_sha256: str
     agent_dir: Path
+    # The name of the trial whose saved work this one graded again, or None for a trial of its own.
+    graded_again: str | None = None
 
 
 @dataclass(frozen=True)
@@ -277,7 +279,14 @@ def read_trial(job_name: str, folder: Path) -> Trial | str:
         minutes=(result.finished_at - result.started_at).total_seconds() / 60,
         result_sha256=_sha256_of(folder / RESULT_FILENAME),
         agent_dir=folder / "agent",
+        graded_again=_graded_again(result),
     )
+
+
+def _graded_again(result: TrialResult) -> str | None:
+    """The name of the trial a regrade took its files from, by the folder it read them in."""
+    source = result.config.source_trial
+    return source.path.name if source is not None and source.path is not None else None
 
 
 def _model_name(result: TrialResult) -> str | None:
