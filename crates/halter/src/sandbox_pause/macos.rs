@@ -4,7 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::{AsFd, RawFd};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::Args;
 use halter_core::sandbox::process_lists::{ProcessList, read_list};
@@ -28,9 +29,9 @@ const STARTS_IN_A_MS: u128 = 40;
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
 
-/// How many times to search for processes that are left once all have been killed. Each search ends
-/// a row of programs that start one another unless it comes while the next one is being made.
-const MOST_SEARCHES: usize = 100;
+/// How long the search for processes that are left may take. Halter gives a job that has to end two
+/// seconds, and the wait for one that takes no `SIGTERM` uses one of them.
+const SEARCH_LIMIT: Duration = Duration::from_millis(800);
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -154,27 +155,54 @@ impl Processes {
     }
 }
 
-/// Kills every other process in the sandbox. The caller has made sure that this process's signals
-/// can't leave it.
-///
-/// One signal to all of them would end this process too, and it misses a process that is just being
-/// made. A program that starts its successor and ends, again and again, could so outlive it. This
-/// looks for more until it finds none, or after [`MOST_SEARCHES`].
-pub(crate) fn kill_every_other() {
-    // All that are there at first get it at one moment, since a stopped one can run again when
-    // another ends.
-    let at_first: Vec<Other> = every_other().collect();
-    if at_first.is_empty() {
-        return;
-    }
-    for other in at_first {
+/// Kills all other processes that are in the sandbox now at one moment, since a stopped one can run
+/// again when another ends. The caller has made sure that this process's signals can't leave the
+/// sandbox.
+pub(crate) fn kill_all_at_once() {
+    let others: Vec<Other> = every_other().collect();
+    for other in others {
         signal(other.pid, Signal::SIGKILL);
     }
-    for _ in 0..MOST_SEARCHES {
-        let killed = every_other().map(|other| signal(other.pid, Signal::SIGKILL));
-        if killed.count() == 0 {
+}
+
+/// Kills every other process in the sandbox until it finds none, or for [`SEARCH_LIMIT`]. The caller
+/// has made sure that this process's signals can't leave the sandbox.
+///
+/// One signal to all of them would end this process too, and it misses a process that is just being
+/// made. A program that starts its successor and ends, again and again, could so outlive it.
+pub(crate) fn kill_every_other() {
+    // This runs in its own process, outside the clock Halter passes around.
+    let end = Instant::now() + SEARCH_LIMIT;
+    loop {
+        let mut found = false;
+        for other in every_other() {
+            found = true;
+            kill_with_successors(other.pid, end);
+        }
+        if !found || Instant::now() >= end {
             return;
         }
+    }
+}
+
+/// Kills the process `pid`, and each that one of those killed here was starting then.
+///
+/// A killed process first finishes the system call that it is in. So one that was starting another
+/// is gone only once the other shows, with one of the next numbers.
+fn kill_with_successors(pid: Pid, end: Instant) {
+    let mut left = vec![pid];
+    while let Some(pid) = left.pop() {
+        // This runs in its own process, outside the clock Halter passes around.
+        let killed = Instant::now();
+        signal(pid, Signal::SIGKILL);
+        while look_inside(pid).is_some() {
+            if Instant::now() >= end {
+                return;
+            }
+            thread::yield_now();
+        }
+        let number = pid.as_raw().unsigned_abs();
+        left.extend(started_since((number, killed)).map(|other| other.pid));
     }
 }
 
@@ -331,8 +359,6 @@ mod tests {
     use std::io::Read;
     use std::os::fd::OwnedFd;
     use std::process::Command;
-    use std::thread;
-    use std::time::Duration;
 
     use nix::sys::wait::{WaitPidFlag, waitpid};
 

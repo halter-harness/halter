@@ -23,7 +23,7 @@ use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
 use crate::sandbox_pause::{
-    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_every_other,
+    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_all_at_once, kill_every_other,
 };
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
@@ -236,6 +236,7 @@ fn end_a_job() {
 fn kill_the_paused() {
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
+    kill_all_at_once();
     kill_every_other();
     kill_everything();
 }
