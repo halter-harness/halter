@@ -215,7 +215,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
 
     /// Stops every job because the session closes, and returns how each one ended, once none of
     /// their processes is left.
-    pub async fn close(mut self) -> Vec<EndedJob> {
+    pub async fn close(&mut self) -> Vec<EndedJob> {
         let running: Vec<u32> = self.running().collect();
         for job in running {
             self.stop(job, JobEnding::SessionClosed);
