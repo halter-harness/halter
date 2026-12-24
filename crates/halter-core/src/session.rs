@@ -105,7 +105,7 @@ use crate::totals::{cost_usd, prompt_and_session_totals};
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
-use crate::workspace_loss::workspace_losses;
+use crate::workspace_loss::{WorkspaceLoss, findings_of, workspace_losses};
 
 /// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
 /// command that ran out of time is one a user may well want undone.
@@ -1006,7 +1006,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         },
         workspace: parts.workspace,
         prompt: last_prompt,
-        prompt_started: Timestamp::UNIX_EPOCH,
+        prompt_started: Duration::ZERO,
         opened: parts.clock.now(),
         clock: parts.clock,
         started: parts.started,
@@ -1169,7 +1169,9 @@ pub(crate) struct Session<C, M> {
     person: PersonAt,
     inbox: Inbox<C>,
     prompt: u32,
-    prompt_started: Timestamp,
+    /// When the prompt started, by the time the machine was awake. It moves on by each time that
+    /// does not count.
+    prompt_started: Duration,
     /// When this process took the session on.
     opened: Timestamp,
     /// When line 0 was written. A script file changed since was changed in this session.
@@ -1399,7 +1401,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         kept: KeptMessage,
     ) -> Result<EndReason, SessionError> {
         self.prompt = number;
-        self.prompt_started = self.clock.now();
+        self.prompt_started = self.clock.awake();
         // A cancel taken in while the last prompt ran, after its last step, was meant for it.
         self.inbox.cancel_waiting = false;
         self.write(Entry::PromptStarted {
@@ -1496,7 +1498,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Step::EndPrompt { end, .. } if self.owes_a_check(&end) => {
                 let prompt = self.prompt;
                 self.write(kept.during(prompt)).await?;
-                self.prompt_started = self.clock.now();
+                self.prompt_started = self.clock.awake();
                 self.run_turns(last_turn(&self.log.lines) + 1).await
             }
             Step::EndPrompt { prompt, end } => {
@@ -1525,7 +1527,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Takes the step a resume worked out and carries the prompt on from there.
     async fn carry_on(&mut self, step: Step) -> Result<EndReason, SessionError> {
         // The prompt's time starts again in each process.
-        self.prompt_started = self.clock.now();
+        self.prompt_started = self.clock.awake();
         match step {
             Step::NewPrompt { number, text } => self.run_prompt(number, text.into()).await,
             Step::EndPrompt { prompt, end } => {
@@ -2065,30 +2067,27 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             GateStep::Run => Vec::new(),
             GateStep::Ask(findings) => findings,
             GateStep::Refuse(text) => {
-                self.write(finished(
-                    call_id.to_owned(),
-                    ToolStatus::RefusedByBoundary,
-                    text,
-                ))
-                .await?;
+                self.refuse(call_id, text).await?;
                 return Ok(ControlFlow::Break(None));
             }
         };
         // Whether a command that loses files can be undone is known once the snapshot
-        // before it was tried.
+        // before it was tried, which can lack a part of the workspace.
         let mut before = None;
+        let mut unsaved = Vec::new();
         let losses = self.losses_to_ask_about(command);
         if !losses.is_empty() {
-            before = match self.checkpoint_before(Some(call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            before = match self.checkpoint_before(Some(call_id), &losses).await? {
+                Before::Ready { snapshot, lost } => {
+                    unsaved = lost;
+                    snapshot
+                }
                 Before::Ended(end) => {
                     let over = self.end_before(call_id.to_owned(), end).await?;
                     return Ok(ControlFlow::Break(over));
                 }
             };
-            if before.is_none() {
-                findings.extend_from_slice(&losses);
-            }
+            findings.extend_from_slice(&unsaved);
         }
         let shown = if findings.is_empty() {
             None
@@ -2109,8 +2108,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(shown)
         };
         if before.is_none() {
-            before = match self.checkpoint_before(Some(call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            before = match self.checkpoint_before(Some(call_id), &losses).await? {
+                Before::Ready { snapshot, lost } => {
+                    unsaved = lost;
+                    snapshot
+                }
                 Before::Ended(end) => {
                     let over = self.end_before(call_id.to_owned(), end).await?;
                     return Ok(ControlFlow::Break(over));
@@ -2123,14 +2125,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .as_ref()
                 .is_some_and(|shown| shown.findings.contains(loss))
         };
-        if before.is_none() && !losses.iter().all(was_shown) {
+        if !unsaved.iter().all(was_shown) {
             let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
-            self.write(finished(
-                call_id.to_owned(),
-                ToolStatus::RefusedByBoundary,
-                text,
-            ))
-            .await?;
+            self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
         // From here until the command has ended, no job may change a file that somebody looked at
@@ -2151,21 +2148,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await
         {
             self.inbox.jobs.go_on();
-            self.write(finished(
-                call_id.to_owned(),
-                ToolStatus::RefusedByBoundary,
-                text,
-            ))
-            .await?;
+            self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
         Ok(ControlFlow::Continue(before))
     }
 
+    /// Ends a call that the boundary refuses with `text` as its result.
+    async fn refuse(&mut self, call_id: &str, text: String) -> Result<(), SessionError> {
+        let status = ToolStatus::RefusedByBoundary;
+        self.write(finished(call_id.to_owned(), status, text)).await
+    }
+
     /// What a question says about files of the workspace that `command` would lose. Empty when it
     /// loses none or the user chose to go without checkpoints. A checkpoint may still bring the
     /// files back.
-    fn losses_to_ask_about(&self, command: &str) -> Vec<Finding> {
+    fn losses_to_ask_about(&self, command: &str) -> Vec<WorkspaceLoss> {
         if !self.checkpoints.asks_before_loss {
             return Vec::new();
         }
@@ -2209,7 +2207,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     asked_at,
                     reviewed,
                 } => {
-                    let from = self.clock.now();
+                    let spent = self.prompt_time();
                     let decided = match &call.checked {
                         Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
                             if self.gate.when_asked == WhenAsked::Ask =>
@@ -2234,7 +2232,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                             });
                         }
                     };
-                    self.leave_out_of_prompt_time(self.since(from));
+                    self.go_on_from_prompt_time(spent);
                     asked = Asked::AnsweredOnResume {
                         findings,
                         script_files,
@@ -2290,6 +2288,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
@@ -2306,7 +2305,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let shown = Shown {
             findings,
             script_files,
@@ -2749,9 +2748,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let (decision, decided_by) = self.wait_for_person(call_id).await?;
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let allowed = match decision {
             Decision::Allowed => self.allow_hosts(hosts),
             Decision::Refused => Vec::new(),
@@ -2882,8 +2882,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let before = match self.checkpoint_before(Some(&call_id)).await? {
-            Before::Ready(snapshot) => snapshot,
+        let before = match self.checkpoint_before(Some(&call_id), &[]).await? {
+            Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
@@ -2965,10 +2965,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when it
-    /// is none, once the process's first one has ended. Each failure gets its line, and the call goes on without a snapshot. The
-    /// prompt's time runs meanwhile.
-    async fn checkpoint_before(&mut self, call_id: Option<&str>) -> Result<Before, SessionError> {
+    /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when
+    /// it is none, once the process's first one has ended. Each failure gets its line, and the call
+    /// goes on without a snapshot. The prompt's time runs meanwhile. `losses` are what the call
+    /// would lose for good.
+    async fn checkpoint_before(
+        &mut self,
+        call_id: Option<&str>,
+        losses: &[WorkspaceLoss],
+    ) -> Result<Before, SessionError> {
         let left = self.limits.time_left(self.prompt_time());
         let Session {
             checkpoints,
@@ -3000,16 +3005,34 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             inbox,
             log,
             prompt,
+            workspace,
             ..
         } = self;
-        let taking = in_time(checkpoints.take(&*clock), left, &*clock);
-        let taken = match unless_cancelled(taking, inbox, log, &*clock, *prompt).await? {
+        let taking = async {
+            let taken = checkpoints.take(&*clock).await;
+            let not_known = match &taken {
+                Some(Ok(snapshot)) if !losses.is_empty() => {
+                    checkpoints.not_known(snapshot, &*clock).await
+                }
+                _ => None,
+            };
+            (taken, not_known)
+        };
+        let taking = in_time(taking, left, &*clock);
+        let taken = unless_cancelled(taking, inbox, log, &*clock, *prompt).await?;
+        let (taken, not_known) = match taken {
             None => return Ok(Before::Ended(EndReason::Cancelled)),
             Some(None) => return Ok(Before::Ended(EndReason::TimeCap)),
             Some(Some(taken)) => taken,
         };
+        let lost = losses.iter().filter(|loss| {
+            // Nothing is known to be saved when the snapshot can't be asked.
+            let not_known = not_known.as_ref();
+            not_known.is_none_or(|not_known| loss.may_reach(not_known, workspace))
+        });
+        let lost = findings_of(lost);
         let snapshot = self.snapshot_or_line(call_id, taken).await?;
-        Ok(Before::Ready(snapshot))
+        Ok(Before::Ready { snapshot, lost })
     }
 
     /// Takes the snapshot just after the call `call_id` ended, or a run of the user's check when it
@@ -3358,16 +3381,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// How long the prompt has run. Time in which the machine slept is not in it.
     fn prompt_time(&self) -> Duration {
-        self.since(self.prompt_started)
+        self.clock.awake().saturating_sub(self.prompt_started)
     }
 
-    /// Moves the prompt's start on by `waited`, so time spent on a question does not count.
-    fn leave_out_of_prompt_time(&mut self, waited: Duration) {
-        self.prompt_started = self
-            .prompt_started
-            .checked_add(waited)
-            .unwrap_or(self.prompt_started);
+    /// Goes on from `spent`, the prompt's time when a question was asked, so that the wait for its
+    /// answer does not count.
+    fn go_on_from_prompt_time(&mut self, spent: Duration) {
+        self.prompt_started = self.clock.awake().saturating_sub(spent);
     }
 
     /// The time since `then`. A clock stepped back counts as no time.
@@ -3706,7 +3728,11 @@ struct EditMade {
 /// What came of the snapshot before a call.
 enum Before {
     /// The call can start, with this snapshot before it, or none when none was taken.
-    Ready(Option<String>),
+    Ready {
+        snapshot: Option<String>,
+        /// What a question says of the files that the call would lose and the snapshot lacks.
+        lost: Vec<Finding>,
+    },
     /// The prompt ends for this reason, and the call does not start.
     Ended(EndReason),
 }

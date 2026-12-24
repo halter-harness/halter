@@ -12,6 +12,7 @@ use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::index_file::IndexFile;
 use crate::checkpoint_store::index_update::{drop_paths, next_batch, store_files};
 use crate::checkpoint_store::listing::list_workspace;
+use crate::checkpoint_store::not_known::NotKnown;
 use crate::checkpoint_store::repository_state::repository_state;
 use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, sort_paths};
@@ -156,7 +157,7 @@ fn update_store(
     Ok(SnapshotNote {
         left_out,
         unnamed: no_room.len() as u64,
-        not_known: Vec::new(),
+        not_known: NotKnown::default(),
         modes,
         repository: repository_state(git.workspace()),
     })

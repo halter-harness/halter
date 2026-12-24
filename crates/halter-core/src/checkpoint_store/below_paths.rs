@@ -8,6 +8,7 @@ use std::slice;
 
 use crate::checkpoint_store::ignore_rules::IgnoreRules;
 use crate::checkpoint_store::listing::Listing;
+use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
 use crate::checkpoint_store::snapshot::failure;
 use crate::checkpoint_store::store_git::why_it_failed;
 use crate::checkpoint_store::stored_tree::StoredTree;
@@ -25,8 +26,8 @@ pub(crate) struct BelowPaths {
     /// names counts as changed, and so does a pipe, a socket or a device where the snapshot
     /// `stored` has a file.
     pub(crate) listing: Listing,
-    /// The folders among or below them that nobody had looked at yet and nobody has now.
-    pub(crate) not_known: Vec<WorkspacePath>,
+    /// Where nobody has looked yet, now that these paths were looked at.
+    pub(crate) not_known: NotKnown,
 }
 
 /// What a few folders hold that nobody had looked at yet.
@@ -43,12 +44,12 @@ pub(crate) struct NewlyListed {
 ///
 /// Where a folder above one of them is no folder now, or is left out as a whole, that folder is
 /// looked at in place of the path. Fails when a folder turns into a link while it is listed. A path
-/// in a repository's `.git` stands for the folder of that repository. A folder that is `not_known`
-/// is not gone into.
+/// in a repository's `.git` stands for the folder of that repository. In a folder that is
+/// `not_known`, only the paths that are known all the same are looked at.
 pub(crate) fn list_below(
     git: &WorkspaceGit,
     paths: &BTreeSet<WorkspacePath>,
-    not_known: &[WorkspacePath],
+    not_known: &NotKnown,
     stored: &mut StoredTree<'_, '_>,
 ) -> Result<BelowPaths, CheckpointFailure> {
     let mut lister = Lister {
@@ -61,7 +62,7 @@ pub(crate) fn list_below(
     };
     let mut found: BTreeSet<WorkspacePath> = BTreeSet::new();
     for path in paths {
-        let Some(path) = lister.outside_gits_own(path) else {
+        let Some(path) = outside_gits_own(git, path) else {
             continue;
         };
         found.insert(lister.topmost_closed(&path)?.unwrap_or(path));
@@ -73,22 +74,47 @@ pub(crate) fn list_below(
         }
     }
     let mut level: Vec<WorkspacePath> = roots.iter().cloned().collect();
-    let mut still_not_known = Vec::new();
+    let places = not_known.places();
+    let is_looked_at = |path: &&WorkspacePath| roots.contains(path) || lies_in(path, &roots);
+    let mut still: Vec<_> = places
+        .iter()
+        .filter(|path| !is_looked_at(path))
+        .cloned()
+        .collect();
+    let mut known: BTreeSet<_> = not_known.known().iter().chain(&roots).cloned().collect();
     while !level.is_empty() {
         let folders = lister.sort_names(level)?;
         level = Vec::new();
         for folder in folders {
-            if not_known.binary_search(&folder).is_ok() {
-                still_not_known.push(folder);
+            // One that became a repository of its own is left out, and so it is known.
+            let is_place = places.binary_search(&folder).is_ok();
+            if is_place && matches!(lister.look_into(&folder)?, Inside::Names(_)) {
+                let is_there =
+                    |path: &&WorkspacePath| lies_at_or_in(path, slice::from_ref(&folder)).is_some();
+                let mut there = BTreeSet::new();
+                for path in not_known.known().iter().filter(is_there) {
+                    let closed = lister.topmost_closed(path)?;
+                    there.insert(closed.unwrap_or_else(|| path.clone()));
+                }
+                known.extend(there.iter().cloned());
+                level.extend(there);
+                still.push(folder);
             } else {
                 level.extend(lister.names_in(folder)?);
             }
         }
     }
+    still.sort();
+    // A path that was looked at says something new only in a place that is not known.
+    let is_in_a_place = |path: &&WorkspacePath| {
+        let folder = path.folder();
+        folder.is_some_and(|folder| lies_at_or_in(&folder, &still).is_some())
+    };
+    let not_known = NotKnown::new(&still, known.iter().filter(is_in_a_place));
     Ok(BelowPaths {
         roots,
         listing: lister.listing,
-        not_known: still_not_known,
+        not_known,
     })
 }
 
@@ -162,6 +188,26 @@ fn cannot_list(place: &Path, error: &io::Error) -> CheckpointFailure {
     failure(&format!("listing {} failed: {error}", place.display()))
 }
 
+/// `path`, or the folder that holds the `.git` it lies in, since a change there can make that
+/// folder a repository or no repository any more. None for the workspace's own.
+pub(crate) fn outside_gits_own(git: &WorkspaceGit, path: &WorkspacePath) -> Option<WorkspacePath> {
+    let mut outside = Some(path.clone());
+    let mut looked_at = Some(path.clone());
+    while let Some(path) = looked_at {
+        looked_at = path.folder();
+        if is_gits_own(git, &path) {
+            outside.clone_from(&looked_at);
+        }
+    }
+    outside
+}
+
+/// Whether `path` has the name git gives its own folder, which no listing shows.
+fn is_gits_own(git: &WorkspaceGit, path: &WorkspacePath) -> bool {
+    let name = path.name();
+    name == ".git" || (git.ignores_letter_case() && name.eq_ignore_ascii_case(".git"))
+}
+
 /// Whether `path` lies in one of `folders`.
 pub(crate) fn lies_in(path: &WorkspacePath, folders: &BTreeSet<WorkspacePath>) -> bool {
     path.folder()
@@ -203,20 +249,6 @@ enum Inside {
 }
 
 impl Lister<'_, '_, '_> {
-    /// `path`, or the folder that holds the `.git` it lies in, since a change there can make that
-    /// folder a repository or no repository any more. None for the workspace's own.
-    fn outside_gits_own(&self, path: &WorkspacePath) -> Option<WorkspacePath> {
-        let mut outside = Some(path.clone());
-        let mut looked_at = Some(path.clone());
-        while let Some(path) = looked_at {
-            looked_at = path.folder();
-            if self.is_gits_own(&path) {
-                outside.clone_from(&looked_at);
-            }
-        }
-        outside
-    }
-
     /// The highest folder above `path` that a listing does not go into, if there is one.
     fn topmost_closed(
         &mut self,
@@ -283,7 +315,7 @@ impl Lister<'_, '_, '_> {
     }
 
     fn kind_of(&self, path: &WorkspacePath) -> Kind {
-        if self.is_gits_own(path) {
+        if is_gits_own(self.git, path) {
             return Kind::Nothing;
         }
         let found = fs::symlink_metadata(self.place_of(path));
@@ -312,12 +344,6 @@ impl Lister<'_, '_, '_> {
 
     fn place_of(&self, path: &WorkspacePath) -> PathBuf {
         self.git.workspace().join(path.as_path())
-    }
-
-    /// Whether `path` has the name git gives its own folder, which no listing shows.
-    fn is_gits_own(&self, path: &WorkspacePath) -> bool {
-        let name = path.name();
-        name == ".git" || (self.git.ignores_letter_case() && name.eq_ignore_ascii_case(".git"))
     }
 
     /// Whether the folder at `place` is the top of a repository, by git's own judgement.

@@ -360,6 +360,10 @@ impl Clock for SlowClock {
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
         self.0.sleep(duration)
     }
+
+    fn awake(&self) -> Duration {
+        self.0.awake()
+    }
 }
 
 #[test]
@@ -389,6 +393,10 @@ fn a_clock_that_is_set_back_gives_no_more_time() {
 
         fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
             self.0.sleep(duration)
+        }
+
+        fn awake(&self) -> Duration {
+            self.0.awake()
         }
     }
     let (read, _) = read_pdf_text(&pdf(&[""; 9]), &SetBack(clock())).unwrap();

@@ -115,8 +115,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if !can_write {
                 break None;
             }
-            let before = match self.checkpoint_before(Some(&call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            let before = match self.checkpoint_before(Some(&call_id), &[]).await? {
+                Before::Ready { snapshot, .. } => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
             // The user can mark the tool as one to ask about while the snapshot is taken. The
@@ -293,6 +293,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
@@ -306,7 +307,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             WhenAsked::Review => self.fallback_answer(call_id, &findings).await?,
         };
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let shown = Shown {
             findings,
             script_files: Vec::new(),

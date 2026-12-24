@@ -1,37 +1,176 @@
 //! The short list of commands that delete or overwrite files of the workspace for good, and the
 //! match of a command against it.
 //!
-//! A checkpoint can undo what they do, so they matter only when none can be taken.
+//! A checkpoint can undo what they do to the files it holds, so they matter only for the others.
 
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::approval::{Effect, Finding};
-use crate::command_walk::walk_command;
+use crate::checkpoint_store::not_known::NotKnown;
+use crate::command_walk::{Walk, walk_command};
 use crate::destructive_list::GIT;
 use crate::gate::shown_words;
 use crate::shell_invocation::{CallInput, ShellScript, shell_script};
 use crate::tool_arguments::{
     BOTH_READINGS, ValueOptions, first_positional, long_name, option_values, positionals,
 };
+use crate::workspace_path::WorkspacePath;
 use crate::wrapper_command::{Word, program_name};
+
+/// A call that would delete or overwrite files of the workspace for good.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceLoss {
+    /// What a question says of it.
+    pub(crate) finding: Finding,
+    /// The files and folders it names, or none when they can't be told from its words.
+    names: Option<Vec<PathBuf>>,
+}
+
+impl WorkspaceLoss {
+    /// Whether some of the files it would lose may lie where nobody has looked yet, so that the
+    /// checkpoint which says so can't bring them back.
+    pub(crate) fn may_reach(&self, not_known: &NotKnown, workspace: &Path) -> bool {
+        let Some(names) = &self.names else {
+            return !not_known.is_empty();
+        };
+        let is_missing = |name: &PathBuf| {
+            let found = name.symlink_metadata();
+            found.is_err_and(|error| error.kind() == ErrorKind::NotFound)
+        };
+        let mut names = names.iter();
+        names.any(|name| {
+            // Nothing is moved there first, so all that it can hold by then the command made.
+            if is_missing(name) {
+                return false;
+            }
+            [without_dots(name), own_place(name), links_followed(name)]
+                .iter()
+                .any(|name| holds_unknown(name, not_known, workspace))
+        })
+    }
+}
+
+/// Whether the file or folder at the absolute path `name` is not known, or holds something that is
+/// not.
+fn holds_unknown(name: &Path, not_known: &NotKnown, workspace: &Path) -> bool {
+    if workspace.starts_with(name) {
+        return !not_known.is_empty();
+    }
+    let below = name.strip_prefix(workspace).ok();
+    let Some(path) = below.and_then(|below| WorkspacePath::new(below.as_os_str().as_bytes()))
+    else {
+        return false;
+    };
+    let mut places = not_known.places().iter();
+    not_known.holds(&path) || places.any(|place| place.as_path().starts_with(path.as_path()))
+}
+
+/// What a question says of `losses`, each once.
+pub(crate) fn findings_of<'a>(losses: impl IntoIterator<Item = &'a WorkspaceLoss>) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for loss in losses {
+        if !findings.contains(&loss.finding) {
+            findings.push(loss.finding.clone());
+        }
+    }
+    findings
+}
 
 /// Every call in `command` that would delete or overwrite files of `workspace` for good. An answer
 /// to a question that named only one of them would let the others run unseen.
 ///
 /// A call whose folders are all written out and lie elsewhere does not count. A folder the gate
 /// can't read, or a relative one, may lie in the workspace, so it counts.
-pub(crate) fn workspace_losses(command: &str, workspace: &Path) -> Vec<Finding> {
+pub(crate) fn workspace_losses(command: &str, workspace: &Path) -> Vec<WorkspaceLoss> {
+    let walk = walk_command(command);
+    let are_names_kept = keeps_names(&walk);
+    let folder = stays_in_its_folder(&walk).then_some(workspace);
     let mut losses = Vec::new();
-    for call in walk_command(command).calls {
-        let loss = Finding::Listed {
-            effect: Effect::WorkspaceLoss,
-            words: shown_words(&call.words),
+    for call in &walk.calls {
+        if !loses_files(&call.words, workspace) {
+            continue;
+        }
+        let names = are_names_kept.then(|| named_files(&call.words, folder));
+        let loss = WorkspaceLoss {
+            finding: Finding::Listed {
+                effect: Effect::WorkspaceLoss,
+                words: shown_words(&call.words),
+            },
+            names: names.flatten(),
         };
-        if loses_files(&call.words, workspace) && !losses.contains(&loss) {
+        if !losses.contains(&loss) {
             losses.push(loss);
         }
     }
     losses
+}
+
+/// Whether each path in a command still names the same files when a later part of the command gets
+/// to it, in whatever order the parts run.
+///
+/// A part that can't be read may do anything. So may a wrapper that starts its command elsewhere,
+/// as `env -C` and `chroot` do. What a program like `make` moves by itself is not looked for, as
+/// what it deletes by itself is not either.
+fn keeps_names(walk: &Walk) -> bool {
+    let moves_or_links = |word: &str| {
+        let mut parts = word.split(|part: char| part.is_whitespace() || ";&|()".contains(part));
+        parts.any(|part| matches!(program_name(part), "mv" | "ln" | "rsync" | "rename"))
+    };
+    let stays = |stage: &Vec<Word>| {
+        let wrapper = stage.first().and_then(Option::as_deref);
+        wrapper.is_some_and(|wrapper| {
+            matches!(program_name(wrapper), "time" | "nice" | "nohup" | "timeout")
+        })
+    };
+    walk.unreadable.is_empty()
+        && walk.calls.iter().all(|call| {
+            // In any word, for `git mv` and for the `mv` that `xargs` or a shell is handed.
+            matches!(call.words.first(), Some(Some(_)))
+                && call.wrapped.iter().all(stays)
+                && !call.words.iter().flatten().any(|word| moves_or_links(word))
+        })
+}
+
+/// Whether every relative path in a command is one in the folder it starts in, as far as the
+/// programs it names tell.
+fn stays_in_its_folder(walk: &Walk) -> bool {
+    walk.calls.iter().all(|call| {
+        let program = call.words.first().and_then(Option::as_deref);
+        !program.is_some_and(|program| matches!(program_name(program), "cd" | "pushd" | "popd"))
+    })
+}
+
+/// The absolute paths of the files and folders that the `words` of a call which loses files name.
+/// The call runs in `folder`, or in one that is not known. None when the words don't tell them all.
+fn named_files(words: &[Word], folder: Option<&Path>) -> Option<Vec<PathBuf>> {
+    let (program, arguments) = words.split_first()?;
+    let names = match program_name(program.as_deref()?) {
+        "rm" | "shred" => plain_words(arguments),
+        "find" => {
+            // With `-follow` it goes through links to other folders.
+            let stays_there = arguments.iter().flatten().all(|word| {
+                let mut leaving = ["-exec", "-ok", "-follow"].iter();
+                !leaving.any(|option| word.starts_with(option))
+            });
+            let starts = find_starts(arguments);
+            if !stays_there || arguments.contains(&None) || starts.is_empty() {
+                return None;
+            }
+            starts
+        }
+        _ => return None,
+    };
+    let absolute = |name: &Word| {
+        let name = name.as_deref()?;
+        if name.starts_with('/') {
+            return Some(PathBuf::from(name));
+        }
+        // Bash puts a home folder in the place of the sign.
+        (!name.starts_with('~')).then_some(folder?.join(name))
+    };
+    names.iter().map(absolute).collect()
 }
 
 fn loses_files(words: &[Word], workspace: &Path) -> bool {
@@ -54,12 +193,7 @@ fn loses_files(words: &[Word], workspace: &Path) -> bool {
 
 /// `find` that deletes what it finds, or hands it to a command that does.
 fn find_loses_files(arguments: &[Word], workspace: &Path) -> bool {
-    let is_start = |word: &&Word| {
-        let text = word.as_deref();
-        text.is_none_or(|text| !text.starts_with(['-', '(', '!']))
-    };
-    let starts: Vec<Word> = arguments.iter().take_while(is_start).cloned().collect();
-    if !may_reach(&starts, workspace) {
+    if !may_reach(&find_starts(arguments), workspace) {
         return false;
     }
     let runs = |word: &Word| {
@@ -76,6 +210,15 @@ fn find_loses_files(arguments: &[Word], workspace: &Path) -> bool {
             .split(runs)
             .skip(1)
             .any(|command| hands_files_to_a_loss(command, workspace))
+}
+
+/// The files and folders in which a `find` with these `arguments` looks.
+fn find_starts(arguments: &[Word]) -> Vec<Word> {
+    let is_start = |word: &&Word| {
+        let text = word.as_deref();
+        text.is_none_or(|text| !text.starts_with(['-', '(', '!']))
+    };
+    arguments.iter().take_while(is_start).cloned().collect()
 }
 
 /// Whether `words`, the words of a tool that runs another program on many files, name a program
@@ -207,6 +350,15 @@ fn may_reach(folders: &[Word], workspace: &Path) -> bool {
         })
 }
 
+/// Where the entry at an absolute path lies: with the links above it followed, but not the entry
+/// itself when it is one.
+fn own_place(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => links_followed(folder).join(name),
+        _ => links_followed(path),
+    }
+}
+
 /// An absolute path with the links on it followed, as far as it exists.
 fn links_followed(path: &Path) -> PathBuf {
     let found = path
@@ -238,7 +390,7 @@ mod tests {
     use super::*;
 
     fn found(command: &str) -> Vec<String> {
-        let losses = workspace_losses(command, Path::new("/home/dev/shop"));
+        let losses = findings_of(&workspace_losses(command, Path::new("/home/dev/shop")));
         let words = losses.into_iter().map(|finding| match finding {
             Finding::Listed {
                 effect: Effect::WorkspaceLoss,
@@ -362,5 +514,127 @@ mod tests {
         assert!(finds(&format!("rm -rf {}/new/../src", link.display())));
         assert!(!finds(&format!("rm -rf {}/other", folder.display())));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Whether `command` may lose something in `places`, except for the paths `known` there.
+    fn reaches(command: &str, workspace: &Path, places: &[&str], known: &[&str]) -> bool {
+        let paths = |names: &[&str]| -> Vec<_> {
+            let paths = names.iter().map(|name| WorkspacePath::new(*name).unwrap());
+            paths.collect()
+        };
+        let not_known = NotKnown::new(&paths(places), &paths(known));
+        let losses = workspace_losses(command, workspace);
+        assert!(!losses.is_empty(), "{command}");
+        losses
+            .iter()
+            .any(|loss| loss.may_reach(&not_known, workspace))
+    }
+
+    /// A workspace with the folders `src/lib` and `build`, and the file `src/a`.
+    fn workspace(test: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("halter-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for name in ["shop/src/lib", "shop/build"] {
+            std::fs::create_dir_all(folder.join(name)).unwrap();
+        }
+        std::fs::write(folder.join("shop/src/a"), "").unwrap();
+        folder.join("shop").canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_loss_of_files_that_are_not_known_is_told_from_one_of_known_files() {
+        let workspace = workspace("reach");
+        let whole = workspace.display();
+        for (command, places, may_reach) in [
+            ("rm -rf build", &["src"][..], false),
+            ("rm -rf build", &["build"], true),
+            ("rm -rf src/lib", &["src"], true),
+            ("rm -rf ./src/../src", &["src/lib/deep"], true),
+            ("rm -rf src-old src/a", &["src/lib"], false),
+            ("rm -rf build src", &["src/lib"], true),
+            ("shred src/a", &["src/a"], true),
+            ("find build -name '*.o' -delete", &["src"], false),
+            ("find src build -delete", &["build"], true),
+            // What these lose can't be told from their words.
+            ("find build -exec rm -rf src {} +", &["src"], true),
+            ("find -name x -delete", &["src"], true),
+            ("git reset --hard", &["src"], true),
+            ("ls build | xargs rm -rf", &["src"], true),
+            ("rm -rf build \"$other\"", &["src"], true),
+            ("rm -rf ~/build", &["src"], true),
+            ("cd web && rm -rf build", &["src"], true),
+            ("sudo -D src rm -rf build", &["src"], true),
+            ("eval \"$change\"; rm -rf build", &["src"], true),
+            ("\"$program\"; rm -rf build", &["src"], true),
+            ("env -C src bash -c 'rm -rf build'", &["src"], true),
+            ("find build -follow -delete", &["src"], true),
+            ("find build -name \"$name\" -delete", &["src"], true),
+            // Files that are not known can lie under another name by then.
+            ("mv src old && rm -rf old", &["src"], true),
+            ("mv src/a build && rm -rf build", &["src"], true),
+            ("git mv src/a build && rm -rf build", &["src"], true),
+            (
+                "ln -s ../src build/link && rm -rf build/link/",
+                &["src"],
+                true,
+            ),
+            (
+                "ls src | xargs -I{} sh -c 'cd src;mv {} ../build'; rm -rf build",
+                &["src"],
+                true,
+            ),
+            ("make && nice -n 5 rm -rf build", &["src"], false),
+            // Nothing is left to lose.
+            ("git reset --hard", &[], false),
+            ("rm -rf \"$folder\"", &[], false),
+            ("rm -rf .", &[], false),
+        ] {
+            assert_eq!(
+                reaches(command, &workspace, places, &[]),
+                may_reach,
+                "{command} with {places:?} not known"
+            );
+        }
+        for command in [
+            "rm -rf .".to_owned(),
+            format!("rm -rf {whole}"),
+            format!("rm -rf {whole}/.."),
+            format!("cd web; rm -rf {whole}/src"),
+        ] {
+            assert!(reaches(&command, &workspace, &["src"], &[]), "{command}");
+        }
+        let elsewhere = format!("cd web; rm -rf {whole}/build");
+        assert!(!reaches(&elsewhere, &workspace, &["src"], &[]));
+        // The one file that was looked at early is saved, and the rest of its folder is not.
+        assert!(!reaches("shred src/a", &workspace, &["src"], &["src/a"]));
+        assert!(reaches("rm -rf src", &workspace, &["src"], &["src/a"]));
+        std::fs::remove_dir_all(workspace.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_is_lost_only_when_the_command_can_have_put_one_there() {
+        let workspace = workspace("missing");
+        let reaches = |command| reaches(command, &workspace, &["src"], &[]);
+        assert!(!reaches("rm -rf src/gone && make"));
+        assert!(!reaches("make; rm -rf src/gone"));
+        assert!(reaches("mv src/a src/gone && rm -rf src/gone"));
+        assert!(reaches("trap 'rm -rf src/gone' EXIT; mv src/a src/gone"));
+        assert!(reaches(
+            "clean() { rm -rf src/gone; }; mv src/a src/gone; clean"
+        ));
+        std::fs::remove_dir_all(workspace.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_loss_through_a_link_is_followed_to_what_is_lost() {
+        let workspace = workspace("linked");
+        std::os::unix::fs::symlink("src", workspace.join("link")).unwrap();
+        let reaches = |command, place| reaches(command, &workspace, &[place], &[]);
+        assert!(reaches("rm -rf link/lib", "src"));
+        assert!(reaches("shred link", "link"));
+        assert!(!reaches("rm -rf link/lib", "build"));
+        std::os::unix::fs::symlink("/usr", workspace.join("src/usr")).unwrap();
+        assert!(reaches("rm -rf link/usr", "src"));
+        std::fs::remove_dir_all(workspace.parent().unwrap()).unwrap();
     }
 }
