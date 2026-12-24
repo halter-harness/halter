@@ -2,17 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/halter-harness/halter/experiments/schema/plan.schema.json",
   "title": "Experiment plan, version 2",
-  "description": "plan.toml: written by a person and merged by pull request before the run. A plan is a comparison of two arms, a set of task checks or a measurement.",
+  "description": "plan.toml: written by a person and merged by pull request before the run. A plan is a comparison of two arms, a run whose tries are graded twice, a set of task checks or a measurement.",
   "type": "object",
   "required": ["schema_version", "kind"],
   "properties": {
     "schema_version": { "const": 2 },
-    "kind": { "enum": ["comparison", "task-checks", "measurement"] }
+    "kind": { "enum": ["comparison", "graded-twice", "task-checks", "measurement"] }
   },
   "allOf": [
     {
       "if": { "properties": { "kind": { "const": "comparison" } }, "required": ["kind"] },
       "then": { "$ref": "#/$defs/comparison" }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "graded-twice" } }, "required": ["kind"] },
+      "then": { "$ref": "#/$defs/graded_twice" }
     },
     {
       "if": { "properties": { "kind": { "const": "task-checks" } }, "required": ["kind"] },
@@ -48,22 +52,57 @@
         },
         "candidate": { "$ref": "#/$defs/arm" },
         "model": { "$ref": "#/$defs/model", "description": "The model both arms run, unless a Halter candidate names its own." },
-        "tasks": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["split_file", "split"],
-          "properties": {
-            "split_file": { "type": "string", "pattern": "^splits/[a-z0-9][a-z0-9.-]*\\.json$", "description": "The split file, relative to the experiments folder." },
-            "split": { "enum": ["dev", "held-out"], "description": "dev for screens, the baseline against itself and reference comparisons. held-out for confirms." },
-            "tasks_per_benchmark": { "type": "integer", "minimum": 1, "description": "Only a pilot sets this: it runs the first tasks of each benchmark in the split file's order." }
-          },
-          "if": { "properties": { "split": { "const": "held-out" } } },
-          "then": { "not": { "required": ["tasks_per_benchmark"] } }
-        },
+        "tasks": { "$ref": "#/$defs/tasks" },
         "tries_per_task": { "type": "integer", "minimum": 1 },
         "sandbox": { "enum": ["daytona", "docker", "modal"], "description": "Where Harbor starts the trials' sandboxes. docker means a rented server with 128 GB, which runs 12 trials at once." },
         "cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most the whole run may spend on the model, in US dollars." },
         "trial_cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most one trial may spend, given to Halter as its cost cap." }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["split_file", "split"],
+      "properties": {
+        "split_file": { "type": "string", "pattern": "^splits/[a-z0-9][a-z0-9.-]*\\.json$", "description": "The split file, relative to the experiments folder." },
+        "split": { "enum": ["dev", "held-out"], "description": "dev for screens, the baseline against itself and reference comparisons. held-out for confirms." },
+        "tasks_per_benchmark": { "type": "integer", "minimum": 1, "description": "Only a pilot sets this: it runs the first tasks of each benchmark in the split file's order." }
+      },
+      "if": { "properties": { "split": { "const": "held-out" } } },
+      "then": { "not": { "required": ["tasks_per_benchmark"] } }
+    },
+    "graded_twice": {
+      "description": "One addition that acts when the model says it is done. Each try is graded as the work stood at the first \"done\" and at the end, so the addition is measured on the same try. The addition has to gain more than a cheaper alternative graded the same way.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "kind", "title", "hypothesis", "change", "addition", "model", "tasks", "tries_per_task", "sandbox", "cost_cap_usd", "trial_cost_cap_usd"],
+      "oneOf": [{ "required": ["alternative"] }, { "required": ["alternative_result"] }],
+      "properties": {
+        "schema_version": { "const": 2 },
+        "kind": { "const": "graded-twice" },
+        "title": { "type": "string", "minLength": 1 },
+        "hypothesis": { "type": "string", "minLength": 1, "description": "What we expect to happen, and why." },
+        "change": { "type": "string", "minLength": 1, "description": "What happens between the first \"done\" and the end." },
+        "expected_effect_points": { "type": "number", "description": "Expected gain in percentage points, if there is a guess." },
+        "addition": { "$ref": "#/$defs/halter_build", "description": "The build and the profile that turns the addition on." },
+        "alternative": { "$ref": "#/$defs/halter_build", "description": "The build and the profile that turns the cheaper alternative on, run in the same jobs." },
+        "alternative_result": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+$", "description": "The folder of the earlier experiment that graded the alternative twice on this model, when it does not run again." },
+        "model": { "$ref": "#/$defs/model" },
+        "tasks": { "$ref": "#/$defs/tasks" },
+        "tries_per_task": { "type": "integer", "minimum": 1 },
+        "sandbox": { "const": "docker", "description": "Only a rented server, since the second grading needs its files." },
+        "cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most the whole run may spend on the model, in US dollars." },
+        "trial_cost_cap_usd": { "type": "number", "exclusiveMinimum": 0, "description": "Most one trial may spend, given to Halter as its cost cap." }
+      }
+    },
+    "halter_build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "commit", "profile"],
+      "properties": {
+        "kind": { "const": "halter" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "A full commit id, since a branch name moves." },
+        "profile": { "type": "string", "minLength": 1, "description": "The profile file, relative to the repository's root." }
       }
     },
     "model": {

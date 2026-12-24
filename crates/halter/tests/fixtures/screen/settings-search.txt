@@ -2,7 +2,6 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
-      This project    Now
       MCP servers     None
       Skills          None
       Hooks           None
@@ -15,6 +14,7 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       Appearance      Auto theme, spacing by window height
+      Model outages   Wait 1h
       Local only      Off
 
 
@@ -40,8 +40,8 @@
 
 
 
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
 
 
 

@@ -6,7 +6,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from test_batch_inputs import COMMIT_A, comparison, halter, reference, write_experiment
+from test_batch_inputs import (
+    COMMIT_A,
+    comparison,
+    graded_twice,
+    halter,
+    reference,
+    write_experiment,
+)
 
 from halter_harness.key_check import KeyHost, check_keys, key_hosts, main
 
@@ -75,6 +82,15 @@ def settings(tmp_path: Path, text: str, name: str = "model.env") -> Path:
 
 def experiment_with(tmp_path: Path, baseline: str, candidate: str) -> Path:
     return write_experiment(tmp_path, comparison(baseline, candidate))
+
+
+def test_the_key_of_a_run_graded_twice_is_checked(tmp_path: Path, host: str):
+    arm = halter(COMMIT_A, "local.toml")
+    experiment = write_experiment(tmp_path, graded_twice(arm, arm))
+    profile(tmp_path, "local.toml", "openai-compatible", f"{host}/v1/")
+
+    (problem,) = check_keys([experiment], [settings(tmp_path, "LOCAL_API_KEY=made-up-refused\n")])
+    assert "refused the key" in problem
 
 
 def test_a_halter_arm_is_checked_at_its_profiles_host_and_a_taken_key_passes(

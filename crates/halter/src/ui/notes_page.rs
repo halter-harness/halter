@@ -266,8 +266,9 @@ fn text_room(width: usize) -> usize {
     width.saturating_sub(TEXT_START + MARGIN).max(1)
 }
 
-/// The rows as lines, with the mark and the fill of the chosen note when it is.
-fn marked(
+/// The rows of something the user can choose as lines, with the mark and the fill of the chosen one when
+/// it is.
+pub(crate) fn marked(
     rows: Vec<Vec<Span<'static>>>,
     chosen: bool,
     width: usize,
