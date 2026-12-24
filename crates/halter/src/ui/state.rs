@@ -1640,11 +1640,6 @@ impl State {
         }
     }
 
-    /// Whether a prompt runs and doesn't wait for the user's answer.
-    pub(crate) fn works(&self) -> bool {
-        self.runs() && self.question.is_none()
-    }
-
     /// Whether something on screen tells the time that has passed, so the screen redraws each
     /// second.
     pub(crate) fn counting(&self) -> bool {
@@ -6157,15 +6152,6 @@ mod tests {
         state.take_copied(Copied::Nowhere);
 
         assert_eq!(state.note.as_deref(), Some(NOT_COPIED));
-    }
-
-    #[test]
-    fn halter_works_while_a_prompt_runs_and_waits_for_nobody() {
-        assert!(working().works());
-        assert!(!asked().works());
-        let mut state = working();
-        state.activity = Activity::Idle;
-        assert!(!state.works());
     }
 
     /// A state whose running prompt has a shell call the gate stopped, drawn at 00:02.000.

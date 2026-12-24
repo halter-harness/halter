@@ -380,7 +380,7 @@ fn new_session(id: &str, handle: OpenSessionHandle) -> OpenedSession {
             answered: Box::new(|question, _| panic!("nothing was asked: {question:?}")),
         },
         tidy: Box::pin(std::future::ready(())),
-        at_work: Box::new(|| Box::new(())),
+        hears: Box::new(|_| ()),
         folder: PathBuf::new(),
         reads_picture: Arc::new(|name, _| panic!("no picture is read here: {name}")),
     }

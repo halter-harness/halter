@@ -70,6 +70,10 @@ impl Editor {
         }
     }
 
+    pub(crate) fn pid(&self) -> u32 {
+        self.halter.id()
+    }
+
     /// Sends a request without waiting for its answer.
     pub(crate) fn send(&mut self, method: &str, params: &Value) {
         self.asked += 1;

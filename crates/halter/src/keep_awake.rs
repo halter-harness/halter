@@ -2,6 +2,9 @@
 
 use std::process::{Child, Command, Stdio};
 
+use halter_core::event::Entry;
+use halter_core::session::Event;
+
 /// Keeps this Mac from going to sleep by itself for as long as it is held. The screen may still
 /// go dark, and closing the lid still puts it to sleep. On Linux it does nothing.
 ///
@@ -50,16 +53,50 @@ impl Drop for KeepAwake {
     }
 }
 
+/// Keeps the Mac awake while a session that stays open works on a prompt, and lets it sleep while
+/// a question waits for the user.
+#[derive(Debug, Default)]
+pub(crate) struct AwakeAtWork {
+    awake: Option<KeepAwake>,
+}
+
+impl AwakeAtWork {
+    /// Takes in what the session did.
+    pub(crate) fn hears(&mut self, event: &Event) {
+        let Event::Recorded(line) = event else {
+            return;
+        };
+        let works = matches!(
+            line.entry,
+            Entry::PromptStarted { .. }
+                | Entry::UserMessage { .. }
+                | Entry::TurnStarted { .. }
+                | Entry::ToolCallStarted { .. }
+                | Entry::ApprovalDecided { .. }
+        );
+        let waits = matches!(
+            line.entry,
+            Entry::ApprovalRequested { .. } | Entry::PromptEnded { .. }
+        );
+        if works {
+            self.awake.get_or_insert_with(KeepAwake::begin);
+        } else if waits {
+            self.awake = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nix::sys::signal::kill;
     use nix::unistd::Pid;
 
     use super::*;
+    use crate::ui::sample::{line, prompt_ended, prompt_started, turn_started};
 
     #[test]
     fn the_program_runs_until_it_is_dropped() {
-        let awake = KeepAwake::with(&["/bin/sleep", "30"], true);
+        let awake = KeepAwake::with(&["/usr/bin/tail", "-f", "/dev/null"], true);
         let pid = Pid::from_raw(awake.caffeinate.as_ref().unwrap().id().cast_signed());
         assert_eq!(kill(pid, None), Ok(()));
         drop(awake);
@@ -68,9 +105,39 @@ mod tests {
 
     #[test]
     fn nothing_runs_on_linux_and_a_missing_program_stops_no_work() {
-        let on_linux = KeepAwake::with(&["/bin/sleep", "30"], false);
+        let on_linux = KeepAwake::with(&["/usr/bin/tail", "-f", "/dev/null"], false);
         assert!(on_linux.caffeinate.is_none());
         let missing = KeepAwake::with(&["/no/such/program"], true);
         assert!(missing.caffeinate.is_none());
+    }
+
+    #[test]
+    fn a_session_is_at_work_from_a_prompt_to_its_end_but_for_the_time_a_question_waits() {
+        let requested = || {
+            let command = serde_json::json!({
+                "call_id": "call_7",
+                "input_sha256": "a".repeat(64),
+                "question": {"kind": "tool_call", "name": "deploy", "findings": []},
+            });
+            line(3, "00:03.000", "approval_requested", command)
+        };
+        let decided = || {
+            let fields = serde_json::json!({
+                "call_id": "call_7", "decision": "refused", "decided_by": "cancel",
+                "waited_ms": 4000
+            });
+            line(4, "00:04.000", "approval_decided", fields)
+        };
+        let mut session = AwakeAtWork::default();
+        let mut is_awake = |event: &Event| {
+            session.hears(event);
+            session.awake.is_some()
+        };
+        assert!(is_awake(&prompt_started(1, "00:01.000", "Deploy.")));
+        assert!(!is_awake(&requested()));
+        assert!(is_awake(&decided()));
+        assert!(!is_awake(&prompt_ended(5, "00:05.000")));
+        // A prompt that was cut off goes on with its next turn.
+        assert!(is_awake(&turn_started(6, "00:06.000")));
     }
 }

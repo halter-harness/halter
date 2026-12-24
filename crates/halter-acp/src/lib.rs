@@ -17,7 +17,7 @@ mod shown_pictures;
 mod tool_call_view;
 
 pub use connection::{
-    AtWork, CallableSkill, ConnectionError, OpenedSession, Opening, Questions, TakesAnAnswer, serve,
+    CallableSkill, ConnectionError, OpenedSession, Opening, Questions, TakesAnAnswer, serve,
 };
 pub use listed_sessions::EarlierSession;
 pub use prompt_pictures::ReadsPicture;

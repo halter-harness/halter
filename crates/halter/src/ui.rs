@@ -119,6 +119,7 @@ use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{ProfilePlace, halter_home, home_folder, sessions_dir, ui_settings_path};
 use crate::held_prompts::HeldPrompts;
 use crate::hub_work::HubWork;
+use crate::keep_awake::AwakeAtWork;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
@@ -1684,10 +1685,13 @@ async fn run_both(
     let mut next = None;
     let mut leaving = false;
     let mut used = false;
+    // Told here and not by the screen, which hears nothing while a pager or an editor is open.
+    let mut awake = AwakeAtWork::default();
     loop {
         tokio::select! {
             event = handle.events.recv() => match event {
                 Some(event) => {
+                    awake.hears(&event);
                     // The screen may have failed already, and then nobody draws the event.
                     let _ = news.send(News::Session(Box::new(event)));
                 }
@@ -1735,7 +1739,7 @@ async fn run_both(
             },
         }
     }
-    drop(news);
+    drop((news, awake));
     let finished = handle.finish().await.map_err(Outcome::from);
     // Until the screen's thread has ended, the session's outcome is all that is known.
     let session_outcome = match &finished {

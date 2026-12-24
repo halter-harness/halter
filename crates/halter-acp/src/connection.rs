@@ -1,6 +1,5 @@
 //! One editor's connection: what it asks, the sessions it opened and what each one answers.
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::future::{Future, pending, poll_fn};
 use std::panic::{AssertUnwindSafe, resume_unwind};
@@ -101,13 +100,9 @@ pub struct OpenedSession {
     pub questions: Questions,
     /// Clears away what the session leaves behind. Awaited once it has ended, however it ended.
     pub tidy: BoxFuture<'static, ()>,
-    /// Told as Halter begins to work on a prompt.
-    pub at_work: AtWork,
+    /// Hears each event of the session, before the editor is told. Dropped once it has ended.
+    pub hears: Box<dyn FnMut(&Event) + Send + Sync>,
 }
-
-/// Called as a session begins to work on a prompt. What it gives back is dropped while a question
-/// waits for the user, after which it is called again, and once the prompt or the session ends.
-pub type AtWork = Box<dyn Fn() -> Box<dyn Any + Send> + Send + Sync>;
 
 /// A skill that the user calls by its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,7 +509,7 @@ impl Sessions {
             id,
             editor,
             questions: opened.questions,
-            at_work: opened.at_work,
+            hears: opened.hears,
             prompts,
             folder: opened.folder,
             reads_picture: opened.reads_picture,
@@ -744,7 +739,7 @@ struct Telling {
     id: SessionId,
     editor: ConnectionTo<Client>,
     questions: Questions,
-    at_work: AtWork,
+    hears: Box<dyn FnMut(&Event) + Send + Sync>,
     /// The prompts whose pictures are to be read.
     prompts: Receiver<UnreadPrompt>,
     folder: PathBuf,
@@ -797,7 +792,6 @@ impl Telling {
         // Whether the prompt the editor sent has begun. Before it does, the end of a prompt is
         // that of one an earlier process had all but ended.
         let mut begun = false;
-        let mut working = None;
         loop {
             let event = tokio::select! {
                 event = handle.events.recv() => event,
@@ -822,6 +816,7 @@ impl Telling {
                 }
             };
             let Some(event) = event else { break };
+            (self.hears)(&event);
             let mut end = None;
             if let Event::Recorded(line) = &event {
                 if let Entry::PromptStarted { .. } | Entry::UserMessage { .. } = &line.entry {
@@ -851,13 +846,10 @@ impl Telling {
                     }
                 }
             }
-            working = (begun && open.is_none())
-                .then(|| working.take().unwrap_or_else(|| (self.at_work)()));
             if let Some(end) = end {
                 self.answer(&end).await;
             }
         }
-        drop(working);
         // From here on a prompt is refused as it comes.
         self.prompts.close();
         let was_waiting = reading.take().is_some() || self.prompts.try_recv().is_ok();
