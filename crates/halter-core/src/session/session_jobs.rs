@@ -299,3 +299,81 @@ pub(super) fn was_told_of_running_jobs(lines: &[Line], prompt: u32) -> bool {
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+
+    use super::*;
+
+    fn lines(entries: Vec<Entry>) -> Vec<Line> {
+        let numbered = (0..).zip(entries);
+        numbered
+            .map(|(seq, entry): (u64, Entry)| Line {
+                seq,
+                parent: seq.checked_sub(1),
+                ts: Timestamp::UNIX_EPOCH,
+                entry,
+            })
+            .collect()
+    }
+
+    fn started(job: u32, command: &str, ports: &[u16]) -> Entry {
+        Entry::JobStarted {
+            job,
+            call_id: "call_1".to_owned(),
+            command: command.to_owned(),
+            ports: ports.to_vec(),
+            output_file: format!("outputs/job-{job}.txt"),
+            workspace_before: None,
+        }
+    }
+
+    fn ended(job: u32, ending: JobEnding) -> Entry {
+        Entry::JobEnded {
+            job,
+            ending,
+            ran_ms: Some(5),
+            output_bytes: Some(0),
+            network: None,
+            workspace_after: None,
+        }
+    }
+
+    const EXITED: JobEnding = JobEnding::Exited {
+        exit_code: Some(0),
+        signal: None,
+    };
+
+    #[test]
+    fn each_job_has_its_own_command_and_its_own_end() {
+        let lines = lines(vec![
+            started(1, "make", &[]),
+            started(2, "npm run dev", &[5173]),
+            ended(1, EXITED),
+        ]);
+        let first = recorded_job(&lines, 1).unwrap();
+        assert_eq!((first.command, first.serves), ("make", false));
+        assert_eq!(first.ended, Some((&EXITED, Some(5))));
+        let second = recorded_job(&lines, 2).unwrap();
+        assert_eq!((second.command, second.serves), ("npm run dev", true));
+        assert_eq!(second.ended, None);
+        assert!(recorded_job(&lines, 3).is_none());
+    }
+
+    #[test]
+    fn only_the_end_of_a_job_that_nobody_stopped_and_that_serves_nothing_goes_unseen() {
+        let after_a_request = |ports: &[u16], ending| {
+            let turn = Entry::TurnStarted {
+                turn: 1,
+                request_sha256: "0".repeat(64),
+            };
+            let ended = ended(1, ending);
+            an_end_is_unseen(&lines(vec![started(1, "make", ports), turn, ended]))
+        };
+        assert!(after_a_request(&[], EXITED));
+        assert!(!after_a_request(&[5173], EXITED));
+        assert!(!after_a_request(&[], JobEnding::StoppedByModel));
+        assert!(!an_end_is_unseen(&lines(vec![ended(1, EXITED)])));
+    }
+}
