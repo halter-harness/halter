@@ -138,6 +138,18 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
+## Background jobs
+
+A command that has to keep running, such as a dev server or a long test run, can go on as a background job while the model works. The model starts one itself, waits for it or stops it, and hears of its end with the next result. Up to five run at once. Jobs exist in the `os` sandbox only, so a session with `--sandbox outside` has none.
+
+`/jobs` in the terminal UI lists them with their state, their ports and how much they printed. Return opens a job's output and `s` stops the job. The status line shows how many run.
+
+A job names the ports it serves, up to four. Commands and later jobs then reach it at `http://localhost:5173`, and so does your browser. Every other local port stays as closed as before. The page runs in your browser and not in the sandbox, so it can reach any site and gets the cookies of your other `localhost` pages, as with a server you start yourself.
+
+A job runs in a sandbox of its own with the rules of a command, never gets a credential and can't write to `.git`. When you allow a command that the gate stopped, or a command gets a credential, Halter pauses every job until that command has ended. So no job can change a script after you have read it, and a server doesn't answer meanwhile.
+
+Jobs end with the session. In `halter run` they stop once the prompt has ended. Closing Halter asks first when some run, and a rewind stops them too. When Halter itself is killed, its jobs are killed with it, and a resumed session is told which ones were cut off and starts none again.
+
 ## Notes
 
 A note is one line about a project, such as "Tests need `docker compose up db` first, or they hang." Each new session in that project's folder gets your kept notes with its first message, after its `AGENTS.md`: the newest first, at most 40 of them and 8 KiB. A session that is already open, or that you resume, keeps the notes it began with.

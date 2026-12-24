@@ -138,7 +138,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         added_tools: added.tools,
         hooks: added.hooks,
         person: PersonAt::Nowhere,
-        job_tool: false,
+        job_tool: true,
         check: args.common.check,
     };
     let folder = setup.sessions_dir.clone();

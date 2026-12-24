@@ -169,6 +169,24 @@ impl GateQuestion {
         }
     }
 
+    /// The same about a command that starts as a background job and serves these `ports`.
+    pub(crate) fn of_a_job(mut self, ports: &[u64]) -> GateQuestion {
+        self.reach
+            .push_str(" It runs on in the background until it ends or this session closes");
+        let named: Vec<String> = ports.iter().map(u64::to_string).collect();
+        let serves = match named.as_slice() {
+            [] => String::new(),
+            [port] => format!(", and your browser can open what it serves on port {port}"),
+            [first @ .., last] => format!(
+                ", and your browser can open what it serves on ports {} and {last}",
+                first.join(", ")
+            ),
+        };
+        self.reach.push_str(&serves);
+        self.reach.push('.');
+        self
+    }
+
     /// What a yes does and what a no does, in a few words each.
     pub(crate) fn answers(&self) -> (&'static str, &'static str) {
         match self.asking {
@@ -601,6 +619,30 @@ mod tests {
             "environment": {"passed": [], "held_back": [], "granted": []}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_question_about_a_job_says_that_it_runs_on_and_names_its_ports() {
+        for (ports, says) in [
+            ([].as_slice(), "closes."),
+            (
+                &[5173],
+                "closes, and your browser can open what it serves on port 5173.",
+            ),
+            (
+                &[5173, 6006, 8080],
+                "closes, and your browser can open what it serves on ports 5173, 6006 and 8080.",
+            ),
+        ] {
+            let question = asked("npm run dev", None).of_a_job(ports);
+            assert_eq!(
+                question.reach,
+                format!(
+                    "There is no sandbox, so it can do anything you can on this machine. It runs on \
+                     in the background until it ends or this session {says}"
+                )
+            );
+        }
     }
 
     #[test]

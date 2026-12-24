@@ -31,7 +31,7 @@ use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
-use halter_core::job_input;
+use halter_core::job_input::{self, JOB};
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -836,6 +836,13 @@ struct Call {
     command: Option<String>,
     // The file an edit names, kept for an edit that fails before it starts.
     path: Option<String>,
+}
+
+/// The ports that the `input` of a job's start names.
+fn ports_in(input: &str) -> Vec<u64> {
+    let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+    let ports = input["ports"].as_array().into_iter().flatten();
+    ports.filter_map(serde_json::Value::as_u64).collect()
 }
 
 /// What the end of a prompt says about the one note that the model proposed in it.
@@ -2870,29 +2877,25 @@ impl State {
     /// proxy refused, in the session `record`. An open page closes, since it would hide the
     /// question that now takes the keys.
     fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
-        let command = self
-            .calls
-            .iter()
-            .find(|call| call.id == call_id)
-            .map_or_else(String::new, |call| match (question, &call.command) {
-                // Another tool may have an argument that is called `command` too.
-                (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => {
-                    command.clone()
-                }
-                _ => call.input.clone(),
-            });
+        let call = self.calls.iter().find(|call| call.id == call_id);
+        let command = call.map_or_else(String::new, |call| match (question, &call.command) {
+            // Another tool may have an argument that is called `command` too.
+            (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => command.clone(),
+            _ => call.input.clone(),
+        });
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
                 .allowed_hosts
                 .extend(recorded_allowed_hosts(record));
             boundary
         });
-        self.question = Some(GateQuestion::new(
-            call_id,
-            question,
-            &command,
-            boundary.as_ref(),
-        ));
+        let asked = GateQuestion::new(call_id, question, &command, boundary.as_ref());
+        self.question = Some(match (question, call) {
+            (Question::Command { .. }, Some(call)) if call.name == JOB => {
+                asked.of_a_job(&ports_in(&call.input))
+            }
+            _ => asked,
+        });
         self.page = None;
         if self.waits_for_the_user(record, question) {
             self.ring();
@@ -7293,16 +7296,19 @@ mod tests {
 
     /// Takes in a reply with a shell call and the gate's question about it.
     fn stop_a_command(state: &mut State) {
+        let input = serde_json::json!({"command": "terraform destroy -auto-approve"});
+        stop_a_call(state, "shell", input);
+    }
+
+    /// Takes in a reply with this call to `tool`, which starts a command, and the gate's question
+    /// about it.
+    fn stop_a_call(state: &mut State, tool: &str, input: serde_json::Value) {
         let next = state.lines.len() as u64;
         state.take_event(crate::ui::sample::reply_with_calls(
             next,
             "00:01.000",
             "",
-            &[(
-                "call_7",
-                "shell",
-                serde_json::json!({"command": "terraform destroy -auto-approve"}),
-            )],
+            &[("call_7", tool, input)],
         ));
         state.take_event(line(
             next + 1,
@@ -7322,6 +7328,23 @@ mod tests {
 
     fn at(time: &str) -> Timestamp {
         format!("2027-01-10T09:{time}Z").parse().unwrap()
+    }
+
+    #[test]
+    fn a_question_about_the_start_of_a_job_names_the_ports_that_it_serves() {
+        let mut state = working();
+        let start = serde_json::json!({
+            "action": "start", "command": "make deploy", "ports": [5173, 6006]
+        });
+        stop_a_call(&mut state, "job", start);
+
+        let question = state.question.as_ref().unwrap();
+        assert_eq!(question.command, "make deploy");
+        assert!(
+            question.reach.ends_with("on ports 5173 and 6006."),
+            "{}",
+            question.reach
+        );
     }
 
     #[test]
