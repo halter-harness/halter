@@ -16,6 +16,7 @@ pub mod checkpoints;
 pub mod clearing;
 pub mod clock;
 mod command_walk;
+mod compacted_view;
 pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
