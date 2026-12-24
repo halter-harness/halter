@@ -296,7 +296,7 @@ async fn no_helper_starts_when_its_cost_could_not_be_counted_against_the_cap() {
     let (_, status, text) = &session.results()[0];
     assert_eq!(*status, ToolStatus::Failed);
     assert!(text.starts_with("No helper was started: "), "{text}");
-    assert!(model.requests().is_empty());
+    assert_eq!(model.requests().len(), 0);
     assert!(!scratch.record().contains("helper_started"));
 }
 
