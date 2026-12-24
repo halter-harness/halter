@@ -41,9 +41,10 @@ def read(
 
 
 def harbor_digest(task: Path) -> str:
-    """Harbor's content hash of a task folder, worked out by hand from its two files."""
+    """Harbor's content hash of a task folder, worked out by hand from its files."""
     outer = hashlib.sha256()
-    for name in ("instruction.md", "task.toml"):
+    files = [path for path in task.rglob("*") if path.is_file()]
+    for name in sorted(path.relative_to(task).as_posix() for path in files):
         inner = hashlib.sha256((task / name).read_bytes()).hexdigest()
         outer.update(f"{name}\0{inner}\n".encode())
     return f"sha256:{outer.hexdigest()}"

@@ -13,6 +13,7 @@ from harbor.models.job.config import JobConfig
 from harbor.models.trial.error_policy import ERROR_POLICIES
 
 from halter_harness.error_classes import COUNTED_FOR_CLASS, Counted
+from halter_harness.kept_work import KeptAs
 
 # Halter's own time cap is two hours, below DeepSWE's three, so the adapter's cap sits this far
 # above the longest task limit in the job. Harbor then stops the adapter at each task's own
@@ -85,8 +86,8 @@ class BenchmarkTasks:
     dataset_version: str
     task_names: tuple[str, ...]
     longest_limit_seconds: float
-    without_patch: tuple[str, ...]
-    """The tasks whose grader looks at more than a patch of the repository."""
+    graded_by: KeptAs | None
+    """What every task's grader looks at, or None when that differs or can't be kept."""
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ def graded_twice_job(
     agents = []
     for arm_name, arm in [*arms, ("candidate", addition)]:
         agent = _agent(arm_name, arm, _most_seconds(tasks), trial_cost_cap_usd)
-        agent["kwargs"]["save_first_done"] = True
+        agent["kwargs"]["save_first_done"] = tasks.graded_by
         agents.append(agent)
     job = _checked_job(run, tasks.benchmark, agents, _dataset(tasks))
     # Without it Harbor copies a try's record out only once the try is over.

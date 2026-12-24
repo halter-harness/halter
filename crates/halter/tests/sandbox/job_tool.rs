@@ -24,7 +24,8 @@ use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, resume_setup, send};
+use crate::free_port::port;
+use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
 use crate::support::within_3_seconds;
 
 mod killed;
@@ -774,9 +775,18 @@ async fn a_session_with_the_tool_tells_the_model_of_it() {
     let names: Vec<&str> = request.tools.iter().map(|tool| &*tool.name).collect();
     assert_eq!(names, ["shell", "edit", "job"]);
     assert!(request.tools[0].description.contains("with the job tool"));
-    let ends = "You also have `job`. It runs a command that keeps running while you work, such as a \
-        server or a\nlong test run, and you are told when it ends.\n";
-    assert!(request.system.ends_with(ends), "{}", request.system);
+    let about = "You also have `job`. It runs a command that keeps running while you work, such as \
+        a server or a\nlong test run, and you are told when it ends.\n";
+    // Only a Mac's commands share their local ports with the rest of the computer.
+    let about_ports = if cfg!(target_os = "macos") {
+        "The ports that a job names are the exception to closed local ports. They are open to each \
+         command\nand job that starts once they answer, and stay closed to one that started \
+         before. So start a server\nbefore the job that calls it.\n"
+    } else {
+        ""
+    };
+    let ends = format!("{about}{about_ports}");
+    assert!(request.system.ends_with(&ends), "{}", request.system);
 }
 
 #[tokio::test]

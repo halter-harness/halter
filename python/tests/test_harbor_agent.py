@@ -34,6 +34,7 @@ from halter_harness.harbor_agent import (
     BINARY,
     CERTIFICATES,
     INSTRUCTION,
+    KEEPERS,
     PROFILE,
     HalterAgent,
     HalterBaseline,
@@ -41,6 +42,7 @@ from halter_harness.harbor_agent import (
     error_for_last_line,
     stop_command,
 )
+from halter_harness.kept_work import KeptAs, PatchKeeper
 
 REPO = Path(__file__).resolve().parents[2]
 RECORD = REPO / "crates" / "halter-core" / "tests" / "fixtures" / "record.jsonl"
@@ -281,7 +283,7 @@ def test_a_cancelled_run_stops_halter_as_root_and_stays_cancelled(
 
 
 def test_a_cancelled_run_still_tells_how_the_saving_went(setup_files: dict[str, Path]) -> None:
-    agent = make_agent(setup_files, save_first_done=True)
+    agent = make_agent(setup_files, save_first_done="patch")
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(
             agent.run("Do the task.", FakeSandbox(halter_is_cancelled=True), AgentContext())  # type: ignore[arg-type]
@@ -290,6 +292,41 @@ def test_a_cancelled_run_still_tells_how_the_saving_went(setup_files: dict[str, 
     agent.populate_context_post_run(context)
     assert context.metadata is not None
     assert context.metadata["first_done"]["problem"] == "no record of the run could be read"
+
+
+def test_a_time_limit_that_passes_while_the_end_is_saved_loses_no_state(
+    setup_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = setup_files["logs"] / "halter" / "session-1" / "record.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_text('{"type":"tool_call_started"}\n')
+    begun, whole = asyncio.Event(), asyncio.Event()
+
+    class SlowKeeper(PatchKeeper):
+        async def keep_end(self, unchanged_since: str | None) -> str:
+            begun.set()
+            await whole.wait()
+            return "the end"
+
+    monkeypatch.setitem(KEEPERS, KeptAs.PATCH, SlowKeeper)
+    agent = make_agent(setup_files, save_first_done="patch")
+
+    async def cut_off() -> None:
+        sandbox = FakeSandbox(halter_output=ENDED_WELL)
+        run = asyncio.create_task(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
+        await begun.wait()
+        run.cancel()
+        # The cancel reaches the run before the copy is whole.
+        await asyncio.sleep(0)
+        whole.set()
+        await run
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cut_off())
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+    assert context.metadata is not None
+    assert context.metadata["first_done"]["end"] == "the end"
 
 
 def test_a_build_that_knows_the_flags_runs_outside_and_refuses_what_the_gate_stops(
@@ -345,14 +382,14 @@ def test_the_work_at_the_first_done_is_saved_only_when_asked(setup_files: dict[s
     run_agent(setup_files, ENDED_WELL, "Do the task.")
     assert not (setup_files["logs"] / "first-done").exists()
 
-    run_agent(setup_files, ENDED_WELL, "Do the task.", save_first_done=True)
+    run_agent(setup_files, ENDED_WELL, "Do the task.", save_first_done="patch")
     assert (setup_files["logs"] / "first-done").exists()
 
 
 def test_how_the_saving_went_is_told_beside_the_sessions_own_facts(
     setup_files: dict[str, Path],
 ) -> None:
-    agent = make_agent(setup_files, save_first_done=True)
+    agent = make_agent(setup_files, save_first_done="patch")
     asyncio.run(agent.run("Do the task.", FakeSandbox(halter_output=ENDED_WELL), AgentContext()))  # type: ignore[arg-type]
     usage = {"input_tokens": 1, "cache_read_tokens": 1, "cache_write_tokens": 1, "output_tokens": 1}
     write_prompt_ended(setup_files["logs"] / "halter" / "session-1", usage, 0.5)
@@ -360,7 +397,14 @@ def test_how_the_saving_went_is_told_beside_the_sessions_own_facts(
     agent.populate_context_post_run(context)
     problem = "no record of the run could be read"
     assert context.metadata == {
-        "first_done": {"done_seq": None, "first_sha256": None, "problem": problem, "detail": ""},
+        "first_done": {
+            "kept_as": "patch",
+            "done_seq": None,
+            "first": None,
+            "end": None,
+            "problem": problem,
+            "detail": "",
+        },
         "halter_session_id": "session-1",
         "end_reason": "completed",
     }

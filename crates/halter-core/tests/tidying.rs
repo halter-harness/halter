@@ -1,5 +1,6 @@
 //! Tests of dropping old sessions' snapshots, of packing the store and of telling what it holds.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -153,6 +154,11 @@ impl Project {
     fn dropped(&self, keep_days: u32, now: Timestamp) -> usize {
         let tidied = self.tidy(keep_days, now);
         tidied.expect("the store can be tidied").dropped_sessions
+    }
+
+    /// Has the next tidying pack what is new, as a snapshot of many files does.
+    fn note_new_files(&self) {
+        fs::write(self.store().join("to-pack"), "new").expect("the store is writable");
     }
 
     /// Whether a tidying that has no session to drop packs the store.
@@ -323,7 +329,7 @@ fn a_damaged_session_does_not_stop_the_others_from_being_dropped() {
     let damaged = loose(&project, &damaged);
     fs::remove_file(&damaged).unwrap();
     fs::write(&damaged, "").unwrap();
-    // Git cannot pack a store with a damaged file in it, and says so.
+    // Git cannot pack a store without a snapshot's file, and says so.
     let Err(CheckpointFailure::GitFailed { problem }) = project.tidy(5, day(9)) else {
         panic!("git packs a store with a damaged snapshot");
     };
@@ -333,7 +339,8 @@ fn a_damaged_session_does_not_stop_the_others_from_being_dropped() {
     );
     assert_eq!(project.sessions(), ["damaged", "kept"]);
 
-    fs::remove_file(&damaged).unwrap();
+    // The damaged file went, and the session with it at the next sweep.
+    assert!(!damaged.exists());
     assert_eq!(project.dropped(5, day(10)), 1);
     assert_eq!(project.sessions(), ["kept"]);
     project.check(&kept);
@@ -408,6 +415,61 @@ fn many_files_stored_at_once_share_a_pack_until_the_next_tidying() {
     project.check(&many);
     // The files differ in a few bytes only, which the tidying makes use of.
     assert!(project.size() < size / 2, "{size} and {}", project.size());
+}
+
+#[test]
+fn a_large_pack_is_left_as_it_is_until_the_new_files_add_up_to_half_of_it() {
+    let project = Project::new();
+    project.write_many();
+    let many = project.snapshot("s", day(0));
+    assert!(project.packs_now());
+    let packs = |project: &Project| -> BTreeSet<PathBuf> {
+        let is_pack = |file: &PathBuf| file.extension().is_some_and(|end| end == "pack");
+        project.objects().into_iter().filter(is_pack).collect()
+    };
+    let large = packs(&project);
+    assert_eq!(large.len(), 1);
+    let mut snapshots = vec![many];
+    for (round, expected) in [(1, 2), (2, 2), (3, 3), (4, 1)] {
+        for number in 0..150 {
+            project.write(&format!("some-{number}"), &format!("{round} {number}"));
+        }
+        snapshots.push(project.snapshot("s", day(0)));
+        project.note_new_files();
+        assert!(project.packs_now());
+        assert!(!project.packs_now());
+        let now = packs(&project);
+        assert_eq!(now.len(), expected, "{round}");
+        assert_eq!(now.is_superset(&large), round < 4, "{round}");
+    }
+    for snapshot in &snapshots {
+        project.check(snapshot);
+    }
+}
+
+#[test]
+fn a_joining_that_was_killed_loses_nothing_and_is_done_again() {
+    let project = Project::new();
+    project.write_many();
+    let first = project.snapshot("s", day(0));
+    assert!(project.packs_now());
+    project.write("many-1", "changed");
+    for number in 0..150 {
+        project.write(&format!("some-{number}"), &number.to_string());
+    }
+    let second = project.snapshot("s", day(0));
+    project.note_new_files();
+    for step in ["pack-objects", "show-index"] {
+        let stops = project.git_failing_at(step);
+        assert!(project.tidy_with(stops, 1000, day(0)).is_err());
+        project.check(&first);
+        project.check(&second);
+    }
+    assert!(project.packs_now());
+    assert!(!project.packs_now());
+    assert_eq!(project.packs(), 1);
+    project.check(&first);
+    project.check(&second);
 }
 
 #[test]
@@ -492,6 +554,8 @@ fn a_packing_that_was_killed_is_done_again_and_its_half_written_files_go() {
     project.write("a", "kept");
     let kept = project.snapshot("new", day(40));
     let packs = project.store().join("objects/pack");
+    // What is no file leaves something to look for at the last step.
+    fs::create_dir_all(project.store().join("objects/00/no-object")).unwrap();
     for step in ["pack-objects", "show-index", "repack", "rev-list"] {
         assert!(
             project
@@ -533,10 +597,7 @@ fn packing_beside_snapshots_leaves_the_folders_of_the_files_it_removes() {
     let folder = loose(&project, &snapshot).parent().unwrap().to_owned();
     assert!(folder.is_dir());
 
-    // This stops it before the part that no snapshot runs beside.
-    let stops = project.git_failing_at("repack");
-    assert!(project.tidy_with(stops, 30, day(0)).is_err());
-
+    assert!(project.packs_now());
     assert!(
         project
             .objects()
@@ -599,6 +660,61 @@ fn a_damaged_loose_file_that_nothing_holds_goes_and_does_not_stop_the_tidying() 
     assert!(!project.packs_now());
 }
 
+#[test]
+fn a_damaged_loose_file_goes_when_only_what_is_new_is_packed() {
+    let project = Project::new();
+    project.write("a", "1");
+    let kept = project.snapshot("live", day(0));
+    assert!(project.packs_now());
+    let [empty, half] = ["0", "1"].map(|digit| loose(&project, &digit.repeat(40)));
+    let unfinished = empty.with_file_name("tmp_obj_AbCdEf");
+    for (file, text) in [(&empty, ""), (&half, "half"), (&unfinished, "half")] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    project.write("a", "2");
+    let next = project.snapshot("live", day(0));
+    project.note_new_files();
+    // Packing everything would take a second git with this argument.
+    let git = project.git_failing_at("pack-objects --quiet --non-empty --delta-base-offset --all");
+    assert!(project.tidy_with(git, 1000, day(0)).unwrap().packed);
+    assert!(![empty, half, unfinished].iter().any(|file| file.exists()));
+    project.check(&kept);
+    project.check(&next);
+}
+
+#[test]
+fn files_that_no_joining_took_are_still_compared_with_each_other() {
+    let project = Project::new();
+    project.write_many();
+    let id = project.snapshot("s", day(0));
+    let size = project.size();
+    // A git that cannot take the new packs alone.
+    let git = project
+        .git_failing_at("pack-objects --quiet --non-empty --delta-base-offset --stdin-packs");
+    assert!(project.tidy_with(git, 1000, day(0)).unwrap().packed);
+    assert!(project.size() < size / 2, "{size} and {}", project.size());
+    project.check(&id);
+}
+
+#[test]
+fn a_full_disk_ends_a_tidying_before_it_packs_everything() {
+    let project = Project::new();
+    project.write("a", "1");
+    let id = project.snapshot("s", day(0));
+    let git = project.root.join("git");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *--stdin-packs*) echo 'No space left on device' >&2; exit 128;; esac\nexec '{}' \"$@\"\n",
+        project.git.display()
+    );
+    write_program(&git, &script);
+    let tidied = project.tidy_with(git, 1000, day(0));
+    assert_eq!(tidied, Err(CheckpointFailure::DiskFull));
+    assert_eq!(project.packs(), 0);
+    project.check(&id);
+    assert!(project.packs_now());
+}
+
 /// Git can report success for a pack it did not write, as on a full disk.
 #[test]
 fn a_loose_file_that_a_snapshot_or_the_index_holds_stays_when_no_pack_has_it() {
@@ -627,6 +743,38 @@ fn a_loose_file_that_a_snapshot_or_the_index_holds_stays_when_no_pack_has_it() {
 }
 
 #[test]
+fn packs_that_come_while_new_ones_are_joined_are_joined_next() {
+    let project = Project::new();
+    project.write_many();
+    let first = project.snapshot("s", day(0));
+    // A git that takes a snapshot of many files once it has written the pack.
+    let git = project.root.join("git");
+    let later = project.root.join("later");
+    let script = format!(
+        "#!/bin/sh\n'{}' \"$@\" || exit\ncase \"$*\" in *--stdin-packs*) cp '{}'/* \"$GIT_DIR/objects/pack/\";; esac\n",
+        project.git.display(),
+        later.display()
+    );
+    write_program(&git, &script);
+    fs::create_dir(&later).unwrap();
+    let other = Project::new();
+    for number in 0..1_100 {
+        other.write(&format!("other-{number}"), &format!("other {number}"));
+    }
+    other.snapshot("s", day(0));
+    for file in other.objects() {
+        if file.parent().unwrap().ends_with("pack") {
+            fs::copy(&file, later.join(file.file_name().unwrap())).unwrap();
+        }
+    }
+    assert!(project.tidy_with(git, 1000, day(0)).unwrap().packed);
+    assert_eq!(project.packs(), 2);
+    assert!(project.packs_now());
+    assert!(!project.packs_now());
+    project.check(&first);
+}
+
+#[test]
 fn a_snapshot_taken_while_the_store_is_packed_keeps_its_files() {
     let project = Project::new();
     project.write("a", "back");
@@ -641,7 +789,7 @@ fn a_snapshot_taken_while_the_store_is_packed_keeps_its_files() {
     assert!(made.unwrap().success());
     let git = project.root.join("git");
     let script = format!(
-        "#!/bin/sh\n'{}' \"$@\" || exit\ncase \"$1\" in pack-objects) echo > '{}'; cat '{}' >&2;; esac\n",
+        "#!/bin/sh\n'{}' \"$@\" || exit\ncase \"$*\" in pack-objects*--all*) echo > '{}'; cat '{}' >&2;; esac\n",
         project.git.display(),
         packed.display(),
         go_on.display()

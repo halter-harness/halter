@@ -9,6 +9,7 @@ use crate::model::Block;
 use crate::past_calls::past_calls;
 use crate::receipt::NotTracked;
 use crate::rewind::session_changes::SessionChanges;
+use crate::test_file::is_test_file;
 use crate::tool_call::{Checked, check};
 
 /// The files that a session changed.
@@ -38,10 +39,7 @@ pub enum ChangesFrom {
 impl ChangedFiles {
     /// Those of the files with `test` or `spec` in their path, in any case.
     pub fn tests(&self) -> impl Iterator<Item = &String> {
-        self.files.iter().filter(|file| {
-            let file = file.to_lowercase();
-            file.contains("test") || file.contains("spec")
-        })
+        self.files.iter().filter(|file| is_test_file(file))
     }
 }
 

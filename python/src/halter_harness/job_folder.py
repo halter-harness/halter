@@ -16,6 +16,7 @@ from harbor.models.job.result import JobResult
 from harbor.models.trial.result import TrialResult
 from pydantic import ValidationError
 
+from halter_harness.container_copies import copy_of
 from halter_harness.error_classes import (
     COUNTED_FOR_CLASS,
     GRADER_CRASH,
@@ -66,6 +67,8 @@ class Trial:
     agent_dir: Path
     # The name of the trial whose saved work this one graded again, or None for a trial of its own.
     graded_again: str | None = None
+    # The copy of a container that such a trial graded, by its image, or None when it was a patch.
+    graded_image: str | None = None
 
 
 @dataclass(frozen=True)
@@ -261,6 +264,8 @@ def read_trial(job_name: str, folder: Path) -> Trial | str:
     outcome = _outcome(result)
     if isinstance(outcome, str):
         return f"{folder.name}: {outcome}"
+    task_folder = result.config.task.path
+    again = copy_of(task_folder.name) if task_folder is not None else None
     return Trial(
         job_name=job_name,
         trial_name=result.trial_name,
@@ -279,11 +284,12 @@ def read_trial(job_name: str, folder: Path) -> Trial | str:
         minutes=(result.finished_at - result.started_at).total_seconds() / 60,
         result_sha256=_sha256_of(folder / RESULT_FILENAME),
         agent_dir=folder / "agent",
-        graded_again=_graded_again(result),
+        graded_again=again.trial_name if again else _regraded(result),
+        graded_image=again.image if again else None,
     )
 
 
-def _graded_again(result: TrialResult) -> str | None:
+def _regraded(result: TrialResult) -> str | None:
     """The name of the trial a regrade took its files from, by the folder it read them in."""
     source = result.config.source_trial
     return source.path.name if source is not None and source.path is not None else None

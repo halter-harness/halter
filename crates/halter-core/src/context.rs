@@ -710,6 +710,22 @@ pub(crate) fn is_complete(stop: StopReason) -> bool {
     }
 }
 
+/// The text of the last reply on `path`, or nothing when there is none.
+pub(crate) fn last_words(path: &[&Line]) -> String {
+    let blocks = path.iter().rev().find_map(|line| match &line.entry {
+        Entry::AssistantMessage { blocks, .. } => Some(blocks),
+        _ => None,
+    });
+    let texts = blocks
+        .into_iter()
+        .flatten()
+        .filter_map(|block| match block {
+            Block::Text { text } => Some(text.as_str()),
+            Block::ToolCall { .. } | Block::MalformedToolCall { .. } => None,
+        });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
 /// The id of a block that asks for a tool and the tool's name, including one whose input is not
 /// valid JSON, since that call also needs a result.
 pub(crate) fn id_and_name(block: &Block) -> Option<(&str, &str)> {

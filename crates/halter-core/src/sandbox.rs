@@ -10,6 +10,8 @@ pub mod entry_status;
 pub(crate) mod extension_files;
 pub mod file_rules;
 pub(crate) mod first_process;
+#[cfg(all(test, target_os = "linux"))]
+mod free_port;
 pub mod hidden_paths;
 mod home_folder;
 pub mod job_ports;

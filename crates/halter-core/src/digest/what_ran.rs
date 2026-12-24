@@ -182,7 +182,7 @@ fn said(seq: u64, blocks: &[Block], most: usize) -> String {
 
 /// One call with how it ended, and below it the files it changed and the end of a failure's output.
 fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> String {
-    let (called, edited) = called(call.block);
+    let (called, edited) = called(call.block, CALL_CHARACTERS);
     let mut item = format!("#{} {called}", call.number);
     if let Some(end) = end(call) {
         item.push_str(" → ");
@@ -238,21 +238,22 @@ fn shown_line(file: &str, is_saved: bool) -> String {
     }
 }
 
-/// What was called, on one line, and the path of an edit.
-fn called(block: &Block) -> (String, Option<String>) {
+/// What was called, on one line with at most `most` characters of a name, a command or an input, and
+/// the path of an edit.
+pub(crate) fn called(block: &Block, most: usize) -> (String, Option<String>) {
     let with_input = |name: &str, input: &str| {
-        let name = one_line(name, CALL_CHARACTERS);
-        format!("{name} {}", one_line(input, CALL_CHARACTERS))
+        let name = one_line(name, most);
+        format!("{name} {}", one_line(input, most))
     };
     // Both tools with a file are Halter's own, so their names are short.
-    let with_file = |name: &str, file: &str| format!("{name} {}", file_name(file, CALL_CHARACTERS));
+    let with_file = |name: &str, file: &str| format!("{name} {}", file_name(file, most));
     match block {
         Block::Text { .. } => (String::new(), None),
         Block::MalformedToolCall {
             name, arguments, ..
         } => (with_input(name, arguments), None),
         Block::ToolCall { name, input, .. } => match check(name, input) {
-            Checked::Shell { command, .. } => (one_line(&command, CALL_CHARACTERS), None),
+            Checked::Shell { command, .. } => (one_line(&command, most), None),
             Checked::Edit { edit, .. } => (with_file(name, &edit.path), Some(edit.path)),
             Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
                 let file = (name == VIEW).then(|| ViewInput::read(input));
@@ -281,7 +282,7 @@ pub(crate) fn in_workspace(lines: &[&Line], path: &str) -> String {
 /// The file that a call edited, by the name that the list gives it under a command, or none for
 /// another kind of call.
 pub(super) fn edited_file(path: &[&Line], call: &PastCall<'_>) -> Option<String> {
-    let (_, edited) = called(call.block);
+    let (_, edited) = called(call.block, CALL_CHARACTERS);
     edited.map(|file| file_name(&in_workspace(path, &file), CALL_CHARACTERS))
 }
 
@@ -302,7 +303,7 @@ pub(super) fn is_quiet(call: &PastCall<'_>) -> bool {
 }
 
 /// How a call ended, or none when it did what it was to do.
-fn end(call: &PastCall<'_>) -> Option<String> {
+pub(crate) fn end(call: &PastCall<'_>) -> Option<String> {
     if call.status == ToolStatus::RefusedByBoundary {
         return Some(refused(call).to_owned());
     }

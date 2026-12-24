@@ -27,7 +27,8 @@ use halter_core::session::{Command, Event, SessionSetup, open};
 use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
-use crate::host_question::{SESSION, Scratch, decide_hosts, done, port, prompt_end, reply, send};
+use crate::free_port::port;
+use crate::host_question::{SESSION, Scratch, decide_hosts, done, prompt_end, reply, send};
 use crate::job_tool::ports::while_halter_looks;
 use crate::server::NOT_WRITTEN;
 use crate::support::within_3_seconds;

@@ -267,25 +267,94 @@ def test_tries_graded_twice_save_their_work_under_each_arms_name(repository: Rep
             "profile": str(repository.profile),
             "max_seconds": 1500,
             "max_cost_usd": 1.5,
-            "save_first_done": True,
+            "save_first_done": "patch",
         }
     assert job["environment"]["kwargs"] == {"auto_mounting": True}
 
 
-@pytest.mark.parametrize("artifacts", ["", 'artifacts = ["/logs/artifacts/report.txt"]\n'])
-def test_a_task_that_is_not_graded_by_a_patch_can_not_be_graded_twice(
-    repository: Repository, artifacts: str
-):
-    folder = repository.task_folders["alpha-bench"] / "five"
-    shutil.rmtree(folder)
-    write_task(repository.task_folders["alpha-bench"], "alpha/five", 900.0, artifacts)
-    for task in repository.split["tasks"]:
-        if task["name"] == "alpha/five":
-            task["digest"] = harbor_digest(folder)
-    repository.plan = GRADED_TWICE
+NO_PATCH = ["", 'artifacts = ["/app/report.txt"]\n']
 
-    refusal = repository.refusal()
-    assert refusal == "alpha/five: its grader is given no patch, so its work can't be graded twice"
+
+def grade_in_the_container(repository: Repository, artifacts: str, *names: str) -> None:
+    """Make tasks of alpha-bench ones whose grader is given no patch."""
+    for name in names:
+        shutil.rmtree(alpha_folder(repository, name))
+        write_task(repository.task_folders["alpha-bench"], name, 900.0, artifacts)
+        write_digest(repository, name)
+
+
+def alpha_folder(repository: Repository, name: str) -> Path:
+    return repository.task_folders["alpha-bench"] / name.split("/")[1]
+
+
+def write_digest(repository: Repository, name: str) -> None:
+    """Give the split file the digest that a task's folder has now."""
+    for task in repository.split["tasks"]:
+        if task["name"] == name:
+            task["digest"] = harbor_digest(alpha_folder(repository, name))
+
+
+ALPHA_DEV = ["alpha/three", "alpha/one", "alpha/five"]
+
+
+@pytest.mark.parametrize("artifacts", NO_PATCH)
+def test_tasks_graded_in_their_container_have_it_copied(repository: Repository, artifacts: str):
+    repository.plan = GRADED_TWICE
+    grade_in_the_container(repository, artifacts, *ALPHA_DEV)
+    repository.write()
+
+    kept = {
+        bench: [agent["kwargs"]["save_first_done"] for agent in repository.job(bench)["agents"]]
+        for bench in ("alpha-bench", "beta-bench")
+    }
+    assert kept == {"alpha-bench": ["container"] * 2, "beta-bench": ["patch"] * 2}
+
+
+def test_a_benchmark_with_tasks_graded_in_both_ways_can_not_be_graded_twice(
+    repository: Repository,
+):
+    repository.plan = GRADED_TWICE
+    grade_in_the_container(repository, "", ALPHA_DEV[0])
+
+    assert "alpha-bench: its tries can't be graded twice" in repository.refusal()
+
+
+def test_a_task_of_several_containers_can_not_be_graded_twice(repository: Repository):
+    repository.plan = GRADED_TWICE
+    grade_in_the_container(repository, "", *ALPHA_DEV)
+    for name in ALPHA_DEV:
+        folder = alpha_folder(repository, name) / "environment"
+        folder.mkdir()
+        (folder / "docker-compose.yaml").write_text("services: {}\n")
+        write_digest(repository, name)
+
+    assert "alpha-bench: its tries can't be graded twice" in repository.refusal()
+
+
+@pytest.mark.parametrize(
+    ("artifacts", "verifier", "in_environment"),
+    [
+        ('artifacts = ["/logs/artifacts/report.txt"]\n', "", ""),
+        ("", '\n[verifier]\nenvironment_mode = "separate"\n', "Dockerfile"),
+        ("", "", "main.py"),
+    ],
+    ids=["work in a shared folder", "grader elsewhere", "files written in at the start"],
+)
+def test_a_task_whose_copy_would_not_hold_its_work_can_not_be_graded_twice(
+    repository: Repository, artifacts: str, verifier: str, in_environment: str
+):
+    repository.plan = GRADED_TWICE
+    grade_in_the_container(repository, artifacts, *ALPHA_DEV)
+    for name in ALPHA_DEV:
+        folder = alpha_folder(repository, name)
+        with (folder / "task.toml").open("a") as file:
+            file.write(verifier)
+        if in_environment:
+            (folder / "environment").mkdir()
+            (folder / "environment" / in_environment).write_text("FROM scratch\n")
+        write_digest(repository, name)
+
+    assert "alpha-bench: its tries can't be graded twice" in repository.refusal()
 
 
 def test_only_a_run_graded_twice_has_its_jobs_graded_again(

@@ -6,11 +6,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_job_folder import MadeUpTrial, write_job
+from harbor.models.job.config import JobConfig
+from harbor.models.task.task import Task
+from test_job_folder import MadeUpTrial, write_job, write_trial
 from test_plan_jobs import write_task
 from test_task_pool import harbor_digest
 
-from halter_harness.first_state import GRADED_PATCH, Changed, NotSaved, Unchanged, first_state
+from halter_harness.container_copies import copy_of
+from halter_harness.first_state import (
+    GRADED_PATCH,
+    Changed,
+    Copied,
+    NotSaved,
+    Unchanged,
+    first_state,
+)
 from halter_harness.second_grades import main
 
 PATCH = "artifacts/logs/artifacts/model.patch"
@@ -32,7 +42,14 @@ def save(trial: Path, end: bytes = b"end\n", first: bytes | None = None, **note:
     if first is not None:
         (saved / "first.patch").write_bytes(first)
     digest = None if first is None else sha256(first).hexdigest()
-    whole = {"done_seq": None if first is None else 7, "first_sha256": digest, "problem": None}
+    done_seq = None if first is None else 7
+    whole = {
+        "kept_as": "patch",
+        "done_seq": done_seq,
+        "first": digest,
+        "end": None,
+        "problem": None,
+    }
     tell(trial, {**whole, **note})
 
 
@@ -42,6 +59,18 @@ def tell(trial: Path, saved: dict[str, Any]) -> None:
     told = json.loads(result.read_text()) if result.exists() else {}
     told["agent_result"] = {**(told.get("agent_result") or {}), "metadata": {"first_done": saved}}
     result.write_text(json.dumps(told))
+
+
+def image(name: str) -> str:
+    """The id of a made-up image."""
+    return f"sha256:{sha256(name.encode()).hexdigest()}"
+
+
+def tell_of_copies(trial: Path, first: str | None, end: str, **note: Any) -> None:
+    """Write what the adapter tells of a try whose container was copied, by the images' names."""
+    done_seq, first_image = (None, None) if first is None else (7, image(first))
+    copies = {"kept_as": "container", "done_seq": done_seq, "first": first_image}
+    tell(trial, {**copies, "end": image(end), "problem": None, **note})
 
 
 class Harbor:
@@ -248,6 +277,132 @@ def test_a_folder_left_half_written_is_written_again(job: Path, harbor: Harbor) 
     assert grade_again(job, harbor) == 0
     assert names_in(sources(job).parent) == ["example-job"]
     assert not (sources(job) / "end" / "old").exists()
+
+
+@pytest.fixture
+def container_job(tmp_path: Path) -> Path:
+    """A job whose task is graded in its container, with tries that kept copies of it."""
+    task = write_task(tmp_path / "tasks", "example/server", 900.0, artifacts="")
+    (task / "tests").mkdir()
+    (task / "tests" / "test.sh").write_text("true\n")
+    digest = harbor_digest(task)
+    names = ("changed", "lost", "never", "same")
+    trials = [MadeUpTrial(name=name, task="example/server", digest=digest) for name in names]
+    (tmp_path / "jobs").mkdir()
+    folder = write_job(tmp_path / "jobs", trials)
+    first_run = {
+        "job_name": "example-job",
+        "jobs_dir": "/where/the/run/was/made",
+        "n_samples": 3,
+        "n_concurrent_trials": 5,
+        "verifier_timeout_multiplier": 2.0,
+        "agents": [{"name": "halter"}],
+        "datasets": [{"name": "example/bench", "version": "1"}],
+        "environment": {"type": "docker"},
+    }
+    (folder / "config.json").write_text(json.dumps(first_run))
+    tell_of_copies(folder / "changed", "at the first done", "at the end")
+    tell_of_copies(folder / "same", "all along", "all along")
+    tell_of_copies(folder / "never", None, "cut off")
+    # It comes before others that are still to be graded.
+    tell_of_copies(folder / "lost", None, "no", problem="docker commit failed")
+    return folder
+
+
+def test_copies_of_a_container_are_graded_as_tasks_that_start_from_them(
+    container_job: Path, harbor: Harbor, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert grade_again(container_job, harbor) == 0
+
+    folder = sources(container_job)
+    assert harbor.commands == [
+        ["harbor", "run", "--config", str(folder / f"{part}.json")] for part in ("end", "first")
+    ]
+    ends = JobConfig.model_validate_json((folder / "end.json").read_text())
+    firsts = JobConfig.model_validate_json((folder / "first.json").read_text())
+    assert (ends.job_name, ends.n_samples) == ("example-job-end", 2)
+    assert (firsts.job_name, firsts.n_samples) == ("example-job-first", 1)
+    for job in (ends, firsts):
+        assert job.jobs_dir == container_job.parent
+        assert [agent.name for agent in job.agents] == ["nop"]
+        assert job.datasets == []
+        # The limits and the machine's load stay what they were in the run.
+        assert (job.n_concurrent_trials, job.verifier_timeout_multiplier) == (5, 2.0)
+    started_from = {}
+    for config in (*ends.tasks, *firsts.tasks):
+        assert config.path is not None
+        task = Task(config.path)
+        assert task.name == "example/server"
+        assert (config.path / "tests" / "test.sh").read_text() == "true\n"
+        copy = copy_of(config.path.name)
+        assert copy is not None
+        assert task.config.environment.docker_image == copy.image
+        started_from[config.path.parent.name, copy.trial_name] = copy.image
+    assert started_from == {
+        ("end", "changed"): image("at the end"),
+        ("end", "same"): image("all along"),
+        ("end", "never"): image("cut off"),
+        ("first", "changed"): image("at the first done"),
+    }
+    told = capsys.readouterr().out
+    assert "1 tries are left out:\n  lost: docker commit failed" in told
+
+
+def test_a_job_whose_containers_all_stayed_the_same_has_only_its_ends_graded(
+    container_job: Path, harbor: Harbor
+) -> None:
+    tell_of_copies(container_job / "changed", "all along", "all along")
+
+    assert grade_again(container_job, harbor) == 0
+    assert [Path(command[-1]).name for command in harbor.commands] == ["end.json"]
+
+
+def test_a_try_that_kept_a_patch_for_a_grader_of_containers_is_left_out(
+    container_job: Path, harbor: Harbor, capsys: pytest.CaptureFixture[str]
+) -> None:
+    save(container_job / "changed", first=b"first\n")
+
+    assert grade_again(container_job, harbor) == 0
+    assert "changed: it kept no container" in capsys.readouterr().out
+
+
+def test_a_job_config_that_harbor_refuses_is_told(
+    container_job: Path, harbor: Harbor, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (container_job / "config.json").write_text("[]")
+
+    assert grade_again(container_job, harbor) == 1
+    assert "config.json is not one Harbor takes" in capsys.readouterr().err
+    assert (harbor.commands, sources(container_job).exists()) == ([], False)
+
+
+def test_a_job_with_tasks_graded_in_both_ways_is_refused(
+    container_job: Path, harbor: Harbor, capsys: pytest.CaptureFixture[str]
+) -> None:
+    digest = harbor_digest(write_task(container_job.parent.parent / "tasks", "example/other", 9.0))
+    write_trial(container_job, MadeUpTrial(name="other", task="example/other", digest=digest))
+    lock = json.loads((container_job / "lock.json").read_text())
+    lock["trials"].append(lock["trials"][0])
+    (container_job / "lock.json").write_text(json.dumps(lock))
+    result = json.loads((container_job / "result.json").read_text())
+    (container_job / "result.json").write_text(json.dumps({**result, "n_total_trials": 5}))
+
+    assert grade_again(container_job, harbor) == 1
+    assert "not every task is graded by its patch or by its container" in capsys.readouterr().err
+
+
+def test_a_try_tells_whether_its_container_changed_after_the_first_done(tmp_path: Path) -> None:
+    for name, first, end in (("changed", "a", "b"), ("same", "a", "a"), ("never", None, "b")):
+        (tmp_path / name).mkdir()
+        tell_of_copies(tmp_path / name, first, end)
+
+    states = [first_state(tmp_path / name) for name in ("changed", "same", "never")]
+    assert states == [
+        Copied(7, image("a"), image("b")),
+        Copied(7, image("a"), image("a")),
+        Copied(None, image("b"), image("b")),
+    ]
+    assert [state.changed for state in states if isinstance(state, Copied)] == [True, False, False]
 
 
 def test_a_try_tells_whether_its_work_changed_after_the_first_done(tmp_path: Path) -> None:

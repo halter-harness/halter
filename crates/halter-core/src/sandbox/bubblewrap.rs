@@ -11,12 +11,14 @@ use crate::sandbox::bare_repository::refuse_bare_repository;
 use crate::sandbox::closed_paths::{ClosedPaths, is_missing};
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
-use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
+use crate::sandbox::file_rules::{
+    FileRules, GIT_COMMON_FOLDER_FILE, GIT_WORKTREE_SETTINGS, WorkspaceAccess,
+};
 use crate::sandbox::home_folder::{HomeFolder, without_hidden};
 use crate::sandbox::pause_pipes::PauseNumbers;
 use crate::sandbox::stand_in::{
-    HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, open_parent_to_owner,
-    remove_stand_in,
+    HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, make_stand_in,
+    open_parent_to_owner, remove_stand_in,
 };
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -507,14 +509,23 @@ impl Bubblewrap {
             .unwrap_or_default();
         let git = self.rules.workspace.join(".git");
         let closes_git = self.rules.protected.contains(&git);
-        let made_git = (closes_git && !git.exists()).then_some(git);
+        let made_git = (closes_git && !git.exists()).then(|| git.clone());
+        let settings = self.rules.workspace.join(GIT_WORKTREE_SETTINGS);
+        let closes_settings = self.rules.protected.contains(&settings);
+        let is_missing = fs::symlink_metadata(&settings).is_err();
+        let made_settings = (closes_settings && is_missing && git.is_dir()).then_some(settings);
+        let made: Vec<PathBuf> = made_git.iter().chain(&made_settings).cloned().collect();
         let held = match held {
-            Some(held) => Some(held.list(made_git.as_slice()).map_err(cannot_lock)?),
+            Some(held) => Some(held.list(&made).map_err(cannot_lock)?),
             None => None,
         };
+        let cannot_make =
+            |path: &Path, error: io::Error| format!("{} cannot be made: {error}", path.display());
         if let Some(git) = &made_git {
-            make_git_folder(git)
-                .map_err(|error| format!("{} cannot be made: {error}", git.display()))?;
+            make_git_folder(git).map_err(|error| cannot_make(git, error))?;
+        }
+        if let Some(settings) = &made_settings {
+            make_stand_in(settings).map_err(|error| cannot_make(settings, error))?;
         }
         let mut mounts = mounts(&self.rules);
         mounts.retain(|mount| !home.left_out.iter().any(|path| path == mount.path()));
@@ -531,7 +542,7 @@ impl Bubblewrap {
                 Mount::Blocked(path) => Some(path.clone()),
                 _ => None,
             })
-            .chain(made_git)
+            .chain(made)
             .collect();
         let undone = mounts
             .iter()
