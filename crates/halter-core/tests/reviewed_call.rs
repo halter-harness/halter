@@ -167,6 +167,7 @@ fn setup(
         hooks: Vec::new(),
         person: PersonAt::Terminal,
         job_tool: false,
+        check: None,
     }
 }
 
@@ -798,6 +799,7 @@ fn resume_setup(clock: &ManualClock, limits: Limits) -> ResumeSetup<ManualClock>
         skills: None,
         person: PersonAt::Terminal,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     }
