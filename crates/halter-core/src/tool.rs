@@ -64,6 +64,11 @@ pub(crate) fn tool_specs(sandbox: SandboxSetting) -> Vec<ToolSpec> {
     in_one_order(vec![shell_spec(sandbox), edit_spec()])
 }
 
+/// The shell alone, as a helper in `sandbox` is offered it.
+pub(crate) fn shell_alone(sandbox: SandboxSetting) -> Vec<ToolSpec> {
+    in_one_order(vec![shell_spec(sandbox)])
+}
+
 /// The tools of Halter's own that a session in the `os` setting offers when the model can start
 /// background jobs.
 pub(crate) fn tool_specs_with_jobs() -> Vec<ToolSpec> {

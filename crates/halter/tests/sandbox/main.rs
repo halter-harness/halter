@@ -7,6 +7,7 @@ mod both;
 mod cut_off_rewind;
 mod edits;
 mod failed_snapshot;
+mod helpers;
 mod hidden_credential;
 mod hook;
 mod host_question;

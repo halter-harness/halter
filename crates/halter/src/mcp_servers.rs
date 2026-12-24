@@ -5,7 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::sync::Arc;
 
-use halter_core::added_tool::{AddedTool, RunTool};
+use halter_core::added_tool::{AddedTool, RunTool, ToolRunner};
 use halter_core::clock::SystemClock;
 use halter_core::event::CalledServer;
 use halter_core::extensions::{Extensions, OfferedServer, OfferedTool};
@@ -568,7 +568,7 @@ impl Servers {
                 word: *word,
                 writes_workspace,
                 limit: settings.time_limit,
-                runner: Arc::clone(&life),
+                runner: ToolRunner::Tool(Arc::clone(&life)),
             });
         }
         self.offered.push(OfferedServer {

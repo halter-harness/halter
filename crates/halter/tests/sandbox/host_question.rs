@@ -953,7 +953,7 @@ fn reviewed(
 }
 
 /// Answers the next question about hosts.
-async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
+pub(crate) async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
     let (call_id, _) = next_host_question(&mut session.events).await;
     send(session, Command::Decide { call_id, decision }).await;
 }

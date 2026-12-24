@@ -82,11 +82,35 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> Pro
     }
 }
 
-/// The prompt in the `os` setting: the sandbox paragraph for a writable or a read-only
-/// workspace, the `platform`'s line, the line that names the grants when there are any, the
-/// paragraph about the job tool with the platform's lines when the session has it, and the
-/// paragraph about added tools when there are any.
+/// The system prompt for a helper with `instructions` in `sandbox`: these, and in the `os` setting
+/// what a session is told of the sandbox and `facts` too.
+pub(crate) fn helper_prompt(
+    instructions: &str,
+    sandbox: SandboxSetting,
+    facts: &PromptFacts,
+) -> PromptCopy {
+    let about_sandbox = match sandbox {
+        SandboxSetting::Os => format!("\n{}", sandbox_words(PLATFORM_LINES, facts)),
+        SandboxSetting::Outside => String::new(),
+    };
+    let text = format!("{}\n{about_sandbox}", instructions.trim_end());
+    PromptCopy {
+        version: VERSION,
+        sha256: sha256_hex(text.as_bytes()),
+        text,
+    }
+}
+
+/// The prompt in the `os` setting: the base text and what it says of the sandbox.
 fn sandbox_prompt(platform: PlatformLines, facts: &PromptFacts) -> String {
+    format!("{TEXT}{}", sandbox_words(platform, facts))
+}
+
+/// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a
+/// writable or a read-only workspace, the `platform`'s line, the line that names the grants when
+/// there are any, the paragraph about the job tool with the platform's lines when the session has
+/// it, and the paragraph about added tools when there are any.
+fn sandbox_words(platform: PlatformLines, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
         WorkspaceAccess::Writable => SANDBOX_TEXT,
         WorkspaceAccess::ReadOnly => SANDBOX_READ_ONLY_TEXT,
@@ -107,7 +131,7 @@ fn sandbox_prompt(platform: PlatformLines, facts: &PromptFacts) -> String {
         ("", "")
     };
     let platform_line = platform.sandbox;
-    format!("{TEXT}{paragraph}{platform_line}{grants_line}{jobs}{platform_jobs}{added_tools}")
+    format!("{paragraph}{platform_line}{grants_line}{jobs}{platform_jobs}{added_tools}")
 }
 
 #[cfg(test)]

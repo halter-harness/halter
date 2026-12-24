@@ -1,0 +1,481 @@
+//! Runs a helper: starts a session of its own inside this one, waits for it and writes its lines.
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::pin;
+use std::time::Duration;
+
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::oneshot;
+
+use super::{
+    Command, Event, Parts, Session, SessionError, SessionHandle, Watched, granted_uses,
+    only_when_sent, spawn, until_done,
+};
+use crate::added_tool::{CallEnding, ToolAnswer};
+use crate::boundary::Boundary;
+use crate::call_gate::CallGate;
+use crate::checkpoints::CheckpointsOff;
+use crate::clock::Clock;
+use crate::event::{EndReason, Entry, Line, SCHEMA_VERSION, SessionChange, SwitchedHook, Totals};
+use crate::helper::{Helper, SharedModel, question_in};
+use crate::helper_run::{HELPERS_FOLDER, HelperOutcome, helper_record};
+use crate::limits::Limits;
+use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
+use crate::model::{Block, ModelClient, Usage};
+use crate::network_use::NetworkUse;
+use crate::person_at::PersonAt;
+use crate::prompt::helper_prompt;
+use crate::record::{Record, RecordError, read_lines};
+use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::session_checkpoints::CheckpointSetup;
+use crate::tool::shell_alone;
+use crate::tool_findings::has_outside_text;
+use crate::totals::session_totals;
+use crate::when_asked::WhenAsked;
+
+/// What came of a helper.
+struct HelperRun {
+    /// Why its conversation ended.
+    end: EndReason,
+    /// Its own record.
+    lines: Vec<Line>,
+}
+
+/// What a helper needs to start.
+struct Start {
+    /// The helper's number.
+    number: u32,
+    question: String,
+    limits: Limits,
+    /// Where its commands run, or none in the `outside` setting.
+    sandbox: Option<SessionSandbox>,
+}
+
+/// What a helper's own record adds up to, for the line that ends it.
+struct Reckoning {
+    used: Totals,
+    outside_text: bool,
+    network: Option<Box<NetworkUse>>,
+}
+
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
+    /// Asks `helper` the question in `input`, for the call `call_id`, and gives it `limit`. Returns
+    /// what the call answers, and whether the user stopped it.
+    pub(super) async fn answer_of_helper(
+        &mut self,
+        helper: &Helper,
+        call_id: &str,
+        input: &serde_json::Value,
+        limit: Duration,
+    ) -> Result<(ToolAnswer, bool), SessionError> {
+        let start = question_in(input)
+            .and_then(|question| self.prepared(helper, question.to_owned(), limit));
+        let start = match start {
+            Ok(start) => start,
+            Err(why) => return Ok((answer(CallEnding::NotSent { why }), false)),
+        };
+        let (run, asked_to_stop) = self.run_helper(helper, Some(call_id), start).await?;
+        // Whether the helper read a stranger's text stands on the line that ends it.
+        Ok((answer(ending_of(&run)), asked_to_stop))
+    }
+
+    /// What `helper` needs to start on `question` with `limit`, or why it can't, as a sentence.
+    /// Nothing is written yet.
+    fn prepared(
+        &self,
+        helper: &Helper,
+        question: String,
+        limit: Duration,
+    ) -> Result<Start, String> {
+        let limits = self.limits_for(helper, limit);
+        check_cost_cap(&helper.profile, &limits)
+            .map_err(|error| format!("No helper was started: {error}."))?;
+        let number = next_number(&self.log.lines);
+        let sandbox = self
+            .sandbox
+            .as_ref()
+            .map(|sandbox| sandbox.for_helper(number, helper.role, self.log.record.folder()))
+            .transpose()
+            .map_err(|error| {
+                format!("No helper was started, since the proxy for its commands did not: {error}.")
+            })?;
+        Ok(Start {
+            number,
+            question,
+            limits,
+            sandbox,
+        })
+    }
+
+    /// The caps on `helper` for one question. The cost is what the session has left, so the two
+    /// together stay under its cap.
+    fn limits_for(&self, helper: &Helper, limit: Duration) -> Limits {
+        let spent = self.used().session_cost_usd;
+        Limits {
+            max_turns: helper.max_turns,
+            max_seconds: limit.as_secs(),
+            max_cost_usd: self
+                .limits
+                .max_cost_usd
+                .map(|cap| (cap - spent.unwrap_or(cap)).max(0.0)),
+            wait_for_model_minutes: self.limits.wait_for_model_minutes,
+        }
+    }
+
+    /// Runs `helper` until it ends. A cancel stops it, and it still ends its record
+    /// as any session does. A message that comes meanwhile is written at once. Returns what came of
+    /// it, and whether it was asked to stop.
+    async fn run_helper(
+        &mut self,
+        helper: &Helper,
+        call_id: Option<&str>,
+        start: Start,
+    ) -> Result<(HelperRun, bool), SessionError> {
+        let number = start.number;
+        // Before the helper has a folder, so no later process gives another one its number.
+        self.write(Entry::HelperStarted {
+            helper: number,
+            role: helper.role,
+            model: helper.profile.model.id.clone(),
+            call_id: call_id.map(str::to_owned),
+            record: helper_record(number),
+            workspace_before: None,
+        })
+        .await?;
+        let handle = self.start_helper(helper, start)?;
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (hook_changes, hooks_changed) = mpsc::unbounded_channel();
+        self.log.hook_changes = Some(hook_changes);
+        let (run, asked_to_stop) = until_done(
+            followed(handle, only_when_sent(stopped), hooks_changed),
+            stop,
+            Watched::nothing(),
+            &mut self.inbox,
+            &mut self.log,
+            &self.clock,
+            self.prompt,
+        )
+        .await?;
+        self.log.hook_changes = None;
+        let run = run?;
+        let outcome = HelperOutcome::Ended {
+            end: run.end.clone(),
+        };
+        self.write_helper_ended(number, outcome, reckoning(&run.lines))
+            .await?;
+        Ok((run, asked_to_stop))
+    }
+
+    /// Starts the helper's session, in a task of its own.
+    // Not async. The future of a helper's session would otherwise hold one of its own kind.
+    fn start_helper(&self, helper: &Helper, start: Start) -> Result<SessionHandle, SessionError> {
+        let Start {
+            number,
+            question,
+            limits,
+            sandbox,
+        } = start;
+        let (parts, first_line) = self.helper_parts(helper, number, limits, sandbox)?;
+        Ok(spawn(parts, move |mut session| async move {
+            session.announce(first_line).await;
+            let ended = session.run_prompt(1, question.into()).await;
+            session.close_jobs(ended).await
+        }))
+    }
+
+    /// Creates the record of the helper number `number` and what its session is made from.
+    fn helper_parts(
+        &self,
+        helper: &Helper,
+        number: u32,
+        limits: Limits,
+        sandbox: Option<SessionSandbox>,
+    ) -> Result<(Parts<C, SharedModel>, Line), SessionError> {
+        let folder = self.log.record.folder();
+        let gate = CallGate {
+            when_asked: WhenAsked::Refuse,
+            refuses_unreadable: self.gate.asks_about_unreadable(),
+            grants: granted_uses(sandbox.as_ref()),
+            ..self.gate.clone()
+        };
+        let manifest = Manifest {
+            schema_version: SCHEMA_VERSION,
+            session_id: number.to_string(),
+            mode: Mode::Headless,
+            halter: build_now(&self.log.lines),
+            profile_sha256: helper.profile.sha256(),
+            profile: helper.profile.clone(),
+            prompt: helper_prompt(
+                &helper.instructions,
+                gate.sandbox,
+                &sandbox
+                    .as_ref()
+                    .map_or_default(SessionSandbox::prompt_facts),
+            ),
+            tools: shell_alone(gate.sandbox),
+            limits,
+            workspace: self.workspace.to_string_lossy().into_owned(),
+            project_instructions: None,
+            profile_defaults: None,
+            boundary: helper_boundary(&self.log.lines, sandbox.as_ref()),
+            checkpoints: None,
+            extensions: None,
+        };
+        let (record, first_line) =
+            Record::create(&folder.join(HELPERS_FOLDER), self.clock.now(), manifest)?;
+        let parts = Parts {
+            record,
+            started: first_line.ts,
+            lines: Vec::new(),
+            allowed_hosts: None,
+            id: format!("{}-helper-{number}", self.id),
+            workspace: self.workspace.clone(),
+            hidden_env: self.hidden_env.clone(),
+            sandbox,
+            gate,
+            limits,
+            clock: self.clock.clone(),
+            model: helper.model.clone(),
+            review: None,
+            finish_check: false,
+            reads_pictures: helper.profile.model.reads_pictures,
+            offers_jobs: false,
+            stays_open: false,
+            person: PersonAt::Nowhere,
+            checkpoints: self.no_snapshots_of_its_own(),
+            added_tools: Vec::new(),
+            hooks: self.hooks_now(),
+        };
+        Ok((parts, first_line))
+    }
+
+    /// A helper takes no snapshots, since the session takes one before it and one after it. Where the
+    /// session looks out for files that no snapshot holds, so does the helper, and it is refused
+    /// what would delete them.
+    fn no_snapshots_of_its_own(&self) -> CheckpointSetup {
+        CheckpointSetup::Off(if self.checkpoints.asks_before_loss {
+            CheckpointsOff::StoreFailed {
+                problem: "a helper takes no snapshots of its own".to_owned(),
+            }
+        } else {
+            CheckpointsOff::Flag
+        })
+    }
+
+    /// Writes that each helper was cut off that ran when an earlier process was killed, with what
+    /// it had used by its own record. None is started again.
+    pub(super) async fn write_cut_off_helpers(&mut self) -> Result<(), SessionError> {
+        for number in helpers_without_an_end(&self.log.lines) {
+            let folder = self.log.record.folder().join(HELPERS_FOLDER);
+            let reckoning = left_by(&folder, number);
+            self.write_helper_ended(number, HelperOutcome::CutOff, reckoning)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn write_helper_ended(
+        &mut self,
+        helper: u32,
+        outcome: HelperOutcome,
+        reckoning: Reckoning,
+    ) -> Result<(), SessionError> {
+        self.write(Entry::HelperEnded {
+            helper,
+            outcome,
+            used: reckoning.used,
+            outside_text: reckoning.outside_text,
+            network: reckoning.network,
+        })
+        .await
+    }
+}
+
+/// Reads what a helper's session does until it has ended. Once `stop` resolves, the session is told
+/// to end. Each change to the user's hooks that comes from `hooks_changed` is one for the helper's
+/// session too.
+async fn followed(
+    mut handle: SessionHandle,
+    stop: impl Future<Output = ()>,
+    mut hooks_changed: UnboundedReceiver<Vec<SwitchedHook>>,
+) -> Result<HelperRun, SessionError> {
+    let mut lines = Vec::new();
+    let mut stop = pin!(stop);
+    let mut is_stopped = false;
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut stop, if !is_stopped => {
+                is_stopped = true;
+                // It fails only once the session has ended by itself.
+                let _ = handle.commands.send(Command::Close).await;
+            }
+            Some(hooks) = hooks_changed.recv() => {
+                let change = SessionChange { hooks, ..SessionChange::default() };
+                // It fails only once the session has ended by itself.
+                let _ = handle.commands.send(Command::Change(change)).await;
+            }
+            event = handle.events.recv() => match event {
+                Some(Event::Recorded(line)) => lines.push(line),
+                Some(_) => {}
+                None => break,
+            },
+        }
+    }
+    let end = handle.finish().await?;
+    Ok(HelperRun { end, lines })
+}
+
+/// What the call that asked a helper answers with, once the helper has ended as `run` says.
+fn ending_of(run: &HelperRun) -> CallEnding {
+    let said = last_words(&run.lines);
+    let stopped = |why: &str| {
+        let mut text = format!("The helper stopped before it was done: {why}.");
+        if !said.is_empty() {
+            text.push_str(" The last it wrote was:\n");
+            text.push_str(&said);
+        }
+        CallEnding::Answered {
+            text,
+            is_error: true,
+        }
+    };
+    match &run.end {
+        EndReason::Completed => CallEnding::Answered {
+            text: said,
+            is_error: false,
+        },
+        // What a stopped helper found is not worth a turn: the user has ended the prompt.
+        EndReason::Cancelled => CallEnding::NotSent {
+            why: "The user stopped the helper.".to_owned(),
+        },
+        EndReason::TurnCap => stopped("it used all its turns"),
+        EndReason::TimeCap => stopped("it ran out of time"),
+        EndReason::CostCap => stopped("the session has spent all it may"),
+        EndReason::CostUnknown => stopped("its server did not say what a call cost"),
+        EndReason::Refused => stopped("its model declined to answer"),
+        EndReason::OutputLimit => stopped("its reply was cut off at the output limit"),
+        EndReason::ContextFull { .. } => stopped("its conversation outgrew the context window"),
+        EndReason::CheckFailed | EndReason::CheckNotRun => stopped("its work was not accepted"),
+        EndReason::ModelError { failure } => stopped(&format!("its model call failed: {failure}")),
+    }
+}
+
+/// An answer that ended as `ending`, and says nothing more.
+fn answer(ending: CallEnding) -> ToolAnswer {
+    ToolAnswer {
+        ending,
+        files: Vec::new(),
+        outside_text: false,
+        addresses: Vec::new(),
+        network: None,
+    }
+}
+
+/// The text of the last reply in `lines`.
+fn last_words(lines: &[Line]) -> String {
+    let blocks = lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::AssistantMessage { blocks, .. } => Some(blocks),
+        _ => None,
+    });
+    let texts = blocks
+        .into_iter()
+        .flatten()
+        .filter_map(|block| match block {
+            Block::Text { text } => Some(text.as_str()),
+            Block::ToolCall { .. } | Block::MalformedToolCall { .. } => None,
+        });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+/// What a helper's own record adds up to.
+fn reckoning(lines: &[Line]) -> Reckoning {
+    let mut network: Option<Box<NetworkUse>> = None;
+    for line in lines {
+        if let Entry::ToolCallFinished {
+            network: Some(used),
+            ..
+        } = &line.entry
+        {
+            network.get_or_insert_default().add(NetworkUse::clone(used));
+        }
+    }
+    Reckoning {
+        used: session_totals(lines),
+        outside_text: has_outside_text(lines),
+        network,
+    }
+}
+
+/// The same for a helper that was cut off, from what it left in `folder`. A helper that never got to
+/// its first line did nothing. What another one did whose record can't be read is not known, so it
+/// counts as having read outside text and as one call whose cost nobody told, so that a cap
+/// on the cost holds.
+fn left_by(folder: &Path, number: u32) -> Reckoning {
+    match read_lines(folder, &number.to_string()) {
+        Ok(lines) => reckoning(&lines),
+        Err(RecordError::NotFound { .. } | RecordError::NotStarted { .. }) => reckoning(&[]),
+        Err(_) => Reckoning {
+            used: Totals {
+                turns: 1,
+                usage: Usage::default(),
+                cost_usd: None,
+            },
+            outside_text: true,
+            network: None,
+        },
+    }
+}
+
+/// The number for the session's next helper. A rewind gives none back.
+fn next_number(lines: &[Line]) -> u32 {
+    let numbers = lines.iter().filter_map(|line| match line.entry {
+        Entry::HelperStarted { helper, .. } => Some(helper),
+        _ => None,
+    });
+    numbers.max().unwrap_or(0) + 1
+}
+
+/// The helpers in `lines` that started and have no line that ends them, in the order of the record.
+fn helpers_without_an_end(lines: &[Line]) -> Vec<u32> {
+    let mut running = Vec::new();
+    for line in lines {
+        match line.entry {
+            Entry::HelperStarted { helper, .. } => running.push(helper),
+            Entry::HelperEnded { helper, .. } => running.retain(|started| *started != helper),
+            _ => {}
+        }
+    }
+    running
+}
+
+/// The build that runs the session of `lines` now.
+fn build_now(lines: &[Line]) -> BuildInfo {
+    let build = lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::SessionResumed { halter, .. } => Some(BuildInfo::clone(halter)),
+        Entry::SessionStarted(manifest) => Some(manifest.halter.clone()),
+        _ => None,
+    });
+    build.expect("line 0 names the build")
+}
+
+/// The boundary of the session of `lines` as it holds for a helper in `sandbox`.
+fn helper_boundary(lines: &[Line], sandbox: Option<&SessionSandbox>) -> Option<Boundary> {
+    let first = lines.first().and_then(|line| match &line.entry {
+        Entry::SessionStarted(manifest) => manifest.boundary.as_ref(),
+        _ => None,
+    });
+    let resumed = lines.iter().rev().find_map(|line| match &line.entry {
+        Entry::SessionResumed { boundary, .. } => Some(boundary.as_deref()),
+        _ => None,
+    });
+    // A resume names its boundary only when that is not line 0's.
+    let mut boundary = resumed.flatten().or(first)?.clone();
+    boundary.when_asked = Some(WhenAsked::Refuse);
+    boundary.reviewer = None;
+    if let Some(sandbox) = sandbox {
+        sandbox.describe(&mut boundary);
+    }
+    Some(boundary)
+}
