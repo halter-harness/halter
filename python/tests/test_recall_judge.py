@@ -131,3 +131,18 @@ def test_failed_calls_stop_the_judge(tmp_path: Path, model: MadeUpModel) -> None
     assert held.stopped is not None
     assert held.stopped.endswith("the last one with made-up: status 500")
     assert 5 <= len(model.asked) <= 5 + 7, "only those that were under way"
+
+
+def test_five_failed_calls_are_told_with_the_last_one(tmp_path: Path) -> None:
+    held = Judged(tmp_path / "judged.jsonl", [], 9.0)
+    held.failed += ["first", "second", "third", "fourth"]
+    assert held.may_ask()
+    held.failed.append("fifth")
+    assert not held.may_ask()
+    assert held.stopped == "failed calls: 5, the last one with fifth"
+
+
+def test_the_cap_is_reached_when_all_of_it_is_spent(tmp_path: Path) -> None:
+    spent = [{"cost_usd": 0.75, "grades": {}}, {"cost_usd": 0.25, "grades": {}}]
+    assert Judged(tmp_path / "judged.jsonl", spent, 1.01).may_ask()
+    assert not Judged(tmp_path / "judged.jsonl", spent, 1.0).may_ask()

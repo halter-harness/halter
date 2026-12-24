@@ -588,8 +588,7 @@ def proof(counts: Sequence[dict[str, Any]]) -> dict[str, Any]:
     all_asked = not any("nothing" in one["missing_replies"] for one in counts)
 
     def enough_guesses(kind: str) -> bool:
-        asked = grades("nothing", kind).total()
-        return all_asked and guesses(kind) >= LEAST_WITH_A_GUESS * asked > 0
+        return all_asked and (guesses(kind) >= LEAST_WITH_A_GUESS * grades("nothing", kind).total())
 
     enough_known = all(
         sum(one["answers"]["whole"]["decided"].values()) >= PROVEN_ON * DECISIONS_PER_SESSION

@@ -1,5 +1,6 @@
 """Run and count the recall test, with a stand-in for the halter binary."""
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -26,6 +27,7 @@ from halter_harness.recall_answers import (
     proof,
     questions_in,
     settled,
+    to_grade,
 )
 
 # Stands in for `halter recall-answers`. It answers every question with option B or with "It was
@@ -199,7 +201,9 @@ def test_a_reply_that_answers_nothing_is_asked_for_three_times_and_then_stands(
 ) -> None:
     setup.script({"s0 passed": CALLS, "goes on 4?": {**CALLS, "text": None}})
     assert setup.main("run", "--workers", "1") == 0
-    assert "asked session 2 of 2, 42 replies in all, $36.06 spent" in capsys.readouterr().err
+    told = [line for line in capsys.readouterr().err.splitlines() if line.startswith("asked")]
+    assert [line.split(",")[0] for line in told] == ["asked session 1 of 2", "asked session 2 of 2"]
+    assert told[1].endswith("42 replies in all, $36.06 spent")
     asked = [json.dumps(one) for one in setup.asked()]
     assert sum("s0 passed" in one for one in asked) == 3
     assert sum("goes on 4?" in one for one in asked) == 2, "a call is an answer with files at hand"
@@ -243,9 +247,10 @@ def test_failed_calls_in_a_row_stop_the_run_too(
 
 
 def test_a_model_that_writes_no_notes_is_counted(setup: Setup) -> None:
-    setup.script({'"asked": "notes"': {"text": " "}, "made up prompt.md": {"text": "sum"}})
+    empty = '"session": "s0", "view": "whole", "asked": "notes"'
+    setup.script({empty: {"text": " "}, "made up prompt.md": {"text": "sum"}})
     assert setup.main("run") == 0
-    assert setup.counts()["empty_notes_or_summaries"] == 2
+    assert setup.counts()["empty_notes_or_summaries"] == 1
 
 
 def test_the_first_answer_stands_and_a_reply_that_may_come_again_does_not() -> None:
@@ -436,11 +441,11 @@ def test_a_run_that_is_not_whole_decides_nothing(
 def test_the_proof_asks_with_nothing_in_view_and_with_three_whole_sessions(
     tmp_path: Path, model: MadeUpModel, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    setup = Setup(tmp_path, model, sessions=4)
+    setup = Setup(tmp_path, model, sessions=5)
     assert setup.main("prove", "--workers", "1") == 0
     asked = [(one["session"], one["view"]) for one in setup.asked()]
     assert asked == [(name, "whole") for name in ("s0", "s1", "s2") for _ in range(3)]
-    assert len(model.asked) == 4 * 3
+    assert len(model.asked) == 5 * 3
     for text in model.asked:
         assert "a session of programming work that you can't see" in text
         assert "I can't tell" not in text, "a model that may pass doesn't show what can be guessed"
@@ -458,7 +463,7 @@ def test_the_proof_asks_with_nothing_in_view_and_with_three_whole_sessions(
     asked_before = len(model.asked)
     assert setup.main("run") == 0
     assert len(model.asked) == asked_before, "the guesses of the proof are used again"
-    assert len(setup.asked()) == 4 * 17
+    assert len(setup.asked()) == 5 * 17
 
 
 def test_a_guess_that_fails_leaves_the_proof_open(
@@ -520,6 +525,28 @@ def test_a_guess_with_doubt_beside_it_is_graded(
     assert printed["flash"]["answers"]["nothing"]["decided"] == {"right": 14}
 
 
+def test_each_answer_is_graded_beside_its_own_question(setup: Setup) -> None:
+    under = {
+        f"{name}_sha256": hashlib.sha256((setup.folder / f"{name}.jsonl").read_bytes()).hexdigest()
+        for name in ("questions", "decisions")
+    }
+    text = "1: one\n2: two\n4: four\n6: I can't tell\n7: seven\n8: past the last question"
+    reply = {"session": "s0", "calls": [], "failure": None, "cost_usd": 1.0, **under}
+    lines = [
+        {**reply, "step": "whole:open", "text": text},
+        {**reply, "step": "digest:open", "text": "1: uno\n2: two"},
+        {**reply, "step": "whole:0", "text": "3: B"},
+    ]
+    write(setup.answers, lines)
+    given = to_grade(setup.folder, [setup.answers])
+    assert {key: answers for key, (_, answers) in given.items() if answers} == {
+        ("s0", 0): {"one", "uno"},
+        ("s0", 1): {"two"},
+        ("s0", 3): {"four"},
+        ("s0", 6): {"seven"},
+    }
+
+
 @pytest.mark.parametrize("step", ["whole:open", "whole:0"])
 def test_a_tool_call_is_no_answer_whatever_is_said_beside_it(step: str) -> None:
     text = "Let me look first:\n1. Read src/a.py\n2. B"
@@ -561,17 +588,21 @@ def test_grades_of_another_judge_are_not_mixed_in(
 
 
 @pytest.mark.parametrize(
-    ("changed", "why"),
-    [("decisions_sha256", "of other questions"), ("judge_sha256", "of more than one judge")],
+    ("changed", "sha256", "why"),
+    [
+        ("decisions_sha256", "0", "of other questions"),
+        ("decisions_sha256", "z", "of other questions"),
+        ("judge_sha256", "z", "of more than one judge"),
+    ],
 )
 def test_grades_that_do_not_belong_together_are_not_counted(
-    setup: Setup, capsys: pytest.CaptureFixture[str], changed: str, why: str
+    setup: Setup, capsys: pytest.CaptureFixture[str], changed: str, sha256: str, why: str
 ) -> None:
     assert setup.main("prove") == 0
     assert setup.main("judge") == 0
     judged = setup.root / "judged.jsonl"
     lines = [json.loads(line) for line in judged.read_text().splitlines()]
-    write(judged, [*lines[1:], {**lines[0], changed: "another"}])
+    write(judged, [*lines[1:], {**lines[0], changed: sha256}])
     assert setup.main("count") == 1
     assert f"these are grades {why}" in capsys.readouterr().out
 
@@ -642,6 +673,9 @@ def test_the_proof_goes_by_both_models_together() -> None:
 def test_the_proof_does_not_hold_while_something_is_missing() -> None:
     fine = counts_of((10, 10), 21)
     assert proof([fine])["decided_holds"]
+    whole_run = counts_of((10, 10), 21)
+    whole_run["answers"]["whole"]["decided"] = {"right": 120, "wrong": 20}
+    assert proof([whole_run])["decided_holds"]
     guess = {**fine, "missing_replies": {"nothing": 1}}
     assert not proof([fine, guess])["decided_holds"]
     assert not proof([fine, guess])["happened_holds"]
@@ -821,6 +855,16 @@ def test_two_sessions_without_questions_stop_the_writing_and_the_next_run_asks_o
     assert [one["session"] for one in setup.asked()][8:] == ["s4", "s5", "s0", "s2", "s3"]
 
 
+def test_the_last_failure_is_the_one_that_is_told(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (setup.folder / "decisions.jsonl").unlink()
+    setup.script({"s0": FAILED, "s1": {"text": None, "failure": {"kind": "refused"}}})
+    assert setup.main("decide") == 1
+    stopped = json.loads(capsys.readouterr().out)["stopped"]
+    assert stopped.endswith('failed calls: 2, the last one with {"kind": "refused"}')
+
+
 def test_sessions_that_have_their_questions_do_not_hide_failures_in_a_row(
     tmp_path: Path, model: MadeUpModel, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -842,10 +886,10 @@ def test_writing_questions_stops_at_its_cap_and_goes_on_with_what_is_there(setup
     (setup.folder / "decisions.jsonl").unlink()
     setup.script(replies(json.dumps(WRITTEN[:4]), json.dumps(WRITTEN[4:])))
     profile = setup.root / "profile.toml"
-    done = decide(setup.halter, profile, setup.folder, 0.5)
+    done = decide(setup.halter, profile, setup.folder, 1.0)
     assert done == {
         "complete": False,
-        "stopped": "the cap of $0.5 is spent, earlier runs included",
+        "stopped": "the cap of $1 is spent, earlier runs included",
         "cost_usd": 1.0,
     }
     assert len(setup.asked()) == 1
