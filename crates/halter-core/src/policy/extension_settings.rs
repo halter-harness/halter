@@ -577,6 +577,20 @@ fn is_server_name(name: &str) -> bool {
         && is_edge(name.chars().next_back())
 }
 
+/// The name of a server in the form a policy file takes, for one that is called `name` elsewhere:
+/// small letters, digits and single `-` between them.
+pub fn server_name_for(name: &str) -> String {
+    let parts: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if parts.is_empty() {
+        return "server".to_owned();
+    }
+    parts.join("-")
+}
+
 /// Whether every model provider takes the name `tool` is offered under.
 pub fn is_tool_name(server: &str, tool: &str) -> bool {
     !tool.is_empty()

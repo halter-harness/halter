@@ -369,6 +369,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn both_files_keep_their_names_when_the_newest_one_can_take_no_more() {
+        let session = Session::new();
+        let mut printer = session.printer(limits(4, 6));
+        for piece in ["1234", "56", "7"] {
+            printer.push(piece.as_bytes()).await;
+        }
+        printer.finish().await;
+
+        assert_eq!(session.file("job-1.txt").unwrap(), "56");
+        assert_eq!(session.file("job-1.old.txt").unwrap(), "1234");
+    }
+
+    #[tokio::test]
     async fn a_job_prints_on_when_the_session_has_no_room_for_its_file() {
         let session = Session::new();
         let mut printer = session.printer(limits(100, 5));
@@ -449,6 +462,20 @@ mod tests {
         assert!(unseen.end.ends_with("7\nthe error\n"), "{unseen:?}");
         assert_eq!(output.bytes(), 30_001 + 10);
         assert!(output.incomplete().is_some());
+    }
+
+    #[tokio::test]
+    async fn last_words_that_the_file_does_not_get_make_it_incomplete() {
+        for (last, whole) in [("", true), ("the error\n", false)] {
+            let session = Session::new();
+            let mut printer = session.printer(OutputLimits::DEFAULT);
+            let output = printer.output();
+            printer.push(b"up\n").await;
+            printer.push_last(last.as_bytes());
+            printer.finish().await;
+            assert_eq!(output.take_unseen().text, format!("up\n{last}"));
+            assert_eq!(output.incomplete().is_none(), whole, "{last:?}");
+        }
     }
 
     #[tokio::test]

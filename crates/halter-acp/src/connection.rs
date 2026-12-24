@@ -28,22 +28,25 @@ use futures_util::future::{BoxFuture, join_all};
 use halter_core::approval::{Decision, Question};
 use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry, Line};
+use halter_core::picture::SavedPicture;
 use halter_core::rewind_targets::unfinished_rewind;
-use halter_core::session::{Command, Event, OpenSessionHandle};
+use halter_core::session::{Command, Event, KeptMessage, OpenSessionHandle};
 use halter_core::session_list::cut_off;
 use halter_core::when_asked::WhenAsked;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Notify;
-use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::editor_lines::{Room, editor_lines};
 use crate::event_updates::{EventUpdates, Told, prompt_end};
 use crate::listed_sessions::{EarlierSession, listed};
 use crate::offered_servers::server_notices;
-use crate::prompt_words::{prompt_words, with_called_skill};
+use crate::prompt_pictures::{PromptRead, ReadsPicture, UnreadPrompt};
+use crate::prompt_words::{PromptPart, PromptWords, prompt_words, with_called_skill};
 use crate::question::{AskedQuestion, QuestionWords, permission_request, picked};
+use crate::shown_pictures::with_pictures;
 
 /// How long an editor that stops Halter, or closes its end, may leave a line unread. One that
 /// has gone without closing the connection must not keep Halter alive.
@@ -54,6 +57,9 @@ const CWD_IS_RELATIVE: &str = "cwd must be an absolute path";
 
 /// The error for a session that was never opened here, or was closed.
 const NO_SUCH_SESSION: &str = "this connection has no such session";
+
+/// The error for a prompt to a session that has ended.
+const SESSION_ENDED: &str = "the session has ended";
 
 /// What the user should know of a prompt that an earlier process left.
 const CARRIED_ON: &str = "The last prompt was cut off before it was done. Your next message \
@@ -86,6 +92,10 @@ pub struct OpenedSession {
     pub notices: Vec<String>,
     /// The skills the user can call with a slash and their names.
     pub skills: Vec<CallableSkill>,
+    /// Its folder, where its pictures are saved.
+    pub folder: PathBuf,
+    /// Reads a picture that comes with a prompt.
+    pub reads_picture: ReadsPicture,
     /// How its questions are put and what an answer changes beyond the session.
     pub questions: Questions,
     /// Clears away what the session leaves behind. Awaited once it has ended, however it ended.
@@ -146,6 +156,8 @@ pub struct ConnectionError(String);
 /// - Before this returns, on every path, each prompt that runs is cancelled and each session is
 ///   closed with a complete record. Dropping the future stops the sessions at once instead, as
 ///   dropping their handles does.
+/// - A prompt with pictures runs once each was read. One that can't be read fails the prompt, and a
+///   cancel or a close stops the reading.
 /// - MCP servers the editor passes along are never started. The user is told of each.
 ///
 /// # Panics
@@ -283,7 +295,7 @@ where
         )
         .on_receive_request(
             async move |request: PromptRequest, responder, _editor| {
-                prompted.prompt(&request, responder)
+                prompted.prompt(request, responder)
             },
             on_receive_request!(),
         )
@@ -304,10 +316,10 @@ where
         .await
 }
 
-/// What Halter says of itself: version 1 of the protocol, prompts with text files in them, and
+/// What Halter says of itself: version 1 of the protocol, prompts with text files and pictures, and
 /// earlier sessions that can be listed, opened again and closed.
 fn introduction(version: &str) -> InitializeResponse {
-    let prompts = PromptCapabilities::new().embedded_context(true);
+    let prompts = PromptCapabilities::new().embedded_context(true).image(true);
     let sessions = SessionCapabilities::new()
         .list(SessionListCapabilities::new())
         .resume(SessionResumeCapabilities::new())
@@ -353,6 +365,10 @@ struct OpenSession {
     skills: Vec<CallableSkill>,
     /// The answer to the prompt that runs, until it is sent.
     answer: Mutex<Option<Responder<PromptResponse>>>,
+    /// Takes a prompt with pictures, which the session's task reads before it sends it.
+    unread: Sender<UnreadPrompt>,
+    /// How far the prompt that `answer` belongs to has come.
+    prompt: Mutex<PromptStage>,
     /// The answer to the editor that closes the session, until it is sent.
     closed: Mutex<Option<Responder<CloseSessionResponse>>>,
 }
@@ -468,10 +484,14 @@ impl Sessions {
         editor: ConnectionTo<Client>,
     ) {
         let id = SessionId::new(opened.id);
+        // One prompt at a time runs, so there is room for each.
+        let (unread, prompts) = mpsc::channel(1);
         let session = Arc::new(OpenSession {
             commands: opened.handle.commands.clone(),
             skills: opened.skills,
             answer: Mutex::new(None),
+            unread,
+            prompt: Mutex::new(PromptStage::Sent),
             closed: Mutex::new(None),
         });
         locked(&self.open).insert(id.clone(), Arc::clone(&session));
@@ -487,6 +507,9 @@ impl Sessions {
             id,
             editor,
             questions: opened.questions,
+            prompts,
+            folder: opened.folder,
+            reads_picture: opened.reads_picture,
         };
         let updates = EventUpdates::new(asked.cwd, telling.questions.when_asked);
         let begun = telling.run(
@@ -502,17 +525,16 @@ impl Sessions {
 
     fn prompt(
         &self,
-        request: &PromptRequest,
+        request: PromptRequest,
         responder: Responder<PromptResponse>,
     ) -> Result<(), Error> {
         let Some(session) = self.get(&request.session_id) else {
             return responder.respond_with_error(refused(NO_SUCH_SESSION));
         };
-        let words = match prompt_words(&request.prompt) {
+        let words = match prompt_words(request.prompt) {
             Ok(words) => words,
             Err(problem) => return responder.respond_with_error(refused(problem.to_string())),
         };
-        let words = with_called_skill(words, &session.skills);
         {
             let mut answer = locked(&session.answer);
             if answer.is_some() {
@@ -521,12 +543,20 @@ impl Sessions {
             }
             *answer = Some(responder);
         }
-        let problem = match session.commands.try_send(Command::Message(words)) {
-            Ok(()) => return Ok(()),
-            Err(TrySendError::Closed(_)) => "the session has ended",
-            Err(TrySendError::Full(_)) => "the session is still stopping; send the prompt again",
+        let sent = match words {
+            PromptWords::Text(text) => {
+                *locked(&session.prompt) = PromptStage::Sent;
+                let text = with_called_skill(text, &session.skills);
+                session.send(Command::Message(text))
+            }
+            PromptWords::WithPictures { words, parts } => {
+                let words = with_called_skill(words, &session.skills);
+                session.read_first(words, parts)
+            }
         };
-        session.answer_with(|responder| responder.respond_with_error(failed(problem)))
+        sent.or_else(|problem| {
+            session.answer_with(|responder| responder.respond_with_error(failed(problem)))
+        })
     }
 
     /// Closes the session, which cancels what runs in it. The editor is answered once it has
@@ -540,6 +570,7 @@ impl Sessions {
             return responder.respond_with_error(refused(NO_SUCH_SESSION));
         };
         *locked(&session.closed) = Some(responder);
+        session.stop_reading();
         match session.commands.try_send(Command::Close) {
             Ok(()) => {
                 locked(&self.open).remove(id);
@@ -564,8 +595,9 @@ impl Sessions {
         // process left, which the next message is to carry on.
         if let Some(session) = self.get(id)
             && locked(&session.answer).is_some()
+            && !session.stop_reading()
         {
-            // It fails once the session has ended, when there is nothing to cancel, or when its
+            // This fails once the session has ended, when there is nothing to cancel, or when its
             // queue is full. The queue then holds earlier cancels that the session has yet to
             // reach, and waiting here would keep every other message of the editor waiting.
             let _ = session.commands.try_send(Command::Cancel);
@@ -582,6 +614,9 @@ impl Sessions {
         // Before the sessions are listed, so each is either listed or sees this as it begins.
         self.closing.store(true, Ordering::Relaxed);
         let open: Vec<_> = locked(&self.open).values().cloned().collect();
+        for session in &open {
+            session.stop_reading();
+        }
         // All at once, since a session whose updates nobody reads may have no room for it yet.
         // Each send fails only once its session has ended.
         join_all(
@@ -601,6 +636,65 @@ impl Sessions {
 }
 
 impl OpenSession {
+    /// Sends the session the `command` that brings a prompt, or says why it can't.
+    fn send(&self, command: Command) -> Result<(), &'static str> {
+        self.commands
+            .try_send(command)
+            .map_err(|error| match error {
+                TrySendError::Closed(_) => SESSION_ENDED,
+                TrySendError::Full(_) => "the session is still stopping; send the prompt again",
+            })
+    }
+
+    /// Has the session's task read the pictures among `parts` and then send the prompt.
+    fn read_first(&self, words: String, parts: Vec<PromptPart>) -> Result<(), &'static str> {
+        let (stop, cancelled) = oneshot::channel();
+        *locked(&self.prompt) = PromptStage::BeingRead { stop };
+        let prompt = UnreadPrompt {
+            words,
+            parts,
+            cancelled,
+        };
+        self.unread.try_send(prompt).map_err(|_| {
+            self.stop_reading();
+            SESSION_ENDED
+        })
+    }
+
+    /// Stops the last prompt when its pictures are still being read, and says whether it is stopped
+    /// before it reached the session, now or earlier.
+    fn stop_reading(&self) -> bool {
+        let mut prompt = locked(&self.prompt);
+        match std::mem::replace(&mut *prompt, PromptStage::Stopped) {
+            PromptStage::BeingRead { stop } => {
+                drop(stop);
+                true
+            }
+            PromptStage::Stopped => true,
+            PromptStage::Sent => {
+                *prompt = PromptStage::Sent;
+                false
+            }
+        }
+    }
+
+    /// Whether the last prompt was stopped before it reached the session.
+    fn is_stopped(&self) -> bool {
+        matches!(*locked(&self.prompt), PromptStage::Stopped)
+    }
+
+    /// Sends the session the `message` whose pictures are read, unless that was stopped. No cancel can
+    /// come between the two.
+    fn send_read(&self, message: KeptMessage) -> Result<(), NotSent> {
+        let mut prompt = locked(&self.prompt);
+        if let PromptStage::Stopped = *prompt {
+            return Err(NotSent::Cancelled);
+        }
+        *prompt = PromptStage::Sent;
+        self.send(Command::MessageWithFiles(message))
+            .map_err(NotSent::Failed)
+    }
+
     /// Answers the prompt that runs, if there is one.
     fn answer_with(
         &self,
@@ -619,6 +713,22 @@ impl OpenSession {
     }
 }
 
+/// How far a prompt of the editor has come.
+enum PromptStage {
+    /// The session has it.
+    Sent,
+    /// Its pictures are read first. Dropping `stop` ends that.
+    BeingRead { stop: oneshot::Sender<()> },
+    /// It was stopped before the session had it, so there is nothing to cancel there.
+    Stopped,
+}
+
+/// Why a prompt with pictures did not reach its session.
+enum NotSent {
+    Cancelled,
+    Failed(&'static str),
+}
+
 /// Tells the editor what one session does, until the session ends.
 struct Telling {
     sessions: Arc<Sessions>,
@@ -626,6 +736,10 @@ struct Telling {
     id: SessionId,
     editor: ConnectionTo<Client>,
     questions: Questions,
+    /// The prompts whose pictures are to be read.
+    prompts: Receiver<UnreadPrompt>,
+    folder: PathBuf,
+    reads_picture: ReadsPicture,
 }
 
 /// The question that the editor's user has not answered yet.
@@ -639,7 +753,7 @@ impl Telling {
     /// Shows an editor that loads the session its `earlier` lines, answers the one that opens it
     /// with `opened`, and says what the user should know. Then it tells what the session does.
     async fn run(
-        self,
+        mut self,
         mut handle: OpenSessionHandle,
         mut updates: EventUpdates,
         mut earlier: Vec<Line>,
@@ -670,12 +784,23 @@ impl Telling {
         }
         let mut open: Option<OpenQuestion> = None;
         let mut answered: Option<Question> = None;
+        let mut reading: Option<BoxFuture<'static, PromptRead>> = None;
         // Whether the prompt the editor sent has begun. Before it does, the end of a prompt is
         // that of one an earlier process had all but ended.
         let mut begun = false;
         loop {
             let event = tokio::select! {
                 event = handle.events.recv() => event,
+                Some(prompt) = self.prompts.recv() => {
+                    let reads = Arc::clone(&self.reads_picture);
+                    reading = Some(prompt.read(reads, handle.files.clone()).boxed());
+                    continue;
+                }
+                read = read_prompt(&mut reading) => {
+                    reading = None;
+                    self.send_or_answer(read).await;
+                    continue;
+                }
                 answer = answer_to(&mut open) => {
                     if let Some(OpenQuestion { asked, .. }) = open.take() {
                         // Only what the user picked says anything about later sessions.
@@ -699,6 +824,9 @@ impl Telling {
             for told in updates.of(event) {
                 match told {
                     Told::Update(update) => self.tell(*update).await,
+                    Told::WithPictures { update, pictures } => {
+                        self.tell_with_pictures(*update, pictures).await;
+                    }
                     Told::Notice(text) => self.say(text).await,
                     Told::Question(asked) => open = Some(self.ask(*asked).await),
                     Told::Decided { in_the_editor } => {
@@ -717,11 +845,17 @@ impl Telling {
                 self.answer(&end).await;
             }
         }
+        // From here on a prompt is refused as it comes.
+        self.prompts.close();
+        let was_waiting = reading.take().is_some() || self.prompts.try_recv().is_ok();
+        if was_waiting && self.session.is_stopped() {
+            self.answer(&EndReason::Cancelled).await;
+        }
         // The prompt is answered before a panic carries on, or the editor would show it as
         // running for good.
         let ended = AssertUnwindSafe(handle.finish()).catch_unwind().await;
         let problem = match &ended {
-            Ok(Ok(())) => "the session has ended".to_owned(),
+            Ok(Ok(())) => SESSION_ENDED.to_owned(),
             Ok(Err(error)) => error.to_string(),
             Err(_) => "a bug in Halter ended the session".to_owned(),
         };
@@ -736,11 +870,42 @@ impl Telling {
         }
     }
 
+    /// Sends the session a prompt whose pictures are read, or answers it when it can't be sent.
+    async fn send_or_answer(&self, read: PromptRead) {
+        let (message, notices) = match read {
+            PromptRead::Ready { message, notices } => (message, notices),
+            PromptRead::Cancelled => return self.answer(&EndReason::Cancelled).await,
+            PromptRead::Unreadable(problem) => {
+                // Sending fails once the editor has gone, and then nobody waits for an answer.
+                let _ = self
+                    .session
+                    .answer_with(|responder| responder.respond_with_error(refused(problem)));
+                return;
+            }
+        };
+        match self.session.send_read(message) {
+            Ok(()) => {
+                for notice in notices {
+                    self.say(notice).await;
+                }
+            }
+            Err(NotSent::Cancelled) => self.answer(&EndReason::Cancelled).await,
+            Err(NotSent::Failed(problem)) => {
+                let _ = self
+                    .session
+                    .answer_with(|responder| responder.respond_with_error(failed(problem)));
+            }
+        }
+    }
+
     /// Shows the editor the conversation so far of a session it loads.
     async fn show(&self, conversation: Vec<Told>) {
         for told in conversation {
             match told {
                 Told::Update(update) => self.tell(*update).await,
+                Told::WithPictures { update, pictures } => {
+                    self.tell_with_pictures(*update, pictures).await;
+                }
                 Told::Notice(text) => self.say(text).await,
                 // It is asked again when its prompt is carried on.
                 Told::Question(_) | Told::Decided { .. } => {}
@@ -824,6 +989,13 @@ impl Telling {
         self.tell(update).await;
     }
 
+    /// Sends the editor `update` with `pictures` of the session's folder.
+    async fn tell_with_pictures(&self, update: SessionUpdate, pictures: Vec<SavedPicture>) {
+        for update in with_pictures(update, pictures, &self.folder).await {
+            self.tell(update).await;
+        }
+    }
+
     /// Sends the editor one update, once it has read enough of the ones before.
     async fn tell(&self, update: SessionUpdate) {
         self.sessions.room.take().await;
@@ -843,6 +1015,14 @@ async fn finish_the_rewind(handle: &mut OpenSessionHandle, earlier: &mut Vec<Lin
         if let Event::Recorded(line) = event {
             earlier.push(line);
         }
+    }
+}
+
+/// What comes of reading a prompt. It never comes while none is read.
+async fn read_prompt(reading: &mut Option<BoxFuture<'static, PromptRead>>) -> PromptRead {
+    match reading {
+        Some(reading) => reading.await,
+        None => pending().await,
     }
 }
 

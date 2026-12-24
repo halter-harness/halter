@@ -3,7 +3,8 @@
 
 use halter_core::attached_files::own_words;
 use halter_core::message_file::{MessageFile, MessageFileKind};
-use halter_core::picked_file::PickedFile;
+use halter_core::picked_file::{NotPicked, PickedFile};
+use halter_core::picture::SavedPicture;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui_textarea::{CursorMove, DataCursor};
 
@@ -28,6 +29,8 @@ pub(crate) struct SentFile {
     pub(crate) name: String,
     /// What the model got of it.
     pub(crate) sent: String,
+    /// The picture that it got, if it got one.
+    pub(crate) picture: Option<SavedPicture>,
 }
 
 /// What the conversation shows of the files that came with a message.
@@ -45,6 +48,10 @@ pub(super) fn sent_files(attached: &[MessageFile]) -> Vec<SentFile> {
         .map(|file| SentFile {
             name: file.path.clone(),
             sent: sent(file),
+            picture: match &file.kind {
+                MessageFileKind::Picture { picture } => picture.clone(),
+                MessageFileKind::Pdf { .. } => None,
+            },
         })
         .collect()
 }
@@ -64,10 +71,15 @@ impl State {
         let text = self.text();
         if self.may_name_files(&text) {
             let writing_at = (!self.send_held).then(|| self.cursor_byte());
-            if let Some(name) = self.named.next_to_read(&text, writing_at) {
-                return Some(Action::ReadFile(name));
+            while let Some(name) = self.named.next_to_read(&text, writing_at) {
+                let Some(picture) = self.picture_from_clipboard(&name) else {
+                    return Some(Action::ReadFile(name));
+                };
+                self.named.answered(&name, picture);
             }
-            if self.send_held && self.named.unread_in(&text).is_none() {
+            let is_complete =
+                self.waits_for_an_arrival().is_none() && self.named.unread_in(&text).is_none();
+            if self.send_held && is_complete {
                 self.send_held = false;
                 self.note = None;
                 return if slash_command::is_command(&text) {
@@ -104,6 +116,17 @@ impl State {
 
     /// Takes in what came of reading what is typed as `name`.
     pub(crate) fn file_read(&mut self, name: &str, answer: Answer) {
+        let answer = match answer {
+            // The user picked a file, so they are told that it doesn't go with the message.
+            Answer::NoFile if self.named.is_picked(name) => Answer::File(Box::new(NamedFile {
+                name: name.to_owned(),
+                leads_to: None,
+                read: Err(NotPicked::NotRead(
+                    "there is no file with this name any more".to_owned(),
+                )),
+            })),
+            answer => answer,
+        };
         self.named.answered(name, answer);
     }
 
@@ -212,6 +235,8 @@ impl State {
             } else {
                 self.writing.insert_char(' ');
             }
+            // The user means the file that is listed, and no picture of the same name.
+            self.from_clipboard.remove(&file.name);
             self.picked_names.insert(file.name.clone());
             self.named.pick(file.name);
         } else {
@@ -239,13 +264,18 @@ impl State {
         is_open.then(|| (at, typed.to_owned()))
     }
 
+    /// Whether `text` is a command, and not the path of a file that was dropped a moment ago.
+    pub(super) fn is_typed_command(&self, text: &str) -> bool {
+        slash_command::is_command(text) && !self.starts_with_a_drop(text)
+    }
+
     /// Whether a name in `text` brings a file. One in a command of Halter's own does not.
-    fn may_name_files(&self, text: &str) -> bool {
-        !slash_command::is_command(text) || slash_command::calls_a_skill(text, &self.skills)
+    pub(super) fn may_name_files(&self, text: &str) -> bool {
+        !self.is_typed_command(text) || slash_command::calls_a_skill(text, &self.skills)
     }
 
     /// Where the cursor is, as a byte of the text.
-    fn cursor_byte(&self) -> usize {
+    pub(super) fn cursor_byte(&self) -> usize {
         let DataCursor(row, column) = self.writing.cursor();
         let lines = self.writing.lines();
         let above: usize = lines[..row].iter().map(|line| line.len() + 1).sum();
@@ -256,21 +286,31 @@ impl State {
     /// Whether the message `text` has to wait for a file that is not read yet. It is then sent once
     /// they all are, unless a key comes before that.
     pub(super) fn waits_for_files(&mut self, text: &str) -> bool {
-        let Some(name) = self.named.unread_in(text) else {
+        let why = if let Some(why) = self.waits_for_an_arrival() {
+            why.to_owned()
+        } else if let Some(name) = self.named.unread_in(text) {
+            format!("Halter sends this once it has read {name}. Press esc to leave that out.")
+        } else {
             return false;
         };
         self.send_held = true;
-        self.note = Some(format!(
-            "Halter sends this once it has read {name}. Press esc to leave that out."
-        ));
+        self.note = Some(why);
         true
     }
 
-    /// Esc while a message waits for its files: they stay out of it, and it stays written.
-    pub(super) fn leave_out_unread(&mut self) {
-        let text = self.text();
-        self.named.leave_out_unread(&text);
-        self.note = Some("Only the path goes with your message now.".to_owned());
+    /// Esc while a message waits for a file: the one that the note named stays out of it, and it
+    /// stays written.
+    pub(super) fn leave_out_awaited(&mut self) {
+        let said = self.leave_out_an_arrival().map_or_else(
+            || {
+                let text = self.text();
+                self.named
+                    .leave_out_unread(&text)
+                    .map(|name| format!("Only the path of {name} goes with your message now."))
+            },
+            |said| Some(said.to_owned()),
+        );
+        self.note = said;
     }
 
     /// The files that go with the message `text`, in its order.
@@ -299,7 +339,6 @@ mod tests {
     use std::path::Path;
 
     use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
-    use halter_core::picked_file::NotPicked;
     use ratatui::crossterm::event::{KeyEventKind, KeyEventState, KeyModifiers};
     use serde_json::{Value, json};
 
@@ -680,6 +719,10 @@ mod tests {
             .map(|(name, sent)| SentFile {
                 name: name.to_owned(),
                 sent: sent.to_owned(),
+                picture: (name == "a.png").then(|| {
+                    let picture = attached()[0]["picture"].clone();
+                    serde_json::from_value(picture).expect("a picture as the record has it")
+                }),
             })
             .collect()
     }
@@ -822,5 +865,26 @@ mod tests {
         assert_eq!(next.due(), read);
         let picked: Vec<_> = next.picked_names.iter().collect();
         assert_eq!(picked, ["bar at night.png"]);
+    }
+
+    #[test]
+    fn a_message_from_an_editor_says_what_its_numbers_stand_for() {
+        let text = "Fix [1] so it looks like [2]\n\n<attached_files>\n[1] \"main.rs\" at \
+                    \"file:///w/main.rs\"\n[2] \"picture-2\" at \"$HALTER_OUTPUTS/a.png\"\n\
+                    <file number=\"1\">\nfn main() {}\n</file>\n</attached_files>";
+        let attached: Vec<MessageFile> = serde_json::from_value(attached()).unwrap();
+
+        assert_eq!(
+            super::super::shown_words(text, &attached[..1]),
+            "Fix [1] so it looks like [2]\n\n[1] \"main.rs\" at \"file:///w/main.rs\"\n\
+             [2] \"picture-2\" at \"$HALTER_OUTPUTS/a.png\""
+        );
+        assert_eq!(
+            super::super::words_that_come_back(text, &attached[..1]),
+            "Fix [file 1, no longer attached] so it looks like [file 2, no longer attached]"
+        );
+        // One from the terminal names its files as they were typed.
+        let shown = super::super::shown_words(RECORDED, &attached);
+        assert_eq!(shown, "see @a.png and @b c.pdf");
     }
 }

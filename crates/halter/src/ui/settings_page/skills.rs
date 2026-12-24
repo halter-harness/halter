@@ -609,6 +609,11 @@ pub(crate) mod tests {
                 "pdf is off in this session and in new",
             ),
             (false, placeless(), "New sessions start without pdf."),
+            (
+                false,
+                session_with(&[&skill("charts", SkillPlace::Home, false)]),
+                "New sessions start without pdf.",
+            ),
         ] {
             let saved = saved_skill("pdf", on, &session);
             let expected = format!("Saved to policy.toml. {said}");

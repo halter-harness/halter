@@ -2,13 +2,13 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
+      Permission for get_issue
 
       Permission     What happens on a call                             poli…
       Ask            Halter asks you before each call.                  ask
    ❯  Auto           Runs until untrusted content is read, then asks.   free
       Always allow   Runs without asking. Use it for read-only tools.   read
       Off            The model can't use this tool.                     off
-
 
       Untrusted content is a web page or an MCP tool result. It can carry a
       prompt injection, so Auto goes back to asking once the model has read
@@ -30,8 +30,8 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

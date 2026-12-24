@@ -72,6 +72,17 @@ pub(crate) struct Layout {
     pub(crate) view: View,
     /// How much empty space parts the steps.
     pub(crate) spacing: Spacing,
+    /// How the newest picture is opened, or none where it can't be, as on paper.
+    pub(crate) picture_hint: Option<PictureHint>,
+}
+
+/// How the newest picture is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureHint {
+    /// The key that opens it.
+    pub(crate) key: &'static str,
+    /// Whether a click does that too.
+    pub(crate) clicks: bool,
 }
 
 #[cfg(test)]

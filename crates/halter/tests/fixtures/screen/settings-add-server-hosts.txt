@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Add an MCP server to ~/code/dates
+
+      Enter the hosts that tracker needs, with a space between them, such as api.example.com.
+      tracker reaches no other. Leave this empty if it needs no network.
+
+   ┃
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      return   add tracker and review it
+
+   esc cancel                                      context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

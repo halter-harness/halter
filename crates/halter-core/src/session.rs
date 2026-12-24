@@ -24,7 +24,7 @@ use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-pub use self::file_keeper::{FileKeeper, KeptMessage};
+pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
 use self::session_jobs::SessionJobs;
 use crate::active_path::active_path;
 use crate::added_tool::{

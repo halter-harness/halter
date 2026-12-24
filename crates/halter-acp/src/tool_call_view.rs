@@ -8,6 +8,7 @@ use agent_client_protocol::v1::schema::{
 };
 use halter_core::event::ToolStatus;
 use halter_core::tool::edit::EditInput;
+use halter_core::view_tool::{self, VIEW};
 use halter_core::web_tools::WebTool;
 use serde_json::Value;
 
@@ -38,6 +39,19 @@ pub(crate) fn asked(id: &str, name: &str, input: &Value, workspace: &Path) -> To
             .content(vec![ToolCallContent::Diff(diff)])
             .locations(vec![ToolCallLocation::new(path)]);
     }
+    if name == VIEW {
+        let shown = call(
+            format!("View {}", view_tool::asked_for(input)),
+            ToolKind::Read,
+        );
+        // The model's commands know these two forms, and no editor does.
+        return match input["path"].as_str() {
+            Some(path) if !path.starts_with(['~', '$']) => {
+                shown.locations(vec![ToolCallLocation::new(workspace.join(path))])
+            }
+            _ => shown,
+        };
+    }
     if WebTool::named(name) == Some(WebTool::Search)
         && let Some(query) = input["query"].as_str()
     {
@@ -63,8 +77,9 @@ pub(crate) fn output_so_far(id: &str, output: &str) -> ToolCallUpdate {
     ToolCallUpdate::new(id.to_owned(), fields)
 }
 
-/// The call `id` has ended with `output`. An edit that landed keeps showing its change.
-pub(crate) fn finished(id: &str, status: ToolStatus, output: &str, edit: bool) -> ToolCallUpdate {
+/// The call `id` of the tool `name` has ended with `output`. An edit that landed keeps showing its
+/// change.
+pub(crate) fn finished(id: &str, status: ToolStatus, output: &str, name: &str) -> ToolCallUpdate {
     let shown = match status {
         ToolStatus::Completed => ToolCallStatus::Completed,
         ToolStatus::Failed
@@ -76,8 +91,11 @@ pub(crate) fn finished(id: &str, status: ToolStatus, output: &str, edit: bool) -
         | ToolStatus::RefusedByBoundary => ToolCallStatus::Failed,
     };
     let fields = ToolCallUpdateFields::new().status(shown);
-    let fields = if edit && status == ToolStatus::Completed {
+    let fields = if name == "edit" && status == ToolStatus::Completed {
         fields
+    } else if name == VIEW {
+        let words = view_tool::shown_to_a_person(output);
+        fields.content(vec![as_written(&words).into()])
     } else {
         fields.content(vec![as_written(output).into()])
     };
@@ -153,6 +171,24 @@ mod tests {
     }
 
     #[test]
+    fn a_look_at_a_file_is_titled_with_what_it_shows_and_leads_to_the_file() {
+        let work = Path::new("/work/shop");
+        let input = json!({"path": "docs/scan.pdf", "page": 3});
+        let look = json_of!(asked("call_1", "view", &input, work));
+        assert_eq!(look["title"], "View docs/scan.pdf, page 3");
+        assert_eq!(look["kind"], "read");
+        assert_eq!(
+            look["locations"],
+            json!([{"path": "/work/shop/docs/scan.pdf"}])
+        );
+        for path in ["~/scan.pdf", "$HALTER_OUTPUTS/4-1.png"] {
+            let look = json_of!(asked("call_1", "view", &json!({"path": path}), work));
+            assert_eq!(look["title"], format!("View {path}"));
+            assert_eq!(look["locations"], Value::Null);
+        }
+    }
+
+    #[test]
     fn a_call_halter_can_not_read_is_titled_with_its_tool() {
         for (name, input) in [
             ("edit", json!({"path": 3})),
@@ -182,17 +218,17 @@ mod tests {
 
     #[test]
     fn only_an_edit_that_landed_keeps_its_change_in_view() {
-        let landed = json_of!(finished("call_1", ToolStatus::Completed, "edited", true));
+        let landed = json_of!(finished("call_1", ToolStatus::Completed, "edited", "edit"));
         assert_eq!(
             landed,
             json!({"toolCallId": "call_1", "status": "completed"})
         );
-        for (status, edit, shown) in [
-            (ToolStatus::Failed, true, "failed"),
-            (ToolStatus::Completed, false, "completed"),
-            (ToolStatus::RefusedByBoundary, false, "failed"),
+        for (status, name, shown) in [
+            (ToolStatus::Failed, "edit", "failed"),
+            (ToolStatus::Completed, "shell", "completed"),
+            (ToolStatus::RefusedByBoundary, "shell", "failed"),
         ] {
-            let ended = json_of!(finished("call_1", status, "why", edit));
+            let ended = json_of!(finished("call_1", status, "why", name));
             assert_eq!(ended["status"], shown);
             assert_eq!(ended["content"][0]["content"]["text"], "```\nwhy\n```");
         }

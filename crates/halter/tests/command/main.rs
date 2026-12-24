@@ -33,6 +33,7 @@ mod model_change;
 mod model_server;
 mod named_files;
 mod notes;
+mod only_local;
 mod resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_here;
@@ -43,6 +44,7 @@ mod run;
 mod sandbox;
 mod scratch;
 mod screen;
+mod server_added_here;
 mod server_review_here;
 mod skills;
 mod skills_here;

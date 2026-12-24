@@ -18,6 +18,7 @@ use crate::model_server::{ModelServer, text, tool_call};
 use crate::notes::user_texts;
 use crate::scratch::{Scratch, end_of, output, statuses};
 use crate::skills::{LIST, approve_all, put_pdf};
+use crate::view::{pictures, with_a_picture};
 use crate::web_search::{offered, set_policy};
 
 /// How long Halter may take for its next line. It checks the sandbox before a session opens.
@@ -630,4 +631,52 @@ fn wait_for_update(editor: &Editor, status: &str) {
             return;
         }
     }
+}
+
+#[test]
+fn a_picture_from_the_editor_reaches_the_model_and_one_the_model_looks_at_shows_in_the_editor() {
+    let model = ModelServer::start(vec![
+        tool_call("c1", "view", &json!({"path": "red.png"})),
+        text("Both are red."),
+    ]);
+    let scratch = with_a_picture(&model);
+    set_policy(&scratch, "[search]\nenabled = false");
+    let mut editor = Editor::start(&scratch, &[]);
+    let opened = editor.open(&scratch);
+    let id = &opened["result"]["sessionId"];
+    // One red pixel.
+    let sent = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4\
+                z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    let picture = json!({"type": "image", "mimeType": "image/png", "data": sent});
+    let words = json!({"type": "text", "text": "Is it like red.png? "});
+    editor.send(
+        "session/prompt",
+        &json!({"sessionId": id, "prompt": [words, picture]}),
+    );
+    let (updates, answer) = editor.answer();
+    assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
+    assert_eq!(editor.wait().0.code(), Some(0));
+
+    let sent: Vec<usize> = model
+        .requests()
+        .iter()
+        .map(|sent| pictures(&sent.body))
+        .collect();
+    assert_eq!(sent, [1, 2]);
+    let call = updates
+        .iter()
+        .find(|update| update["sessionUpdate"] == "tool_call")
+        .unwrap();
+    assert_eq!(call["title"], "View red.png");
+    let ended = updates
+        .iter()
+        .find(|update| update["status"] == "completed")
+        .unwrap();
+    let shown = &ended["content"][1]["content"];
+    assert_eq!(
+        (&shown["type"], &shown["mimeType"]),
+        (&json!("image"), &json!("image/png"))
+    );
+    // What every PNG starts with, in base64.
+    assert!(shown["data"].as_str().unwrap().starts_with("iVBOR"));
 }

@@ -2,13 +2,13 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-
       ⌃O             show more or less of each step
       trackpad       scroll
       fn↑ fn↓        scroll by a page
       fn→            go to the newest line
       ⌃T             open the conversation in your pager
       ⌃Y             copy the latest reply
+      ⌃S             open the newest picture
       drag           select and copy text
       ⧉              click it to copy the text beside it
       ⌃L             redraw the screen

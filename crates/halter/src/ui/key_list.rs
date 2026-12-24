@@ -39,6 +39,10 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.editor.to_owned(), "write in your editor"),
                 ("/".to_owned(), "list the commands"),
                 ("@".to_owned(), "add a file, such as a picture or a PDF"),
+                (
+                    keys.paste_picture.to_owned(),
+                    "add the picture on the clipboard",
+                ),
                 ("tab".to_owned(), "complete a command or a file's name"),
                 (
                     format!("{} {}", keys.escape, keys.escape),
@@ -69,6 +73,7 @@ fn reading_sections(keys: &KeyNames) -> Vec<Section> {
                 (keys.newest.to_owned(), "go to the newest line"),
                 (keys.pager.to_owned(), "open the conversation in your pager"),
                 (keys.copy.to_owned(), "copy the latest reply"),
+                (keys.open_picture.to_owned(), "open the newest picture"),
                 ("drag".to_owned(), "select and copy text"),
                 ("⧉".to_owned(), "click it to copy the text beside it"),
                 (keys.redraw.to_owned(), "redraw the screen"),

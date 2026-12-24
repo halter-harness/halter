@@ -195,6 +195,7 @@ mod tests {
             duration_ms: Some(800),
             output: format!("exit code {}\nF.", exit_code.unwrap_or_default()),
             passed: status == ToolStatus::Completed && exit_code == Some(0),
+            picture: None,
         }
     }
 
@@ -263,6 +264,7 @@ mod tests {
             exit_code: None,
             duration_ms: Some(30_020),
             output: "timed out after 30 s and was stopped\nslow".to_owned(),
+            picture: None,
         };
 
         let line = command_line(
@@ -361,6 +363,7 @@ mod tests {
                 "could not start the command: {}",
                 "no such file ".repeat(10)
             ),
+            picture: None,
         };
 
         let line = command_line(

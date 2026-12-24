@@ -17,15 +17,15 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       Appearance      Auto theme, spacing by window height
+      Local only      Off
 
 
       Programs and services that give the model more tools, over the Model Context Protocol. A
       program runs in a sandbox of its own.
 
-      To set one up, add an [mcp.NAME] table to policy.toml.
-
-      ↑ ↓   choose a row
-      e     open policy.toml in your editor
+      ↑ ↓      choose a row
+      return   open the MCP servers
+      e        open policy.toml in your editor
 
    esc close                                       context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills

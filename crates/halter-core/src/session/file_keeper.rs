@@ -26,6 +26,18 @@ pub struct KeptMessage {
 }
 
 impl KeptMessage {
+    /// Whether each picture that comes with the message goes to the model as one, in their order. The
+    /// model gets the name of another, with the reason.
+    pub fn shows_pictures(&self) -> Vec<bool> {
+        let kinds = self.attached.iter().map(|file| &file.kind);
+        kinds
+            .filter_map(|kind| match kind {
+                MessageFileKind::Picture { picture } => Some(picture.is_some()),
+                MessageFileKind::Pdf { .. } => None,
+            })
+            .collect()
+    }
+
     /// The line for a message that came while the prompt with this number ran.
     pub(super) fn during(self, prompt: u32) -> Entry {
         Entry::UserMessage {
@@ -45,6 +57,15 @@ impl From<String> for KeptMessage {
     }
 }
 
+/// Something that comes with a message, which the user's words name by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessagePart {
+    /// A link or a text file, which goes into the message as it is.
+    Named(Attached),
+    /// A picture or a PDF, which is saved first.
+    Picked(PickedFile),
+}
+
 /// Saves what comes with the messages of one session. A clone does the same.
 #[derive(Debug, Clone)]
 pub struct FileKeeper {
@@ -57,7 +78,22 @@ pub struct FileKeeper {
 }
 
 impl FileKeeper {
-    /// Saves `files`, and makes the message `text` with them, in their order.
+    /// Whether the session's model reads pictures, or none when nobody said.
+    pub fn reads_pictures(&self) -> Option<bool> {
+        self.reads_pictures
+    }
+
+    /// Saves `files`, and makes the message `text` with them, in their order, as `keep_parts` does.
+    ///
+    /// # Panics
+    ///
+    /// As `keep_parts` does.
+    pub async fn keep(&self, text: String, files: Vec<PickedFile>) -> KeptMessage {
+        let parts = files.into_iter().map(MessagePart::Picked).collect();
+        self.keep_parts(text, parts).await
+    }
+
+    /// Saves the files among `parts`, and makes the message `text` with all of them, in their order.
     ///
     /// A file that can't be saved, or a picture for a model that reads none, is only named in the
     /// message, with the reason. So are the pictures past what one message may bring. Keep one message
@@ -69,20 +105,28 @@ impl FileKeeper {
     /// # Panics
     ///
     /// When called outside a Tokio runtime, or while one ends.
-    pub async fn keep(&self, text: String, files: Vec<PickedFile>) -> KeptMessage {
+    pub async fn keep_parts(&self, text: String, parts: Vec<MessagePart>) -> KeptMessage {
         let keeper = self.clone();
-        match tokio::task::spawn_blocking(move || keeper.kept(&text, files)).await {
+        match tokio::task::spawn_blocking(move || keeper.kept(&text, parts)).await {
             Ok(kept) => kept,
             Err(error) => resume_unwind(error.into_panic()),
         }
     }
 
-    fn kept(&self, text: &str, files: Vec<PickedFile>) -> KeptMessage {
+    fn kept(&self, text: &str, parts: Vec<MessagePart>) -> KeptMessage {
         let mut held = Held::default();
-        let (told, attached): (Vec<Attached>, Vec<MessageFile>) = files
-            .into_iter()
-            .map(|file| self.keep_one(file, &mut held))
-            .unzip();
+        let mut told = Vec::new();
+        let mut attached = Vec::new();
+        for part in parts {
+            match part {
+                MessagePart::Named(named) => told.push(named),
+                MessagePart::Picked(file) => {
+                    let (named, saved) = self.keep_one(file, &mut held);
+                    told.push(named);
+                    attached.push(saved);
+                }
+            }
+        }
         // The block of a skill that the user called comes last, so that it is known for one.
         let words = words_of_a_call(text).unwrap_or(text);
         let skill = &text[words.len()..];
@@ -118,16 +162,19 @@ impl FileKeeper {
         if let Some(picture) = &told.picture {
             *held = held.and_one_of(picture.bytes);
         }
-        // Only a model that reads pictures and has the tool for them can look closer.
+        // Only a model that reads pictures and has the tool for them can look closer. A picture from
+        // the clipboard is in no other file, so without this one its message would name a path that
+        // leads nowhere.
         let can_look_closer = self.can_view
             && self.reads_pictures == Some(true)
             && (told.is_shown || no_picture.is_some());
-        let original = (can_look_closer && size <= LARGEST_ORIGINAL)
+        let is_needed = can_look_closer || place.is_none();
+        let original = (is_needed && size <= LARGEST_ORIGINAL)
             .then(|| self.save(ending, &bytes).ok())
             .flatten();
         let mut text = self.mask.text(&told.text);
-        if let Some(original) = &original {
-            let original = for_the_model(original);
+        let original_name = original.as_deref().map(for_the_model);
+        if let Some(original) = original_name.as_deref().filter(|_| can_look_closer) {
             text = match pages {
                 None => {
                     let line = if told.is_shown {
@@ -135,15 +182,18 @@ impl FileKeeper {
                     } else {
                         VIEW_LINE
                     };
-                    format!("{text}\n{}", line.replace("{file}", &original))
+                    format!("{text}\n{}", line.replace("{file}", original))
                 }
                 // The text of a short PDF ends the rest, so this goes before it.
-                Some(_) => format!("{}\n{text}", PAGE_LINE.replace("{file}", &original)),
+                Some(_) => format!("{}\n{text}", PAGE_LINE.replace("{file}", original)),
             };
         }
         let attached = Attached {
             name: name.clone(),
-            uri: place.to_string_lossy().into_owned(),
+            uri: match place {
+                Some(place) => place.to_string_lossy().into_owned(),
+                None => original_name.unwrap_or_else(|| "no file".to_owned()),
+            },
             text: Some(text),
         };
         let file = MessageFile {
