@@ -17,11 +17,11 @@
       Checkpoints     On, kept for 30 days
       Approvals       Ask me
       Appearance      Auto theme, spacing by window height
+      Model outages   Wait 1h
       Local only      Off
 
 
       Scripts of yours that Halter runs before or after a call. One before a call can block it.
-
 
       ↑ ↓      choose a row
       return   open the hooks
