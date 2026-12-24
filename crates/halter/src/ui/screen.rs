@@ -3426,6 +3426,56 @@ mod tests {
     }
 
     #[test]
+    fn a_server_is_added_by_its_config_with_no_key_in_sight() {
+        use crate::server_setup::Found;
+        use crate::server_setup::tests::new_server;
+        use crate::ui::settings_page::server_examples::{here, with};
+
+        const CONFIG: &str = r#"{ "mcpServers": { "linear": {
+    "command": "npx", "args": ["-y", "linear-mcp@2.3.1"],
+    "env": { "LINEAR_API_KEY": "made-up-key" } } } }"#;
+        let mut state = finished();
+        state.show_settings(with(Vec::new()), here(), None);
+        press(&mut state, &[ENTER]);
+        assert_fixture(
+            "settings-no-servers",
+            &drawn(&mut state, 100, 30, "00:50.000"),
+        );
+        press(&mut state, &[ENTER]);
+        // Where rows are few, the reason stays in sight with the row that is typed.
+        state.take_paste("{\"a\": {},\n\"b\": {},\n\"c\": {},\n\"d\": {},\n\"e\": {}\n}");
+        press(&mut state, &[ENTER]);
+        let screen = drawn(&mut state, 40, 12, "00:50.000");
+        assert_fixture("settings-add-server-refused-40", &screen);
+        press(&mut state, &[KeyCode::Backspace; 60]);
+        state.take_paste(CONFIG);
+        let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
+        for (size, columns, rows) in sizes {
+            let screen = drawn(&mut state, columns, rows, "00:50.000");
+            assert_fixture(&format!("settings-add-server{size}"), &screen);
+        }
+        press(&mut state, &[ENTER]);
+        let Some(ScreenAction::Settings(SettingsAsk::FindServer(config))) =
+            state.screen_action.take()
+        else {
+            panic!("return looks for the server");
+        };
+        let command = "npm install --prefix ~/mcp/linear linear-mcp@2.3.1".to_owned();
+        let page = state.settings_page().unwrap();
+        page.show_found((*config).clone(), Found::NotInstalled(command));
+        for (size, columns, rows) in sizes {
+            let screen = drawn(&mut state, columns, rows, "00:50.000");
+            assert_fixture(&format!("settings-add-server-install{size}"), &screen);
+        }
+        let page = state.settings_page().unwrap();
+        page.show_found(*config, Found::Server(new_server(&[])));
+        for (size, columns, rows) in sizes {
+            let screen = drawn(&mut state, columns, rows, "00:50.000");
+            assert_fixture(&format!("settings-add-server-hosts{size}"), &screen);
+        }
+    }
+
+    #[test]
     fn a_server_is_reviewed_in_two_steps_and_a_yes_needs_the_whole_step_in_sight() {
         use halter_core::tool_word::ToolWord::{Ask, Read};
 

@@ -59,6 +59,7 @@ mod theme;
 mod tool_question;
 mod web_question;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::mem::ManuallyDrop;
@@ -1537,7 +1538,7 @@ fn show_session(
         public_hosts: begins.public_hosts,
         skills: begins.skills,
         hooks: begins.hooks,
-        credentials: begins.credentials,
+        credentials: RefCell::new(begins.credentials),
         sessions: sessions_dir(shown.session_dir.clone()),
         stop_picking: Arc::clone(&stop_picking),
     };

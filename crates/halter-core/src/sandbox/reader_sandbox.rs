@@ -20,9 +20,11 @@ use crate::sandbox::seatbelt::SANDBOX_EXEC;
 const LIBRARY_FOLDERS: [&str; 5] = ["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/nix/store"];
 
 /// The profile on macOS. The binary may start and load the system's libraries. It may start no
-/// process, since nothing allows a fork.
+/// process, since nothing allows a fork. Denying everything leaves process information open, so
+/// it is denied by name, and so are the system values that would show the same.
 const SEATBELT_PROFILE: &str = r#"(version 1)
 (deny default)
+(deny process-info*)
 (allow process-exec (literal (param "ENTRY")))
 (allow file-read*
   (literal (param "ENTRY"))
@@ -33,6 +35,7 @@ const SEATBELT_PROFILE: &str = r#"(version 1)
   (literal "/dev/null")
   (literal "/dev/urandom"))
 (allow sysctl-read)
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
 "#;
 
 /// The command that starts the reader mode of the halter binary at `entry` in a bubblewrap
@@ -85,4 +88,49 @@ pub(crate) fn under_seatbelt(entry: &Path) -> Command {
         .arg(READER_MODE)
         .current_dir("/");
     command
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_learns_nothing_of_the_process_that_started_it() {
+        // System call 202 is sysctl. 38 and 49 are its two numbers for what a process started
+        // with, and 14 and 1 stand for its name, parent and user. Each names this test's program.
+        let script = format!(
+            r#"for my $about ([38], [49], [14, 1]) {{
+                my $said = "\0" x 1048576;
+                my $size = pack("Q", 1048576);
+                my @asked = (1, @$about, {});
+                my $failed = syscall(202, pack("i*", @asked), scalar(@asked), $said, $size, 0, 0);
+                print !$failed && index($said, "halter_core") >= 0 ? "shown " : "hidden ";
+            }}"#,
+            std::process::id()
+        );
+        // The perl that `/usr/bin/perl` would start, since a reader may start nothing else.
+        let perl = fs::read_dir("/usr/bin")
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("perl5.") && name.ends_with(|last: char| last.is_ascii_digit())
+            })
+            .expect("macOS has a perl");
+        let mut parameter = OsString::from("-DENTRY=");
+        parameter.push(&perl);
+        let looks = |command: &mut std::process::Command| {
+            let looked = command.args(["-e", &script]).output().unwrap();
+            assert!(looked.status.success(), "{looked:?}");
+            String::from_utf8(looked.stdout).unwrap()
+        };
+        let plain = looks(&mut std::process::Command::new(&perl));
+        assert_eq!(plain, "shown shown shown ");
+        let mut sandboxed = std::process::Command::new(SANDBOX_EXEC);
+        sandboxed
+            .args(["-p", SEATBELT_PROFILE])
+            .arg(parameter)
+            .arg(&perl);
+        assert_eq!(looks(&mut sandboxed), "hidden hidden hidden ");
+    }
 }
