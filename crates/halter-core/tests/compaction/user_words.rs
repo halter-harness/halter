@@ -160,7 +160,12 @@ fn a_long_skill_keeps_its_ends_inside_its_tag_and_names_the_file_with_the_rest()
         "{text}"
     );
     assert!(text.ends_with("xEnd.\n</called_skill>\n"), "{text}");
-    assert!(text.matches('x').count() < 200, "{text}");
+    // The cut counts what is inside the tag and nothing of the tag.
+    let (_, inside) = text.split_once("<called_skill name=\"pdf\">\n").unwrap();
+    let inside = inside.strip_suffix("\n</called_skill>\n").unwrap();
+    let (start, rest) = inside.split_once("\n[").unwrap();
+    let (_, end) = rest.split_once("]\n").unwrap();
+    assert_eq!(start.chars().count() + end.chars().count(), 200, "{text}");
 }
 
 #[test]
