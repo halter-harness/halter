@@ -236,6 +236,7 @@ pub(crate) fn run_screen(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
+        state.note_sleep(clock.now(), clock.awake());
         changed |= state.time_passed(clock.now());
         if let Some(action) = state.due() {
             changed = true;
