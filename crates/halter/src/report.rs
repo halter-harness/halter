@@ -9,7 +9,6 @@ use halter_core::event::{Entry, Line};
 use halter_core::grant::GrantedValues;
 use halter_core::manifest::Manifest;
 use halter_core::record::{lock_session, read_lines};
-use halter_core::report::session_report;
 use halter_core::rewind::session_changes::{SessionChanges, names_a_snapshot, recorded_changes};
 use halter_core::rewind::untouched_text;
 
@@ -21,9 +20,8 @@ use crate::halter_home::sessions_dir;
 use crate::os_sandbox::{has_session_temp, remove_session_temp};
 use crate::own_runtime::wait_here;
 use crate::report_markdown::report_markdown;
-use crate::report_text::{BesidesTheRecord, ReportText};
+use crate::report_text::report_text;
 use crate::resume::prepare;
-use crate::ui::file_differences::lines_changed;
 
 /// Prints the report on a session, which may still be running, to standard output.
 pub(crate) fn report(args: ReportArgs) -> Outcome {
@@ -42,15 +40,8 @@ fn try_report(args: ReportArgs) -> Result<Outcome, Outcome> {
         ));
     };
     let changes = changes(&sessions_dir, manifest, &lines);
-    let report = session_report(&lines, changes.as_ref().ok());
-    let besides = BesidesTheRecord {
-        lines_changed: changes
-            .as_ref()
-            .ok()
-            .and_then(|changes| lines_changed(&changes.files.files)),
-        no_snapshots: changes.err(),
-    };
-    let text = ReportText::new(&report, &besides).masked(&credentials(manifest, &lines));
+    let text = report_text(&lines, changes.as_ref().map_err(String::clone))
+        .masked(&credentials(manifest, &lines));
     let mut out = io::stdout().lock();
     out.write_all(report_markdown(&text).as_bytes())
         .and_then(|()| out.flush())
