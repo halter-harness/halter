@@ -11,6 +11,9 @@ use super::killed::stopped;
 use super::*;
 use crate::nested_git::{MAKE_LIB, PLANT, undone};
 
+/// Why nobody looked after a job that Halter was killed with.
+const CUT_OFF: &str = "Halter stopped while it ran";
+
 /// The findings in the record, each with the call its line names.
 fn told_of_git(scratch: &Scratch) -> Vec<(Option<String>, GitFindings)> {
     let lines = scratch.lines().into_iter();
@@ -304,10 +307,12 @@ async fn what_was_not_undone_before_a_job_started_does_not_count_as_there() {
 }
 
 #[tokio::test]
-async fn a_job_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() {
+async fn each_job_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() {
     let scratch = open_to_all();
-    let mut open = Open::new(&scratch, vec![start_job(LASTING), done(), done()]);
-    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    let second = json!({"action": "start", "command": LASTING});
+    let second = reply(StopReason::ToolUse, vec![block("call_2", "job", second)]);
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), second, done(), done()]);
+    assert_eq!(open.prompt(2).await, EndReason::Completed);
     open.close().await;
     kill_before_an_end(&scratch);
 
@@ -322,10 +327,39 @@ async fn a_job_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() 
     );
     let ended = within_3_seconds(session.expect("the session resumes").finish()).await;
     assert_eq!(ended.unwrap(), EndReason::Completed);
-    let [(call, findings)] = &told_of_git(&scratch)[..] else {
-        panic!("it is told once");
+    let told: Vec<_> = told_of_git(&scratch)
+        .into_iter()
+        .map(|(call, findings)| (call.unwrap(), findings.not_looked.unwrap()))
+        .collect();
+    let expected = ["call_1", "call_2"].map(|call| (call.to_owned(), CUT_OFF.to_owned()));
+    assert_eq!(told, expected);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_look_that_fails_when_a_prompt_ends_is_told_and_made_up_for_when_the_jobs_stop() {
+    let scratch = open_to_all();
+    let failing = scratch.0.join("failing");
+    let instead = format!(
+        "if [ -e '{}' ]; then echo made-up trouble >&2; exit 1; fi; \
+         exec bwrap \"$@\" <<< \"$request\"",
+        failing.display()
+    );
+    let setup = with_a_watch_that(&scratch, &instead);
+    let job = format!("{MAKE_LIB} && {PLANT}; echo up; exec sleep 1000");
+    let mut open = Open::with(setup, vec![start_job(&job), done(), done()]);
+    open.ask("do it").await;
+    let output = open.output_file(1);
+    within_3_seconds(until_up(&output)).await;
+    fs::write(&failing, "").unwrap();
+    open.let_start(1).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    fs::remove_file(failing).unwrap();
+    open.close().await;
+    assert_nothing_planted(&scratch);
+    let failed = GitFindings {
+        not_looked: Some("made-up trouble".to_owned()),
+        ..GitFindings::default()
     };
-    assert_eq!(call.as_deref(), Some("call_1"));
-    let why = findings.not_looked.as_deref();
-    assert_eq!(why, Some("Halter stopped while it ran"));
+    assert_eq!(told_of_git(&scratch), [(None, failed), (None, planted())]);
 }

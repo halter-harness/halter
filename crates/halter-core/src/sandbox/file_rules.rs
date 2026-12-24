@@ -1202,6 +1202,32 @@ mod tests {
     }
 
     #[test]
+    fn only_repositories_that_commands_may_write_are_still_to_be_closed_to_a_job() {
+        let repositories = [
+            "/work/lib/.git",
+            "/work/.git/modules/lib",
+            "/extra/lib/.git",
+        ];
+        let repositories = repositories.map(PathBuf::from);
+        let writable = FileRules {
+            workspace: "/work".into(),
+            protected: vec!["/work/.git".into()],
+            ..rules()
+        };
+        let read_only = FileRules {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            protected: Vec::new(),
+            ..writable.clone()
+        };
+        let open = writable.still_open(&repositories);
+        assert_eq!(
+            open,
+            [&repositories[0], &repositories[2]].map(PathBuf::clone)
+        );
+        assert_eq!(read_only.still_open(&repositories), repositories[2..]);
+    }
+
+    #[test]
     fn a_job_may_make_a_head_beside_a_repository() {
         let workspace =
             std::env::temp_dir().join(format!("halter-rules-job-head-{}", std::process::id()));
