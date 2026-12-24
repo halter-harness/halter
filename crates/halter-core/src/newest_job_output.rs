@@ -35,8 +35,8 @@ pub fn job_output_size(outputs: &Path, job: u32) -> io::Result<u64> {
     Ok(size)
 }
 
-/// Reads the last `most` bytes of the saved output of `job` from the session's `outputs` folder. The job
-/// may print meanwhile. A job that has printed nothing has no file and gives an empty text.
+/// Reads the last `most` bytes of the saved output of `job` from the session's `outputs` folder. The
+/// job may print meanwhile. A job that has printed nothing has no file and gives an empty text.
 ///
 /// # Errors
 ///
@@ -134,5 +134,17 @@ mod tests {
         assert_eq!(scratch.newest(4), ("fgh\n".to_owned(), true));
         assert_eq!(scratch.newest(1), ("\n".to_owned(), true));
         assert_eq!(scratch.newest(0), (String::new(), true));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_no_job_that_printed_nothing() {
+        let scratch = Scratch::new("unreadable");
+        fs::create_dir(scratch.0.join("job-2.not-saved.txt")).unwrap();
+        assert!(newest_job_output(&scratch.0, 2, 9).is_err());
+
+        let no_folder = scratch.0.join("file");
+        fs::write(&no_folder, "").unwrap();
+        assert!(job_output_size(&no_folder, 2).is_err());
+        assert!(end_of(&no_folder.join("job-2.txt"), 9).is_err());
     }
 }
