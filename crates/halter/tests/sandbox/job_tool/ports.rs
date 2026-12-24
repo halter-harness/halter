@@ -57,9 +57,9 @@ fn ask(port: u16) -> String {
     )
 }
 
-/// What the computer itself gets for `text` on `port` of its own address.
+/// What the computer itself gets for `text` on `port` of `localhost`.
 fn ask_from_outside(port: u16, text: &[u8]) -> Vec<u8> {
-    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("somebody listens");
+    let mut client = TcpStream::connect(("localhost", port)).expect("somebody listens");
     client.write_all(text).expect("the server reads");
     client
         .shutdown(Shutdown::Write)
