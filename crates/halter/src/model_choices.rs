@@ -6,11 +6,13 @@ use halter_core::compaction::{Compaction, due_after_change};
 use halter_core::event::Line;
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
-use halter_core::model_list::{AddedServer, LocalModel, UsedModel};
+use halter_core::model_list::{
+    AddedServer, LocalModel, ModelSpeed, ModelTest, ToolCalls, UsedModel,
+};
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::{DEFAULT_MAX_OUTPUT_TOKENS, ModelSettings, Prices, Profile};
 use halter_core::server_url::ServerUrl;
-use halter_models::{KnownProvider, LocalServer};
+use halter_models::{CannotUse, KnownProvider, LocalServer};
 use jiff::Timestamp;
 use url::Url;
 
@@ -60,6 +62,8 @@ pub(crate) struct ModelChoice {
     pub(crate) last_used: Option<LastUsed>,
     /// What there is to say of it when a server on this machine has it.
     pub(crate) on_this_machine: Option<OnThisMachine>,
+    /// What its test told, when Halter runs it itself and tested it.
+    pub(crate) test: Option<ModelTest>,
 }
 
 /// A provider the user has a key for or a server on this machine, with its models.
@@ -140,6 +144,8 @@ pub(crate) struct Picked {
     pub(crate) prices: Option<Prices>,
     /// Its context window in tokens, when that is known.
     pub(crate) window_tokens: Option<u64>,
+    /// How fast it is, when Halter runs it itself and measured it.
+    pub(crate) speed: Option<ModelSpeed>,
 }
 
 impl Picked {
@@ -236,11 +242,18 @@ impl ModelChoice {
             counts,
             prices: self.prices,
             window_tokens: self.window_tokens,
+            speed: self.test.and_then(|test| test.speed),
         }
     }
 
     /// Why Halter can't work with it, or none when it can.
     pub(crate) fn cannot(&self) -> Option<WhyNot> {
+        if self
+            .test
+            .is_some_and(|test| test.tool_calls == ToolCalls::Fail)
+        {
+            return Some(WhyNot::Lacks(CannotUse::NoToolCalling));
+        }
         self.on_this_machine.as_ref()?.cannot
     }
 
@@ -419,6 +432,7 @@ fn provider_choice(
         efforts: model.efforts,
         last_used: None,
         on_this_machine: None,
+        test: None,
     });
     ProviderChoice {
         name: provider.name.to_owned(),
@@ -459,6 +473,7 @@ fn local_choice(model: &LocalModel, first: &Profile, machine: &'static str) -> O
         efforts: Vec::new(),
         last_used: None,
         on_this_machine: None,
+        test: model.test,
     })
 }
 
@@ -531,6 +546,7 @@ fn of_a_profile(
                 },
                 ..facts
             }),
+        test: here.and_then(|here| here.test),
     }
 }
 
@@ -919,6 +935,7 @@ pub(crate) mod tests {
             }],
             window_tokens: 65_536,
             template: None,
+            test: None,
         }
     }
 

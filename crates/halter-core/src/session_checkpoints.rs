@@ -10,7 +10,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::checkpoint_store::StoreError;
-use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
+use crate::checkpoint_store::difference::{Difference, PathChange, SnapshotPair};
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::SnapshotLimits;
@@ -363,8 +363,8 @@ impl SessionCheckpoints {
             .pop()
             .flatten()
             .zip(before.zip(after))
-            .map(|(changes, (before, after))| Compared {
-                changes,
+            .map(|(difference, (before, after))| Compared {
+                changes: difference.changes,
                 before,
                 after,
             }))
@@ -372,7 +372,8 @@ impl SessionCheckpoints {
 
     /// The paths that changed between the two snapshots of each of `around`, by the number it comes
     /// with. A pair that the store can't compare any more is left out, and so are the pairs from a
-    /// comparison that fails on.
+    /// comparison that fails on. One is left out too when no change is known and a part of the
+    /// workspace was not.
     ///
     /// Dropping the future stops the comparison.
     pub(crate) async fn changed_in(
@@ -380,23 +381,22 @@ impl SessionCheckpoints {
         around: Vec<(u64, SnapshotPair)>,
         clock: &impl Clock,
     ) -> BTreeMap<u64, Vec<WorkspacePath>> {
-        let (same, different): (Vec<_>, Vec<_>) = around
-            .into_iter()
-            .partition(|(_, pair)| pair.before == pair.after);
-        let unchanged = same.into_iter().map(|(number, _)| (number, Vec::new()));
-        let mut changed: BTreeMap<_, _> = unchanged.collect();
+        let mut changed = BTreeMap::new();
         let Some(jobs) = self.jobs() else {
             return changed;
         };
-        for some in different.chunks(PAIRS_AT_ONCE) {
+        for some in around.chunks(PAIRS_AT_ONCE) {
             let pairs: Vec<SnapshotPair> = some.iter().map(|(_, pair)| pair.clone()).collect();
             let Ok(compared) = jobs.compare(&pairs, clock).await else {
                 return changed;
             };
             let numbers = some.iter().map(|(number, _)| *number);
             for (number, differences) in numbers.zip(compared) {
-                if let Some(differences) = differences {
-                    let paths = differences.into_iter().map(|difference| difference.path);
+                let Some(Difference { changes, not_known }) = differences else {
+                    continue;
+                };
+                if !changes.is_empty() || not_known.is_empty() {
+                    let paths = changes.into_iter().map(|change| change.path);
                     changed.insert(number, paths.collect());
                 }
             }

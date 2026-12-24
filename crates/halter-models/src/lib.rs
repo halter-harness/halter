@@ -19,6 +19,7 @@ mod local_servers;
 mod model_download;
 mod model_file;
 mod model_fit;
+mod model_trial;
 mod openai_compatible;
 mod openai_responses;
 mod picture_data;
@@ -42,7 +43,7 @@ pub use hugging_face::{
 };
 pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
 pub use known_publishers::KnownPublisher;
-pub use llama_model::{LlamaModel, LlamaSetup};
+pub use llama_model::{LlamaModel, LlamaSetup, NO_TOOL_CALLS};
 pub use llama_program::{ProgramArchive, ProgramError, ProgramSource};
 pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
