@@ -182,4 +182,15 @@ mod tests {
         assert_eq!(speed(json!(0.0), json!(38.0)), None);
         assert_eq!(speed(json!(290.0), Value::Null), None);
     }
+
+    #[test]
+    fn the_question_asks_for_the_tool_it_offers_and_a_file_that_no_line_names() {
+        let question = question();
+        let asks = question["messages"][1]["content"].as_str().unwrap();
+        let (list, asks) = asks.rsplit_once('\n').unwrap();
+        assert!(list.lines().count() > 100 && !list.contains(FILE), "{list}");
+        let tool = &question["tools"][0]["function"];
+        assert!(asks.contains(FILE) && asks.contains(tool["name"].as_str().unwrap()));
+        assert_eq!(tool["parameters"]["required"][0], "path");
+    }
 }
