@@ -3,11 +3,15 @@
 
 use std::fs;
 use std::future::pending;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::sandbox::bubblewrap::Bubblewrap;
-use halter_core::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, SessionPaths, WorkspaceAccess};
+use halter_core::sandbox::hidden_paths::built_in_hidden;
 use halter_core::sandbox::stand_in::{StandInLock, remove_left_stand_ins};
 use halter_core::tool::shell::{Ending, Shell};
 use nix::sys::stat::Mode;
@@ -15,7 +19,7 @@ use nix::unistd::mkfifo;
 
 use crate::support::{
     LIMIT, Scratch, check, clock, environment, exit_code, run, run_letting_time_pass, unwatched,
-    without_and_with,
+    without_and_with, write_program,
 };
 
 #[tokio::test]
@@ -571,6 +575,130 @@ async fn nothing_can_be_made_in_the_place_of_a_hidden_folder() {
         "{}",
         run.output
     );
+}
+
+#[tokio::test]
+async fn a_socket_of_docker_or_a_key_agent_in_the_home_folder_cannot_be_reached() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    rules.hidden = built_in_hidden(&scratch.path("home"));
+    let mut shell = scratch.sandboxed_with(&rules);
+    // Both ends name the socket from its folder, since the system takes no address over 107 bytes.
+    let listen = |folder: &str, socket: &str| {
+        let folder = scratch.path(folder);
+        fs::create_dir_all(&folder).unwrap();
+        let opened = fs::File::open(&folder).unwrap();
+        let address = format!("/proc/self/fd/{}/{socket}", opened.as_raw_fd());
+        let listener = UnixListener::bind(address).unwrap();
+        // The sandbox maps root to another user, who may connect only where everyone may.
+        fs::set_permissions(folder.join(socket), fs::Permissions::from_mode(0o777)).unwrap();
+        let connect = format!(
+            "cd '{}' && python3 -c 'import socket; \
+             socket.socket(socket.AF_UNIX).connect(\"{socket}\")'",
+            folder.display()
+        );
+        (listener, connect)
+    };
+
+    let (_other, connect) = listen("home/other", "s");
+    let reached = run(&mut shell, &connect).await;
+    assert_eq!(exit_code(&reached), 0, "{}", reached.output);
+
+    for (folder, socket) in [
+        ("home/.colima/default", "docker.sock"),
+        ("home/.config/colima/default", "docker.sock"),
+        ("home/.rd", "docker.sock"),
+        ("home/.local/share/rancher-desktop/lima/0", "ssh.sock"),
+        ("home/.1password", "agent.sock"),
+        ("home", ".bitwarden-ssh-agent.sock"),
+        ("home/snap/bitwarden/123", ".bitwarden-ssh-agent.sock"),
+        (
+            "home/.var/app/com.bitwarden.desktop/data",
+            ".bitwarden-ssh-agent.sock",
+        ),
+    ] {
+        let (_listener, connect) = listen(folder, socket);
+        let refused = run(&mut shell, &connect).await;
+        // A hidden folder is empty, and in the place of a hidden socket is an empty file.
+        assert!(
+            ["No such file or directory", "Connection refused"]
+                .iter()
+                .any(|failure| refused.output.contains(failure)),
+            "{folder}: {}",
+            refused.output
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_programs_beside_a_hidden_docker_socket_can_be_started() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.path("home/.rd/bin")).unwrap();
+    write_program(
+        &scratch.path("home/.rd/bin/helm"),
+        "#!/bin/sh\necho helm ran\n",
+    );
+    fs::write(scratch.path("home/.rd/docker.sock"), "").unwrap();
+    let paths = SessionPaths {
+        workspace: scratch.path("work"),
+        temp: scratch.path("temp"),
+        cache: scratch.path("outside/cache"),
+        home: scratch.path("home"),
+        halter_home: scratch.path("home/.halter"),
+        sessions: scratch.path("home/.halter/sessions"),
+        outputs: scratch.path("home/.halter/sessions/s1/outputs"),
+        skills: None,
+        profile: scratch.path("home/.halter/profile.toml"),
+    };
+    fs::create_dir(&paths.cache).unwrap();
+    let rules =
+        FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable).unwrap();
+    let command =
+        "cd '{}' && bin/helm && ls".replace("{}", &scratch.path("home/.rd").display().to_string());
+
+    let started = run(&mut scratch.sandboxed_with(&rules), &command).await;
+
+    assert_eq!(started.output, "exit code 0\nhelm ran\nbin\n");
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_a_readable_folder_stops_the_next_command() {
+    let scratch = Scratch::new();
+    let programs = scratch.path("home/programs");
+    fs::create_dir(&programs).unwrap();
+    let mut rules = scratch.rules();
+    rules.readable.push(programs.clone());
+    let mut shell = scratch.sandboxed_with(&rules);
+    fs::remove_dir(&programs).unwrap();
+    std::os::unix::fs::symlink(".ssh", &programs).unwrap();
+
+    let read = format!("cat '{}/id_test'", programs.display());
+    assert_refused(&mut shell, &read, "home/programs").await;
+}
+
+#[tokio::test]
+async fn a_hidden_folder_reached_through_an_absolute_link_is_empty_under_both_names() {
+    let scratch = Scratch::new();
+    let mut rules = scratch.rules();
+    let keys = scratch.path("home/.ssh");
+    std::os::unix::fs::symlink(&keys, scratch.path("home/keys")).unwrap();
+    std::os::unix::fs::symlink(scratch.path("home"), scratch.path("other-home")).unwrap();
+    rules.hidden = vec![
+        keys,
+        scratch.path("home/keys"),
+        scratch.path("other-home/.ssh"),
+    ];
+    let mut shell = scratch.sandboxed_with(&rules);
+
+    for path in &rules.hidden {
+        let listed = run(&mut shell, &format!("ls -A '{}/'", path.display())).await;
+        assert_eq!(
+            listed.output,
+            "exit code 0\n(no output)",
+            "{}",
+            path.display()
+        );
+    }
 }
 
 #[tokio::test]
