@@ -941,6 +941,11 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    let sandbox = if parts.offers_jobs {
+        parts.sandbox.map(SessionSandbox::with_jobs)
+    } else {
+        parts.sandbox
+    };
     let session = Session {
         checkpoints,
         previewed: None,
@@ -951,13 +956,12 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             unsent: VecDeque::new(),
         },
         id: parts.id,
-        grants: parts
-            .sandbox
+        grants: sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         mask,
         files,
-        shell: match &parts.sandbox {
+        shell: match &sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs.clone()),
         },
@@ -970,7 +974,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         person: parts.person,
         inbox: Inbox {
             jobs: SessionJobs::new(
-                parts.sandbox.filter(|_| parts.offers_jobs),
+                sandbox.filter(|_| parts.offers_jobs),
                 parts.workspace.clone(),
                 outputs,
                 parts.clock.clone(),
@@ -2743,6 +2747,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let seq = self.last_seq();
         let (live, pieces) = LiveOutput::channel(LIVE_OUTPUT_ROOM);
+        let open = self.inbox.jobs.ports_to_open().await;
+        self.shell.open_job_ports_next(open);
         let running = self
             .shell
             .run_until(command, seq, limit, &self.clock, stop_for, live);
