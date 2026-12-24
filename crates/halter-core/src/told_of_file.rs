@@ -3,7 +3,8 @@
 use crate::file_reader::request::{PictureFormat, WrittenPicture};
 use crate::grant::Mask;
 use crate::picture::SavedPicture;
-use crate::picture_clearing::{Held, IN_ONE_STEP};
+use crate::picture_clearing::Held;
+use crate::sent_as::{NoPicture, no_picture};
 use crate::sha256::sha256_hex;
 use crate::tool::output_file::NotSaved;
 use crate::view_input::ViewInput;
@@ -121,26 +122,20 @@ pub(crate) fn for_the_model(file: &str) -> String {
     format!("$HALTER_OUTPUTS/{name}")
 }
 
-/// Why what `made` holds can't be shown as a picture, or none when it can or is none.
-///
-/// It can't for a model that may not read it, as `reads_pictures` says. Nor can it once `held`, the
-/// pictures that are new in the same step, leaves no room, for which `too_many` is the reason. The
-/// first one always has room.
+/// What the model reads instead when what `made` holds can't be shown as a picture, or none when it can
+/// or is none. `held` is the pictures that are new in the same step, and `too_many` what it reads when
+/// they leave no room.
 pub(crate) fn why_no_picture(
     made: &Made,
     reads_pictures: Option<bool>,
     held: Held,
     too_many: &'static str,
 ) -> Option<&'static str> {
-    let Made::Picture { bytes, .. } = made else {
-        return None;
-    };
-    let with_this = held.and_one_of(bytes.len() as u64);
-    match reads_pictures {
-        Some(true) => (held.pictures > 0 && !IN_ONE_STEP.hold(with_this)).then_some(too_many),
-        Some(false) => Some(READS_NO_PICTURES),
-        None => Some(MAY_READ_NO_PICTURES),
-    }
+    Some(match no_picture(made, reads_pictures, held)? {
+        NoPicture::ReadsNone => READS_NO_PICTURES,
+        NoPicture::NobodySaid => MAY_READ_NO_PICTURES,
+        NoPicture::TooMany => too_many,
+    })
 }
 
 /// What is said of `picture` to a model that gets the words `instead` of it.
@@ -165,6 +160,7 @@ fn ending(format: PictureFormat) -> &'static str {
 mod tests {
     use super::*;
     use crate::file_reader::request::PixelSize;
+    use crate::picture_clearing::IN_ONE_STEP;
 
     #[test]
     fn the_first_picture_of_a_step_is_shown_however_large_and_the_next_only_with_room() {

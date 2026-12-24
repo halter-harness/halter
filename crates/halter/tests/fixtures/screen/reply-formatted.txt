@@ -32,7 +32,7 @@
 
 
    ┃
-   ┃    Type what you want done next
+   ┃    Type what you want done next, or @ to add a file
    ┃
 
    return send   ? all keys   / commands           context ━━━━━━━━ 2%   cache 96%   cost $0.0041

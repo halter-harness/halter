@@ -31,6 +31,7 @@ mod meter;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod model_change;
 mod model_server;
+mod named_files;
 mod notes;
 mod resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

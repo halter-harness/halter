@@ -32,7 +32,7 @@
 
 
    ┃
-   ┃    Type what you want done next
+   ┃    Type what you want done next, or @ to add a file
    ┃
 
    ⌃O show more   fn↑ fn↓ scroll   ? all keys      context ━━━━━━━━ 2%   cache 96%   cost $0.0164
