@@ -215,6 +215,11 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             "[checkpoints]\nenabled = true # always\nkeep_days = 90\n\n# files\n[files]\n",
         ),
         (
+            "sandbox = \"os\"\n\n[files]\nhidden = []\n",
+            PolicyChange::WaitForModel(180),
+            "sandbox = \"os\"\nwait_for_model_minutes = 180\n\n[files]\nhidden = []\n",
+        ),
+        (
             "checkpoints = { keep_days = 30, max_file_mb = 5 } # small\n",
             PolicyChange::CheckpointDays(7),
             "checkpoints = { keep_days = 7, max_file_mb = 5 } # small\n",

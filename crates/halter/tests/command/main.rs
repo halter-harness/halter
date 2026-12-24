@@ -40,6 +40,7 @@ mod named_files;
 mod notes;
 mod only_local;
 mod recall_answers;
+mod report;
 mod resume;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod review_here;
