@@ -34,7 +34,10 @@ impl Project {
         base: &str,
         paths: &[WorkspacePath],
     ) -> Result<Option<String>, CheckpointFailure> {
-        take_snapshot_of_changes(&self.on_work(), session, base, paths, &self.coverage, now)
+        let git = self.on_work();
+        let mut quiet = |_| panic!("only a long snapshot tells how far it is");
+        let coverage = &self.coverage;
+        take_snapshot_of_changes(&git, session, base, paths, coverage, now, &mut quiet)
     }
 
     fn changes(&self, base: &str, paths: &[&str]) -> String {
@@ -46,7 +49,7 @@ impl Project {
 
     /// Fails unless the snapshot `id` says of the workspace what one of the whole of it does that
     /// an empty store takes.
-    fn assert_is_whole(&self, id: &str, after: &str) {
+    pub(crate) fn assert_is_whole(&self, id: &str, after: &str) {
         let whole = Project {
             root: self.root.join("other"),
             work: self.work.clone(),
@@ -72,7 +75,7 @@ impl Project {
 }
 
 /// Numbers that look random and are the same each time.
-struct Numbers(u64);
+pub(crate) struct Numbers(pub(crate) u64);
 
 impl Numbers {
     fn below(&mut self, limit: usize) -> usize {
@@ -85,10 +88,10 @@ impl Numbers {
 }
 
 /// Changes a workspace at random, as commands do, and keeps the paths it changed.
-struct Changer<'a> {
-    project: &'a Project,
-    numbers: Numbers,
-    changed: BTreeSet<WorkspacePath>,
+pub(crate) struct Changer<'a> {
+    pub(crate) project: &'a Project,
+    pub(crate) numbers: Numbers,
+    pub(crate) changed: BTreeSet<WorkspacePath>,
 }
 
 impl Changer<'_> {
@@ -140,7 +143,7 @@ impl Changer<'_> {
         }
     }
 
-    fn change(&mut self) -> String {
+    pub(crate) fn change(&mut self) -> String {
         let (one, other) = (self.any_path(), self.any_path());
         let work = &self.project.work;
         match self.numbers.below(12) {

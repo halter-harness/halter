@@ -22,6 +22,9 @@ const GIT_LOCKS: [&str; 4] = ["index.lock", "HEAD.lock", "config.lock", "packed-
 /// reference, directly in it.
 pub(crate) const SESSION_REFERENCES: &str = "refs/sessions";
 
+/// Where the references to the copies of the workspace are that running programs make, one for each.
+pub(crate) const PROGRAM_REFERENCES: &str = "refs/programs";
+
 /// Where the store at `store` lies, with links and `..` followed. It need not exist yet.
 ///
 /// Fails when `workspace` can have no store there: the workspace is `home`, the user's home
@@ -92,8 +95,11 @@ fn remove_empty_head(store: &Path) -> io::Result<()> {
 /// The caller holds the store's own lock, so no git that writes these is running.
 pub(crate) fn remove_leftovers(store: &Path) -> Result<(), StoreError> {
     let mut locks: Vec<_> = GIT_LOCKS.iter().map(|name| store.join(name)).collect();
-    // A new store has no references yet.
-    if let Ok(references) = fs::read_dir(store.join(SESSION_REFERENCES)) {
+    for kind in [SESSION_REFERENCES, PROGRAM_REFERENCES] {
+        // A new store has no references yet.
+        let Ok(references) = fs::read_dir(store.join(kind)) else {
+            continue;
+        };
         locks.extend(
             references
                 .filter_map(|entry| Some(entry.ok()?.path()))
