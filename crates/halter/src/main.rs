@@ -82,6 +82,7 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandbox_pause;
 mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
@@ -297,6 +298,10 @@ struct SeatbeltEntryArgs {
     /// The file number of the pipe that takes how bash ended.
     #[arg(long, value_name = "FD")]
     status_fd: i32,
+    #[command(flatten)]
+    pause: sandbox_pause::PauseNumbers,
+    #[command(flatten)]
+    lists: sandbox_pause::ListNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -347,6 +352,8 @@ struct SandboxEntryArgs {
     /// The file number of the pipe Halter closes to ask for a stop.
     #[arg(long, value_name = "FD")]
     stop_fd: i32,
+    #[command(flatten)]
+    pause: sandbox_pause::PauseNumbers,
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
@@ -575,18 +582,38 @@ fn version_line() -> String {
     format!("{} (commit {COMMIT}{dirty})", env!("CARGO_PKG_VERSION"))
 }
 
+/// Runs the hidden sandbox mode.
+#[cfg(target_os = "linux")]
+fn enter_sandbox(args: &SandboxEntryArgs) -> ExitCode {
+    let grace = std::time::Duration::from_millis(args.grace_ms);
+    let pipes = sandbox_entry::PipeNumbers {
+        status: args.status_fd,
+        stop: args.stop_fd,
+        pause: args.pause,
+    };
+    sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes)
+}
+
+/// Runs the hidden macOS sandbox mode.
+#[cfg(target_os = "macos")]
+fn enter_seatbelt(args: &SeatbeltEntryArgs) -> ExitCode {
+    let grace = std::time::Duration::from_millis(args.grace_ms);
+    seatbelt_entry::seatbelt_entry(
+        &args.bash_arguments,
+        grace,
+        args.status_fd,
+        args.pause,
+        args.lists,
+    )
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // This mode's standard error is bubblewrap's, which Halter reads only for why a sandbox
     // never started, so it skips the last line every other command prints there.
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
-        let grace = std::time::Duration::from_millis(args.grace_ms);
-        let pipes = sandbox_entry::PipeNumbers {
-            status: args.status_fd,
-            stop: args.stop_fd,
-        };
-        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
+        return enter_sandbox(args);
     }
     // This mode's standard error is the program's, read for why it ended.
     if let Some(Command::ProgramEntry(args)) = &cli.command {
@@ -615,8 +642,7 @@ fn main() -> ExitCode {
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
-        let grace = std::time::Duration::from_millis(args.grace_ms);
-        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace, args.status_fd);
+        return enter_seatbelt(args);
     }
     let ready =
         inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());

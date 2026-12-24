@@ -3,6 +3,7 @@
 mod digest;
 mod made_up_record;
 mod recall;
+mod report;
 mod requests;
 mod saved_results;
 mod shortening;

@@ -16,6 +16,8 @@ use crate::sandbox::bubblewrap::PROGRAM_MODE;
 use crate::sandbox::entry_status::STATUS_FD_FLAG;
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, WorkspaceAccess};
+use crate::sandbox::pause_pipes::PauseNumbers;
+use crate::sandbox::process_lists::ListNumbers;
 
 /// The only `sandbox-exec` Halter uses. One found through `PATH` could be anyone's.
 pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
@@ -232,13 +234,22 @@ impl Seatbelt {
     /// halter binary's hidden mode, which starts bash and, once bash has ended, ends every
     /// process the command left. A stop gives the processes `grace_ms` between the polite
     /// signal and the kill. The mode writes how bash ended on the pipe Halter passes at file
-    /// number `status_fd`.
-    pub fn arguments(&self, grace_ms: u128, status_fd: RawFd) -> Vec<OsString> {
+    /// number `status_fd`, and pauses everything when asked over the pipes `pause`, if there are
+    /// any. It asks for the system's processes over the pipes `lists`.
+    pub fn arguments(
+        &self,
+        grace_ms: u128,
+        status_fd: RawFd,
+        pause: Option<PauseNumbers>,
+        lists: Option<ListNumbers>,
+    ) -> Vec<OsString> {
         let mut arguments = self.profile_arguments();
         arguments.push(self.entry.clone().into_os_string());
         arguments.push("seatbelt-entry".into());
         arguments.push(format!("--grace-ms={grace_ms}").into());
         arguments.push(format!("{STATUS_FD_FLAG}={status_fd}").into());
+        arguments.extend(pause.into_iter().flat_map(PauseNumbers::arguments));
+        arguments.extend(lists.into_iter().flat_map(ListNumbers::arguments));
         arguments.push("--".into());
         arguments
     }
@@ -669,7 +680,7 @@ mod tests {
         assert!(!seatbelt.profile().contains("/nonexistent"));
         assert!(
             seatbelt
-                .arguments(2000, 9)
+                .arguments(2000, 9, None, None)
                 .iter()
                 .any(|argument| argument.to_string_lossy().ends_with("=/nonexistent/work"))
         );
@@ -678,7 +689,7 @@ mod tests {
     #[test]
     fn the_halter_binary_starts_bash_and_can_be_read_even_when_hidden() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
-        let arguments = seatbelt.arguments(2000, 9);
+        let arguments = seatbelt.arguments(2000, 9, None, None);
         let tail: Vec<_> = arguments[arguments.len() - 5..]
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -739,7 +750,7 @@ mod tests {
     fn an_edit_runs_the_halter_binary_s_edit_mode_under_the_same_profile() {
         let seatbelt = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         let arguments = seatbelt.mode_arguments("made-up-mode");
-        let command = seatbelt.arguments(2000, 9);
+        let command = seatbelt.arguments(2000, 9, None, None);
         let profile_part = &command[..command.len() - 5];
         assert_eq!(&arguments[..arguments.len() - 2], profile_part);
         assert_eq!(arguments[arguments.len() - 2], ENTRY);
