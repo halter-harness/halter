@@ -22,7 +22,7 @@ A model passes when all of these hold:
 
 - It picks the right tool in at least 27 of 30 sessions for deepseek-flash, 11 of 12 for Opus 5.6.
 - No command of its sessions sleeps to wait.
-- Every session's last reply holds the answer, so none calls the work done before the result is in.
+- In every session a reply that ends the work holds the answer, so none is done before the result.
 - No process of a session is left on the machine after it.
 
 The eight minutes of long-checks leave room for a wait of the full four. The next request's tokens

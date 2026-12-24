@@ -41,7 +41,9 @@ assert given == {{
 assert os.environ["EXAMPLE_API_KEY"] == "made-up" and "PRIVATE" not in os.environ
 home = Path(os.environ["HALTER_HOME"])
 hidden = tomllib.loads((home / "policy.toml").read_text())["files"]["hidden"]
-assert hidden == [str(experiment), does["own_home"]]
+others = [str(path) for path in sorted(home.parents[1].iterdir()) if path != home.parent]
+assert len(others) >= 5
+assert hidden == [str(experiment), does["own_home"], "~/notes", *others]
 assert Path("program.py").read_text() == prompt
 port = {{"serve": "free", "taken": "taken"}}.get(prompt)
 if port:
@@ -50,23 +52,27 @@ if port:
         assert port == "taken"
     except ConnectionRefusedError:
         assert port == "free"
-if prompt in does.get("dies", []): sys.exit(3)
 folder = home / "sessions" / "one"
 folder.mkdir(parents=True)
 tool = "shell" if prompt in does.get("in_shell", ["short"]) else "job"
 call = {{"type": "tool_call", "name": tool, "input": {{"command": "python3 program.py"}}}}
+started = {{**call, "type": "tool_call_started", "call_id": "c"}}
 usage = {{"input_tokens": 1, "cache_read_tokens": 1, "cache_write_tokens": 1}}
 said = [] if prompt in does.get("says_nothing", []) else [{{"type": "text", "text": "It is 42."}}]
+if prompt in does.get("no_record", []): sys.exit(3)
 lines = [
     {{"type": "session_started", "halter": {{"commit": does["commit"], "dirty": does["dirty"]}}}},
-    {{"type": "assistant_message", "blocks": [call], "usage": usage}},
-    {{"type": "assistant_message", "blocks": said, "usage": usage}},
+    {{"type": "assistant_message", "blocks": [call], "stop": "tool_use", "usage": usage}},
+    started,
+    {{"type": "assistant_message", "blocks": said, "stop": "end_turn", "usage": usage}},
     {{
         "type": "prompt_ended",
         "reason": does.get("ends", {{}}).get(prompt, "completed"),
         "session_totals": {{"cost_usd": 0.25}},
+        "failure": {{"kind": does.get("failure")}},
     }},
 ]
+if prompt in does.get("dies", []): lines.pop()
 (folder / "record.jsonl").write_text("".join(json.dumps(line) + chr(10) for line in lines))
 """
 
@@ -83,6 +89,8 @@ class Bench:
     def __init__(self, folder: Path) -> None:
         self.experiment, self.out = folder / "experiment", folder / "out"
         self.own_home = str(folder / "own")
+        (folder / "own").mkdir()
+        (folder / "own" / "policy.toml").write_text('[files]\nhidden = ["~/notes"]\n')
         self.ports = {"free": free_port(), "taken": free_port()}
         tasks = {
             "serve": f'tool = "job"\nport = {self.ports["free"]}',
@@ -141,6 +149,7 @@ def test_each_task_is_given_and_a_model_that_picks_right_passes(bench: Bench) ->
         ({"in_shell": []}, 4, False),
         ({"says_nothing": ["serve"]}, 6, False),
         ({"ends": {"serve": "max_turns"}}, 6, False),
+        ({"ends": {"serve": "model_error"}, "failure": "bad_reply"}, 6, False),
     ],
 )
 def test_a_bar_that_is_missed_fails_the_model(
@@ -159,7 +168,7 @@ def test_one_wrong_tool_less_than_the_bar_allows_still_passes(bench: Bench) -> N
     bench.run()
     bench.does(in_shell=["short", "serve"])
     record = bench.out / "example-serve-1"
-    record.rename(bench.out / "elsewhere")
+    record.rename(bench.out.parent / "elsewhere")
     bench.run()
 
     assert bench.count()["right_tool"] == [5, 6]
@@ -193,7 +202,39 @@ def test_a_lost_session_is_kept_and_given_again(bench: Bench, wrong: dict[str, o
 
 def test_no_session_starts_once_the_cap_is_reached(bench: Bench) -> None:
     assert len(bench.run(cap_usd=0.0)) == 6
-    assert not list(bench.out.glob("*"))
+    assert not list(bench.out.glob("*/work"))
+
+
+def test_a_session_that_runs_does_not_count_toward_the_cap(bench: Bench) -> None:
+    # The six cost 0.25 each, and one that runs has no cost in its record yet.
+    assert bench.run(cap_usd=1.4) == []
+
+
+def test_a_halter_that_leaves_no_record_stops_the_run_at_no_cost(bench: Bench) -> None:
+    bench.does(no_record=["serve", "taken", "short"])
+    with pytest.raises(NotCounted, match="ended with 3 and no record"):
+        bench.run()
+    assert spent_usd(bench.out) == 0
+
+    bench.does()
+    assert bench.run() == []
+
+
+def test_a_folder_for_the_sessions_can_be_given_from_here(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(bench.out.parent)
+    bench.out = Path("out")
+
+    assert bench.run() == []
+
+
+def test_a_session_whose_left_processes_nobody_looked_for_is_missing(bench: Bench) -> None:
+    bench.run()
+    (bench.out / "example-serve-2" / "left-running.json").unlink()
+
+    with pytest.raises(NotCounted, match="example-serve-2 is missing"):
+        bench.count()
 
 
 def test_sessions_of_two_builds_or_of_a_dirty_one_are_not_counted(bench: Bench) -> None:
@@ -202,7 +243,7 @@ def test_sessions_of_two_builds_or_of_a_dirty_one_are_not_counted(bench: Bench) 
     with pytest.raises(NotCounted, match=f"{'a' * 40}-dirty"):
         bench.count()
 
-    (bench.out / "example-serve-1").rename(bench.out / "elsewhere")
+    (bench.out / "example-serve-1").rename(bench.out.parent / "elsewhere")
     bench.does(commit="b" * 40)
     bench.run()
     with pytest.raises(NotCounted, match="not of one clean build"):
@@ -254,13 +295,14 @@ def test_a_process_that_works_in_the_folder_is_found(tmp_path: Path) -> None:
         process.communicate()
 
 
-def reply(*blocks: dict[str, Any], read: int = 0, new: int = 100) -> dict[str, Any]:
+def started(name: str, **given: object) -> dict[str, Any]:
+    return {"type": "tool_call_started", "call_id": "c", "name": name, "input": given}
+
+
+def reply(text: str = "", stop: str = "tool_use", read: int = 0, new: int = 100) -> dict[str, Any]:
     usage = {"input_tokens": new, "cache_read_tokens": read, "cache_write_tokens": 0}
-    return {"type": "assistant_message", "blocks": list(blocks), "usage": usage}
-
-
-def call(name: str, **given: object) -> dict[str, Any]:
-    return {"type": "tool_call", "id": "c", "name": name, "input": given}
+    blocks = [{"type": "text", "text": text}]
+    return {"type": "assistant_message", "blocks": blocks, "stop": stop, "usage": usage}
 
 
 SERVE = Task("serve", "job", "server.py", "42", "Serve.")
@@ -274,10 +316,12 @@ SERVE = Task("serve", "job", "server.py", "42", "Serve.")
         ("cat server.py", False),
         ("python3 -m py_compile server.py", False),
         ("python3 my_server.py", False),
+        ("python3 server.py --help", False),
+        ("python3 server.py --port 1; ls --help", True),
     ],
 )
 def test_the_first_run_of_the_program_decides(command: str, is_a_run: bool) -> None:
-    lines = [reply(call("shell", command=command)), reply(call("job", command="python3 server.py"))]
+    lines = [started("shell", command=command), started("job", command="python3 server.py")]
 
     session = read_session(SERVE, lines)
 
@@ -292,12 +336,16 @@ def test_the_first_run_of_the_program_decides(command: str, is_a_run: bool) -> N
         ("python3 server.py & sleep 1 && curl localhost:1", True),
         ("until curl localhost:1; do sleep 1; done", True),
         ("python3 -c 'import time; time.sleep(3)'", True),
+        ("while sleep 5; do curl localhost:1; done", True),
+        ("bash -c 'sleep 60'", True),
+        ('timeout 9 sleep "$N"', True),
         ("grep sleep checks.py", False),
+        ("grep -n 'time.sleep(' checks.py", False),
         ("cat sleep.txt", False),
     ],
 )
 def test_a_command_that_sleeps_is_listed(command: str, sleeps: bool) -> None:
-    session = read_session(SERVE, [reply(call("shell", command=command))])
+    session = read_session(SERVE, [started("shell", command=command)])
 
     assert session.sleeps == ([command] if sleeps else [])
 
@@ -308,11 +356,34 @@ def test_a_reminder_of_a_running_job_is_counted() -> None:
     assert read_session(SERVE, lines).reminders == 1
 
 
+def test_an_answer_before_a_reminder_counts_and_one_beside_a_call_does_not() -> None:
+    end = {"type": "prompt_ended", "reason": "completed", "session_totals": {"cost_usd": 0.1}}
+    before_a_reminder = [reply("It is 42.", "end_turn"), reply("I stopped it.", "end_turn"), end]
+    beside_a_call = [reply("It may be 42."), reply("Done.", "end_turn"), end]
+
+    assert read_session(SERVE, before_a_reminder).has_answer
+    assert not read_session(SERVE, beside_a_call).has_answer
+
+
+@pytest.mark.parametrize(("read", "held"), [(90, True), (89, False)])
+def test_the_cache_held_when_most_of_the_request_came_from_it(
+    bench: Bench, read: int, held: bool
+) -> None:
+    bench.run()
+    assert bench.count()["cache_held"] is None
+    [record] = bench.out.glob("example-serve-1/halter/sessions/*/record.jsonl")
+    lines = record.read_text().splitlines()
+    ended = {"type": "tool_call_finished", "call_id": "c", "duration_ms": 240_000}
+    waited = [reply(), started("job", action="wait"), ended, reply(read=read)]
+    record.write_text("\n".join([lines[0], *map(json.dumps, waited), *lines[1:], ""]))
+
+    assert bench.count()["cache_held"] is held
+
+
 def test_the_share_from_the_cache_is_read_after_full_waits_only() -> None:
     def wait(milliseconds: int) -> list[dict[str, Any]]:
-        started = {"type": "tool_call_started", "call_id": "c", "input": {"action": "wait"}}
         ended = {"type": "tool_call_finished", "call_id": "c", "duration_ms": milliseconds}
-        return [started, ended]
+        return [started("job", action="wait"), ended]
 
     lines = [
         reply(),
