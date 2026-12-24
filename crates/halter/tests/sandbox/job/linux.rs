@@ -12,6 +12,7 @@ use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+use halter_core::policy::{PolicyRule, SourcedRule};
 use halter_core::restore_files::{Expected, RestoreStep, StepOutcome};
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, WorkspaceAccess};
@@ -19,7 +20,7 @@ use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::tool::shell::{Ending, Shell};
 use halter_core::workspace_path::WorkspacePath;
 
-use super::{Gate, LOOK_PAUSE, beside, frozen, job_shell, save_as_new, to_its_end};
+use super::{Gate, LOOK_PAUSE, beside, job_shell, save_as_new, to_its_end};
 use crate::server::Place;
 use crate::support::{SECRET, clock, environment, exit_code, run, write_program};
 
@@ -108,6 +109,13 @@ async fn a_job_changes_nothing_in_the_home_folder() {
     // Its own temporary folder lies below the home folder and stays writable.
     let own = fs::read_to_string(place.paths.temp.join("own")).unwrap();
     assert_eq!(own, "written\n");
+}
+
+fn frozen(place: &Place, path: &str) -> Vec<SourcedRule> {
+    vec![SourcedRule {
+        rule: PolicyRule::Frozen(path.into()),
+        from: place.path("home/.halter/policy.toml"),
+    }]
 }
 
 #[tokio::test]

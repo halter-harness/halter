@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use halter_core::clock::ManualClock;
 use halter_core::network_use::HostRefusal;
-use halter_core::policy::{PolicyRule, SourcedRule};
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::shell::{Ending, Shell, ShellRun};
 use tokio::sync::oneshot;
@@ -115,13 +114,6 @@ fn save_as_new(path: &std::path::Path, text: &str) {
     let new = path.with_extension("new");
     fs::write(&new, text).expect("the scratch folder is writable");
     fs::rename(&new, path).expect("both lie in one folder");
-}
-
-fn frozen(place: &Place, path: &str) -> Vec<SourcedRule> {
-    vec![SourcedRule {
-        rule: PolicyRule::Frozen(path.into()),
-        from: place.path("home/.halter/policy.toml"),
-    }]
 }
 
 #[tokio::test]
