@@ -405,6 +405,32 @@ async fn a_question_that_waits_for_a_later_process_comes_after_what_jobs_write_a
     assert_eq!(completed(&scratch)[1], "exit code 0\ndeploy\ntwo\n");
 }
 
+#[tokio::test]
+async fn jobs_run_on_when_a_command_is_refused_before_a_question_that_would_wait() {
+    let scratch = Scratch::new();
+    let pipe = scratch.0.join("work/deploy.sh");
+    nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let setup = SessionSetup {
+        when_asked: WhenAsked::Wait,
+        ..setup(&scratch)
+    };
+    let replies = vec![
+        start_job(WRITES),
+        shell("echo deploy; bash deploy.sh"),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
+
+    let results = results(&scratch);
+    assert!(results[1].1.contains("a named pipe"), "{}", results[1].1);
+    assert_eq!(results[2].1, "exit code 0\nwritten\n");
+    assert!(!was_asked(&scratch));
+}
+
 /// The processes whose command line holds `word`, the oldest first.
 fn all_with(word: &str) -> Vec<Pid> {
     let listed = std::process::Command::new("pgrep")

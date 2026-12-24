@@ -513,16 +513,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok((Some(text), cancelled))
     }
 
-    /// Sees to it that no job changes a file while the question about `call_id` is open, so that
-    /// what somebody looks at before the answer is what runs. A question that waits for a later
-    /// process ends this one, so the jobs are stopped before it: they may write as they stop. When
-    /// the setting answers, nobody looks. Breaks as [`Session::pause_jobs_for`] does.
+    /// Sees to it that no job changes a file while the question about `call_id`, which runs
+    /// `command`, is open, so that what somebody looks at before the answer is what runs. When the
+    /// setting answers, nobody looks. Breaks as [`Session::pause_jobs_for`] does.
+    ///
+    /// Under `wait` the question ends this process, so the jobs are stopped before it: they may
+    /// write as they stop. They run on when the scripts of `command` can't be read, since the call
+    /// is then refused without a question. A question that waits only because the reviewer gave no
+    /// answer comes before the jobs are stopped. A script that one of them then changes is no
+    /// longer as shown, and the call is refused after a yes.
     pub(super) async fn hold_jobs_for_a_question(
         &mut self,
         call_id: &str,
+        command: &str,
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
         match self.gate.when_asked {
             WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
+            WhenAsked::Wait if self.script_files(command).await.is_err() => {}
             WhenAsked::Wait => {
                 let ending = JobEnding::SessionClosed;
                 self.stop_all_jobs(ending, Some(SNAPSHOT_GRACE)).await?;

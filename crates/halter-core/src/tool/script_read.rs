@@ -68,15 +68,16 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 /// Reads each path in `request` that leads to a regular file in a folder a command may write.
 ///
 /// A path that leads nowhere, to something other than a regular file or a named pipe, or to a file
-/// a command could not have written gives nothing. Two paths that lead to the same file give it once.
-/// Fails with the reason when a file that may count can't be read whole: it can't be opened, it is
-/// a named pipe, whose content nobody can look at before it runs, its path is not UTF-8, it is larger than [`LARGEST_SCRIPT`], or its path starts with `~`,
-/// which bash would expand to a home folder this read does not know.
+/// a command could not have written gives nothing. Two paths that lead to the same file give it
+/// once. Fails with the reason when a file that may count can't be read whole: it can't be opened,
+/// it is a named pipe, whose content nobody can look at before it runs, its path is not UTF-8, it
+/// is larger than [`LARGEST_SCRIPT`], or its path starts with `~`, which bash would expand to a
+/// home folder this read does not know.
 ///
-/// A file beside a script counts when it is anything but a link and a command could have
-/// written it. A folder changes when an entry is made in it, so a
-/// package planted beside a script shows as its folder. A folder that can't be listed lists
-/// nothing, since what it holds is shown, not checked.
+/// A file beside a script counts when it is anything but a link and a command could have written
+/// it. A folder changes when an entry is made in it, so a package planted beside a script shows as
+/// its folder. A folder that can't be listed lists nothing, since what it holds is shown, not
+/// checked.
 pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
     let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {

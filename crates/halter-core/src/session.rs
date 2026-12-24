@@ -2229,7 +2229,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
-            let still = self.hold_jobs_for_a_question(call_id).await?;
+            let still = self.hold_jobs_for_a_question(call_id, command).await?;
             if let ControlFlow::Break(over) = still {
                 return Ok(ControlFlow::Break(over));
             }

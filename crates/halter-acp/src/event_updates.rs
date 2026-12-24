@@ -158,6 +158,9 @@ impl EventUpdates {
         for line in active_path(lines) {
             shown.extend(self.earlier(line));
         }
+        // No job outlives the process that ran it, and a rewind leaves the line about its end behind
+        // on another branch.
+        self.jobs_running.clear();
         // What the user took back stays so on every branch of the record.
         self.hosts_allowed = recorded_allowed_hosts(lines);
         // The process that runs the session says in its own line what commands reach, and a
@@ -1197,6 +1200,25 @@ mod tests {
         });
 
         assert_eq!(jobs_run, [true, true, true, false]);
+    }
+
+    #[test]
+    fn no_job_of_before_runs_in_a_session_that_is_opened_again() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+        // A rewind leaves the line about the job's end on another branch, so it is missing here.
+        let started = Entry::JobStarted {
+            job: 1,
+            call_id: "call_1".to_owned(),
+            command: "npm run dev".to_owned(),
+            ports: Vec::new(),
+            output_file: "outputs/job-1.txt".to_owned(),
+            workspace_before: None,
+        };
+        updates.catch_up(&[line(0, started)]);
+
+        let told = updates.of(recorded(requested("call_9", about_a_command())));
+
+        assert!(matches!(&told[..], [Told::Question(asked)] if !asked.jobs_run));
     }
 
     #[test]
