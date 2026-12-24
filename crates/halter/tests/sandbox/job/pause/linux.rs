@@ -9,7 +9,7 @@ use halter_core::jobs::{NotPaused, Obstacle};
 use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::Signal;
 
-use super::Running;
+use super::{Running, perl};
 use crate::support::within_3_seconds;
 
 /// The numbers of the kernel's calls that the programs here make.
@@ -43,15 +43,6 @@ const CALLS: Calls = Calls {
     timer_settime: 110,
     wait4: 260,
 };
-
-/// A command that runs `program` in Perl, which can call the kernel itself. `note` there adds a
-/// letter to the file it names.
-pub(crate) fn perl(program: &str) -> String {
-    format!(
-        "exec perl -MPOSIX -e '\
-         sub note {{ open(F, \">>\", $_[0]) or die; syswrite(F, \"x\"); close(F) }} {program}'"
-    )
-}
 
 /// Pauses the one job a few times, and checks that `file` gets longer only between the pauses.
 async fn stands_still_in_each_pause(running: &mut Running, file: &str) {

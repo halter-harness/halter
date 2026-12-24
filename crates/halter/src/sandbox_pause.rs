@@ -540,8 +540,8 @@ mod tests {
         assert!(*line.phase() == Phase::Changing);
         assert!(!line.has_request());
         drop(halter);
-        assert!(line.has_request());
         assert_eq!(line.next(), None);
+        assert!(line.has_request());
     }
 
     #[test]

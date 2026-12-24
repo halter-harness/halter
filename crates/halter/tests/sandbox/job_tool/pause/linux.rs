@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::{Open, Scratch, allow, setup};
 use crate::host_question::{done, send};
-use crate::job::pause::linux::{DIES_AT_THE_BELL, perl};
+use crate::job::pause::{linux::DIES_AT_THE_BELL, perl};
 use crate::job_tool::{FIRST_LOOK, Reply, call, endings, results, shell, start_job};
 use crate::support::within_3_seconds;
 
@@ -80,12 +80,13 @@ const GRACE: Duration = Duration::from_secs(2);
 #[tokio::test]
 async fn a_result_names_the_paused_job_that_moved_too_late_to_stop_the_command() {
     let scratch = Scratch::new();
-    let rings = "echo x > bell; read -r _ < alive; echo x > rang";
+    let rings = "exec 9< alive; echo x > bell; read -r _ <&9; echo x > rang";
     let command = json!({
-        "command": format!("trap '{rings}' TERM; echo deploy; while :; do :; done"),
+        "command": format!("trap '{rings}' TERM; echo deploy; echo x > ready; while :; do :; done"),
         "timeout_seconds": 10,
     });
     let mut open = at_the_bell(&scratch, call("shell", command), 4).await;
+    until_written(&scratch, "ready").await;
     let most = Duration::from_secs(10);
     within_3_seconds(open.clock.advance_through_sleep(most)).await;
     // The command is being stopped for its time when the job moves.
