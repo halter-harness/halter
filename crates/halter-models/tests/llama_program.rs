@@ -264,3 +264,12 @@ async fn a_session_waits_for_the_program_that_another_one_gets() {
     assert_eq!(got, Ok(folder.join("b13435/llama-server")));
     assert_eq!(server.requests(), Vec::<String>::new());
 }
+
+#[test]
+fn there_is_a_build_for_each_machine_that_can_run_models() {
+    let has_one = cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    ));
+    assert_eq!(ProgramArchive::for_this_machine().is_some(), has_one);
+}
