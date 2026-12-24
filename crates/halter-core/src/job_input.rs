@@ -60,7 +60,7 @@ pub fn asked_for(input: &Value) -> Option<String> {
             job,
             until: Some(text),
             ..
-        } => format!("Wait for job {job} to print {text}"),
+        } => format!("Wait for job {job} to print {text:?}"),
         JobInput::Wait {
             job, until: None, ..
         } => format!("Wait for job {job}"),
@@ -270,7 +270,7 @@ mod tests {
             (json!({"action": "wait", "job": 2}), Some("Wait for job 2")),
             (
                 json!({"action": "wait", "job": 2, "until": "ready", "seconds": 5}),
-                Some("Wait for job 2 to print ready"),
+                Some("Wait for job 2 to print \"ready\""),
             ),
             (json!({"action": "stop", "job": 2}), Some("Stop job 2")),
             (json!({"action": "stop"}), None),
