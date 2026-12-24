@@ -9,13 +9,13 @@
       /rewind     rewind the files and the conversation to an earlier prompt
       /compact    free up context: older turns become a digest
       /diff       see every file Halter changed in this session
-      /report     see what happened in this session and what needs a look
       /status     see tokens, cache hits, cost and context for every turn
       /jobs       see background jobs and their output, or stop one
       /model      change the model or its reasoning effort
       /check      name a command that has to pass before the work is done
       /settings   change checkpoints, approvals and appearance
       /remember   add a note about this project that new sessions get
+      /notes      read, answer and change your notes about this project
    ┃  /
    ↑ ↓ choose   return run   esc close             context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills

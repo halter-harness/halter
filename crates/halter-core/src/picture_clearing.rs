@@ -270,9 +270,6 @@ pub(crate) fn pictures_on(line: &Line) -> Vec<&SavedPicture> {
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
         | Entry::JobEnded { .. }
-        | Entry::HelperStarted { .. }
-        | Entry::HelperEnded { .. }
-        | Entry::Inspected { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }

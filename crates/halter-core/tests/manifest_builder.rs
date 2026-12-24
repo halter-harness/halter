@@ -39,7 +39,6 @@ fn limits(max_cost_usd: Option<f64>) -> Limits {
         max_turns: 150,
         max_seconds: 7200,
         max_cost_usd,
-        wait_for_model_minutes: 0,
     }
 }
 

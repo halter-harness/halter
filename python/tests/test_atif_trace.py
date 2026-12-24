@@ -163,47 +163,6 @@ def test_the_start_and_the_end_of_a_job_go_on_the_step_after_them():
     ]
 
 
-def helper_trace() -> dict[str, Any]:
-    """The trace of the record with helpers, where three of the four have a document."""
-    lines = read_record(RECORD.with_name("helper_record.jsonl"))
-    return trace_from_record(lines, {number: trace() for number in (1, 2, 4)})
-
-
-def test_a_helpers_trace_is_nested_and_the_reply_it_ran_after_points_at_it():
-    document = helper_trace()
-    Trajectory.model_validate(document)
-    nested = document["subagent_trajectories"]
-    assert [each["trajectory_id"] for each in nested] == ["helper-1", "helper-2", "helper-4"]
-    assert nested[0]["steps"] == trace()["steps"]
-    points = [
-        (step["extra"]["turn"], result.get("source_call_id"), result["extra"]["role"], reference)
-        for step in document["steps"]
-        for result in step.get("observation", {}).get("results", [])
-        for reference in result.get("subagent_trajectory_ref", [])
-    ]
-    assert points == [
-        (1, "call_1", "explorer", {"trajectory_id": "helper-1"}),
-        (3, None, "inspector", {"trajectory_id": "helper-2"}),
-        (1, "call_4", "advisor", {"trajectory_id": "helper-4"}),
-    ]
-
-
-def test_an_inspections_faults_go_on_the_step_that_sends_them_back():
-    steps = helper_trace()["steps"]
-    sent = next(step for step in steps if step["extra"].get("guard") == "inspection")
-    kinds = [line["type"] for line in sent["extra"]["before_this_step"]]
-    assert kinds == ["helper_started", "helper_ended", "inspected"]
-    assert sent["extra"]["before_this_step"][2]["findings"][0]["printed"] == "-1"
-
-
-def test_a_helper_with_no_reply_before_it_is_refused():
-    lines = read_record(RECORD.with_name("helper_record.jsonl"))
-    inspector = next(line for line in lines if line.get("helper") == 2)
-    numbered = [{**lines[0]}, {**inspector, "seq": 1, "parent": 0}]
-    with pytest.raises(RecordNotTraceable, match="line 1: a helper with no reply before it"):
-        trace_from_record(numbered, {2: trace()})
-
-
 def test_a_prompt_and_a_message_mid_run_are_user_steps():
     users = steps_by_source("user")
     assert [step["message"] for step in users] == [

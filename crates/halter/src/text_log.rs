@@ -7,8 +7,6 @@ use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, NotesFailure, SessionChange,
     ToolStatus, Totals,
 };
-use halter_core::helper_run::HelperOutcome;
-use halter_core::inspection::{Broken, Fault, left_changed};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -95,9 +93,6 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             format!("check: {}\n", with_unseen_written_out(command))
         }
         Entry::JobStarted { .. } | Entry::JobEnded { .. } => return job_line(&line.entry),
-        Entry::HelperStarted { .. } | Entry::HelperEnded { .. } | Entry::Inspected { .. } => {
-            return helper_line(&line.entry);
-        }
         Entry::CheckpointFailed { failure, .. } => format!(
             "no checkpoint: {}\n",
             json_of(failure)["kind"].as_str().unwrap_or("unknown")
@@ -154,76 +149,6 @@ fn job_line(entry: &Entry) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// The start of a helper, its end with what it used, or what an inspection showed. None for any other
-/// entry.
-fn helper_line(entry: &Entry) -> Option<String> {
-    match entry {
-        Entry::HelperStarted {
-            helper,
-            role,
-            model,
-            ..
-        } => Some(format!(
-            "{} {helper} started: {}\n",
-            wire_name(role),
-            shown(model)
-        )),
-        Entry::HelperEnded {
-            helper,
-            outcome,
-            used,
-            ..
-        } => Some(helper_ended(*helper, outcome, used)),
-        Entry::Inspected {
-            findings,
-            dropped,
-            not_put_back,
-            repository_moved,
-            ..
-        } => {
-            let left = left_changed(not_put_back, *repository_moved);
-            Some(inspected(findings, dropped.len(), left.as_deref()))
-        }
-        _ => None,
-    }
-}
-
-/// How a helper ended, with what it used.
-fn helper_ended(helper: u32, outcome: &HelperOutcome, used: &Totals) -> String {
-    let outcome = match outcome {
-        HelperOutcome::Ended { end } => reason(end),
-        HelperOutcome::CutOff => "cut off".to_owned(),
-    };
-    format!("helper {helper} ended: {outcome}, {}\n", used_words(used))
-}
-
-/// What an inspection showed, and the words on what it `left` changed.
-fn inspected(findings: &[Fault], dropped: usize, left: Option<&str>) -> String {
-    let mut text = format!(
-        "inspection: faults shown: {}, dropped: {dropped}\n",
-        findings.len()
-    );
-    for fault in findings {
-        let broken = match &fault.broken {
-            Broken::Words(words) => format!("the task says: {}", in_one_row(words)),
-            Broken::TestFile(file) => format!("a test of the project fails: {}", in_one_row(file)),
-        };
-        let command = in_one_row(&fault.command);
-        let printed = in_one_row(&fault.printed);
-        let problem = in_one_row(&fault.problem);
-        // Writing to a string never fails.
-        let _ = write!(
-            text,
-            "  | {problem}\n  | {broken}\n  | ran: {command}\n  | printed: {printed}\n"
-        );
-    }
-    if let Some(left) = left {
-        text.push_str(&in_one_row(left));
-        text.push('\n');
-    }
-    text
 }
 
 /// How a command or another call ended, with its output below.
@@ -479,7 +404,7 @@ fn approval_requested(question: &Question) -> String {
 }
 
 /// A finding in a few words, such as `infrastructure_teardown (terraform destroy)`.
-pub(crate) fn finding_words(finding: &Finding) -> String {
+fn finding_words(finding: &Finding) -> String {
     match finding {
         Finding::Grant { name } => format!("asks for {}", shown(name)),
         Finding::AskRule { words, .. } => format!("ask rule ({})", shown(&words.join(" "))),
@@ -545,6 +470,9 @@ fn approval_decided(
 }
 
 fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
+    let cost = totals
+        .cost_usd
+        .map_or_else(String::new, |cost| format!(", ${cost:.4}"));
     let largest = match end {
         EndReason::ContextFull {
             largest: Some(largest),
@@ -552,27 +480,8 @@ fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
         _ => String::new(),
     };
     format!(
-        "{largest}prompt {prompt} ended: {}, {}\n",
-        reason(end),
-        used_words(totals)
-    )
-}
-
-/// The name of the reason in the record, such as `turn_cap`.
-fn reason(end: &EndReason) -> String {
-    json_of(end)["reason"]
-        .as_str()
-        .unwrap_or("unknown")
-        .to_owned()
-}
-
-/// The turns, tokens and cost of a prompt or a helper.
-fn used_words(totals: &Totals) -> String {
-    let cost = totals
-        .cost_usd
-        .map_or_else(String::new, |cost| format!(", ${cost:.4}"));
-    format!(
-        "{} turns, {} tokens in, {} out{cost}",
+        "{largest}prompt {prompt} ended: {}, {} turns, {} tokens in, {} out{cost}\n",
+        json_of(end)["reason"].as_str().unwrap_or("unknown"),
         totals.turns,
         totals.usage.input_tokens
             + totals.usage.cache_read_tokens
@@ -589,8 +498,6 @@ fn guard_message(guard: Guard, text: &str) -> String {
         // The lines just before it hold what the check gave.
         Guard::Check => "check: failed, so its output went back to the model\n".to_owned(),
         Guard::RunningJobs => format!("running jobs: {}\n", shown(text)),
-        // The lines just before it name the faults.
-        Guard::Inspection => "inspection: its faults went back to the model\n".to_owned(),
     }
 }
 
@@ -1158,50 +1065,6 @@ mod tests {
              kept word for word: 1\n\
              check: make test\n  timed_out\n  | starting\n\
              check taken away\n"
-        );
-    }
-
-    #[test]
-    fn the_log_tells_of_each_helper_and_of_what_each_inspection_showed() {
-        let record = include_str!("../../halter-core/tests/fixtures/helper_record.jsonl");
-        let log: String = record
-            .lines()
-            .map(|text| serde_json::from_str::<Line>(text).unwrap())
-            .filter(|line| {
-                matches!(
-                    line.entry,
-                    Entry::HelperStarted { .. }
-                        | Entry::HelperEnded { .. }
-                        | Entry::Inspected { .. }
-                        | Entry::GuardMessage { .. }
-                )
-            })
-            .filter_map(|line| render(&line))
-            .collect();
-        assert_eq!(
-            log,
-            "explorer 1 started: example-model-1\n\
-             helper 1 ended: completed, 3 turns, 4000 tokens in, 100 out, $0.0018\n\
-             inspector 2 started: example-model-1\n\
-             helper 2 ended: completed, 9 turns, 13000 tokens in, 500 out, $0.0034\n\
-             inspection: faults shown: 1, dropped: 1\n  \
-             | With the later date first the result is below zero.\n  \
-             | the task says: never a negative number\n  \
-             | ran: python -c 'from src.dates import *; print(days_between(D2, D1))'\n  \
-             | printed: -1\n\
-             inspection: its faults went back to the model\n\
-             inspector 3 started: example-model-1\n\
-             helper 3 ended: turn_cap, 20 turns, 25000 tokens in, 900 out, $0.0053\n\
-             inspection: faults shown: 1, dropped: 0\n  \
-             | The test of the project for parse fails.\n  \
-             | a test of the project fails: tests/test_dates.py\n  \
-             | ran: python -m pytest tests/test_dates.py\n  \
-             | printed: 1 failed\n\
-             The inspection changed these files, and Halter could not put them back: \
-             src/dates.db. The inspection moved the project's repository, such as to another \
-             commit, and Halter does not move it back.\n\
-             advisor 4 started: example-advisor-1\n\
-             helper 4 ended: cut off, 1 turns, 1500 tokens in, 200 out, $0.0125\n"
         );
     }
 
