@@ -45,6 +45,7 @@ pub(crate) fn retry_wait(
         | ModelFailure::ContextTooLong
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::LocalModelStopped { .. }
         | ModelFailure::UnexpectedStatus { .. } => None,
     }
 }

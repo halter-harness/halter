@@ -1,6 +1,9 @@
 //! What an open session can be given though it started without it: the web search, proposed notes
 //! or an MCP server.
 
+use crate::adapter::{Adapter, ForSession};
+use halter_core::changed_profile::profile_now;
+use halter_core::reviewer::Reviewer;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -83,8 +86,14 @@ pub(crate) fn check(
         granted,
         &credentials,
         when_asked,
-        |policy, sandbox| {
+        |policy, sandbox, reviewer| {
             let person = &PersonAt::Terminal;
+            if let Some(now) = profile_now(&lines) {
+                let session = ForSession::of(session_id, setting_of(sandbox));
+                Adapter::for_a_person(&now.model, &session, person)
+                    .map_err(Outcome::CannotRun)?
+                    .share_with(reviewer)?;
+            }
             added(
                 additions,
                 policy,
@@ -99,7 +108,7 @@ pub(crate) fn check(
     )
 }
 
-/// Runs `check` with the policy as it is now and a sandbox as the open session of `manifest` and
+/// Runs `check` with the policy as it is now, a sandbox and a reviewer, when there is one, as the open session of `manifest` and
 /// `lines` would get when it is opened again at the terminal, after checking that its hooks and who
 /// answers could be set up too.
 ///
@@ -111,7 +120,11 @@ pub(crate) fn on_trial(
     granted: &[String],
     credentials: &Credentials,
     when_asked: Option<WhenAskedChoice>,
-    check: impl FnOnce(&Policy, Option<&SessionSandbox>) -> Result<(), Outcome>,
+    check: impl FnOnce(
+        &Policy,
+        Option<&SessionSandbox>,
+        &mut Option<Reviewer<Adapter>>,
+    ) -> Result<(), Outcome>,
 ) -> Result<(), Outcome> {
     let trial = Manifest {
         session_id: format!("{}-trial", manifest.session_id),
@@ -121,14 +134,14 @@ pub(crate) fn on_trial(
     let checked = prepared.and_then(|(policy, sandbox)| {
         let sandbox = sandbox.as_ref();
         hooks_for_a_session(&policy, sandbox)?;
-        who_answers(
+        let (_, mut reviewer) = who_answers(
             when_asked,
             &policy,
-            setting_of(sandbox),
+            &ForSession::of(&trial.session_id, setting_of(sandbox)),
             &PersonAt::Terminal,
             SystemClock.now(),
         )?;
-        check(&policy, sandbox)
+        check(&policy, sandbox, &mut reviewer)
     });
     remove_session_temp(sessions_dir, &trial.session_id);
     checked
