@@ -103,7 +103,6 @@ fn setup(
             max_turns: 20,
             max_seconds,
             max_cost_usd: None,
-            wait_for_model_minutes: 0,
         },
         sessions_dir: scratch.0.join("sessions"),
         halter: BuildInfo {
@@ -614,7 +613,6 @@ fn resume_setup(
             max_turns: 20,
             max_seconds: 600,
             max_cost_usd: None,
-            wait_for_model_minutes: 0,
         },
         halter: BuildInfo {
             version: "0.0.1".to_owned(),

@@ -7,12 +7,9 @@ use crate::checkpoints::CheckpointFailure;
 use crate::context::id_and_name;
 use crate::event::{Entry, Line, NotesFailure, ToolStatus};
 use crate::handover_notes::waiting_notes;
-use crate::job_ending::JobEnding;
-use crate::job_input::asked_for;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy, past_calls};
 use crate::receipt::RewindKind;
-use crate::report::jobs::runs_as_jobs;
 use crate::tool_call::{Checked, check};
 
 /// Something in a session that needs the user's look. Each names the line it comes from.
@@ -46,20 +43,6 @@ pub enum NeedsALook {
     NoResult {
         /// The call.
         call: CallNamed,
-    },
-    /// The last run of a command was a background job that failed, or that was stopped and nobody had
-    /// asked for that, and it never ran again.
-    JobEnded {
-        /// The line that starts it.
-        seq: u64,
-        /// The job's number.
-        job: u32,
-        /// The command.
-        command: String,
-        /// How it ended.
-        ending: JobEnding,
-        /// How long it ran, or none when that isn't known.
-        ran_ms: Option<u64>,
     },
     /// A call was refused.
     Refused {
@@ -117,8 +100,7 @@ impl NeedsALook {
             | NeedsALook::ResultUnknown { call }
             | NeedsALook::NoResult { call }
             | NeedsALook::Refused { call, .. } => call.seq,
-            NeedsALook::JobEnded { seq, .. }
-            | NeedsALook::SnapshotsFailed { seq, .. }
+            NeedsALook::SnapshotsFailed { seq, .. }
             | NeedsALook::Rewound { seq, .. }
             | NeedsALook::CompactedWithoutNotes { seq, .. } => *seq,
         }
@@ -142,14 +124,14 @@ pub(super) fn needs_a_look(lines: &[Line], path: &[&Line]) -> Vec<NeedsALook> {
     found
 }
 
-/// What came of the calls. A command counts by its last run, in a call or as a job.
+/// What came of the calls. A command counts by its last run.
 fn of_calls(
     lines: &[Line],
     path: &[&Line],
     calls: &BTreeMap<u64, PastCall<'_>>,
 ) -> Vec<NeedsALook> {
     let on_path: BTreeSet<u64> = path.iter().map(|line| line.seq).collect();
-    let mut runs: Vec<(u64, String, Option<NeedsALook>)> = runs_as_jobs(lines, &on_path).collect();
+    let mut last_runs: BTreeMap<String, Option<NeedsALook>> = BTreeMap::new();
     let mut found = Vec::new();
     for (seq, call) in calls {
         let named = CallNamed {
@@ -168,18 +150,12 @@ fn of_calls(
             let is_unknown = call.status == ToolStatus::Unknown;
             if is_unknown || on_path.contains(seq) {
                 let ran_ms = duration_ms(lines, *seq);
-                runs.push((*seq, named.text.clone(), command_end(call, named, ran_ms)));
+                last_runs.insert(named.text.clone(), command_end(call, named, ran_ms));
             }
         } else if call.status == ToolStatus::Unknown {
             found.push(NeedsALook::ResultUnknown { call: named });
         }
     }
-    // Calls run one after the other, so the line that ends one lies before any later start of a job.
-    runs.sort_by_key(|(seq, ..)| *seq);
-    let last_runs: BTreeMap<String, Option<NeedsALook>> = runs
-        .into_iter()
-        .map(|(_, command, look)| (command, look))
-        .collect();
     found.extend(last_runs.into_values().flatten());
     found
 }
@@ -217,8 +193,7 @@ fn duration_ms(lines: &[Line], seq: u64) -> Option<u64> {
     }
 }
 
-/// The command, what a call to the job tool asks for, or the tool's name with the path of an edit or
-/// with its input.
+/// The command, or the tool's name with the path of an edit or with its input.
 pub(super) fn call_words(block: &Block) -> String {
     let Some((_, name)) = id_and_name(block) else {
         return String::new();
@@ -229,8 +204,9 @@ pub(super) fn call_words(block: &Block) -> String {
         Block::ToolCall { input, .. } => match check(name, input) {
             Checked::Shell { command, .. } => command,
             Checked::Edit { edit, .. } => format!("{name} {}", edit.path),
-            Checked::Job { .. } => asked_for(input).unwrap_or_else(|| format!("{name} {input}")),
-            Checked::Other { .. } | Checked::Rejected(_) => format!("{name} {input}"),
+            Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
+                format!("{name} {input}")
+            }
         },
     }
 }

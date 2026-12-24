@@ -10,8 +10,6 @@ pub(crate) struct ListedJob {
     pub(crate) number: u32,
     pub(crate) command: String,
     pub(crate) ports: Vec<u16>,
-    /// When it started. While it runs, this is later by the time in which the machine slept since
-    /// then.
     pub(crate) started: Timestamp,
     /// How it ended, or none while it runs.
     pub(crate) end: Option<JobEnd>,

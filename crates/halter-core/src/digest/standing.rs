@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::jobs_listed::JobsRunning;
 use super::what_ran::in_workspace;
 use super::{STOOD_HEADING, ToDigest, file_name, named};
 use crate::cut_text::one_line;
@@ -36,7 +35,6 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
                 receipt,
                 ..
             } => {
-                stood.running.all_ended();
                 stood.changed_since_check = true;
                 match kind {
                     RewindKind::Files | RewindKind::FilesAndConversation => {
@@ -47,20 +45,11 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
                     }
                 }
             }
-            Entry::JobStarted {
-                job,
-                command,
-                ports,
-                ..
-            } => {
-                stood.running.started(*job, command, ports);
-                // The digest tells of the job's own end where it ended.
-                stood.not_worked.remove(command);
+            Entry::JobStarted { job, .. } => {
                 stood.jobs.insert(*job);
                 stood.changed_since_check = true;
             }
             Entry::JobEnded { job, .. } => {
-                stood.running.ended(*job);
                 if stood.jobs.remove(job) {
                     stood.files.add(line.seq, What::ByJob(*job));
                 }
@@ -95,17 +84,14 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
 #[derive(Default)]
 struct Stood<'a> {
     files: ChangedFiles,
-    /// The commands that did not work when they last ran, each with the number of that run. One whose
-    /// last run was a background job is not in it.
+    /// The commands that did not work when they last ran, each with the number of that run.
     not_worked: BTreeMap<String, (u64, LastRun)>,
     /// The last run of the user's check.
     last_check: Option<LastCheck<'a>>,
     /// Whether a file may have changed since that run.
     changed_since_check: bool,
-    /// The background jobs whose end no line has told of yet, so that each may have changed files.
+    /// The background jobs that are running.
     jobs: BTreeSet<u32>,
-    /// The background jobs that run.
-    running: JobsRunning,
 }
 
 /// How a command that did not work ended.
@@ -305,7 +291,6 @@ impl Stood<'_> {
 
     fn lines(&self, of: &ToDigest<'_>) -> Vec<String> {
         let mut lines = self.files.lines(of.after_seq, of.through_seq);
-        lines.extend(self.running.line());
         lines.extend(self.runs("Last run failed", LastRun::Failed));
         lines.extend(self.runs("Last run stopped or not known", LastRun::NotKnown));
         lines.extend(of.check.map(|command| {
