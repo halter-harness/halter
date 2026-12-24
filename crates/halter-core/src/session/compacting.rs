@@ -8,15 +8,12 @@ use crate::active_path::active_path;
 use crate::changed_by_calls::snapshots_around;
 use crate::changed_profile::profile_now;
 use crate::clock::Clock;
+use crate::compacted_line::compacted_line;
 use crate::compaction::{Compaction, Due, due_before_turn};
-use crate::digest::{ToDigest, digest};
 use crate::event::{CompactionCause, EndReason, Entry, Line, NotesFailure};
 use crate::handover_notes::{notes_in, notes_request, waiting_notes};
 use crate::model::{DeltaSink, ModelClient};
-use crate::past_calls::past_calls;
 use crate::saved_results::{SavedResults, save_results};
-use crate::user_check::check_now;
-use crate::user_words::user_words;
 
 impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Compacts the older turns when that is due: saves the results that leave, has the model write
@@ -37,7 +34,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 if let Some(reason) = self.write_notes_if_none(&compaction).await? {
                     return Ok(Some(reason));
                 }
-                let line = self.compacted(&compaction, &changed, &saved);
+                let line = compacted_line(&self.log.lines, &compaction, &changed, &saved);
                 self.write(line).await?;
             }
         }
@@ -147,44 +144,5 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         saving
             .await
             .unwrap_or_else(|error| resume_unwind(error.into_panic()))
-    }
-
-    /// The line that takes the older turns out of the model's view, once their results are `saved`
-    /// and the notes are in the record.
-    fn compacted(
-        &self,
-        of: &Compaction,
-        changed: &BTreeMap<u64, Vec<String>>,
-        saved: &SavedResults,
-    ) -> Entry {
-        let path = active_path(&self.log.lines);
-        let earlier = path
-            .iter()
-            .filter(|line| matches!(line.entry, Entry::Compacted { .. }));
-        let number = u32::try_from(earlier.count() + 1).unwrap_or(u32::MAX);
-        let most_characters = of.most_message_characters();
-        let words = user_words(&path, of.through_seq, most_characters, &saved.messages);
-        let calls = past_calls(&path);
-        let leaving = calls.range(of.after_seq + 1..=of.through_seq);
-        Entry::Compacted {
-            because: of.because,
-            through_seq: of.through_seq,
-            digest: digest(&ToDigest {
-                number,
-                path: &path,
-                after_seq: of.after_seq,
-                through_seq: of.through_seq,
-                changed,
-                saved: &saved.results,
-                check: check_now(&self.log.lines),
-                notes: waiting_notes(&self.log.lines),
-            }),
-            user_words: words.text,
-            shortened: Vec::new(),
-            calls: u32::try_from(leaving.count()).unwrap_or(u32::MAX),
-            user_messages: words.messages,
-            tokens_before: of.tokens_before,
-            bytes_removed: of.bytes_removed,
-        }
     }
 }

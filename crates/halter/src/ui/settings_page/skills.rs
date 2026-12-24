@@ -2,6 +2,7 @@
 
 use halter_core::policy::PolicyChange;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::skills::BROWSER_CHECK;
 use halter_core::unseen_characters::with_unseen_written_out;
 
 use super::hooks::how_many;
@@ -9,6 +10,7 @@ use super::servers::{here_and_in_new_sessions, on_or_off, saved_switch};
 use super::{InForce, OnReturn, Row, Sheet, Table, ToReview};
 use crate::listed_skills::{ListedSkill, SkillProblem, is_the_same};
 use crate::skill_page::{in_one_row, place_words};
+use crate::skills_setup::comes_with_halter;
 use crate::ui::step_lines::cut;
 
 /// The most columns a skill's name takes.
@@ -20,27 +22,30 @@ const LONGEST_DESCRIPTION: usize = 160;
 /// The row that opens the list.
 pub(super) fn settings_row(skills: &[ListedSkill], in_force: &InForce) -> Row {
     let on = skills.iter().filter(|skill| here(skill, in_force)).count();
-    let need_review = skills
-        .iter()
-        .filter(|skill| skill.is_on && needs_review(skill) && !here(skill, in_force));
+    let need_review = skills.iter().filter(|skill| {
+        skill.is_on && needs_review(skill) && !waits_to_be_added(skill) && !here(skill, in_force)
+    });
+    let has_none = skills.iter().all(waits_to_be_added);
     let mut about = vec![
         "Folders with instructions for one kind of task. The model reads one when a task matches \
          it, and / with its name calls it."
             .to_owned(),
     ];
-    let then = if skills.is_empty() {
+    if has_none {
         about.push(
             "To add one, put its folder in .agents/skills in the project, or in ~/.agents/skills \
              for all your projects."
                 .to_owned(),
         );
+    }
+    let then = if skills.is_empty() {
         OnReturn::Nothing
     } else {
         OnReturn::Open(Sheet::Skills)
     };
     Row {
         name: "Skills".to_owned(),
-        value: how_many(skills.is_empty(), on, need_review.count()),
+        value: how_many(has_none, on, need_review.count()),
         more: Vec::new(),
         about,
         does: "open the skills".to_owned(),
@@ -62,6 +67,11 @@ pub(super) fn skills_table(skills: &[ListedSkill], in_force: &InForce) -> Table 
 fn here(skill: &ListedSkill, in_force: &InForce) -> bool {
     let mut skills = in_force.skills.iter();
     skills.any(|here| here.is_on && is_the_same(here, &skill.found))
+}
+
+/// Whether the skill comes with Halter and the user never added it.
+fn waits_to_be_added(skill: &ListedSkill) -> bool {
+    comes_with_halter(&skill.found) && skill.problem == Some(SkillProblem::NotApproved)
 }
 
 fn needs_review(skill: &ListedSkill) -> bool {
@@ -105,6 +115,9 @@ fn switch_row(skill: &ListedSkill, in_force: &InForce) -> Row {
     if !matches!(then, OnReturn::Nothing | OnReturn::Review(_)) {
         about.push(effect(&name, turns_on, here, in_force));
     }
+    if turns_on && comes_with_halter(&skill.found) && skill.found.name == BROWSER_CHECK {
+        about.push(NEW_SESSION_ON_A_MAC.to_owned());
+    }
     Row {
         value: status(skill, here).to_owned(),
         more: vec![place_words(skill.found.from).to_owned()],
@@ -128,6 +141,7 @@ pub(super) fn shown_name(name: &str) -> String {
 /// Whether the skill is on in the open session, and in new ones where that differs.
 fn status(skill: &ListedSkill, here: bool) -> &'static str {
     match (needs_review(skill) && skill.is_on, here) {
+        (true, false) if waits_to_be_added(skill) => "Not added",
         (true, true) => "On here. Needs review.",
         (true, false) => "Needs review",
         (false, _) => here_and_in_new_sessions(here, skill.is_on, skill.problem.is_none()),
@@ -137,6 +151,10 @@ fn status(skill: &ListedSkill, here: bool) -> &'static str {
 /// Why new sessions can't use the skill, or why this one can't get it either.
 fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
     Some(match skill.problem.as_ref()? {
+        SkillProblem::NotApproved if comes_with_halter(&skill.found) => format!(
+            "{name} comes with Halter, and no session uses it before you add it. A review shows \
+             you all of it first."
+        ),
         SkillProblem::NotApproved => format!(
             "You have not approved {name}, so no session uses it. A review shows you all of it \
              first."
@@ -160,6 +178,10 @@ fn why_not(skill: &ListedSkill, name: &str, here: bool) -> Option<String> {
         }
     })
 }
+
+/// What the skill for a browser needs on a Mac, where a session's sandbox can't change.
+const NEW_SESSION_ON_A_MAC: &str =
+    "On macOS the browser itself starts only in a session that begins with this skill on.";
 
 /// What a yes to a skill that the user was just shown means.
 pub(super) const APPROVE_WORDS: &str = "The model will follow the text you were just shown, and \
@@ -261,6 +283,7 @@ pub(crate) mod tests {
         let around = match from {
             SkillPlace::Workspace => "/home/dev/code/dates",
             SkillPlace::Home => "/home/dev",
+            SkillPlace::Halter => return built_in(name, is_on),
         };
         ListedSkill {
             found: FoundSkill {
@@ -272,6 +295,17 @@ pub(crate) mod tests {
             is_on,
             is_off_above: false,
             problem: None,
+        }
+    }
+
+    fn built_in(name: &str, is_on: bool) -> ListedSkill {
+        ListedSkill {
+            found: FoundSkill {
+                name: name.to_owned(),
+                folder: format!("halter:{name}").into(),
+                from: SkillPlace::Halter,
+            },
+            ..skill(name, SkillPlace::Home, is_on)
         }
     }
 
@@ -631,5 +665,52 @@ pub(crate) mod tests {
             skill_not_shown("pdf", "it has no SKILL.md"),
             "pdf can't be shown: it has no SKILL.md."
         );
+    }
+
+    #[test]
+    fn the_skill_that_comes_with_halter_waits_to_be_added_and_is_no_review_to_do() {
+        let added = skill("browser-check", SkillPlace::Halter, true);
+        let not_added = || ListedSkill {
+            description: None,
+            problem: Some(SkillProblem::NotApproved),
+            ..added.clone()
+        };
+        let row = |skills: &[ListedSkill]| settings_row(skills, &in_force());
+        assert_eq!(row(&[not_added()]).value, "None");
+        assert!(row(&[not_added()]).about.concat().contains("To add one"));
+        assert_eq!(row(&[not_added(), pdf(false)]).value, "None on");
+        assert!(!row(&[pdf(false)]).about.concat().contains("To add one"));
+
+        let mut page = page(vec![not_added()], in_force());
+
+        let shown = in_one_line(&text(&page));
+        let on_the_page = "browser-check Not added Comes with Halter";
+        assert!(shown.contains(on_the_page), "{shown}");
+        let why = "comes with Halter, and no session uses it before you add it.";
+        assert!(shown.contains(why), "{shown}");
+        let Asked::Review(ToReview::Skill(found)) = press(&mut page, RETURN) else {
+            panic!("{shown}");
+        };
+        assert_eq!(found, added.found);
+    }
+
+    #[test]
+    fn a_browser_on_a_mac_is_said_to_need_a_new_session_only_where_the_skill_is_turned_on() {
+        let words = "On macOS the browser itself starts only in a session that begins with";
+        let says_so = |skill: ListedSkill, here: bool| {
+            let session = session_with(&[&ListedSkill {
+                is_on: here,
+                ..skill.clone()
+            }]);
+            in_one_line(&text(&page(vec![skill], session))).contains(words)
+        };
+        let of_halter = |is_on| skill("browser-check", SkillPlace::Halter, is_on);
+
+        assert!(says_so(of_halter(false), false));
+        assert!(!says_so(of_halter(true), true));
+        assert!(!says_so(
+            skill("browser-check", SkillPlace::Home, false),
+            false
+        ));
     }
 }
