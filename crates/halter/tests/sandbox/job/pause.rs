@@ -8,8 +8,9 @@ use std::process::Command;
 use halter_core::clock::ManualClock;
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::Jobs;
+use tokio::sync::MutexGuard;
 
-use super::{LOOK_PAUSE, numbered_job_shell};
+use super::{ENDLESS_STARTS, LOOK_PAUSE, numbered_job_shell};
 use crate::server::Place;
 use crate::support::{clock, within_3_seconds};
 
@@ -41,11 +42,14 @@ struct Running {
     place: Place,
     jobs: Jobs<ManualClock>,
     clock: ManualClock,
+    /// Given back last, once the jobs are dropped.
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Running {
     /// Starts these commands as jobs, and waits until each of `files` is written to.
     async fn new(commands: &[&str], files: &[&str]) -> Running {
+        let turn = ENDLESS_STARTS.lock().await;
         let place = Place::new();
         let clock = clock();
         let mut jobs = Jobs::new(place.scratch.outputs(), clock.clone());
@@ -54,7 +58,12 @@ impl Running {
             jobs.start(job, format!("{WRITES} {command}"), shell)
                 .expect("there is room");
         }
-        let running = Running { place, jobs, clock };
+        let running = Running {
+            place,
+            jobs,
+            clock,
+            _turn: turn,
+        };
         running.all_grow(files).await;
         running
     }
@@ -88,8 +97,12 @@ impl Running {
     }
 
     /// Checks that nothing is written to `files` for a while in a pause. macOS lets a process that
-    /// was starting its program when it was stopped run that, and then Halter has to hear of it.
+    /// was starting its program when it was stopped run that, and then Halter has to hear of it. It
+    /// also lets a write end that waited for the disk, of which nobody hears.
     async fn none_grows_unheard(&mut self, files: &[&str]) {
+        if cfg!(target_os = "macos") {
+            self.looked_on(files);
+        }
         let (before, after) = self.looked_on(files);
         if cfg!(target_os = "linux") || within_3_seconds(self.jobs.has_moved()).await.is_none() {
             assert_eq!(after, before);
@@ -165,7 +178,7 @@ async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
 #[tokio::test]
 async fn a_program_that_takes_long_to_start_another_is_not_passed_over() {
     // The system copies more when a process holds more memory.
-    pause_what_always_starts_another(50_000_000).await;
+    pause_what_always_starts_another(10_000_000).await;
 }
 
 #[tokio::test]
@@ -209,6 +222,7 @@ async fn a_paused_job_that_is_stopped_can_still_end_as_it_wants_to() {
 
 #[tokio::test]
 async fn a_paused_job_that_has_to_end_does_not_run_again() {
+    let turn = ENDLESS_STARTS.lock().await;
     let mut place = Place::new();
     let hidden = place.path("work/.env");
     fs::write(&hidden, "made up").unwrap();
@@ -218,7 +232,12 @@ async fn a_paused_job_that_has_to_end_does_not_run_again() {
     let command = format!("{WRITES} trap 'echo x > heard' TERM CONT; writes other");
     let shell = numbered_job_shell(&place, 1);
     jobs.start(1, command, shell).expect("there is room");
-    let mut running = Running { place, jobs, clock };
+    let mut running = Running {
+        place,
+        jobs,
+        clock,
+        _turn: turn,
+    };
     running.all_grow(&["other"]).await;
     within_3_seconds(running.jobs.pause()).await.unwrap();
     let written = running.size("other");

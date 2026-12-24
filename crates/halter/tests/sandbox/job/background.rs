@@ -15,9 +15,12 @@ use halter_core::clock::SystemClock;
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::Jobs;
 
-use super::numbered_job_shell;
+use super::{ENDLESS_STARTS, numbered_job_shell};
 use crate::server::Place;
 use crate::support::{Scratch, within_3_seconds};
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// Tells this program that it stands in for a Halter that is to be killed.
 const STAND_IN: &str = "HALTER_TEST_STANDS_IN";
@@ -31,6 +34,12 @@ const LEAVES_THE_SESSION: &str = "exec 3> held; \
 /// Starts a process that is stopped, which takes no signal but SIGKILL and SIGCONT.
 const HOLDS_A_STOPPED_PROCESS: &str = "exec 3> held; \
     sleep 600 & kill -STOP $!; echo stopped >&3; sleep 600";
+
+/// Starts a program that leaves the job's session too, takes no SIGTERM, and starts its successor and
+/// ends, again and again. It ends by itself once the test's folder is gone.
+const STARTS_SUCCESSORS: &str = "exec 3> held; \
+    perl -MPOSIX -e '$SIG{TERM} = \"IGNORE\"; fork and exit; setsid(); print STDERR \"left\\n\"; \
+        while (-e \"held\") { _exit(0) if fork }' 2>&3";
 
 /// Makes the named pipe at `path`, and passes on each line that is written to it. The channel
 /// closes once every process that held the pipe open is gone.
@@ -81,10 +90,10 @@ fn jobs_in(place: &Place) -> Jobs<SystemClock> {
     jobs
 }
 
-/// Kills the stand-in for Halter when the test ends early.
-struct StandIn(Child);
+/// A program that the test started, which is killed when the test ends early.
+struct Started(Child);
 
-impl Drop for StandIn {
+impl Drop for Started {
     fn drop(&mut self) {
         // It fails when the process is gone already.
         let _ = self.0.kill();
@@ -114,7 +123,7 @@ fn no_process_of_a_job_is_left_when_halter_is_killed() {
         .env(STAND_IN, place.path(""))
         .stdout(Stdio::null())
         .spawn();
-    let mut halter = StandIn(halter.expect("the test's program starts"));
+    let mut halter = Started(halter.expect("the test's program starts"));
     both_hold_it(&lines);
 
     halter.0.kill().unwrap();
@@ -165,4 +174,38 @@ async fn no_process_of_a_job_is_left_once_the_jobs_were_dropped() {
     // The jobs end on this thread, so the pipe is read on another one.
     let gone = tokio::task::spawn_blocking(move || nothing_holds_it(&lines));
     gone.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
+    ends_with_its_job(STARTS_SUCCESSORS).await;
+}
+
+#[tokio::test]
+async fn such_a_program_ends_beside_hundreds_of_others() {
+    // They take no SIGTERM either, so the search at the end has to kill them all.
+    let others = "(trap '' TERM; for other in {1..200}; do sleep 600 & done) > held";
+    ends_with_its_job(&format!("{others}; {STARTS_SUCCESSORS}")).await;
+}
+
+/// Runs `command`, which writes "left" to the pipe `held`, in a job that goes on after it. Checks that
+/// nothing that holds the pipe outlives the job.
+async fn ends_with_its_job(command: &str) {
+    let _turn = ENDLESS_STARTS.lock().await;
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
+    let shell = numbered_job_shell(&place, 1);
+    jobs.start(1, format!("{command}; sleep 600"), shell)
+        .expect("there is room");
+    let lines = tokio::task::spawn_blocking(|| {
+        let said = lines.recv_timeout(Duration::from_secs(3));
+        assert_eq!(said.as_deref(), Ok("left"));
+        lines
+    });
+    let lines = lines.await.expect("the job says that it runs");
+
+    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
+
+    nothing_holds_it(&lines);
 }
