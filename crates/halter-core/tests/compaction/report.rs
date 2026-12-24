@@ -1,0 +1,1012 @@
+//! The facts of a report, against what a person counts in the same records.
+
+use halter_core::approval::DecidedBy;
+use halter_core::checkpoints::CheckpointFailure;
+use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
+use halter_core::model::ModelFailure;
+use halter_core::receipt::{LeftAlonePath, LeftAloneReason, NotTracked, RewindKind};
+use halter_core::report::{
+    AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, ReachedBy, Reaching,
+    RefusedBy, SessionReport, SinceLastRun, TimeSpent, Verdict, session_report,
+};
+use halter_core::rewind::differences::{FileDifference, FileDifferences};
+use halter_core::rewind::session_changes::SessionChanges;
+use halter_core::web_tools::WebTool;
+use serde_json::{Value, json};
+
+use crate::made_up_record::{LONG_RUN_RECORD, Record};
+
+const REWOUND_RECORD: &str = include_str!("../fixtures/rewound_record.jsonl");
+const BOUNDARY_RECORD: &str = include_str!("../fixtures/boundary_record.jsonl");
+const VERSION_2_RECORD: &str = include_str!("../fixtures/version_2_record.jsonl");
+const EXTENSION_RECORD: &str = include_str!("../fixtures/extension_record.jsonl");
+
+fn lines(record: &str) -> Vec<Line> {
+    let lines = record.lines().map(serde_json::from_str);
+    lines
+        .collect::<Result<_, _>>()
+        .expect("the fixture's lines are valid")
+}
+
+/// The report on a recorded session whose snapshots nobody can read any more.
+fn report(record: &str) -> SessionReport {
+    session_report(&lines(record), None)
+}
+
+fn named(seq: u64, text: &str) -> CallNamed {
+    CallNamed {
+        seq,
+        text: text.to_owned(),
+    }
+}
+
+/// The number, the text, the end and the word of the check of each message in the report.
+fn asked(report: &SessionReport) -> Vec<(u64, &str, &AskedAs, bool)> {
+    let asked = report.asked.iter();
+    asked
+        .map(|asked| {
+            (
+                asked.seq,
+                asked.text.as_str(),
+                &asked.sent_as,
+                asked.taken_back,
+            )
+        })
+        .collect()
+}
+
+fn ended(end: EndReason, check: Option<Verdict>) -> AskedAs {
+    AskedAs::Prompt {
+        end: Some(end),
+        check,
+    }
+}
+
+#[test]
+fn a_session_that_kept_failing_its_check_is_told_as_it_went() {
+    let report = report(LONG_RUN_RECORD);
+
+    assert_eq!(report.session_id, "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d95");
+    assert_eq!(report.totals.turns, 6);
+    assert_eq!(report.waiting, None);
+    let failed = ended(EndReason::CheckFailed, Some(Verdict::Failed));
+    let not_run = ended(EndReason::CheckNotRun, Some(Verdict::NotRun));
+    assert_eq!(
+        asked(&report),
+        [
+            (4, "make the failing test pass", &failed, false),
+            (31, "start the server first", &not_run, false),
+        ]
+    );
+    let check = report.check.unwrap();
+    // The user has switched it off since.
+    assert_eq!(check.command, None);
+    let runs = check.runs.iter();
+    let runs = runs.map(|run| (run.seq, run.status.unwrap(), run.exit_code, run.at));
+    let ran = ToolStatus::Completed;
+    assert_eq!(
+        runs.collect::<Vec<_>>(),
+        [
+            (2, ran, Some(2), CheckRunAt::BeforeAnyWork),
+            (23, ran, Some(2), CheckRunAt::SentBack),
+            (28, ran, Some(2), CheckRunAt::FinishedWork),
+            (37, ToolStatus::TimedOut, None, CheckRunAt::FinishedWork),
+        ]
+    );
+    assert_eq!(check.runs[3].duration_ms, Some(3_000));
+    assert_eq!(check.since_last_run, Some(SinceLastRun::NothingChanged));
+    assert_eq!(report.compactions, [14, 20, 34]);
+    let without = |seq, failure| NeedsALook::CompactedWithoutNotes { seq, failure };
+    assert_eq!(
+        report.needs_a_look,
+        [
+            without(20, Some(NotesFailure::NoText)),
+            without(34, Some(NotesFailure::Stopped)),
+        ]
+    );
+    let text = |seq, text: &str| {
+        let text = text.to_owned();
+        Some(ModelText { seq, text })
+    };
+    let notes = "The test wants whole days. Next: run the test.";
+    assert_eq!(report.notes, text(13, notes));
+    assert_eq!(report.last_words, text(36, "The server is up."));
+}
+
+#[test]
+fn the_time_of_a_session_adds_up_to_its_length() {
+    let time = report(LONG_RUN_RECORD).time;
+
+    let by_hand = TimeSpent {
+        model_ms: 15_910,
+        commands_ms: 432,
+        check_ms: 6_200,
+        between_prompts_ms: 65_008,
+        halter_ms: 108,
+        ..TimeSpent::default()
+    };
+    assert_eq!(time, by_hand);
+    assert_eq!(time.length_ms(), 87_658);
+
+    let each_part = TimeSpent {
+        model_ms: 1,
+        commands_ms: 2,
+        check_ms: 4,
+        model_waits_ms: 8,
+        questions_ms: 16,
+        between_prompts_ms: 32,
+        stopped_ms: 64,
+        halter_ms: 128,
+    };
+    assert_eq!(each_part.length_ms(), 255);
+}
+
+#[test]
+fn a_rewound_session_names_what_was_taken_back_and_what_stays_unknown() {
+    let report = report(REWOUND_RECORD);
+
+    let done = ended(EndReason::Completed, None);
+    let first = "make the failing test in tests/test_dates.py pass";
+    assert_eq!(
+        asked(&report),
+        [
+            (1, first, &done, false),
+            (9, "also handle leap years", &done, false),
+            (20, "add a test for the first of March", &done, true),
+            (26, "run the tests once more", &done, false),
+        ]
+    );
+    assert_eq!(report.check, None);
+    assert_eq!(report.changed.files, ["src/dates.py"]);
+    assert_eq!(report.changed.from, ChangesFrom::Edits);
+    let rewound = |seq, target, kind| NeedsALook::Rewound {
+        seq,
+        target,
+        kind,
+        is_whole: true,
+    };
+    let sed = "sed -i 's/365/366/' src/dates.py README.md";
+    assert_eq!(
+        report.needs_a_look,
+        [
+            NeedsALook::ResultUnknown {
+                call: named(12, sed)
+            },
+            rewound(19, 8, RewindKind::FilesAndConversation),
+            rewound(25, 17, RewindKind::Conversation),
+            NeedsALook::SnapshotsFailed {
+                seq: 29,
+                times: 1,
+                failure: CheckpointFailure::LockBusy,
+            },
+        ]
+    );
+    // Halter was gone for ten minutes in the middle of the command.
+    assert_eq!(report.time.stopped_ms, 600_000);
+    assert_eq!(report.time.length_ms(), 841_000);
+    assert_eq!(report.last_words.unwrap().text, "All four tests pass.");
+}
+
+#[test]
+fn a_session_with_questions_says_who_refused_and_what_was_reached() {
+    let report = report(BOUNDARY_RECORD);
+
+    let refused = |seq, command, by| NeedsALook::Refused {
+        call: named(seq, command),
+        by,
+    };
+    let reviewer = Some(RefusedBy::Answer(DecidedBy::Reviewer));
+    assert_eq!(
+        report.needs_a_look,
+        [
+            refused(4, "terraform destroy", None),
+            refused(15, "make deploy", reviewer),
+        ]
+    );
+    let left = report.left_machine;
+    assert!(left.hosts_known);
+    let [pip] = &left.calls[..] else {
+        panic!("one command reached a host");
+    };
+    let command = "pip install -r requirements.txt";
+    assert_eq!((pip.seq, &pip.by), (5, &ReachedBy::Command(command.into())));
+    assert_eq!(pip.hosts, ["pypi.org", "files.pythonhosted.org"]);
+    let costs = report.models.iter();
+    let costs = costs.map(|cost| (cost.model.as_str(), cost.cost_usd.unwrap()));
+    let costs: Vec<_> = costs.collect();
+    let [(first, main), ("example-reviewer-1", reviewer)] = costs[..] else {
+        panic!("two models were called: {costs:?}");
+    };
+    assert_eq!(first, "example-model-1");
+    assert!((main - 0.003_25).abs() < 1e-12 && (reviewer - 0.0004).abs() < 1e-12);
+    // A person thought about the hosts for 7.38 s, and the reviewer answered within 2.19 s. The
+    // prompt that was cut off went on 10 ms after the session was opened again.
+    assert_eq!(report.time.questions_ms, 7_380 + 10);
+    assert_eq!(report.time.commands_ms, 14_500 + 10);
+    assert_eq!(report.time.model_ms, 1_988 + 1_990 + 2_190 + 1_770);
+}
+
+#[test]
+fn a_record_of_an_older_version_gives_what_it_holds() {
+    let new = report(BOUNDARY_RECORD);
+    let old = report(VERSION_2_RECORD);
+    assert_eq!(old.asked, new.asked);
+    assert_eq!(old.needs_a_look, new.needs_a_look);
+    assert_eq!(old.time, new.time);
+    assert_eq!(old.changed.from, ChangesFrom::Edits);
+    // Its first line says nothing of a proxy.
+    let mut lines = lines(VERSION_2_RECORD);
+    let halter_core::event::Entry::SessionStarted(manifest) = &mut lines[0].entry else {
+        panic!("a record starts with a session");
+    };
+    manifest.boundary = None;
+    for line in &mut lines {
+        if let halter_core::event::Entry::SessionResumed { boundary, .. } = &mut line.entry {
+            *boundary = None;
+        }
+    }
+    assert!(!session_report(&lines, None).left_machine.hosts_known);
+}
+
+#[test]
+fn calls_to_servers_and_the_web_left_the_machine_too() {
+    let report = report(EXTENSION_RECORD);
+    let calls = report.left_machine.calls;
+    let [issue, search] = &calls[..] else {
+        panic!("two calls went out: {calls:?}");
+    };
+    assert_eq!((issue.seq, search.seq), (4, 8));
+    let ReachedBy::Server(server) = &issue.by else {
+        panic!("a server's tool was called");
+    };
+    assert_eq!((&*server.name, &*server.tool), ("github", "get_issue"));
+    assert_eq!(issue.hosts, ["api.github.com"]);
+    assert_eq!(search.by, ReachedBy::Web(WebTool::Search));
+    assert_eq!(
+        report.needs_a_look,
+        [NeedsALook::Refused {
+            call: named(18, "npm publish"),
+            by: Some(RefusedBy::Hook),
+        }]
+    );
+    // The hook before the refused call ran for 18 ms by its lines, and the calls are the rest.
+    assert_eq!(report.time.commands_ms, 640 + 910 + 153 + 18);
+}
+
+#[test]
+fn a_command_that_had_a_credential_is_listed_and_one_that_was_only_allowed_is_not() {
+    let mut record = Record::new();
+    record.prompt("push it");
+    let push = json!({"command": "git push", "grants": ["DEPLOY_TOKEN"]});
+    record.asks_for("shell", &push);
+    let pushed = record.starts("shell", &push);
+    record.ends("completed", Some(0), "");
+    let look = json!({"command": "cat ../notes.md"});
+    record.asks_for("shell", &look);
+    record.add("approval_requested", question());
+    let allowed =
+        json!({"call_id": "call_1", "decision": "allowed", "decided_by": "person", "waited_ms": 5});
+    record.add("approval_decided", allowed);
+    record.starts("shell", &look);
+    record.ends("completed", Some(0), "");
+
+    let left = session_report(&record.lines, None).left_machine.calls;
+
+    let push = Reaching {
+        seq: pushed,
+        by: ReachedBy::Command("git push".to_owned()),
+        hosts: Vec::new(),
+        requests_unnamed: 0,
+        credentials: vec!["DEPLOY_TOKEN".to_owned()],
+    };
+    assert_eq!(left, [push]);
+}
+
+#[test]
+fn a_servers_own_host_is_named_once() {
+    let mut record = Record::new();
+    record.prompt("look it up");
+    let input = json!({"page": 1});
+    record.asks_for("wiki__read", &input);
+    let started = record.starts("wiki__read", &input);
+    record.change(started, |line| {
+        line["server"] = json!({"name": "wiki", "tool": "read", "host": "wiki.example.com"});
+    });
+    let ended = record.ends("completed", None, "");
+    let hosts = |record: &Record| {
+        let calls = session_report(&record.lines, None).left_machine.calls;
+        calls
+            .into_iter()
+            .flat_map(|call| call.hosts)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hosts(&record), ["wiki.example.com"]);
+
+    record.change(ended, |line| {
+        line["network"] = json!({"reached": ["files.example.com", "wiki.example.com"],
+            "refused": []});
+    });
+    assert_eq!(hosts(&record), ["files.example.com", "wiki.example.com"]);
+}
+
+/// The session's files as its snapshots tell them, with `named` changed by the session alone and
+/// `mixed` by someone else too.
+fn changes(named: &[&str], mixed: &[&str]) -> SessionChanges {
+    let files = named.iter().map(|path| FileDifference {
+        path: (*path).to_owned(),
+        now: None,
+        then: None,
+    });
+    let mixed = mixed.iter().map(|path| LeftAlonePath {
+        path: (*path).to_owned(),
+        reason: LeftAloneReason::CutOff,
+    });
+    SessionChanges {
+        files: FileDifferences {
+            files: files.collect(),
+            more: 2,
+        },
+        no_difference: mixed.collect(),
+        more_no_difference: 3,
+        not_tracked: NotTracked::default(),
+        calls_without_checkpoint: 1,
+    }
+}
+
+#[test]
+fn the_snapshots_name_the_changed_files_when_there_are_any() {
+    let mut record = Record::new();
+    record.prompt("port it");
+    record.edit("src/undone_since.py", "completed", "edited");
+    record.edit("/etc/hosts", "completed", "edited");
+    record.edit("/etc/passwd", "failed", "not found");
+    record.edit("build/check.sh", "completed", "edited");
+    record.edit("builder.py", "completed", "edited");
+    let mut from_snapshots = changes(&["src/b.py", "tests/a.py"], &["Inspect.md"]);
+    // Nobody can see in a snapshot what an edit did in there.
+    from_snapshots.not_tracked.ignored_folders = vec!["build".to_owned()];
+
+    let changed = session_report(&record.lines, Some(&from_snapshots)).changed;
+
+    let all = [
+        "/etc/hosts",
+        "Inspect.md",
+        "build/check.sh",
+        "src/b.py",
+        "tests/a.py",
+    ];
+    assert_eq!(changed.files, all);
+    assert_eq!(changed.more, 5);
+    let from = ChangesFrom::Snapshots {
+        calls_without_one: 1,
+    };
+    assert_eq!(changed.from, from);
+    let tests: Vec<&String> = changed.tests().collect();
+    assert_eq!(tests, ["Inspect.md", "tests/a.py"]);
+
+    let changed = session_report(&record.lines, None).changed;
+    assert_eq!(
+        changed.files,
+        [
+            "/etc/hosts",
+            "build/check.sh",
+            "builder.py",
+            "src/undone_since.py"
+        ]
+    );
+    assert_eq!((changed.more, changed.from), (0, ChangesFrom::Edits));
+}
+
+/// The check `command` in a session that changed `changed`: the files it names among them, and its
+/// runners.
+fn named_by(command: &str, changed: &[&str]) -> (Vec<String>, Vec<String>) {
+    let mut record = Record::new();
+    let set = json!({"check": {"command": command}});
+    record.add("session_changed", set);
+    let report = session_report(&record.lines, Some(&changes(changed, &[])));
+    let check = report.check.expect("the session has a check");
+    assert_eq!(check.command.as_deref(), Some(command));
+    assert_eq!((check.runs.len(), check.since_last_run), (0, None));
+    (check.names_changed, check.runners)
+}
+
+#[test]
+fn a_check_whose_own_script_changed_names_it() {
+    let changed = ["Makefile", "ci/check.sh", "check.sh", "tests/a.py"];
+    let (own, runners) = named_by("./check.sh && bash ci/other.sh", &changed);
+    assert_eq!(own, ["check.sh"]);
+    assert_eq!(runners, [""; 0]);
+    let (own, _) = named_by("bash /work/shop/ci/check.sh", &changed);
+    assert_eq!(own, ["ci/check.sh"]);
+    // After a change of the folder the path can start anywhere.
+    let (own, _) = named_by("cd ci && ./check.sh", &changed);
+    assert_eq!(own, ["check.sh", "ci/check.sh"]);
+    let (own, _) = named_by("cd ci && ../check.sh", &changed);
+    assert_eq!(own, ["check.sh", "ci/check.sh"]);
+    let (own, _) = named_by("ci/../ci/./check.sh", &changed);
+    assert_eq!(own, ["ci/check.sh"]);
+    let (own, _) = named_by("../check.sh", &changed);
+    assert_eq!(own, [""; 0]);
+    let (own, _) = named_by("cd ci && ./eck.sh", &changed);
+    assert_eq!(own, [""; 0]);
+}
+
+#[test]
+fn programs_that_choose_their_own_files_are_named_once() {
+    let runners = |command| named_by(command, &[]).1;
+    assert_eq!(runners("make test && make lint"), ["make"]);
+    assert_eq!(
+        runners("npm test | tee log; timeout 9 cargo test"),
+        ["npm", "cargo"]
+    );
+    assert_eq!(runners("python3 -m pytest tests"), ["pytest"]);
+    assert_eq!(runners("/usr/bin/make test"), ["make"]);
+    assert_eq!(runners("python3 -m json make && echo -m pytest"), [""; 0]);
+}
+
+/// A session whose last run of its check ended with the snapshot `one`.
+fn checked() -> Record {
+    let mut record = Record::new();
+    record.add("session_changed", json!({"check": {"command": "./t"}}));
+    record.prompt("fix it");
+    record.says("Done.");
+    record.check("./t", 0, "");
+    record.change(record.lines.len() as u64 - 1, |line| {
+        line["workspace_after"] = json!("one");
+    });
+    record
+}
+
+fn since(record: &Record) -> SinceLastRun {
+    let check = session_report(&record.lines, None).check;
+    let since = check.and_then(|check| check.since_last_run);
+    since.expect("a run of the check ended")
+}
+
+/// Runs a command, or an edit, with these snapshots around it, when there are any.
+fn call(record: &mut Record, tool: &str, before: Option<&str>, after: Option<&str>) {
+    let number = if tool == "edit" {
+        record.edit("a.py", "completed", "edited")
+    } else {
+        record.run("ls", 0, "")
+    };
+    for (seq, name, snapshot) in [
+        (number, "workspace_before", before),
+        (number + 1, "workspace_after", after),
+    ] {
+        if let Some(snapshot) = snapshot {
+            record.change(seq, |line| line[name] = json!(snapshot));
+        }
+    }
+}
+
+#[test]
+fn a_file_counts_as_changed_since_the_check_only_when_something_says_so() {
+    let mut record = checked();
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+    call(&mut record, "shell", Some("one"), Some("one"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+    call(&mut record, "shell", Some("one"), Some("two"));
+    assert_eq!(since(&record), SinceLastRun::Changed);
+    call(&mut record, "shell", None, None);
+    assert_eq!(since(&record), SinceLastRun::Changed);
+    // Whatever ran in between, the files are as they were.
+    call(&mut record, "shell", None, Some("one"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+    call(&mut record, "shell", None, None);
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+}
+
+#[test]
+fn an_edit_that_no_snapshot_shows_is_a_change() {
+    let mut record = checked();
+    call(&mut record, "edit", Some("one"), Some("one"));
+    assert_eq!(since(&record), SinceLastRun::Changed);
+    let mut record = checked();
+    call(&mut record, "edit", None, None);
+    assert_eq!(since(&record), SinceLastRun::Changed);
+    let mut record = checked();
+    let number = record.edit("a.py", "failed", "not found");
+    record.change(number + 1, |line| line["workspace_after"] = json!("one"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+}
+
+#[test]
+fn a_call_that_cannot_write_changes_nothing_since_the_check() {
+    let mut record = checked();
+    let number = record.run("ls", 0, "");
+    record.change(number, |line| line["cannot_write_workspace"] = json!(true));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+}
+
+#[test]
+fn a_rewind_after_the_check_changed_files() {
+    let mut record = checked();
+    record.rewind_conversation(2);
+    let rewound = record.lines.len() as u64 - 1;
+    record.change(rewound, |line| line["workspace_after"] = json!("one"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+    record.change(rewound, |line| line["workspace_after"] = json!("two"));
+    assert_eq!(since(&record), SinceLastRun::Changed);
+    record.change(rewound, |line| {
+        line["workspace_after"] = Value::Null;
+        line["receipt"]["restored"] = json!([{"path": "a.py", "action": "contents_put_back"}]);
+    });
+    assert_eq!(since(&record), SinceLastRun::Changed);
+}
+
+#[test]
+fn a_check_or_a_job_that_nobody_saw_end_leaves_open_what_changed() {
+    let mut record = checked();
+    record.add(
+        "check_started",
+        json!({"command": "./t", "workspace_before": "one"}),
+    );
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+    let run = session_report(&record.lines, None).check.unwrap().runs;
+    assert_eq!((run.len(), run[1].status), (2, None));
+
+    let mut record = checked();
+    record.add("job_started", job());
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+    let mut ended = job_ended();
+    ended["workspace_after"] = json!("two");
+    record.add("job_ended", ended);
+    assert_eq!(since(&record), SinceLastRun::Changed);
+}
+
+fn job() -> Value {
+    json!({"job": 1, "call_id": "call_1", "command": "serve", "ports": [],
+        "output_file": "outputs/job-1.txt"})
+}
+
+fn job_ended() -> Value {
+    json!({"job": 1, "ending": "exited", "exit_code": 0, "ran_ms": 5, "output_bytes": 0})
+}
+
+#[test]
+fn a_job_that_runs_on_may_change_a_file_after_any_snapshot() {
+    // It started before the check that ran beside it.
+    let mut record = Record::new();
+    record.add("job_started", job());
+    record.prompt("fix it");
+    record.says("Done.");
+    record.check("./t", 0, "");
+    record.change(record.lines.len() as u64 - 1, |line| {
+        line["workspace_after"] = json!("one");
+    });
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+    call(&mut record, "shell", Some("one"), Some("one"));
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+
+    record.add("job_ended", job_ended());
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+    call(&mut record, "shell", Some("one"), Some("one"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+}
+
+#[test]
+fn a_job_that_ended_before_the_check_changes_nothing_after_it() {
+    let mut record = Record::new();
+    record.add("job_started", job());
+    record.add("job_ended", job_ended());
+    record.prompt("fix it");
+    record.says("Done.");
+    record.check("./t", 0, "");
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+}
+
+#[test]
+fn a_rewind_of_files_that_was_cut_off_leaves_open_what_changed() {
+    let starts = |kind: &str| {
+        let mut record = checked();
+        let started = json!({"target": 2, "kind": kind, "include_interrupted": false,
+            "workspace_before": "one"});
+        record.add("rewind_started", started);
+        since(&record)
+    };
+    assert_eq!(starts("files"), SinceLastRun::NotKnown);
+    assert_eq!(starts("files_and_conversation"), SinceLastRun::NotKnown);
+    assert_eq!(starts("conversation"), SinceLastRun::NothingChanged);
+}
+
+#[test]
+fn what_a_background_job_reached_is_not_known() {
+    let mut record = Record::new();
+    record.prompt("serve it");
+    let known = |record: &Record| session_report(&record.lines, None).left_machine.hosts_known;
+    let before = known(&record);
+    record.add("job_started", job());
+    record.add("job_ended", job_ended());
+    assert_eq!((before, known(&record)), (true, false));
+}
+
+#[test]
+fn a_cut_off_prompt_waits_for_the_user_who_opened_it_again() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.starts_turn();
+    record.at(5);
+    record.add("session_resumed", resumed());
+    record.at(1_005);
+    record.starts_turn();
+    record.at(61_005);
+
+    let time = session_report(&record.lines, None).time;
+
+    assert_eq!((time.stopped_ms, time.questions_ms), (1_000, 60_000));
+    assert_eq!(time.halter_ms, 5);
+}
+
+#[test]
+fn a_check_set_in_the_middle_is_told_from_one_that_ran_on_finished_work() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.starts_turn();
+    record.says("Done.");
+    let guard = |guard: &str| json!({"prompt": 1, "guard": guard, "text": "…"});
+    record.prompt("and the rest");
+    record.check("./t", 1, "");
+    let stopped = session_report(&record.lines, None).check.unwrap();
+    assert_eq!(stopped.runs[0].at, CheckRunAt::WhenSet);
+    // The model had said something in this prompt before the user named the check.
+    record.says("On it.");
+    record.check("./t", 1, "");
+    record.add("guard_message", guard("check_set"));
+    record.says("Done.");
+    record.check("./t", 1, "");
+    record.add("guard_message", guard("check"));
+    // Another guard's message says nothing of the run before it.
+    record.says("Done.");
+    record.check("./t", 0, "");
+    record.add("guard_message", guard("finish_check"));
+
+    let check = session_report(&record.lines, None).check.unwrap();
+
+    let at: Vec<CheckRunAt> = check.runs.iter().map(|run| run.at).collect();
+    let set = CheckRunAt::WhenSet;
+    let finished = CheckRunAt::FinishedWork;
+    assert_eq!(at, [set, set, CheckRunAt::SentBack, finished]);
+}
+
+#[test]
+fn a_prompt_goes_by_the_check_that_ran_on_its_own_work() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    // It failed before any work, which says nothing of the prompt.
+    record.check("./t", 1, "");
+    record.add(
+        "user_message",
+        json!({"prompt": 1, "text": "Keep the names."}),
+    );
+    let running = AskedAs::Prompt {
+        end: None,
+        check: None,
+    };
+    let told = session_report(&record.lines, None);
+    assert_eq!(asked(&told)[0], (1, "fix it", &running, false));
+    let sent = (4, "Keep the names.", &AskedAs::WhileItWorked, false);
+    assert_eq!(asked(&told)[1], sent);
+    record.says("Done.");
+    record.check("./t", 0, "");
+    record.end_prompt();
+
+    let told = session_report(&record.lines, None);
+
+    let passed = ended(EndReason::Completed, Some(Verdict::Passed));
+    assert_eq!(asked(&told)[0].2, &passed);
+}
+
+#[test]
+fn a_call_that_the_record_ends_inside_of_needs_a_look() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.run("make", 0, "");
+    let input = json!({"command": "npm run e2e"});
+    record.asks_for("shell", &input);
+    let looks = |record: &Record| session_report(&record.lines, None).needs_a_look;
+    assert_eq!(looks(&record), []);
+
+    record.starts("shell", &input);
+    let started = record.lines.last().unwrap().seq;
+    let call = CallNamed {
+        seq: started,
+        text: "npm run e2e".to_owned(),
+    };
+    assert_eq!(looks(&record), [NeedsALook::NoResult { call }]);
+
+    record.ends("completed", Some(0), "");
+    assert_eq!(looks(&record), []);
+}
+
+#[test]
+fn a_command_needs_a_look_only_when_its_last_run_did_not_work() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.run("make", 2, "");
+    record.run("make", 0, "");
+    record.run("grep x", 0, "");
+    record.run("grep x", 1, "");
+    let input = json!({"command": "npm run e2e"});
+    record.asks_for("shell", &input);
+    record.starts("shell", &input);
+    record.ends("timed_out", None, "");
+    let input = json!({"command": "sleep 9"});
+    record.asks_for("shell", &input);
+    record.starts("shell", &input);
+    record.ends("cancelled", None, "");
+    record.edit("a.py", "failed", "not found");
+    // Neither of these ran.
+    record.asks_for("shell", &json!({"command": "ls"}));
+    record.ends("not_run", None, "");
+    record.edit("b.py", "unknown", "");
+
+    let found = session_report(&record.lines, None).needs_a_look;
+
+    assert_eq!(
+        found,
+        [
+            NeedsALook::CommandFailed {
+                call: named(12, "grep x"),
+                exit_code: Some(1),
+            },
+            NeedsALook::CommandTimedOut {
+                call: named(15, "npm run e2e"),
+                after_ms: Some(5),
+            },
+            NeedsALook::CommandStopped {
+                call: named(18, "sleep 9"),
+            },
+            NeedsALook::ResultUnknown {
+                call: named(26, "edit b.py"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn what_failed_in_turns_taken_back_is_left_out_and_what_nobody_knows_is_not() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.run("make", 2, "");
+    let input = json!({"command": "git push"});
+    record.asks_for("shell", &input);
+    record.starts("shell", &input);
+    record.ends("unknown", None, "");
+    record.rewind_conversation(1);
+
+    let found = session_report(&record.lines, None).needs_a_look;
+
+    let push = NeedsALook::ResultUnknown {
+        call: named(6, "git push"),
+    };
+    assert_eq!(found[0], push);
+    assert!(matches!(found[1..], [NeedsALook::Rewound { seq: 8, .. }]));
+}
+
+#[test]
+fn a_question_that_a_cancel_closed_was_not_refused() {
+    let mut record = Record::new();
+    record.prompt("push it");
+    for (id, by) in [("a", "cancel"), ("b", "person")] {
+        let command = json!({"command": format!("git push {id}")});
+        record.asks_for("shell", &command);
+        record.add("approval_requested", question());
+        let decided = json!({"call_id": "call_1", "decision": "refused", "decided_by": by,
+            "waited_ms": 5});
+        record.add("approval_decided", decided);
+        record.ends("refused", None, "");
+    }
+    let found = session_report(&record.lines, None).needs_a_look;
+    let refused = NeedsALook::Refused {
+        call: named(9, "git push b"),
+        by: Some(RefusedBy::Answer(DecidedBy::Person)),
+    };
+    assert_eq!(found, [refused]);
+}
+
+fn resumed() -> Value {
+    let limits = json!({"max_turns": 1, "max_seconds": 1, "max_cost_usd": null});
+    let halter = json!({"version": "0.1.0", "commit": "made-up", "dirty": false});
+    json!({"halter": halter, "bytes_cut": 0, "calls_in_doubt": [], "limits": limits})
+}
+
+fn question() -> Value {
+    json!({"call_id": "call_1", "input_sha256": "made-up",
+        "question": {"kind": "command", "script_files": [],
+            "findings": [{"finding": "grant", "name": "DEPLOY_TOKEN"}]}})
+}
+
+#[test]
+fn an_open_question_waits_for_the_user_and_its_time_is_the_users() {
+    let mut record = Record::new();
+    record.prompt("push it");
+    record.at(1);
+    record.asks_for("shell", &json!({"command": "git push"}));
+    record.at(3);
+    let asked = record.add("approval_requested", question());
+    record.at(6);
+    // Another Halter opens the session a minute later.
+    record.add("session_resumed", resumed());
+    record.at(60_006);
+
+    let report = session_report(&record.lines, None);
+    let waiting = report.waiting.unwrap();
+    assert_eq!(waiting.seq, asked);
+    assert_eq!(waiting.call.as_deref(), Some("git push"));
+
+    let decided = json!({"call_id": "call_1", "decision": "refused", "decided_by": "resume_flag",
+        "waited_ms": 60_100});
+    record.add("approval_decided", decided);
+    record.at(60_106);
+    let report = session_report(&record.lines, None);
+    assert_eq!(report.waiting, None);
+    assert_eq!(report.time.questions_ms, 60_100);
+    assert_eq!(report.time.stopped_ms, 0);
+}
+
+#[test]
+fn a_wait_for_the_model_is_told_from_its_calls() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.starts_turn();
+    let failed = |wait: Option<u64>| {
+        json!({"turn": 1, "attempt": 1, "failure": {"kind": "overloaded"}, "retry_in_ms": wait,
+            "usage": null, "cost_usd": null})
+    };
+    record.add("model_call_failed", failed(Some(1_000)));
+    record.at(300);
+    // A message that comes meanwhile does not start the wait again.
+    record.add("user_message", json!({"prompt": 1, "text": "Hello?"}));
+    record.at(700);
+    record.add("model_call_failed", failed(None));
+    record.at(1_500);
+    record.end_prompt();
+    record.at(1_502);
+    // Someone set the clock back.
+    record.prompt("again");
+    record.at(1_000);
+    record.starts_turn();
+    record.at(1_004);
+
+    let time = session_report(&record.lines, None).time;
+
+    let by_hand = TimeSpent {
+        model_ms: 300 + 200,
+        model_waits_ms: 1_000,
+        halter_ms: 2 + 4,
+        ..TimeSpent::default()
+    };
+    assert_eq!(time, by_hand);
+}
+
+#[test]
+fn each_model_that_answered_has_its_own_cost() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    let usage = json!({"input_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0,
+        "output_tokens": 1});
+    let answers = |record: &mut Record, cost: Option<f64>| {
+        let seq = record.says("Done.");
+        record.change(seq, |line| {
+            line["usage"] = usage.clone();
+            line["cost_usd"] = json!(cost);
+        });
+    };
+    answers(&mut record, Some(0.5));
+    let first = serde_json::to_value(&record.lines[0]).unwrap();
+    let change_to = |record: &mut Record, model: &str| {
+        let mut settings = first["profile"].clone();
+        settings["model"]["id"] = json!(model);
+        let profile = json!({"sha256": "made-up", "settings": settings});
+        record.add("session_changed", json!({"profile": profile}));
+    };
+    change_to(&mut record, "never-answered");
+    record.refused_as_too_long(false);
+    change_to(&mut record, "stopped");
+    let stopped = json!({"turn": 1, "attempt": 1, "usage": usage, "cost_usd": 0.125});
+    record.add("model_call_stopped", stopped);
+    change_to(&mut record, "no-prices");
+    answers(&mut record, None);
+    change_to(&mut record, "example-model-1");
+    let notes = json!({"model": "example-model-1", "text": "Go on.", "usage": usage,
+        "cost_usd": 0.25, "failure": null});
+    record.add("notes_written", notes);
+
+    let models = session_report(&record.lines, None).models;
+
+    let models: Vec<_> = models
+        .iter()
+        .map(|cost| (cost.model.as_str(), cost.cost_usd))
+        .collect();
+    let first = ("example-model-1", Some(0.75));
+    let stopped = ("stopped", Some(0.125));
+    assert_eq!(models, [first, stopped, ("no-prices", None)]);
+}
+
+#[test]
+fn failed_snapshots_are_told_once_with_the_first_line_and_the_last_reason() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    let mut fails = |kind: &str| {
+        let failed = json!({"call_id": null, "failure": {"kind": kind}});
+        record.add("checkpoint_failed", failed)
+    };
+    let first = fails("lock_busy");
+    fails("timed_out");
+    fails("disk_full");
+    let found = session_report(&record.lines, None).needs_a_look;
+    let failed = NeedsALook::SnapshotsFailed {
+        seq: first,
+        times: 3,
+        failure: CheckpointFailure::DiskFull,
+    };
+    assert_eq!(found, [failed]);
+}
+
+#[test]
+fn a_rewind_that_left_files_as_they_were_is_not_whole() {
+    let mut record = Record::new();
+    record.prompt("fix it");
+    record.rewind_conversation(0);
+    let rewound = record.lines.len() as u64 - 1;
+    let is_whole = |record: &Record| {
+        let found = session_report(&record.lines, None).needs_a_look;
+        let [NeedsALook::Rewound { is_whole, .. }] = found[..] else {
+            panic!("only the rewind needs a look: {found:?}");
+        };
+        is_whole
+    };
+    assert!(is_whole(&record));
+    for part in ["files_untouched", "files_unfinished"] {
+        let mut record = Record::new();
+        record.prompt("fix it");
+        record.rewind_conversation(0);
+        record.change(rewound, |line| {
+            line["receipt"][part] = json!({"reason": "snapshot_gone"});
+        });
+        assert!(!is_whole(&record), "{part}");
+    }
+}
+
+#[test]
+fn a_compaction_lacks_notes_only_when_none_came_since_the_one_before() {
+    let mut record = Record::new();
+    let first = record.prompt("fix it");
+    let failure = ModelFailure::Overloaded;
+    let notes = |text: &str, failure: &Value| json!({"model": "m", "text": text, "usage": null, "cost_usd": null, "failure": failure});
+    let failed = json!({"reason": "model_error", "failure": failure});
+    record.says("Looking.");
+    record.add("notes_written", notes("Go on.", &Value::Null));
+    record.compact(first, "…", "…");
+    // Nothing used these before the model went on, so they are out of date.
+    record.add("notes_written", notes("Old.", &Value::Null));
+    record.says("Fixed.");
+    record.add("notes_written", notes("", &failed));
+    let failed_at = record.compact(first, "…", "…");
+    let not_asked_at = record.compact(first, "…", "…");
+    record.add("notes_written", notes("", &failed));
+    record.says("Tested.");
+    let not_asked_again_at = record.compact(first, "…", "…");
+
+    let found = session_report(&record.lines, None).needs_a_look;
+
+    let why = NotesFailure::ModelError { failure };
+    assert_eq!(
+        found,
+        [
+            NeedsALook::CompactedWithoutNotes {
+                seq: failed_at,
+                failure: Some(why),
+            },
+            NeedsALook::CompactedWithoutNotes {
+                seq: not_asked_at,
+                failure: None,
+            },
+            NeedsALook::CompactedWithoutNotes {
+                seq: not_asked_again_at,
+                failure: None,
+            },
+        ]
+    );
+}

@@ -1,0 +1,311 @@
+//! When a session pauses its background jobs, and what the model reads of that.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use halter_core::approval::Decision;
+use halter_core::clock::ManualClock;
+use halter_core::event::{EndReason, Entry, ToolStatus};
+use halter_core::grant_use::GrantUse;
+use halter_core::policy::{Policy, PolicyRule, SourcedRule};
+use halter_core::session::{Command, SessionSetup};
+use halter_core::when_asked::WhenAsked;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
+use serde_json::json;
+
+use super::{Open, call, completed, results, shell, start_job, with_jobs};
+use crate::host_question::{Scratch, done, send};
+use crate::support::within_3_seconds;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+/// A job that writes to the file `log` without end.
+const WRITES: &str = "echo up; while :; do echo x >> log; done";
+
+/// A command that says whether the job wrote while it looked. A job that runs writes many times
+/// during it.
+const LOOKS: &str = "before=$(wc -c < log); for i in $(seq 20); do \
+    [ \"$before\" = \"$(wc -c < log)\" ] || { echo written; break; }; done; \
+    [ \"$before\" = \"$(wc -c < log)\" ] && echo still";
+
+/// A command that ends once the job has written.
+const WAITS: &str = "before=$(wc -c < log); while [ \"$before\" = \"$(wc -c < log)\" ]; do :; done; \
+    echo written";
+
+/// The session's setup, whose rule asks before an `echo deploy`.
+fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
+    let policy = Policy {
+        rules: vec![SourcedRule {
+            rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
+            from: PathBuf::from("/home/example/policy.toml"),
+        }],
+        ..Policy::default()
+    };
+    with_jobs(scratch.setup(policy))
+}
+
+/// Allows the next command that is asked about.
+async fn allow(open: &mut Open) {
+    let asked = open
+        .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    let Entry::ApprovalRequested { call_id, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+}
+
+/// Waits until the job that runs [`WRITES`] writes again.
+async fn writes_on(scratch: &Scratch) {
+    let size = || fs::metadata(scratch.0.join("work/log")).map_or(0, |log| log.len());
+    let before = size();
+    within_3_seconds(async {
+        while size() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+fn paused_line(jobs: &str) -> String {
+    format!(
+        "Halter paused {jobs} until this command had ended. If it hung, it may have waited for a \
+         lock that a paused job holds."
+    )
+}
+
+#[tokio::test]
+async fn jobs_stand_still_under_a_command_that_the_user_allowed_and_under_no_other() {
+    let scratch = Scratch::new();
+    let replies = vec![
+        start_job(WRITES),
+        shell(&format!("echo deploy; {LOOKS}")),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    allow(&mut open).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    writes_on(&scratch).await;
+    open.close().await;
+
+    let results = completed(&scratch);
+    let paused = paused_line(&format!("job 1 ({WRITES})"));
+    assert_eq!(results[1], format!("exit code 0\ndeploy\nstill\n{paused}"));
+    assert_eq!(results[2], "exit code 0\nwritten\n");
+}
+
+#[tokio::test]
+async fn jobs_stand_still_under_a_command_with_a_credential() {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    let free = BTreeMap::from([("CI_TOKEN".to_owned(), GrantUse::Free)]);
+    let granted = ["CI_TOKEN".to_owned()];
+    let value = [("CI_TOKEN".into(), "made-up-token-0123456789".into())];
+    setup.os_sandbox = setup.os_sandbox.map(|sandbox| {
+        let granted = sandbox.granting(&granted, value, &free, &[]);
+        granted.expect("the credential can be granted")
+    });
+    let with_grant = json!({"command": LOOKS, "grants": ["CI_TOKEN"]});
+    let replies = vec![start_job(WRITES), call("shell", with_grant), done(), done()];
+    let mut open = Open::with(setup, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    writes_on(&scratch).await;
+    open.close().await;
+
+    let result = &completed(&scratch)[1];
+    assert!(
+        result.starts_with("exit code 0\nstill\nHalter paused job 1"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_the_setting_allows_pauses_nothing() {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    setup.when_asked = WhenAsked::Allow;
+    let command = format!("echo deploy; {WAITS}");
+    let replies = vec![start_job(WRITES), shell(&command), done(), done()];
+    let mut open = Open::with(setup, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    open.close().await;
+
+    assert_eq!(completed(&scratch)[1], "exit code 0\ndeploy\nwritten\n");
+}
+
+#[tokio::test]
+async fn an_allowed_start_pauses_the_other_jobs_until_it_returns() {
+    let scratch = Scratch::new();
+    let second = format!("echo deploy; {LOOKS}; echo up; exec sleep 1000");
+    let replies = vec![
+        start_job(WRITES),
+        start_job(&second),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    allow(&mut open).await;
+    open.let_start(1).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+
+    let results = completed(&scratch);
+    let paused = paused_line(&format!("job 1 ({WRITES})"));
+    let expected = format!("job-2.txt:\ndeploy\nstill\nup\n{paused}");
+    assert!(results[1].ends_with(&expected), "{}", results[1]);
+    assert_eq!(results[2], "exit code 0\nwritten\n");
+}
+
+#[tokio::test]
+async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
+    let scratch = Scratch::new();
+    let script = scratch.0.join("work/deploy.sh");
+    fs::write(&script, "echo one\n").unwrap();
+    let replies = vec![
+        start_job(WRITES),
+        shell("echo deploy; bash deploy.sh"),
+        shell(WAITS),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    fs::write(&script, "echo two\n").unwrap();
+    let call_id = "call_1".to_owned();
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+
+    let results = results(&scratch);
+    assert_eq!(
+        results[1].0,
+        ToolStatus::RefusedByBoundary,
+        "{}",
+        results[1].1
+    );
+    let looked = (ToolStatus::Completed, "exit code 0\nwritten\n".to_owned());
+    assert_eq!(results[2], looked);
+}
+
+/// The processes whose command line holds `word`, the oldest first.
+fn all_with(word: &str) -> Vec<Pid> {
+    let listed = std::process::Command::new("pgrep")
+        .args(["-f", word])
+        .output();
+    let listed = listed.expect("pgrep is installed").stdout;
+    let mut all: Vec<i32> = String::from_utf8_lossy(&listed)
+        .lines()
+        .map(|line| line.parse().expect("each line is a number"))
+        .collect();
+    all.sort_unstable();
+    assert_ne!(all, [0; 0]);
+    all.into_iter().map(Pid::from_raw).collect()
+}
+
+/// Stops from outside the sandbox every process whose command line holds `word`, and waits until
+/// they stand still. Until then Halter's program inside could begin a pause and find the others
+/// stopped, which it leaves as they are when the pause ends.
+async fn stop_all(word: &str) {
+    for process in all_with(word) {
+        kill(process, Signal::SIGSTOP).expect("it is still there");
+        let stands_still = || {
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &process.to_string()])
+                .output();
+            state.expect("ps is installed").stdout.starts_with(b"T")
+        };
+        within_3_seconds(async {
+            while !stands_still() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+}
+
+/// Lets them go on, Halter's program inside after all that it started, for the same reason.
+fn wake_all(word: &str) {
+    for process in all_with(word).into_iter().rev() {
+        kill(process, Signal::SIGCONT).expect("it is still there");
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_during_the_pause_keeps_the_command_from_running() {
+    let scratch = Scratch::new();
+    // The word is in the command lines of the job's own processes and of no other test's.
+    let word = format!("slow-{}", std::process::id());
+    let command = format!("echo up; while :; do echo {word} >> log; done");
+    let replies = vec![start_job(&command), shell("echo deploy; touch ran")];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    // Nothing in the job can answer until it is woken.
+    stop_all(&word).await;
+    let call_id = "call_1".to_owned();
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    within_3_seconds(open.clock.sleep_begins(Duration::from_secs(3))).await;
+    send(&open.session, Command::Cancel).await;
+    wake_all(&word);
+    assert_eq!(open.end().await, EndReason::Cancelled);
+    writes_on(&scratch).await;
+    open.close().await;
+
+    assert_eq!(results(&scratch)[1].0, ToolStatus::NotRun);
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[tokio::test]
+async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
+    let scratch = Scratch::new();
+    // The word is in the command lines of the job's own processes and of no other test's.
+    let word = format!("held-{}", std::process::id());
+    let command = format!("echo up; while :; do echo {word} >> log; done");
+    let replies = vec![
+        start_job(&command),
+        shell("echo deploy; touch ran"),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    // Nothing in the job can answer now.
+    stop_all(&word).await;
+    let call_id = "call_1".to_owned();
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    let time = open.clock.advance_through_sleep(Duration::from_secs(3));
+    within_3_seconds(time).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    wake_all(&word);
+    writes_on(&scratch).await;
+    open.close().await;
+
+    let (status, text) = &results(&scratch)[1];
+    assert_eq!(*status, ToolStatus::Failed);
+    let expected = format!("and job 1 ({command}) did not stop within 2 seconds.");
+    assert!(text.contains(&expected), "{text}");
+    assert!(!scratch.0.join("work/ran").exists());
+}
