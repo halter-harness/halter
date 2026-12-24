@@ -76,6 +76,9 @@ mod proxy_bridge;
 mod reader_entry;
 mod recall_answers;
 mod receipt_text;
+mod report;
+mod report_markdown;
+mod report_text;
 mod restore_entry;
 mod resume;
 mod resumed_skills;
@@ -240,6 +243,9 @@ enum Command {
     Acp(AcpArgs),
     /// Show what each model call of a session used and cost, and whether the cache held.
     Meter(MeterArgs),
+    /// Print the report on a session as Markdown: what you asked, what the check said, what changed
+    /// and what needs a look.
+    Report(ReportArgs),
     /// List your notes about a project: the ones that wait for your yes and the kept ones, which
     /// new sessions in it are sent.
     Notes(NotesArgs),
@@ -373,6 +379,16 @@ struct SandboxEntryArgs {
 #[derive(Args)]
 struct MeterArgs {
     /// The session to show. It may still be running.
+    session_id: String,
+    /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
+}
+
+/// What `halter report` takes.
+#[derive(Args)]
+struct ReportArgs {
+    /// The session to report on. It may still be running.
     session_id: String,
     /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
     #[arg(long, value_name = "DIR")]
@@ -679,6 +695,7 @@ fn main() -> ExitCode {
             Some(Command::Rewind(args)) => rewind::rewind(&args),
             Some(Command::Acp(args)) => acp::acp(args),
             Some(Command::Meter(args)) => meter::meter(args),
+            Some(Command::Report(args)) => report::report(args),
             Some(Command::Notes(args)) => notes::notes(&args.workspace),
             Some(Command::Mcp(McpArgs { command: None })) => mcp::mcp(),
             Some(Command::Mcp(McpArgs {
