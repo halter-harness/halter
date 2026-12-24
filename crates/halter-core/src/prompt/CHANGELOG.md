@@ -14,10 +14,11 @@ live check measured.
 
 ## 2026-12-24, pausing background jobs, system prompt version 1
 
-Two texts for the background jobs that Halter pauses. A command that the user allowed, or one that
+Three texts for the background jobs that Halter pauses. A command that the user allowed, or one that
 gets a credential, runs while every job stands still, so that no job can change a file it uses. The
 line under its result names the paused jobs and says that a lock one of them holds may be why it
-hung. The other text is the result of a command that did not run because a job could not be paused.
+hung. The other two are the results of a command that did not run because a job could not be paused:
+one for a job that took too long to stop, and one for a job that the system lets nobody hold still.
 
 | Text | Bytes | Tokens | SHA-256 |
 |---|---|---|---|
@@ -102,6 +103,8 @@ hung. The other text is the result of a command that did not run because a job c
 | What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
 | A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
 | Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
+| A digest of a made-up session | 1051 | not measured yet | 54734ac18e9da2fbdae8d29df6a3ea550f01b2e1df5e6e98ef37848b58b13bb0 |
+| The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
 | Tool specs with the job tool | 2540 | not measured yet | c3f35ea0a68baae6f3ed7674638ea166838879d8f2b4a029f8bf27bc202b316b |
 | Paragraph about the job tool | 142 | not measured yet | 163528b281b8b441ebc15742dc67917526dbe028b926d60e638a19665f14b811 |
 | Line for a job that ended | 22 | not measured yet | 3064375256ead2cb4f759b1a0c77fa11b40f51b1217793f6fe07f1918ddda782 |
@@ -114,6 +117,7 @@ hung. The other text is the result of a command that did not run because a job c
 | Line after a time limit about the job tool | 96 | not measured yet | 721c273272cc41ac9f077f7d602d97ad6b8bcc34edcd127a4579daa10c067ffb |
 | Line after a command that paused jobs | 117 | not measured yet | 3846fbcfa768bf6662a00c69a0f5d0e1cfeedfb487ef5e67c0e84df4b5096863 |
 | Result when a job could not be paused | 185 | not measured yet | 8e6b3c5ae63db7480afcbad441efe07eb9b0010c524a658ed46101c8a78b22a0 |
+| Result when nobody can hold a job still | 195 | not measured yet | 7c1ffb4831d7f47f56fe2011eeab46031cdea2bd5c9518c5c3b725bf4e519a37 |
 
 ## 2026-12-24, background jobs, system prompt version 1
 
