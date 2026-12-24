@@ -345,6 +345,7 @@ mod tests {
                     cost_usd,
                 },
                 outside_text: false,
+                network: None,
             });
             let expected = is_known.then_some(cost_usd.unwrap_or(0.0));
             assert_eq!(cost.usd(true), expected, "{turns} turns, {usage:?}");

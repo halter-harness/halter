@@ -19,7 +19,7 @@ use crate::receipt::RewindKind;
 use crate::skills::{SKILLS_FOLDER, waiting_copy};
 use crate::unknown_key::first_unknown_key;
 
-const RECORD_FILE: &str = "record.jsonl";
+pub(crate) const RECORD_FILE: &str = "record.jsonl";
 const LOCK_FILE: &str = "lock";
 const NO_LINE_0: &str = "the record has no complete line 0";
 

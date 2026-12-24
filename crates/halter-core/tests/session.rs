@@ -4,6 +4,8 @@
 mod checking;
 #[path = "session/compacting.rs"]
 mod compacting;
+#[path = "session/helpers.rs"]
+mod helpers;
 
 use std::collections::HashSet;
 use std::fs;

@@ -1412,6 +1412,10 @@
           "format": "uint32",
           "minimum": 0
         },
+        "network": {
+          "description": "The hosts that its commands reached and were refused, or none when there was no proxy or\nit was asked for no host.",
+          "$ref": "#/$defs/NetworkUse"
+        },
         "outside_text": {
           "description": "Whether it read outside text, which anyone may have written. The session then counts as\nhaving read it too.",
           "type": "boolean"

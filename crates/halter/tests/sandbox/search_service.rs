@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use halter_core::added_tool::{AddedTool, OwnTool};
+use halter_core::added_tool::{AddedTool, OwnTool, ToolRunner};
 use halter_core::extensions::SearchService;
 use halter_core::host_rule::HostRule;
 use halter_core::tool_word::ToolWord;
@@ -77,7 +77,7 @@ impl Service {
             word: ToolWord::Read,
             writes_workspace: false,
             limit: std::time::Duration::from_secs(60),
-            runner: Arc::clone(&runner) as Arc<_>,
+            runner: ToolRunner::Tool(Arc::clone(&runner) as Arc<_>),
         };
         WebTool::ALL.map(tool).to_vec()
     }

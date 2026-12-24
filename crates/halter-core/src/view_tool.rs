@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::added_tool::{
-    AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer,
+    AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
 };
 use crate::clock::Clock;
 use crate::file_decoder::{FileDecoder, NotDecoded};
@@ -91,12 +91,12 @@ pub fn view_tool<C: Clock + Debug + 'static>(
         word: ToolWord::Read,
         writes_workspace: false,
         limit: CALL_LIMIT,
-        runner: Arc::new(FileViewer {
+        runner: ToolRunner::Tool(Arc::new(FileViewer {
             files,
             decoder,
             workspace,
             clock,
-        }),
+        })),
     }
 }
 

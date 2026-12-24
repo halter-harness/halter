@@ -107,6 +107,13 @@ impl Grants {
         Ok(Grants(grants))
     }
 
+    /// These grants without those named in `names`.
+    #[must_use]
+    pub(crate) fn without(mut self, names: &[String]) -> Grants {
+        self.0.retain(|grant| !names.contains(&grant.name));
+        self
+    }
+
     /// The grants, in the order they were named.
     pub fn iter(&self) -> impl Iterator<Item = &Grant> {
         self.0.iter()
