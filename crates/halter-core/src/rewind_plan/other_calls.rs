@@ -7,11 +7,11 @@ use jiff::{SignedDuration, Timestamp};
 
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::record::{in_use, read_lines, record_path};
-use crate::rewind_plan::disk_history::{DiskHistory, Span, Whose};
+use crate::rewind_plan::disk_history::{DiskHistory, JobRun, RunEnd, Span, Whose};
 use crate::session_list::workspace_of;
 use crate::tool_call::SHELL_MOST_SECONDS;
 
-/// A call or a rewind of another session.
+/// A call, a rewind or a background job of another session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherCall {
     /// The other session's id.
@@ -20,7 +20,7 @@ pub struct OtherCall {
     pub(super) span: Span,
 }
 
-/// How much is known about what another session's call changed.
+/// How much is known about what changed while another session's call or job ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum OtherChanges {
     /// No more than what differs between these two snapshots.
@@ -31,9 +31,10 @@ pub(super) enum OtherChanges {
     NotKnown,
 }
 
-/// The calls that other sessions than `session_id` made in `workspace` and that ended after
-/// `since`. One that still runs is taken to go on until `now`, the snapshot of the workspace as
-/// it is and the time.
+/// The calls and the background jobs that other sessions than `session_id` made in `workspace` and
+/// that ended after `since`. One that still runs is taken to go on until `now`, the snapshot of the
+/// workspace as it is and the time. A job whose process died, and whose end nobody wrote down, is
+/// taken to have ended when its session's record last changed.
 ///
 /// - `workspace` is a path with its links followed, as a session's first line has it.
 /// - A session that worked in a folder around the workspace or inside it counts too. Its
@@ -98,9 +99,17 @@ fn calls_of(
     };
     let history = DiskHistory::since(&lines, 0, now);
     // When the lock can't be looked at, the session may well run.
-    let running = history
-        .unfinished
-        .filter(|_| in_use(sessions_dir, id).unwrap_or(true));
+    let in_use = in_use(sessions_dir, id).unwrap_or(true);
+    let running = history.unfinished.filter(|_| in_use);
+    let died = || last_change(sessions_dir, id).unwrap_or(time);
+    let jobs = history.job_runs.into_iter().map(|run| {
+        let (run, now) = match run.end {
+            RunEnd::NotSeen if in_use => (run.until(time), Some(now)),
+            RunEnd::NotSeen => (run.until(died()), None),
+            RunEnd::Seen | RunEnd::CutOff => (run, None),
+        };
+        as_call(changed_beside(&run, now), run.span)
+    });
     let ended = |span: Span| match running {
         Some(began) if began == span.began => Span {
             ended: time,
@@ -116,7 +125,8 @@ fn calls_of(
                 Some(as_call(between, ended(span)))
             }
             Whose::CutOff(span) => Some(as_call(OtherChanges::CutOff, until_it_died(span, time))),
-            Whose::Others => None,
+            // What a job did lies in its own run.
+            Whose::BesideJobs(_) | Whose::Others => None,
         }
     });
     let not_known = history.without_both.into_iter().map(|span| {
@@ -125,8 +135,25 @@ fn calls_of(
     });
     known
         .chain(not_known)
+        .chain(jobs)
         .filter(|call| call.span.ended >= since)
         .collect()
+}
+
+/// How much is known about what changed while the job of `run` ran. `now` is the snapshot of the
+/// workspace as it is, for a job that still runs.
+fn changed_beside(run: &JobRun, now: Option<&str>) -> OtherChanges {
+    match (run.end, &run.before, run.after.as_deref().or(now)) {
+        (RunEnd::Seen | RunEnd::NotSeen, Some(before), Some(after)) => {
+            OtherChanges::Between(SnapshotPair {
+                before: before.clone(),
+                after: after.to_owned(),
+            })
+        }
+        (RunEnd::Seen, _, _) | (RunEnd::NotSeen, None, Some(_)) => OtherChanges::NotKnown,
+        // A snapshot of a later process also holds what changed after the job had ended.
+        (RunEnd::CutOff, _, _) | (RunEnd::NotSeen, _, None) => OtherChanges::CutOff,
+    }
 }
 
 /// The span of something cut off, up to the latest moment it can have run. It ended with its

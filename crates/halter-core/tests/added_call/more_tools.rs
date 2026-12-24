@@ -8,6 +8,7 @@ use halter_core::more_tools::MoreTools;
 use halter_core::receipt::RewindKind;
 use halter_core::resume::{resume, rewind};
 use halter_core::rewind::RewindTo;
+use halter_core::rewind_plan::Include;
 use halter_core::tool::ToolSpec;
 use halter_core::tool_word::ToolWord;
 
@@ -83,7 +84,7 @@ async fn a_tool_given_to_a_session_is_offered_from_then_on_and_can_be_called() {
             let to = RewindTo {
                 target: 0,
                 kind: RewindKind::Conversation,
-                include_interrupted: false,
+                include: Include::default(),
             };
             let setup = scratch.resume_setup(vec![issue_tool(&runner)]);
             let rewound = Box::pin(rewind(scratch.stopped(), setup, to)).await;
