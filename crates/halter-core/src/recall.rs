@@ -24,7 +24,7 @@ use crate::tool::output_file::OutputFolder;
 use crate::totals::cost_usd;
 
 /// How long a reply may take.
-const REPLY_TIME: Duration = Duration::from_secs(900);
+const REPLY_TIME: Duration = Duration::from_mins(15);
 
 /// What the model sees of the session's older turns.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
