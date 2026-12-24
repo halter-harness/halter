@@ -46,17 +46,21 @@ subprocess.run(['sw_vers']); print(os.uname().machine)
 print('no sandbox:', subprocess.run([python, '-c', READ, str(plain.pid)], capture_output=True, text=True).stdout.strip())
 gone = base.replace('(allow process-info* (target same-sandbox))\n', '')
 assert gone != base
-operations = ['pidinfo', 'pidfdinfo', 'pidfileportinfo', 'setcontrol', 'dirtycontrol', 'rusage', 'listpids', 'codesignature', 'ledger', 'canuseforegroundhw']
-cases = {'as it is': base, 'rule gone': gone, 'target self': gone + '(allow process-info* (target self))', 'target children': gone + '(allow process-info* (target children))',
-  'deny pidinfo after': base + '(deny process-info-pidinfo)', 'deny codesignature after': base + '(deny process-info-codesignature)', 'blanket sysctl, rule gone': gone + '(allow sysctl-read)',
-  'blanket sysctl, rule gone, deny': gone + '(allow sysctl-read)(deny sysctl-read (sysctl-name-prefix "kern.procargs"))', 'only sysctl allowed': '(version 1)(allow default)(deny process-info*)(deny sysctl-read (sysctl-name-prefix "kern.procargs"))'}
-for operation in operations: cases['only ' + operation] = gone + f'(allow process-info-{operation} (target same-sandbox))'
+DENY = '(deny process-info*)'; SAME = '(allow process-info* (target same-sandbox))'
+cases = {'as it is': base, 'deny then allow same': gone + DENY + SAME, 'allow same then deny': gone + SAME + DENY, 'deny only': gone + DENY,
+  'deny pidinfo then allow pidinfo same': gone + '(deny process-info-pidinfo)(allow process-info-pidinfo (target same-sandbox))',
+  'deny then allow self': gone + DENY + '(allow process-info* (target self))', 'deny then allow self and children': gone + DENY + '(allow process-info* (target self))(allow process-info* (target children))',
+  'deny then allow same, blanket sysctl': gone + DENY + SAME + '(allow sysctl-read)', 'deny first line': gone.replace('(deny default)', '(deny default)\n' + DENY + SAME),
+  'deny others then': gone + '(deny process-info* (target others))' + SAME, 'reader': '(version 1)(deny default)(allow process-exec)(allow file-read*)(allow process-fork)(allow sysctl-read)' + DENY}
 from concurrent.futures import ThreadPoolExecutor
 def show(cases):
     with ThreadPoolExecutor(3) as pool:
         for name, seen in zip(cases, pool.map(lambda c: run(c, python, '-c', READ, str(plain.pid)), cases.values())):
             print(f'## {name}: {seen.splitlines()[0] if seen else seen}', flush=True)
 show(cases)
+gone += DENY + SAME
+second = subprocess.Popen(['/usr/bin/sandbox-exec', '-p', gone, f'{work}/v'], env=env); time.sleep(.5)
+print('## same profile, other sandbox:', run(gone, python, '-c', READ, str(second.pid)))
 print('## runtime-signed other:', run(gone, python, '-c', READ, str(runtime.pid)))
 print('## other in its own sandbox:', run(gone, python, '-c', READ, str(inside.pid)))
 subprocess.run(['launchctl', 'setenv', 'MADE_UP_SET', 'made-up'])
@@ -65,11 +69,20 @@ for target in (gui, f'user/{os.getuid()}', 'system', f'pid/{plain.pid}', gui + '
     out = run(gone, '/bin/launchctl', 'print', target); lines = out.splitlines()
     near = [' / '.join(x.strip() for x in lines[max(0, i - 3):i + 1]) for i, line in enumerate(lines) if 'made-up' in line]
     print(f'## launchctl print {target}: {len(out)} letters, {near[:2]} {out[:90]!r}', flush=True)
-shut = {'mach-bootstrap': '(deny mach-bootstrap)', 'mach*': '(deny mach*)', 'filter': '(deny mach-bootstrap (apply-message-filter (deny mach-message-send)))',
-  'filter allow': '(allow mach-bootstrap (apply-message-filter (deny mach-message-send) (allow mach-message-send (message-number 207))))',
-  'no exec': '(deny process-exec (literal "/bin/launchctl"))', 'mach-lookup': '(deny mach-lookup)', 'ipc': '(deny ipc*)', 'job': '(deny job-creation)', 'xpc': '(deny xpc*)'}
-for name, rule in shut.items():
-    out = run(gone + rule, '/bin/launchctl', 'print', gui); print(f'## print with {name}:', 'SEEN' if 'made-up' in out else out[-160:], '|', run(gone + rule, '/bin/bash', '-c', 'id -un; python3 -c "import socket"')[-80:], flush=True)
+import glob
+found = set()
+for path in glob.glob('/System/Library/Sandbox/Profiles/*.sb') + glob.glob('/usr/share/sandbox/*.sb') + glob.glob('/System/Library/**/*.sb', recursive=True):
+    found |= set(re.findall(r'\((?:allow|deny)\s+([a-z][a-z0-9*-]+)', open(path, errors='replace').read()))
+print(len(found), 'operations named in the profiles of the system')
+def denied(operation):
+    out = run(gone + f'(deny {operation})', '/bin/launchctl', 'print', gui)
+    return 'SEEN' if 'made-up' in out else out[-110:].replace('\n', ' ')
+with ThreadPoolExecutor(6) as pool: ends = dict(zip(sorted(found), pool.map(denied, sorted(found))))
+print('still seen with', ' '.join(o for o, e in ends.items() if e == 'SEEN'))
+for o, e in ends.items():
+    if e != 'SEEN': print('  not seen with', o, '|', e)
+run(gone, '/bin/launchctl', 'getenv', 'MADE_UP_SET'); run(gone, '/bin/launchctl', 'print', gui)
+print('denials of launchctl:', subprocess.run(['log', 'show', '--last', '1m', '--predicate', 'eventMessage CONTAINS "launchctl" AND eventMessage CONTAINS "deny"', '--style', 'compact'], capture_output=True, text=True).stdout[-900:])
 subprocess.run(['cp', '/bin/launchctl', f'{work}/lc']); out = run(gone, f'{work}/lc', 'print', gui); print('## a copy:', 'SEEN' if 'made-up' in out else out[-100:])
 OWN = """
 import subprocess, sys
@@ -81,7 +94,7 @@ for pid in (os.getpid(), child.pid, int(sys.argv[1])):
     print([l.proc_pidinfo(pid, k, ctypes.c_uint64(0), b, 4096) for k in (2, 3, 4, 9)], l.proc_pidpath(pid, b, 4096), l.proc_name(pid, b, 4096), end=' ; ')
 child.kill()
 """
-for name, profile in {'as it is': base, 'rule gone': gone}.items(): print('## own', name, run(profile, python, '-c', OWN, str(plain.pid)))
+for name, profile in {'as it is': base, 'deny then allow same': gone}.items(): print('## own', name, run(profile, python, '-c', OWN, str(plain.pid)))
 closed = gone
 for tool in (['node', '-e', 'console.log(process.title, process.argv.length)'], ['java', '-version'], ['go', 'version'], ['ruby', '-e', 'puts $0'],
              ['git', '--version'], ['cargo', '--version'], [python, '-c', 'import multiprocessing as m; print(m.cpu_count(), __import__("sys").argv)'],
