@@ -32,10 +32,11 @@ HAPPENED = ("rule", "outcome", "order", "never_run")
 DECISIONS_PER_SESSION = 5
 QUESTIONS_PER_CALL = 5
 
-# How often a run asks for one session's questions, and how many sessions in a row may stay without
-# them before no more is paid for.
+# How often one thing is asked while the replies are of no use, how many sessions in a row may stay
+# without questions, and how many questions in a row without an answer, before no more is paid for.
 MOST_TRIES = 3
 MOST_WITHOUT = 2
+MOST_UNANSWERED = 5
 
 # How many of the sessions have notes that contradict the list, and how many have a tool at hand.
 CONFLICTS = 10
@@ -114,45 +115,85 @@ class Answers:
         self._asked_under = asked_under
         self._cap_usd = cap_usd
         self._lock = threading.Lock()
-        self._failed: list[dict[str, Any]] = []
-        earlier = _json_lines(path) if path.exists() else []
-        for line in earlier:
+        self._failures: list[Any] = []
+        self._unanswered = 0
+        self._stopped: str | None = None
+        self._lines = _json_lines(path) if path.exists() else []
+        for line in self._lines:
             if {key: line.get(key) for key in asked_under} != asked_under:
                 raise MeasureFailed(f"{path}: earlier answers came from other questions or models")
-        self._spent = sum(line["cost_usd"] for line in earlier)
-        self._replies = {
-            (line["session"], line["step"]): line for line in earlier if not line["failure"]
-        }
+        self._spent = sum(line["cost_usd"] for line in self._lines)
+        self._replies = settled(self._lines)
 
     def reply(self, asker: Asker, session: str, step: str, view: Any, asked: Any) -> dict[str, Any]:
-        """The reply of an earlier run, or a new one, which is added to the file.
+        """The reply of an earlier run, or a new one. Every reply is added to the file.
 
-        A failed call is added too, for its cost, and a later run asks again. Raises Spent once the
-        cap is reached.
+        A reply of no use is asked for again, up to `MOST_TRIES` times, and the last one stands. A
+        failed call is not repeated, and a later run asks again. Raises Stopped once the cap is
+        reached or `MOST_UNANSWERED` questions in a row got no answer.
         """
-        with self._lock:
-            if (session, step) in self._replies:
-                return self._replies[(session, step)]
-            if self._spent >= self._cap_usd:
-                raise Spent
-        shown = asker.ask(session, view, asked)
-        line = {"session": session, "step": step, **self._asked_under, **shown}
+        while True:
+            with self._lock:
+                if (session, step) in self._replies:
+                    return self._replies[(session, step)]
+                if self._stopped is None and self._spent >= self._cap_usd:
+                    self._stopped = f"the cap of ${self._cap_usd:g} is spent, earlier runs included"
+                if self._stopped is not None:
+                    raise Stopped
+            shown = asker.ask(session, view, asked)
+            line = {"session": session, "step": step, **self._asked_under, **shown}
+            if self._add(line):
+                return line
+
+    def _add(self, line: dict[str, Any]) -> bool:
+        """Whether nothing more is asked at this step in this run."""
         with self._lock, self._path.open("a") as file:
             file.write(json.dumps(line) + "\n")
-            self._spent += shown["cost_usd"]
-            if shown["failure"]:
-                self._failed.append(shown["failure"])
-        return line
+            self._lines.append(line)
+            self._spent += line["cost_usd"]
+            self._replies = settled(self._lines)
+            if line["failure"]:
+                self._failures.append(line["failure"])
+            elif (line["session"], line["step"]) not in self._replies:
+                return False
+            self._unanswered = 0 if answers(line) else self._unanswered + 1
+            if self._unanswered == MOST_UNANSWERED and self._stopped is None:
+                got = _told(self._failures)
+                self._stopped = f"{MOST_UNANSWERED} questions in a row got no answer, {got}"
+            return True
 
     def outcome(self, complete: bool) -> dict[str, Any]:
         """How a run ended: whether it is complete, why not, and what all runs so far cost."""
         with self._lock:
-            stopped = None
-            if not complete and self._spent >= self._cap_usd:
-                stopped = f"the cap of ${self._cap_usd:g} is spent, earlier runs included"
-            elif not complete:
-                stopped = _told(self._failed)
+            stopped = None if complete else self._stopped or _told(self._failures)
             return {"complete": complete, "stopped": stopped, "cost_usd": self._spent}
+
+
+def answers(line: dict[str, Any]) -> bool:
+    """Whether a reply is of the kind that its step asks for, right or wrong."""
+    text = (line["text"] or "").strip()
+    if line["failure"]:
+        return False
+    if line["step"] in ("notes", "summary"):
+        return bool(text)
+    if line["step"].startswith("files:"):
+        return bool(text or line["calls"])
+    return re.search(r"^\W*\d+\s*[:.)]\W*[A-E]\b", text, re.MULTILINE) is not None
+
+
+def settled(lines: Sequence[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """The reply that stands for each step of each session: one that answers, or the last of
+    `MOST_TRIES` that don't. A failed call never stands."""
+    stands: dict[tuple[str, str], dict[str, Any]] = {}
+    tries: Counter[tuple[str, str]] = Counter()
+    for line in lines:
+        if line["failure"]:
+            continue
+        step = (line["session"], line["step"])
+        tries[step] += 1
+        if step not in stands and (answers(line) or tries[step] == MOST_TRIES):
+            stands[step] = line
+    return stands
 
 
 def _told(failures: Sequence[Any]) -> str:
@@ -161,8 +202,8 @@ def _told(failures: Sequence[Any]) -> str:
     return f"failed calls: {len(failures)}{last}"
 
 
-class Spent(Exception):
-    """The spend reached the cap, so nothing more is asked."""
+class Stopped(Exception):
+    """A run asks nothing more, since the cap is spent or no answers come."""
 
 
 def run(
@@ -195,7 +236,7 @@ def run(
         asker = Asker(halter, profile, folder / "sessions")
         try:
             return _ask_session(held, asker, sessions[place], place, texts)
-        except Spent:
+        except Stopped:
             return False
         finally:
             asker.close()
@@ -243,7 +284,7 @@ def _ask_session(
     return not any(reply["failure"] for reply in replies)
 
 
-def groups(questions: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+def groups[Question](questions: Sequence[Question]) -> list[list[Question]]:
     """The questions in the groups they are asked in, with those of one kind spread over them."""
     count = -(-len(questions) // QUESTIONS_PER_CALL)
     return [list(questions[start::count]) for start in range(count)]
@@ -278,11 +319,8 @@ def grade(question: dict[str, Any], number: int, text: str | None) -> str:
 def count(folder: Path, answers: Path) -> dict[str, Any]:
     """One model's grades by view and kind of question, what it did where the notes contradict the
     list, whether it opened saved files, its cost and what is missing."""
-    replies = {}
     lines = _json_lines(answers)
-    for line in lines:
-        if not line["failure"]:
-            replies[(line["session"], line["step"])] = line
+    replies = settled(lines)
     grades: dict[str, dict[str, Counter[str]]] = {
         view: {"happened": Counter(), "decided": Counter()} for view in VIEWS
     }
@@ -318,6 +356,10 @@ def count(folder: Path, answers: Path) -> dict[str, Any]:
         },
         "conflicts": dict(conflicts),
         "files": dict(files),
+        "empty_notes_or_summaries": sum(
+            step in ("notes", "summary") and not reply["text"]
+            for (_, step), reply in replies.items()
+        ),
         "missing_replies": missing,
         "cost_usd": sum(line["cost_usd"] for line in lines),
     }

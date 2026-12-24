@@ -173,7 +173,7 @@ def test_nothing_is_asked_on_top_of_notes_or_a_summary_that_failed(
     setup.script({f'"{call}"': FAILED})
     assert setup.main("run") == 1
     assert len(setup.asked()) == 2 * asked_before
-    setup.script({'"notes"': {"text": "the notes"}})
+    setup.script({'"asked": "notes"': {"text": "the notes"}})
     assert setup.main("run") == 0
     digests = [one["view"] for one in setup.asked() if one["session"] == "s0"][-9:-6]
     assert digests == [{"digest": {"notes": None}}] * 3
