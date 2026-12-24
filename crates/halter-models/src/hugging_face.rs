@@ -8,7 +8,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::stream;
 use halter_core::server_url::ServerUrl;
-use reqwest::{StatusCode, Url};
+use reqwest::header::LOCATION;
+use reqwest::{Response, StatusCode, Url};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -98,7 +99,8 @@ pub enum HubError {
     Unreadable,
 }
 
-/// Hugging Face, asked as a visitor without an account. No key is sent, and no redirect is followed.
+/// Hugging Face, asked as a visitor without an account. No key is sent. The only redirect that is
+/// followed is the one to a model's new name, on the same server.
 #[derive(Debug, Clone)]
 pub struct HuggingFace {
     client: reqwest::Client,
@@ -126,7 +128,8 @@ impl HuggingFace {
 
     /// Searches for models whose name has `words` in it, for `wait` at most.
     ///
-    /// The words are all that is sent. A model that could not be read by then is counted and left out.
+    /// The words are all that is sent. A model that could not be read by then is counted and left out,
+    /// and it is a failure when that goes for all of them.
     /// Dropping the future stops the search.
     pub async fn search(&self, words: &str, wait: Duration) -> Result<FoundModels, HubError> {
         let until = Instant::now() + wait;
@@ -151,7 +154,13 @@ impl HuggingFace {
             .buffered(READ_AT_ONCE)
             .collect()
             .await;
-        let unread = read.iter().filter(|page| page.is_err()).count();
+        let failures = || read.iter().filter_map(|page| page.as_ref().err());
+        let unread = failures().count();
+        // One that is gone or private says nothing about the site.
+        let failure = failures().find(|failure| **failure != HubError::NoSuchModel);
+        if let Some(failure) = failure.filter(|_| unread == read.len()) {
+            return Err(failure.clone());
+        }
         let models = read
             .into_iter()
             .flatten()
@@ -197,8 +206,10 @@ impl HuggingFace {
 
     async fn get(&self, url: Url, until: Instant) -> Result<Value, HubError> {
         let asking = async {
-            let response = self.client.get(url).send().await;
-            let response = response.map_err(|_| HubError::Unreachable)?;
+            let mut response = self.sent(url).await?;
+            if let Some(new_name) = self.new_name_in(&response) {
+                response = self.sent(new_name).await?;
+            }
             match response.status() {
                 StatusCode::OK => {}
                 // The site says 401 of a model that isn't there, since it could be a private one.
@@ -218,6 +229,21 @@ impl HuggingFace {
         tokio::time::timeout_at(until, asking)
             .await
             .unwrap_or(Err(HubError::TimedOut))
+    }
+
+    async fn sent(&self, url: Url) -> Result<Response, HubError> {
+        let response = self.client.get(url).send().await;
+        response.map_err(|_| HubError::Unreachable)
+    }
+
+    /// Where `response` says that a renamed model is now, or none when it says something else or
+    /// leads off the site.
+    fn new_name_in(&self, response: &Response) -> Option<Url> {
+        let to = response.headers().get(LOCATION)?.to_str().ok()?;
+        let to = response.url().join(to).ok()?;
+        let models = self.url(&["api", "models", ""]);
+        let is_model = to.origin() == models.origin() && to.path().starts_with(models.path());
+        (response.status().is_redirection() && is_model).then_some(to)
     }
 }
 

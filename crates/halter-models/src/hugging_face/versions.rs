@@ -7,9 +7,13 @@ use serde_json::Value;
 
 use super::link::is_model_file;
 
-/// Words in the names of files that go with a model and hold none themselves: its image part, the
-/// data it was quantized with and the small model that guesses ahead for it.
-const COMPANIONS: [&str; 3] = ["mmproj", "imatrix", "eagle3"];
+/// Words in the paths of files that go with a model and hold none themselves: its image part, and the
+/// small model that guesses ahead for it.
+const COMPANIONS: [&str; 2] = ["mmproj", "eagle3"];
+
+/// The word for the data that a model was quantized with. It is in the name of the file with that
+/// data, and also in those of models that were made with it.
+const CALIBRATION: &str = "imatrix";
 
 /// One size of a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,9 +82,7 @@ fn version(name: &str, files: Vec<RepositoryFile>) -> ModelVersion {
 /// be used.
 fn model_file(listed: &Value) -> Option<(&str, RepositoryFile)> {
     let path = listed["rfilename"].as_str()?;
-    let name = path.rsplit('/').next()?.to_ascii_lowercase();
-    let is_companion = COMPANIONS.iter().any(|word| name.contains(word));
-    if !is_model_file(path) || is_companion || !is_plain_path(path) {
+    if !is_model_file(path) || is_companion(path) || !is_plain_path(path) {
         return None;
     }
     let sha256 = listed["lfs"]["sha256"].as_str()?;
@@ -94,6 +96,13 @@ fn model_file(listed: &Value) -> Option<(&str, RepositoryFile)> {
         sha256: sha256.to_owned(),
     };
     Some((path, file))
+}
+
+/// Whether the file at `path` goes with a model and holds none itself, by its name.
+fn is_companion(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    COMPANIONS.iter().any(|word| lower.contains(word))
+        || (lower.contains(CALIBRATION) && quantization_in(stem(path)).is_none())
 }
 
 /// Whether every step of `path` is a name, so that it stays in the folder it is put in.
@@ -118,13 +127,23 @@ fn part_of(path: &str) -> Option<(&str, u32, u32)> {
     Some((name, number(part)?, number(count)?))
 }
 
-/// The quantization that the file `name` ends with, as in `example-8b-UD-Q4_K_M`.
+/// The quantization that the file `name` tells last, as in `example-8b-UD-Q4_K_M`.
 fn quantization_in(name: &str) -> Option<&str> {
-    let words = name.rsplit(['-', '.', '/']);
-    words.into_iter().find(|word| {
-        let word = word.to_ascii_uppercase();
-        let kinds = ["IQ", "TQ", "Q", "BF", "FP", "F", "MXFP"];
-        let digits = kinds.iter().find_map(|kind| word.strip_prefix(kind));
-        digits.is_some_and(|digits| digits.starts_with(|first: char| first.is_ascii_digit()))
-    })
+    name.rsplit(['-', '.', '/']).find_map(quantization_at_end)
+}
+
+/// The quantization that `word` is or ends with. Its own name can have underscores too.
+fn quantization_at_end(word: &str) -> Option<&str> {
+    let after_underscores = word.match_indices('_').map(|(at, _)| &word[at + 1..]);
+    std::iter::once(word)
+        .chain(after_underscores)
+        .find(|end| is_quantization(end))
+}
+
+/// Whether `word` begins as the name of a quantization does.
+fn is_quantization(word: &str) -> bool {
+    let word = word.to_ascii_uppercase();
+    let kinds = ["IQ", "TQ", "Q", "BF", "FP", "F", "MXFP"];
+    let digits = kinds.iter().find_map(|kind| word.strip_prefix(kind));
+    digits.is_some_and(|digits| digits.starts_with(|first: char| first.is_ascii_digit()))
 }

@@ -22,8 +22,9 @@ const SEARCH: &str =
     "/api/models?search=example+8b&filter=gguf&sort=downloads&direction=-1&limit=50&full=true";
 
 /// A server that answers each path with a stored status and text, and any other with 401, as the
-/// site does.
+/// site does. The text of a redirect is where it leads.
 struct MadeUpSite {
+    port: u16,
     site: HuggingFace,
     asked: Arc<Mutex<Vec<String>>>,
     task: JoinHandle<()>,
@@ -46,6 +47,7 @@ impl MadeUpSite {
             }
         });
         MadeUpSite {
+            port,
             site: HuggingFace::at(&address).unwrap(),
             asked,
             task,
@@ -81,8 +83,13 @@ async fn answer(
     let missing = (401, "{}".to_owned());
     let (status, text) = answers.get(&path).unwrap_or(&missing);
     noted.lock().unwrap().push(path);
+    let location = if (300..400).contains(status) {
+        format!("location: {text}\r\n")
+    } else {
+        String::new()
+    };
     let reply = format!(
-        "HTTP/1.1 {status} Made Up\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+        "HTTP/1.1 {status} Made Up\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n{text}",
         text.len()
     );
     connection.write_all(reply.as_bytes()).await.unwrap();
@@ -195,6 +202,8 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
             listed("mmproj-example-8b-BF16.gguf", 900, 'd'),
             listed("example-8b-imatrix.gguf", 800, 'd'),
             listed("eagle3-example-8b-Q8_0.gguf", 700, 'd'),
+            listed("mmproj/example-8b-F16.gguf", 600, 'd'),
+            listed("example-8b-imatrix_IQ2_M.gguf", 4_000, 'f'),
             listed("example.GGUF", 6_000, 'e'),
         ],
     );
@@ -215,6 +224,7 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
         (Some("F16"), 16_000),
         (None, 6_000),
         (Some("Q4_K_M"), 5_000),
+        (Some("IQ2_M"), 4_000),
     ];
     assert_eq!(versions, expected);
     let parts = [
@@ -336,6 +346,46 @@ async fn a_link_leads_to_its_version_and_leaves_only_its_file() {
     }
 }
 
+#[tokio::test]
+async fn a_renamed_model_is_read_under_its_new_name_and_nowhere_else() {
+    let (old, new) = ("example-lab/old-GGUF", "example-lab/new-GGUF");
+    let page = page_answer(new, &[]).to_string();
+    let read_old = async |to: String| {
+        let answers = vec![(path_of(old), 307, to), (path_of(new), 200, page.clone())];
+        let site = MadeUpSite::start(answers).await;
+        let read = site.site.page(&ModelLink::named(old).unwrap(), WAIT).await;
+        read.map(|page| page.id)
+    };
+    assert_eq!(read_old(path_of(new)).await.as_deref(), Ok(new));
+    let elsewhere = MadeUpSite::start(vec![(path_of(new), 200, page.clone())]).await;
+    let port = elsewhere.port;
+    for to in [
+        format!("http://127.0.0.1:{port}{}", path_of(new)),
+        "/login".to_owned(),
+        path_of(old),
+    ] {
+        assert_eq!(read_old(to).await, Err(HubError::Status(307)));
+    }
+    assert_eq!(elsewhere.asked(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_search_that_could_read_no_model_says_why() {
+    let list = json!([{"id": "a/gone"}, {"id": "a/busy"}]).to_string();
+    let answers = vec![
+        (SEARCH.to_owned(), 200, list),
+        (path_of("a/busy"), 429, "{}".to_owned()),
+    ];
+    let site = MadeUpSite::start(answers).await;
+    let found = site.site.search("example 8b", WAIT).await;
+    assert_eq!(found, Err(HubError::TooManyRequests));
+
+    let list = json!([{"id": "a/gone"}]).to_string();
+    let site = MadeUpSite::start(vec![(SEARCH.to_owned(), 200, list)]).await;
+    let found = site.site.search("example 8b", WAIT).await.unwrap();
+    assert_eq!((found.models.len(), found.unread), (0, 1));
+}
+
 #[test]
 fn what_is_no_link_to_a_model_is_searched_for_or_called_another_link() {
     for words in [
@@ -388,7 +438,7 @@ async fn each_failure_says_what_happened() {
         (403, "{}", HubError::NoSuchModel),
         (429, "{}", HubError::TooManyRequests),
         (503, "{}", HubError::Status(503)),
-        (302, "{}", HubError::Status(302)),
+        (302, "/login", HubError::Status(302)),
         (200, "not json", HubError::Unreadable),
         (200, "[]", HubError::Unreadable),
     ] {
