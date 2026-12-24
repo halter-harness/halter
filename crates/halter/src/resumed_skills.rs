@@ -13,7 +13,7 @@ use halter_core::skills::{Skill, place_of};
 
 use crate::halter_home::{home_folder, pins_path};
 use crate::skill_copies::Copies;
-use crate::skills_setup::{holds_a_hidden_file, left_out};
+use crate::skills_setup::{holds_a_hidden_file, left_out, sandbox_with, skills_in};
 
 /// The skills of a session that is opened again.
 #[derive(Debug, Default)]
@@ -30,17 +30,28 @@ pub(crate) struct ResumedSkills {
 /// taken away without a word. The next prompt tells the model of each. So is a copy that the
 /// record does not name.
 ///
-/// It moves folders of the session, so the caller holds the session's lock. Fails when a skill
-/// can't be taken away.
+/// It moves folders of the session, so the caller holds the session's lock. The `sandbox` comes back
+/// as the skills that commands can read need it. Fails when a skill can't be taken away.
 pub(crate) fn skills_for_a_resume(
+    stopped: &StoppedSession,
+    policy: &Policy,
+    sessions_dir: &Path,
+    sandbox: Option<SessionSandbox>,
+) -> Result<(ResumedSkills, Option<SessionSandbox>), String> {
+    let skills = checked_skills(stopped, policy, sessions_dir, sandbox.as_ref())?;
+    let offered = skills_in(stopped.manifest().extensions.as_ref());
+    let sandbox = sandbox_with(skills.usable.as_deref().unwrap_or(offered), sandbox);
+    Ok((skills, sandbox))
+}
+
+fn checked_skills(
     stopped: &StoppedSession,
     policy: &Policy,
     sessions_dir: &Path,
     sandbox: Option<&SessionSandbox>,
 ) -> Result<ResumedSkills, String> {
     let manifest = stopped.manifest();
-    let offered = manifest.extensions.as_ref();
-    let offered = offered.map_or(&[][..], |extensions| &extensions.skills);
+    let offered = skills_in(manifest.extensions.as_ref());
     // Without a sandbox no skill was offered.
     let Some(sandbox) = sandbox else {
         return Ok(ResumedSkills::default());

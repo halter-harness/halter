@@ -18,8 +18,10 @@ use crate::pinned_files::{FolderFile, PinError, pin_contents, read_folder};
 use crate::pins::Pin;
 use crate::unseen_characters::first_unseen;
 
+mod built_in;
 mod skill_folders;
 
+pub use built_in::{BROWSER_CHECK, BUILT_IN_SKILLS};
 pub use skill_folders::{FoundSkill, FoundSkills, find_skills, place_of};
 
 /// The most skills the model is told of.
@@ -63,7 +65,7 @@ pub struct Skill {
     pub description: String,
     /// The whole text of its `SKILL.md`.
     pub instructions: String,
-    /// Which of the two places it is in.
+    /// Where it was found.
     pub from: SkillPlace,
     /// The folder it was read from.
     pub folder: PathBuf,
@@ -134,7 +136,18 @@ impl Skill {
     /// bytes. Fails when the folder holds a link or anything else that is no regular file, past
     /// 200 files and folders or 5 MiB, and when its `SKILL.md` is not as the format has it.
     pub fn read(found: &FoundSkill) -> Result<Skill, SkillError> {
-        let files = read_folder(&found.folder)?;
+        let files = match found.from {
+            SkillPlace::Workspace | SkillPlace::Home => read_folder(&found.folder)?,
+            SkillPlace::Halter => built_in::built_in_files(&found.name),
+        };
+        Skill::of_files(found, files)
+    }
+
+    /// The skill that was `found`, made of these `files`.
+    fn of_files(
+        found: &FoundSkill,
+        files: BTreeMap<String, FolderFile>,
+    ) -> Result<Skill, SkillError> {
         let file = files.get(SKILL_FILE).ok_or(SkillError::NoSkillFile)?;
         let text = std::str::from_utf8(&file.bytes).map_err(|_| SkillError::NotText)?;
         let FrontPart { name, description } = front_part(text)?;
@@ -157,11 +170,13 @@ impl Skill {
     /// Reads the skill that a session was `offered` from the session's `copy` of its skills. Fails
     /// as [`Skill::read`] does, and when the copy is not what the session was offered.
     pub fn read_from_copy(offered: &OfferedSkill, copy: &Path) -> Result<Skill, SkillError> {
-        let skill = Skill::read(&FoundSkill {
+        let found = FoundSkill {
             name: offered.name.clone(),
             folder: copy.join(&offered.name),
             from: offered.from,
-        })?;
+        };
+        let files = read_folder(&found.folder)?;
+        let skill = Skill::of_files(&found, files)?;
         if skill.offered() == *offered {
             Ok(skill)
         } else {

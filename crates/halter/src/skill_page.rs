@@ -27,6 +27,7 @@ pub(crate) fn place_words(from: SkillPlace) -> &'static str {
     match from {
         SkillPlace::Workspace => ".agents/skills in this project",
         SkillPlace::Home => "~/.agents/skills",
+        SkillPlace::Halter => "Comes with Halter",
     }
 }
 
@@ -36,13 +37,18 @@ pub(crate) fn place_words(from: SkillPlace) -> &'static str {
 /// Every row that starts at the first column is Halter's own.
 pub(crate) fn skill_page(skill: &Skill, width: usize) -> String {
     let mut page = format!("\nSkill {}\n\n", skill.name);
-    let folder = in_one_row(&skill.folder.to_string_lossy());
-    for (name, value) in [
-        ("Description", skill.description.as_str()),
-        ("Source", place_words(skill.from)),
-        ("Folder", &folder),
-    ] {
-        page.push_str(&named_rows(name, value, width));
+    let mut facts = vec![
+        ("Description", skill.description.clone()),
+        ("Source", place_words(skill.from).to_owned()),
+    ];
+    match skill.from {
+        SkillPlace::Workspace | SkillPlace::Home => {
+            facts.push(("Folder", in_one_row(&skill.folder.to_string_lossy())));
+        }
+        SkillPlace::Halter => {}
+    }
+    for (name, value) in facts {
+        page.push_str(&named_rows(name, &value, width));
     }
     // Writing to a String cannot fail.
     let _ = writeln!(page, "\n{:<PATH_COLUMNS$}   {:>9}", "File", "Size");
