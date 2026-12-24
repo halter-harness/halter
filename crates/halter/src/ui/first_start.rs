@@ -293,11 +293,13 @@ mod tests {
     use tokio::runtime::{Builder, Runtime};
 
     use super::*;
+    use crate::hub_work::HubAnswer;
     use crate::local_models::WhyNot;
     use crate::model_choices::PickedFor;
     use crate::model_choices::tests::{
         made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
+    use crate::open_models::tests::{made_up_downloads, made_up_offer};
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::screen_fixture::{assert_fixture, text};
@@ -574,5 +576,53 @@ mod tests {
         let screen = text(&drawn(&mut start, 100, 30, at(5)));
         assert!(screen.contains("no place to save a key"), "{screen}");
         assert_eq!(press(&mut start, &machine, &[KeyCode::Esc]), None);
+    }
+
+    #[test]
+    fn a_model_is_looked_at_and_downloaded_before_the_first_session() {
+        let runtime = runtime();
+        let with_downloads = || ModelChoices {
+            downloads: Some(made_up_downloads()),
+            ..found()
+        };
+        let machine = Machine {
+            find: || (with_downloads(), None),
+            store: None,
+            setting: SandboxSetting::Os,
+            has_cost_cap: false,
+            runtime: runtime.handle(),
+        };
+        let mut start = started(with_downloads());
+        assert!(!start.take_hub_news(&machine, at(0)), "nothing was asked");
+        press(&mut start, &machine, &[KeyCode::Down; 5]);
+        press(&mut start, &machine, &[KeyCode::Up, KeyCode::Enter]);
+        let screen = text(&drawn(&mut start, 100, 30, at(5)));
+        assert!(screen.contains("Download an open model"), "{screen}");
+
+        let answer = HubAnswer::Looked(Ok(Box::new(made_up_offer())));
+        start.hub = HubWork::that_is_done(&runtime, Some(answer), None);
+        assert!(start.take_hub_news(&machine, at(6)));
+        let screen = text(&drawn(&mut start, 100, 30, at(6)));
+        assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
+
+        // The end of a download does not take the user away from what they look at.
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(())));
+        assert!(start.take_hub_news(&machine, at(7)));
+        let screen = text(&drawn(&mut start, 100, 30, at(7)));
+        assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
+        assert!(screen.contains("Example-Coder-30B is ready."), "{screen}");
+
+        press(&mut start, &machine, &[KeyCode::Esc]);
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Err("It stopped.".to_owned())));
+        assert!(start.take_hub_news(&machine, at(8)));
+        let screen = text(&drawn(&mut start, 100, 30, at(8)));
+        assert!(screen.contains("It stopped."), "{screen}");
+
+        // On the first list a model that came is shown at once.
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(())));
+        assert!(start.take_hub_news(&machine, at(9)));
+        let screen = text(&drawn(&mut start, 100, 30, at(9)));
+        assert!(screen.contains("Choose a model"), "{screen}");
+        assert!(screen.contains("Example-Coder-30B is ready."), "{screen}");
     }
 }

@@ -77,7 +77,6 @@ use crate::ui::item_lines::{conversation_lines, dollars, token_count};
 use crate::ui::item_lines::{cost_of, plain};
 use crate::ui::key_names::{self, KeyNames};
 use crate::ui::layout::{Layout, Spacing, View};
-use crate::ui::model_page::ModelPage;
 use crate::ui::named_files::Answer;
 use crate::ui::screen::{Facts, draw};
 use crate::ui::session_picker::{self, LeavesTo, Picker};
@@ -484,21 +483,10 @@ fn take_hub_news(state: &mut State, facts: &Facts, handover: &Handover, now: Tim
         return changed;
     };
     state.set_loading(None);
-    match ended {
-        Ok(id) => {
-            let is_idle = |page: &mut ModelPage| !page.is_finding_a_model();
-            if state.models_page().is_some_and(is_idle) {
-                find_models(state, facts, handover, now, None);
-                state.note.get_or_insert(format!("{id} is ready."));
-            } else {
-                look_at_downloads_again(state);
-                state.tell_of_the_download(format!("{id} is ready. /model changes to it."));
-            }
-        }
-        Err(why) => {
-            look_at_downloads_again(state);
-            state.tell_of_the_download(why);
-        }
+    look_at_downloads_again(state);
+    if let Some(note) = state.download_ended(ended) {
+        find_models(state, facts, handover, now, None);
+        state.note.get_or_insert(note);
     }
     true
 }

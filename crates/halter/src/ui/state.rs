@@ -1945,6 +1945,21 @@ impl State {
         self.page = None;
     }
 
+    /// Tells the user that the download `ended`. Returns a note instead when the page of models is
+    /// shown and can be made anew with the model that came.
+    pub(crate) fn download_ended(&mut self, ended: Result<String, String>) -> Option<String> {
+        let is_shown_and_idle = match &self.page {
+            Some(Page::Models(page)) => !page.is_finding_a_model(),
+            _ => false,
+        };
+        match ended {
+            Ok(id) if is_shown_and_idle => return Some(format!("{id} is ready.")),
+            Ok(id) => self.tell_of_the_download(format!("{id} is ready. /model changes to it.")),
+            Err(why) => self.tell_of_the_download(why),
+        }
+        None
+    }
+
     /// Tells the user something of a download: on the page of downloads, when it is shown, or else
     /// in the conversation.
     pub(crate) fn tell_of_the_download(&mut self, words: String) {

@@ -662,7 +662,7 @@ mod tests {
                 loading: self.loading.as_ref(),
             };
             let keys = self.page.keys("return", false, around);
-            keys.into_iter().map(|hint| hint.key.to_string()).collect()
+            keys.into_iter().map(|hint| hint.key.clone()).collect()
         }
     }
 
@@ -680,7 +680,7 @@ mod tests {
         let wanted = Wanted::Quantization("Q4_K");
         assert_eq!(asked, Asked::Hub(HubAsk::Look(link, wanted, machine)));
         assert!(shown.page.waits());
-        assert!(shown.keys().is_empty());
+        assert_eq!(shown.keys(), [""; 0]);
         // Escape stops the question and stays.
         assert_eq!(shown.press(Esc), Asked::Nothing);
         assert!(!shown.page.waits());

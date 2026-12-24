@@ -143,12 +143,19 @@ impl HubWork {
         setting: SandboxSetting,
         ask: DownloadAsk,
     ) -> Result<(), String> {
+        if ask == DownloadAsk::Stop {
+            self.download = None;
+            return Ok(());
+        }
+        if let Some(running) = &self.download {
+            return Err(format!(
+                "Halter downloads one model at a time, and {} is not done.",
+                running.model.id
+            ));
+        }
         let home = halter_home().map_err(|why| format!("Halter can't download here: {why}."))?;
         let model = match ask {
-            DownloadAsk::Stop => {
-                self.download = None;
-                return Ok(());
-            }
+            DownloadAsk::Stop => return Ok(()),
             DownloadAsk::GoOn(model) => *model,
             DownloadAsk::Begin(offer) => {
                 let list = ModelList::read(&home);
@@ -156,12 +163,6 @@ impl HubWork {
                 offer.to_get(&list)
             }
         };
-        if let Some(running) = &self.download {
-            return Err(format!(
-                "Halter downloads one model at a time, and {} is not done.",
-                running.model.id
-            ));
-        }
         let models = models_of(hub_key(setting).as_ref())?;
         self.download = Some(Download::begin(runtime, models, model));
         Ok(())
@@ -290,7 +291,81 @@ fn hub_key(setting: SandboxSetting) -> Option<PastedKey> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use tokio::runtime::{Builder, Runtime};
+
     use super::*;
+    use crate::open_models::tests::made_up_offer;
+
+    impl HubWork {
+        /// The work when Hugging Face has given `answer`, where there is one, and the download of a
+        /// made-up model has `ended`.
+        pub(crate) fn that_is_done(
+            runtime: &Runtime,
+            answer: Option<HubAnswer>,
+            ended: Option<Result<(), String>>,
+        ) -> HubWork {
+            let offer = made_up_offer().to_get(&ModelList::default());
+            let work = HubWork {
+                asked: answer.map(|answer| Running(runtime.spawn(async { answer }))),
+                download: ended.map(|ended| Download {
+                    model: offer,
+                    progress: watch::channel(made_up_loading().progress).1,
+                    task: Running(runtime.spawn(async { ended })),
+                    noted: Vec::new(),
+                }),
+            };
+            // Both have ended once whatever is due on the runtime has run.
+            runtime.block_on(tokio::task::yield_now());
+            work
+        }
+
+        fn is_loading(&self) -> bool {
+            self.download.is_some()
+        }
+    }
+
+    #[test]
+    fn an_answer_and_an_end_are_told_once() {
+        let runtime = Builder::new_current_thread().build().unwrap();
+        let answer = HubAnswer::Looked(Err(NoOffer::NoModelFile("someone/none".to_owned())));
+        let mut work = HubWork::that_is_done(&runtime, Some(answer.clone()), Some(Ok(())));
+        assert_eq!(work.answer(runtime.handle()), Some(answer));
+        assert_eq!(work.answer(runtime.handle()), None);
+        assert!(work.loading(second(1)).is_some());
+        let ready = Some(Ok("Example-Coder-30B".to_owned()));
+        assert_eq!(work.ended(runtime.handle()), ready);
+        assert_eq!(work.ended(runtime.handle()), None);
+        assert_eq!(work.loading(second(2)), None);
+
+        let why = Some(Err("It stopped.".to_owned()));
+        let mut work = HubWork::that_is_done(&runtime, None, Some(Err("It stopped.".to_owned())));
+        assert_eq!(work.ended(runtime.handle()), why);
+    }
+
+    #[test]
+    fn a_question_or_a_download_that_nobody_waits_for_stops() {
+        let runtime = Builder::new_current_thread().build().unwrap();
+        let (told, mut asked) = watch::channel(());
+        let endless = |told: watch::Sender<()>| async move {
+            told.closed().await;
+            std::future::pending::<HubAnswer>().await
+        };
+        let mut work = HubWork::new();
+        let kept = asked.clone();
+        work.asked = Some(Running(runtime.spawn(endless(told))));
+        drop(kept);
+        work.stop_asking();
+        // The sender goes with the task.
+        assert!(runtime.block_on(asked.changed()).is_err());
+
+        let ask = DownloadAsk::Begin(Box::new(made_up_offer()));
+        let mut work = HubWork::that_is_done(&runtime, None, Some(Ok(())));
+        let refused = work.download(runtime.handle(), SandboxSetting::Os, ask);
+        assert!(refused.unwrap_err().contains("one model at a time"));
+        let stopped = work.download(runtime.handle(), SandboxSetting::Os, DownloadAsk::Stop);
+        assert_eq!(stopped, Ok(()));
+        assert!(!work.is_loading());
+    }
 
     pub(crate) fn made_up_loading() -> Loading {
         Loading {

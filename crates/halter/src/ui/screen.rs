@@ -1730,7 +1730,7 @@ mod tests {
     use super::*;
     use crate::held_prompts::HeldPrompts;
     use crate::hub_work::tests::made_up_loading;
-    use crate::hub_work::{HubAnswer, HubAsk};
+    use crate::hub_work::{HubAnswer, HubAsk, HubWork};
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
@@ -4172,6 +4172,42 @@ mod tests {
             state.take_hub_answer(HubAnswer::Looked(Err(why)));
             assert_at_all_sizes(name, &mut state);
         }
+    }
+
+    #[test]
+    fn the_end_of_a_download_is_told_where_the_user_is() {
+        let mut state = finished();
+        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
+        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
+        let ready = "example-8b is ready. /model changes to it.";
+        assert!(screen.contains(ready), "{screen}");
+
+        let mut state = on_the_page_of_downloads(choices_with_downloads());
+        let note = state.download_ended(Ok("example-8b".to_owned()));
+        assert_eq!(note.as_deref(), Some("example-8b is ready."));
+        assert_eq!(state.download_ended(Err("It stopped.".to_owned())), None);
+        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
+        assert!(screen.contains("It stopped."), "{screen}");
+        typed(&mut state, "/coder");
+        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
+        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
+        assert!(screen.contains(ready), "{screen}");
+    }
+
+    #[test]
+    fn a_question_that_the_page_no_longer_waits_for_is_stopped() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut state = on_the_page_of_downloads(choices_with_downloads());
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        let answer = HubAnswer::Found(Ok(made_up_search()));
+        state.hub = HubWork::that_is_done(&runtime, Some(answer.clone()), None);
+        state.take_key(KeyEvent::from(KeyCode::Down));
+        assert!(state.hub.answer(runtime.handle()).is_some());
+        state.hub = HubWork::that_is_done(&runtime, Some(answer), None);
+        state.take_key(KeyEvent::from(KeyCode::Esc));
+        assert!(state.hub.answer(runtime.handle()).is_none());
     }
 
     #[test]
