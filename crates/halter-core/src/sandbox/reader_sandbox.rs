@@ -17,7 +17,8 @@ use crate::sandbox::seatbelt::SANDBOX_EXEC;
 
 /// Where Linux systems keep their libraries. Only an administrator changes them, and nothing in
 /// them is private. The halter binary cannot start without the few it is linked to.
-const LIBRARY_FOLDERS: [&str; 5] = ["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/nix/store"];
+pub(super) const LIBRARY_FOLDERS: [&str; 5] =
+    ["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/nix/store"];
 
 /// The profile on macOS. The binary may start and load the system's libraries. It may start no
 /// process, since nothing allows a fork. Denying everything leaves process information open, so

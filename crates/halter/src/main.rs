@@ -43,6 +43,7 @@ mod meter_line;
 mod model_catalog;
 mod model_change;
 mod model_choices;
+mod model_entry;
 mod models_here;
 mod new_session;
 mod note_proposals;
@@ -266,6 +267,10 @@ enum Command {
     /// Run the program of a server inside its sandbox. Halter starts this; a person never does.
     #[command(hide = true)]
     ProgramEntry(program_entry::ProgramEntryArgs),
+    /// Try the sandbox and then run a model's program in it. Halter starts this; a person never
+    /// does.
+    #[command(hide = true)]
+    ModelEntry(model_entry::ModelEntryArgs),
     /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
     /// never does.
     #[cfg(target_os = "macos")]
@@ -547,6 +552,10 @@ fn main() -> ExitCode {
     if let Some(Command::ProgramEntry(args)) = &cli.command {
         return program_entry::program_entry(args);
     }
+    // So is this one's.
+    if let Some(Command::ModelEntry(args)) = &cli.command {
+        return model_entry::model_entry(args);
+    }
     // The edit mode's output is its reply, read by Halter, so it skips that last line too.
     if let Some(Command::EditEntry) = &cli.command {
         return edit_entry::edit_entry();
@@ -611,6 +620,9 @@ fn main() -> ExitCode {
             }
             Some(Command::ProgramEntry(_)) => {
                 Outcome::Bug("the program mode is handled before this".to_owned())
+            }
+            Some(Command::ModelEntry(_)) => {
+                Outcome::Bug("the model mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {

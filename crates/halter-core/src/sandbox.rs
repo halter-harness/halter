@@ -12,6 +12,7 @@ pub mod file_rules;
 pub(crate) mod first_process;
 pub mod hidden_paths;
 pub(crate) mod kept_output;
+pub(crate) mod model_sandbox;
 mod process_filter;
 mod program_run;
 pub(crate) mod reader_sandbox;

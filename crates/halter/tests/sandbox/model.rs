@@ -1,0 +1,302 @@
+//! The process that runs a model: what its sandbox stops and what it leaves open, seen from
+//! inside, with a small perl script in place of the program.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::Read;
+use std::net::TcpListener;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use halter_core::model_process::{ModelProcess, ModelRun, ModelStartError};
+use halter_core::sandbox::session_sandbox::SandboxProgram;
+
+use crate::support::{Scratch, clock, within_3_seconds, write_program};
+
+/// The system's perl by its own name, since `/usr/bin/perl` starts another program on macOS and
+/// one in this sandbox may not.
+fn perl() -> PathBuf {
+    if cfg!(target_os = "linux") {
+        return PathBuf::from("/usr/bin/perl");
+    }
+    let programs = fs::read_dir("/usr/bin").expect("the system has programs");
+    programs
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with("perl5.") && name.ends_with(|last: char| last.is_ascii_digit())
+        })
+        .expect("macOS has a perl")
+}
+
+#[cfg(target_os = "linux")]
+fn sandbox() -> SandboxProgram {
+    SandboxProgram::Bubblewrap {
+        program: PathBuf::from("bwrap"),
+        version: String::new(),
+        entry: PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sandbox() -> SandboxProgram {
+    SandboxProgram::Seatbelt {
+        entry: PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+    }
+}
+
+/// A run of the perl `script` with the model file `outside/model.gguf`, which holds `weights`. A
+/// socket's path has to be short, so the folder to write to has a short one of its own.
+fn run_of(scratch: &Scratch, script: &str, more: &[&Path]) -> ModelRun {
+    let model = scratch.path("outside/model.gguf");
+    fs::write(&model, "weights").expect("the scratch folder is writable");
+    let run = ModelRun::new(&perl(), &[model], &scratch.path("temp")).expect("each path is there");
+    let model = run.first_file().expect("the run has a file");
+    let paths = [model.into(), run.socket().into()];
+    let arguments = ["-e".into(), script.into()].into_iter().chain(paths);
+    let more = more.iter().map(|&path| OsString::from(path));
+    let arguments: Vec<OsString> = arguments.chain(more).collect();
+    run.with_arguments(arguments)
+}
+
+async fn start(scratch: &Scratch, run: &ModelRun) -> Result<ModelProcess, ModelStartError> {
+    let outside = scratch.path("home/.ssh/id_test");
+    within_3_seconds(ModelProcess::start(&sandbox(), run, &outside, &clock())).await
+}
+
+/// What the program sends to the first who connects to its socket. It has to be there already.
+async fn answer(process: &mut ModelProcess, socket: PathBuf) -> String {
+    let connected = async {
+        loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                return stream;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    let clock = clock();
+    let mut stream = tokio::select! {
+        stream = within_3_seconds(connected) => stream,
+        words = process.ended(&clock) => panic!("the program ended: {words}"),
+    };
+    let mut answer = String::new();
+    let read = stream.read_to_string(&mut answer);
+    read.expect("the program answers");
+    answer
+}
+
+/// Makes the socket, answers the first who connects with `$said`, and waits for the end.
+const SERVE: &str = r#"
+use Socket;
+socket(my $server, PF_UNIX, SOCK_STREAM, 0) or die "socket: $!";
+bind($server, sockaddr_un($ARGV[1])) or die "bind: $!";
+listen($server, 1);
+accept(my $client, $server);
+syswrite($client, $said);
+close($client);
+sleep 60;
+"#;
+
+#[tokio::test]
+async fn a_model_program_reaches_its_model_its_folder_and_its_socket_and_nothing_else() {
+    let scratch = Scratch::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key = scratch.path("home/.ssh/id_test");
+    let tries = format!(
+        r#"my $said = "";
+        sub tried {{ $said .= "$_[0] " if $_[1]; }}
+        my ($model, $socket, $key, $work) = @ARGV;
+        my ($weights_file, $change_file, $new_file, $secret_file, $beside_file, $code_file, $made_file, $users_file, $null_file);
+        tried("model", open($weights_file, "<", $model) && <$weights_file> eq "weights");
+        tried("change-model", open($change_file, ">>", $model));
+        tried("folder", open($new_file, ">", "$ENV{{TMPDIR}}/new") && print $new_file "new");
+        tried("null", open($null_file, ">", "/dev/null") && print $null_file "new");
+        tried("key", open($secret_file, "<", $key));
+        tried("beside-model", opendir($beside_file, $model =~ s|/[^/]*$||r) && grep {{ /other/ }} readdir $beside_file);
+        tried("project", opendir($code_file, $work) && grep {{ /code/ }} readdir $code_file);
+        tried("change-project", open($made_file, ">", "$work/new"));
+        tried("passwords", open($users_file, "<", "/etc/passwd"));
+        use Socket;
+        socket(my $i, PF_INET, SOCK_STREAM, 0);
+        tried("port", connect($i, sockaddr_in({port}, INADDR_LOOPBACK)));
+        socket(my $j, PF_INET, SOCK_STREAM, 0);
+        tried("listen", bind($j, sockaddr_in(0, INADDR_ANY)) && listen($j, 1)
+            && "{system}" eq "macos");
+        socket(my $k, PF_UNIX, SOCK_STREAM, 0);
+        tried("other-socket", connect($k, sockaddr_un("$work/s")));
+        if ("{system}" eq "macos") {{
+            my $child = fork();
+            exit if defined $child && $child == 0;
+            tried("fork", defined $child);
+            for my $about ([38], [49], [14, 1]) {{
+                my $words = "\0" x 1048576;
+                my $size = pack("Q", 1048576);
+                my @asked = (1, @$about, {own});
+                my $failed = syscall(202, pack("i*", @asked), scalar(@asked), $words, $size, 0, 0);
+                tried("process", !$failed && index($words, "sandbox") >= 0);
+            }}
+        }}
+        $said .= join ",", sort grep {{ !/^(PWD|__CF_USER_TEXT_ENCODING)$/ }} keys %ENV;
+        {SERVE}"#,
+        system = std::env::consts::OS,
+        own = std::process::id(),
+    );
+    let work = scratch.path("work");
+    fs::write(work.join("code"), "").unwrap();
+    fs::write(scratch.path("outside/other"), "").unwrap();
+    let _others = std::os::unix::net::UnixListener::bind(work.join("s"));
+    let run = run_of(&scratch, &tries, &[&key, &work]);
+    let mut process = start(&scratch, &run).await.unwrap();
+    let said = answer(&mut process, run.socket()).await;
+    assert_eq!(said, "model folder null HOME,TMPDIR");
+
+    process.stop(&clock()).await;
+    assert!(UnixStream::connect(run.socket()).is_err());
+}
+
+#[tokio::test]
+async fn a_program_that_is_dropped_ends() {
+    let scratch = Scratch::new();
+    let run = run_of(&scratch, &format!("my $said = 'up'; {SERVE}"), &[]);
+    let mut process = start(&scratch, &run).await.unwrap();
+    assert_eq!(answer(&mut process, run.socket()).await, "up");
+    drop(process);
+    let ended = async {
+        while UnixStream::connect(run.socket()).is_ok() {
+            tokio::task::yield_now().await;
+        }
+    };
+    within_3_seconds(ended).await;
+}
+
+#[tokio::test]
+async fn a_program_that_ends_by_itself_leaves_its_last_words() {
+    let scratch = Scratch::new();
+    let script = "$| = 1; print 'no '; print STDERR 'x' x 9000, ' tensor'; exit 1";
+    let mut process = start(&scratch, &run_of(&scratch, script, &[]))
+        .await
+        .unwrap();
+    let words = within_3_seconds(process.ended(&clock())).await;
+    assert!(words.ends_with("xx tensor"), "{words}");
+    assert_eq!(words.len(), 4096);
+    // It says the same when it is asked again.
+    assert_eq!(within_3_seconds(process.ended(&clock())).await, words);
+
+    let printed = run_of(&scratch, "print 'on standard output'", &[]);
+    let mut process = start(&scratch, &printed).await.unwrap();
+    let words = within_3_seconds(process.ended(&clock())).await;
+    assert_eq!(words, "on standard output");
+}
+
+#[tokio::test]
+async fn the_parts_of_a_model_keep_their_names_when_they_are_links() {
+    let scratch = Scratch::new();
+    let blobs = scratch.path("home");
+    let parts = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"];
+    let files = parts.map(|part| {
+        fs::write(blobs.join(format!("blob-{part}")), part).unwrap();
+        let link = scratch.path("outside").join(part);
+        symlink(blobs.join(format!("blob-{part}")), &link).unwrap();
+        link
+    });
+    let run = ModelRun::new(&perl(), &files, &scratch.path("temp")).unwrap();
+    let first = run.first_file().unwrap().to_owned();
+    assert_eq!(first.file_name().unwrap(), parts[0]);
+    let script = "my $second = $ARGV[0] =~ s/00001-/00002-/r;
+        for ($ARGV[0], $second) { open(my $part, '<', $_) or die $!; print <$part>, ' ' }";
+    let run = run.with_arguments(["-e".into(), script.into(), first.into()]);
+    let mut process = start(&scratch, &run).await.unwrap();
+    let words = within_3_seconds(process.ended(&clock())).await;
+    assert_eq!(words, parts.join(" "));
+}
+
+#[test]
+fn a_run_names_only_paths_that_are_there_and_a_socket_that_can_be_reached() {
+    let scratch = Scratch::new();
+    let folder = scratch.path("temp");
+    let missing = [scratch.path("outside/missing.gguf")];
+    assert!(ModelRun::new(&perl(), &missing, &folder).is_err());
+    let deep = folder.join("d".repeat(100));
+    fs::create_dir(&deep).unwrap();
+    let error = ModelRun::new(&perl(), &[], &deep).unwrap_err().to_string();
+    assert!(error.ends_with("is too long for a socket"), "{error}");
+}
+
+#[test]
+fn the_program_is_not_started_where_the_sandbox_lets_something_through() {
+    let scratch = Scratch::new();
+    let key = scratch.path("home/.ssh/id_test");
+    let missing = scratch.path("home/missing");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let open = listener.local_addr().unwrap().port();
+    // Port 0 is one that nothing can listen on.
+    for (port, file, output, errors) in [
+        (
+            open,
+            &key,
+            "connect to a port and read a file outside\n",
+            "",
+        ),
+        (open, &missing, "connect to a port\n", ""),
+        (0, &key, "read a file outside\n", ""),
+        (0, &missing, "\n", "it runs\n"),
+    ] {
+        let ran = Command::new(env!("CARGO_BIN_EXE_halter"))
+            .args(["model-entry", "--port", &port.to_string(), "--file"])
+            .arg(file)
+            .args(["--", "/bin/echo", "it runs"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), output);
+        assert_eq!(String::from_utf8(ran.stderr).unwrap(), errors);
+        assert_eq!(ran.status.success(), !errors.is_empty());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_start_fails_where_the_sandbox_does_not_hold_or_says_nothing() {
+    let scratch = Scratch::new();
+    let run = run_of(&scratch, "print 'it runs'", &[]);
+    let outside = scratch.path("home/.ssh/id_test");
+    let start = |script: &str| {
+        let program = scratch.path("outside/bwrap");
+        write_program(&program, script);
+        let sandbox = SandboxProgram::Bubblewrap {
+            program,
+            version: String::new(),
+            entry: PathBuf::from(env!("CARGO_BIN_EXE_halter")),
+        };
+        let (run, outside) = (&run, &outside);
+        async move {
+            ModelProcess::start(&sandbox, run, outside, &clock())
+                .await
+                .err()
+        }
+    };
+    // Starts what it is given with no sandbox around it.
+    let open = format!(
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_halter")
+    );
+    let could = "connect to a port and read a file outside".to_owned();
+    let failed = within_3_seconds(start(&open)).await;
+    assert_eq!(failed, Some(ModelStartError::DoesNotHold(could)));
+    let failed = within_3_seconds(start("#!/bin/sh\necho no namespaces >&2\nexit 1\n")).await;
+    let said = "no namespaces".to_owned();
+    assert_eq!(failed, Some(ModelStartError::NotStarted(said)));
+}
+
+#[tokio::test]
+async fn a_start_needs_a_file_that_halter_itself_can_read() {
+    let scratch = Scratch::new();
+    let run = run_of(&scratch, "print 'it runs'", &[]);
+    let missing = scratch.path("home/missing");
+    let (sandbox, clock) = (sandbox(), clock());
+    let started = ModelProcess::start(&sandbox, &run, &missing, &clock);
+    let failed = within_3_seconds(started).await.err();
+    assert!(matches!(failed, Some(ModelStartError::NotReady(_))));
+}
