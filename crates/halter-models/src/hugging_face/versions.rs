@@ -1,6 +1,6 @@
 //! Sorts the files of a repository into the versions of its model.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use halter_core::unseen_characters::is_unseen;
 use serde_json::Value;
@@ -50,12 +50,16 @@ impl ModelVersion {
 }
 
 /// The versions of the model whose repository lists the files `listed`, the largest first. One
-/// that lacks a part or a checksum is left out, since it could not be run or checked.
+/// that lacks a part or a checksum is left out, since it could not be run or checked. So is a file
+/// whose path differs from an earlier one only in its capitals, since a Mac keeps both as one file.
 pub(super) fn versions_in(listed: &[Value]) -> Vec<ModelVersion> {
     let mut versions = Vec::new();
     let mut split: BTreeMap<(&str, u32), BTreeMap<u32, RepositoryFile>> = BTreeMap::new();
-    for file in listed.iter().filter_map(model_file) {
-        let (path, file) = file;
+    let mut seen = BTreeSet::new();
+    for (path, file) in listed.iter().filter_map(model_file) {
+        if !seen.insert(path.to_lowercase()) {
+            continue;
+        }
         match part_of(path) {
             Some((name, part, count)) => {
                 split.entry((name, count)).or_default().insert(part, file);
