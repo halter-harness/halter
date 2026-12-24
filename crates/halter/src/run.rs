@@ -34,7 +34,7 @@ use crate::credential_warning::warn_of_credential_files;
 use crate::grant_warning::warn_of_grants;
 use crate::reviewer_choice::{fallback, hidden_keys, reviewer, warn_about_reviewer};
 use crate::sandbox_choice::{sandbox_setting, warn_of_unapplied_settings};
-use crate::skills_setup::FoundAndApproved;
+use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::start_warnings::warn_before_the_start;
 use crate::stored_keys::stored_keys;
 use crate::web_search_setup::AskingAboutSearch;
@@ -133,7 +133,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         policy,
         environment_names: environment_names(),
         gate_environment: gate_environment(),
-        os_sandbox,
+        os_sandbox: sandbox_with(skills_in(extensions.as_ref()), os_sandbox),
         credential_files,
         checkpoints,
         extensions: added.listed_in(extensions),
