@@ -145,6 +145,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Before::Ready(snapshot) => snapshot,
             Before::Ended(end) => return Ok(Some(end)),
         };
+        if !self.open_job_ports().await? {
+            return Ok(Some(EndReason::Cancelled));
+        }
         self.write(Entry::CheckStarted {
             command: command.to_owned(),
             workspace_before,

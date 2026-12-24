@@ -22,6 +22,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
+use crate::sandbox_members::MemberNumbers;
 use crate::sandbox_pause::{Line, ListNumbers, PauseNumbers, PausePipes, Processes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
@@ -41,17 +42,21 @@ const STARTING_PAUSE: Duration = Duration::from_millis(50);
 /// sandbox gets SIGTERM and SIGCONT, and SIGKILL half of `grace` later, so all have ended
 /// before Halter's own kill at `grace`. The status pipe is the one Halter passed at file number
 /// `status_fd`. Over the pipes of `pause` it is asked to stop everything for a while, for which it
-/// gets the system's processes over those of `lists`.
+/// gets the system's processes over those of `lists`. Over those of `members` it is asked whether a
+/// process is in the sandbox.
 pub(crate) fn seatbelt_entry(
     bash_arguments: &[OsString],
     grace: Duration,
     status_fd: i32,
     pause: PauseNumbers,
     lists: ListNumbers,
+    members: MemberNumbers,
 ) -> ExitCode {
-    let pipes = take_status_pipe(status_fd)
-        .and_then(|status| Ok((status, pause.take()?.zip(lists.take()?))));
-    let (mut status, pause) = match pipes {
+    let pipes = take_status_pipe(status_fd).and_then(|status| {
+        let pause = pause.take()?.zip(lists.take()?);
+        Ok((status, pause, members.take()?))
+    });
+    let (mut status, pause, members) = match pipes {
         Ok(pipes) => pipes,
         Err(problem) => return could_not_run(&problem),
     };
@@ -65,6 +70,9 @@ pub(crate) fn seatbelt_entry(
             return could_not_run(&problem);
         }
     };
+    if let Some(members) = members {
+        thread::spawn(move || members.serve());
+    }
     let line_to_halter = pause.as_ref().map(|(pause, _)| pause.line());
     let ended = run(bash_arguments, grace, stop, &mut status, pause);
     let line = match &ended {

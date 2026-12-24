@@ -952,6 +952,11 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    let sandbox = if parts.offers_jobs {
+        parts.sandbox.map(SessionSandbox::with_jobs)
+    } else {
+        parts.sandbox
+    };
     let session = Session {
         checkpoints,
         previewed: None,
@@ -962,13 +967,12 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             unsent: VecDeque::new(),
         },
         id: parts.id,
-        grants: parts
-            .sandbox
+        grants: sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         mask,
         files,
-        shell: match &parts.sandbox {
+        shell: match &sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs.clone()),
         },
@@ -981,7 +985,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         person: parts.person,
         inbox: Inbox {
             jobs: SessionJobs::new(
-                parts.sandbox.filter(|_| parts.offers_jobs),
+                sandbox.filter(|_| parts.offers_jobs),
                 parts.workspace.clone(),
                 outputs,
                 parts.clock.clone(),
@@ -1958,6 +1962,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     ControlFlow::Continue(before) => before,
                     ControlFlow::Break(ends) => return Ok(ends),
                 };
+                if !self.open_job_ports().await? {
+                    self.inbox.jobs.go_on();
+                    return self.end_before(call.id, EndReason::Cancelled).await;
+                }
                 let line = started(&call.id, call.name.clone(), input.clone(), None, before);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
@@ -2733,6 +2741,31 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             TimeLimit::Command(limit)
         }
+    }
+
+    /// Lets the command that starts next reach the ports of running jobs. Returns whether it may
+    /// start: it may not once the user has stopped the prompt.
+    async fn open_job_ports(&mut self) -> Result<bool, SessionError> {
+        let look = self.inbox.jobs.ports_for_a_command();
+        let open = self.unless_stopped(look).await?;
+        let may_start = open.is_some();
+        self.shell.open_job_ports_next(open.unwrap_or_default());
+        Ok(may_start)
+    }
+
+    /// Waits for `work` as [`unless_cancelled`] does.
+    async fn unless_stopped<T>(
+        &mut self,
+        work: impl Future<Output = T>,
+    ) -> Result<Option<T>, SessionError> {
+        let Session {
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        unless_cancelled(work, inbox, log, &*clock, *prompt).await
     }
 
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
