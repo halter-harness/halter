@@ -26,7 +26,8 @@ impl ClosedNames {
                 // Whatever it was may have moved.
                 (Some(_), None) => true,
                 (Some(then), Some(now)) => *then != now,
-                (None, Some(now)) => now != *path,
+                // The way to it can lead through a link, and the rules close both names then.
+                (None, Some(now)) => !self.0.iter().any(|(closed, _)| *closed == now),
                 (None, None) => false,
             })
             .map(|(path, _)| path.as_path())
@@ -58,9 +59,22 @@ mod tests {
 
         fs::remove_file(&later).unwrap();
         symlink("config/secret", &later).unwrap();
+        assert_eq!(closed.first_opened(), None, "that name is closed too");
+        fs::remove_file(&later).unwrap();
+        fs::write(scratch.join("open"), "five").unwrap();
+        symlink("open", &later).unwrap();
         assert_eq!(closed.first_opened(), Some(later.as_path()));
         fs::remove_file(&later).unwrap();
         assert_eq!(closed.first_opened(), None);
+
+        // Made later behind a link that was there, where both names are closed.
+        symlink("config", scratch.join("linked")).unwrap();
+        let [linked, real] = ["linked/key", "config/key"].map(|name| scratch.join(name));
+        let both = ClosedNames::of([&linked, &real]);
+        let one = ClosedNames::of([&linked]);
+        fs::write(&real, "four").unwrap();
+        assert_eq!(both.first_opened(), None);
+        assert_eq!(one.first_opened(), Some(linked.as_path()));
 
         fs::rename(scratch.join("config"), scratch.join("moved")).unwrap();
         assert_eq!(closed.first_opened(), Some(secret.as_path()));
