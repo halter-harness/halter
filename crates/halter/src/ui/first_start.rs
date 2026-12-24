@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use halter_core::clock::Clock;
 use halter_core::key_store::KeyStore;
+use halter_core::sandbox_setting::SandboxSetting;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyEvent;
 use ratatui::crossterm::event::{
@@ -13,8 +14,10 @@ use ratatui::crossterm::event::{
 };
 use tokio::runtime::Handle;
 
+use crate::hub_work::{HubWork, Loading};
 use crate::key_test::KeyTest;
 use crate::model_choices::{ModelChoices, Picked};
+use crate::open_models::DownloadsHere;
 use crate::ui::driver::{FRAME, input_came, wait_for_the_terminal};
 use crate::ui::item_lines::plain;
 use crate::ui::model_page::{Asked, ModelPage};
@@ -30,6 +33,8 @@ pub(crate) struct Machine<'a, Find: Fn() -> (ModelChoices, Option<String>)> {
     pub(crate) store: Option<KeyStore>,
     /// Whether the session has a cost cap, which only a model with known prices can keep.
     pub(crate) has_cost_cap: bool,
+    /// The sandbox of the first session.
+    pub(crate) setting: SandboxSetting,
     /// What the screen's thread waits on for a provider's answer.
     pub(crate) runtime: &'a Handle,
 }
@@ -44,6 +49,9 @@ pub(crate) struct FirstStart {
     /// What came of the last key, a sentence or two.
     note: Option<String>,
     key_test: Option<KeyTest>,
+    /// What runs of the questions to Hugging Face and of the downloads from there.
+    hub: HubWork,
+    loading: Option<Loading>,
 }
 
 /// What a key comes to.
@@ -64,7 +72,14 @@ impl FirstStart {
             top: 0,
             note,
             key_test: None,
+            hub: HubWork::new(),
+            loading: None,
         }
+    }
+
+    /// The downloads that go on once a session is there.
+    pub(crate) fn into_downloads(self) -> HubWork {
+        self.hub
     }
 
     /// Shows the screen until the user picks a model or leaves, or `stop` is set. Returns the
@@ -80,6 +95,7 @@ impl FirstStart {
         let mut changed = true;
         while !stop.load(Ordering::Relaxed) {
             changed |= self.take_tested_key(machine);
+            changed |= self.take_hub_news(machine, clock.now());
             if changed {
                 screen.draw(|frame| self.draw(frame, look, clock.now()))?;
                 changed = false;
@@ -142,6 +158,9 @@ impl FirstStart {
         if !self.page.is_testing_a_key() {
             self.key_test = None;
         }
+        if !self.page.waits_for_the_hub() {
+            self.hub.stop_asking();
+        }
         match asked {
             // There is no profile file yet that the user could open.
             Asked::Nothing | Asked::Edit => {}
@@ -153,12 +172,21 @@ impl FirstStart {
                 ));
             }
             Asked::Use(picked) => return Some(Ends::With(picked)),
+            Asked::FindAgain => self.look_again(machine),
             Asked::LookAgain => {
                 self.look_again(machine);
                 self.page = self.page.clone().with_looked();
             }
             Asked::TestKey(of, key) => {
                 self.key_test = Some(KeyTest::start(machine.runtime, of, key));
+            }
+            Asked::Hub(ask) => self.hub.ask(machine.runtime, machine.setting, ask),
+            Asked::Download(ask) => {
+                if let Err(why) = self.hub.download(machine.runtime, machine.setting, ask) {
+                    self.note = self.page.say_of_the_download(why);
+                }
+                self.set_loading(now);
+                self.look_at_downloads_again();
             }
             Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
@@ -173,7 +201,54 @@ impl FirstStart {
     ) {
         let (choices, problem) = (machine.find)();
         self.page = ModelPage::before_the_first_session(choices);
+        self.page.set_loading(self.loading.clone());
         self.note = problem;
+    }
+
+    /// Takes in what Hugging Face answered and how far the download is. Returns whether the screen
+    /// changed.
+    fn take_hub_news<Find: Fn() -> (ModelChoices, Option<String>)>(
+        &mut self,
+        machine: &Machine<Find>,
+        now: Timestamp,
+    ) -> bool {
+        let answer = self.hub.answer(machine.runtime);
+        let mut changed = answer.is_some();
+        if let Some(answer) = answer {
+            self.page.take_hub_answer(answer);
+        }
+        changed |= self.set_loading(now);
+        let Some(ended) = self.hub.ended(machine.runtime) else {
+            return changed;
+        };
+        self.set_loading(now);
+        self.look_at_downloads_again();
+        match ended {
+            Ok(id) => {
+                if self.page.a_model_came() {
+                    self.look_again(machine);
+                }
+                self.note.get_or_insert(format!("{id} is ready."));
+            }
+            Err(why) => self.note = self.page.say_of_the_download(why),
+        }
+        true
+    }
+
+    /// Notes how far the download is at `now`, and says whether that changed.
+    fn set_loading(&mut self, now: Timestamp) -> bool {
+        let loading = self.hub.loading(now);
+        let changed = loading != self.loading;
+        self.page.set_loading(loading.clone());
+        self.loading = loading;
+        changed
+    }
+
+    fn look_at_downloads_again(&mut self) {
+        let now = self.page.downloads();
+        if let Some(now) = now.and_then(DownloadsHere::looked_at_again) {
+            self.page.set_downloads(now);
+        }
     }
 
     /// Saves the key that its provider has answered about, when it takes it, and shows that
@@ -214,11 +289,13 @@ mod tests {
     use tokio::runtime::{Builder, Runtime};
 
     use super::*;
+    use crate::hub_work::HubAnswer;
     use crate::local_models::WhyNot;
     use crate::model_choices::PickedFor;
     use crate::model_choices::tests::{
         made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
+    use crate::open_models::tests::{made_up_downloads, made_up_offer};
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
     use crate::ui::screen_fixture::{assert_fixture, text};
@@ -318,6 +395,7 @@ mod tests {
         let machine = Machine {
             find: || panic!("nothing asks to look again"),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -354,6 +432,7 @@ mod tests {
         let machine = Machine {
             find: || (with_servers(), None),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -375,6 +454,7 @@ mod tests {
         let machine = Machine {
             find: || panic!("nothing asks to look again"),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: true,
             runtime: runtime.handle(),
         };
@@ -418,6 +498,7 @@ mod tests {
                 (found(), Some("The stored keys can't be used.".to_owned()))
             },
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -447,6 +528,7 @@ mod tests {
         let machine = Machine {
             find: || (found(), None),
             store: Some(KeyStore::in_a_file(&home)),
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -471,6 +553,7 @@ mod tests {
         let machine = Machine {
             find: || (found(), None),
             store: None,
+            setting: SandboxSetting::Os,
             has_cost_cap: false,
             runtime: runtime.handle(),
         };
@@ -489,5 +572,92 @@ mod tests {
         let screen = text(&drawn(&mut start, 100, 30, at(5)));
         assert!(screen.contains("no place to save a key"), "{screen}");
         assert_eq!(press(&mut start, &machine, &[KeyCode::Esc]), None);
+    }
+
+    #[test]
+    fn a_model_is_looked_at_and_downloaded_before_the_first_session() {
+        let runtime = runtime();
+        let with_downloads = || ModelChoices {
+            downloads: Some(made_up_downloads()),
+            ..found()
+        };
+        let machine = Machine {
+            find: || (with_downloads(), None),
+            store: None,
+            setting: SandboxSetting::Os,
+            has_cost_cap: false,
+            runtime: runtime.handle(),
+        };
+        let mut start = started(with_downloads());
+        assert!(!start.take_hub_news(&machine, at(0)), "nothing was asked");
+        press(&mut start, &machine, &[KeyCode::Down; 5]);
+        press(&mut start, &machine, &[KeyCode::Up, KeyCode::Enter]);
+        let screen = text(&drawn(&mut start, 100, 30, at(5)));
+        assert!(screen.contains("Download an open model"), "{screen}");
+
+        let answer = HubAnswer::Looked(Ok(Box::new(made_up_offer())));
+        start.hub = HubWork::that_is_done(&runtime, Some(answer), None);
+        assert!(start.take_hub_news(&machine, at(6)));
+        let screen = text(&drawn(&mut start, 100, 30, at(6)));
+        assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
+
+        // The end of a download does not take the user away from what they look at.
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(())));
+        assert!(start.take_hub_news(&machine, at(7)));
+        let screen = text(&drawn(&mut start, 100, 30, at(7)));
+        assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
+        assert!(screen.contains("Example-Coder-30B is ready."), "{screen}");
+
+        // Once they leave it, the lists are found again.
+        press(&mut start, &machine, &[KeyCode::Esc]);
+        let screen = text(&drawn(&mut start, 100, 30, at(7)));
+        assert!(screen.contains("Choose a model"), "{screen}");
+
+        press(&mut start, &machine, &[KeyCode::Down; 5]);
+        press(&mut start, &machine, &[KeyCode::Up, KeyCode::Enter]);
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Err("It stopped.".to_owned())));
+        assert!(start.take_hub_news(&machine, at(8)));
+        let screen = text(&drawn(&mut start, 100, 30, at(8)));
+        assert!(screen.contains("It stopped."), "{screen}");
+
+        // On the first list a model that came is shown at once.
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(())));
+        assert!(start.take_hub_news(&machine, at(9)));
+        let screen = text(&drawn(&mut start, 100, 30, at(9)));
+        assert!(screen.contains("Choose a model"), "{screen}");
+        assert!(screen.contains("Example-Coder-30B is ready."), "{screen}");
+    }
+
+    #[test]
+    fn a_question_stays_until_the_page_no_longer_waits_and_a_download_is_new_once() {
+        let runtime = runtime();
+        let with_downloads = || ModelChoices {
+            downloads: Some(made_up_downloads()),
+            ..found()
+        };
+        let machine = Machine {
+            find: || (with_downloads(), None),
+            store: None,
+            setting: SandboxSetting::Os,
+            has_cost_cap: false,
+            runtime: runtime.handle(),
+        };
+        let mut start = started(with_downloads());
+        press(&mut start, &machine, &[KeyCode::Down; 5]);
+        press(&mut start, &machine, &[KeyCode::Up, KeyCode::Enter]);
+        press(&mut start, &machine, &[KeyCode::Enter]);
+        assert!(start.page.waits_for_the_hub());
+        let answered = || {
+            let answer = HubAnswer::Looked(Ok(Box::new(made_up_offer())));
+            HubWork::that_is_done(&runtime, Some(answer), Some(Ok(())))
+        };
+        start.hub = answered();
+        press(&mut start, &machine, &[KeyCode::Down]);
+        assert!(start.hub.answer(runtime.handle()).is_some());
+        start.hub = answered();
+        assert!(start.set_loading(at(5)));
+        assert!(!start.set_loading(at(5)));
+        press(&mut start, &machine, &[KeyCode::Esc]);
+        assert!(start.hub.answer(runtime.handle()).is_none());
     }
 }
