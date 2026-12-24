@@ -729,6 +729,20 @@ async fn a_message_joins_a_prompt_whose_check_has_not_run() {
 }
 
 #[tokio::test]
+async fn a_message_after_a_check_that_passed_starts_the_next_prompt() {
+    let kept = without_the_last(1).await;
+    assert_eq!(types(&kept).last().unwrap(), "check_finished");
+    let scratch = stopped_after(&kept);
+    let session = reopened(&scratch, vec![done("Aliases kept.")]);
+
+    let message = Command::Message("Keep the aliases.".to_owned());
+    let (lines, end) = after(session, message).await;
+
+    assert_eq!(end, EndReason::Completed);
+    assert_eq!(lines, ["prompt_ended"]);
+}
+
+#[tokio::test]
 async fn no_turn_starts_while_a_check_from_before_may_still_run() {
     let kept = without_the_last(2).await;
     let scratch = stopped_after(&kept);
