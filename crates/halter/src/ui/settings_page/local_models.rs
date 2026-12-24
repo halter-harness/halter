@@ -100,7 +100,7 @@ mod tests {
     /// The page on its last row, and its words, wherever its rows break.
     fn page(written: &str, session: InForce) -> (SettingsPage, String) {
         let mut page = SettingsPage::new(file(written), session);
-        press_all(&mut page, &[KeyCode::Down; 10]);
+        press_all(&mut page, &[KeyCode::Down; 9]);
         let words = one_row(&page);
         (page, words)
     }
@@ -148,7 +148,7 @@ mod tests {
         let policy = set_by_both.policy.as_mut().unwrap();
         policy.only_local.by_project = true;
         let mut page_of_both = SettingsPage::new(set_by_both, session(true, true));
-        press_all(&mut page_of_both, &[KeyCode::Down; 10]);
+        press_all(&mut page_of_both, &[KeyCode::Down; 9]);
         let words = one_row(&page_of_both);
         assert!(words.contains("so it stays on here"), "{words}");
         assert_eq!(press(&mut page_of_both, KeyCode::Enter), Asked::Nothing);

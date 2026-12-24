@@ -4,14 +4,12 @@ use crate::approval::Question;
 use crate::event::Entry;
 use crate::extensions::HookEnding;
 use crate::grant::Mask;
-use crate::inspection::Fault;
 use crate::job_ending::JobEnding;
 use crate::rewind::masked_failure;
 
 /// The line with every credential that `mask` knows hidden in what it tells of a command's work:
 /// a result, the output of the user's check, the addresses a search returned, the files a question
-/// shows, the failure of a snapshot, why a hook could not start, what ended a background job, what the
-/// commands of an inspection printed and the files it changed.
+/// shows, the failure of a snapshot, why a hook could not start and what ended a background job.
 /// Each can hold a value that a command printed or put in a file's name.
 ///
 /// What the model or the user wrote stays as it was written, a hook's command included. A
@@ -31,22 +29,6 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         }
         Entry::CheckFinished { output, .. } => *output = mask.text(output),
         Entry::JobEnded { ending, .. } => *ending = masked_ending(ending.clone(), mask),
-        Entry::Inspected {
-            findings,
-            dropped,
-            put_back,
-            not_put_back,
-            ..
-        } => {
-            mask_faults(findings, mask);
-            for dropped in dropped {
-                dropped.fault.printed = mask.text(&dropped.fault.printed);
-            }
-            for name in put_back.iter_mut().chain(not_put_back) {
-                *name = mask.text(name);
-            }
-        }
-        Entry::PromptEnded { open_findings, .. } => mask_faults(open_findings, mask),
         Entry::CheckpointFailed { failure, .. } => *failure = masked_failure(failure.clone(), mask),
         Entry::HookFinished {
             ending: HookEnding::NotStarted { reason },
@@ -83,18 +65,10 @@ pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::JobStarted { .. }
-        | Entry::HelperStarted { .. }
-        | Entry::HelperEnded { .. }
-        | Entry::SessionResumed { .. } => {}
+        | Entry::SessionResumed { .. }
+        | Entry::PromptEnded { .. } => {}
     }
     entry
-}
-
-/// Hides every credential that `mask` knows in what the command of each fault printed.
-fn mask_faults(faults: &mut [Fault], mask: &Mask) {
-    for fault in faults {
-        fault.printed = mask.text(&fault.printed);
-    }
 }
 
 /// `ending` with every credential that `mask` knows hidden in the path or the reason it names.
@@ -122,11 +96,9 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
-    use crate::event::{EndReason, ToolStatus, Totals};
+    use crate::event::ToolStatus;
     use crate::extensions::HookTime;
     use crate::grant::mask_for;
-    use crate::inspection::{Broken, DroppedFault, NotShown};
-    use crate::model::Usage;
     use crate::session::finished;
 
     fn deploy_token_mask() -> Mask {
@@ -177,52 +149,6 @@ mod tests {
         };
 
         assert_eq!(output, "signing in with [DEPLOY_TOKEN]\n");
-    }
-
-    #[test]
-    fn a_credential_is_hidden_in_what_an_inspection_printed_and_in_the_files_it_changed() {
-        let fault = |secret: &str| Fault {
-            broken: Broken::Words("it signs in".to_owned()),
-            problem: "It does not sign in.".to_owned(),
-            command: "echo made-up-token".to_owned(),
-            printed: format!("refused: {secret}"),
-        };
-        let line = |secret: &str| Entry::Inspected {
-            helper: 1,
-            points: Vec::new(),
-            findings: vec![fault(secret)],
-            dropped: vec![DroppedFault {
-                because: NotShown::CommandNotRun,
-                fault: fault(secret),
-            }],
-            put_back: vec![format!("{secret}.txt")],
-            not_put_back: vec![format!("{secret}.log")],
-            repository_moved: false,
-            workspace_after: None,
-        };
-        let mask = deploy_token_mask();
-        assert_eq!(
-            masked_line(line("made-up-token"), &mask),
-            line("[DEPLOY_TOKEN]")
-        );
-
-        let nothing = Totals {
-            turns: 0,
-            usage: Usage::default(),
-            cost_usd: None,
-        };
-        let ended = |secret: &str| Entry::PromptEnded {
-            prompt: 1,
-            end: EndReason::Completed,
-            prompt_totals: nothing,
-            session_totals: nothing,
-            helper_totals: None,
-            open_findings: vec![fault(secret)],
-        };
-        assert_eq!(
-            masked_line(ended("made-up-token"), &mask),
-            ended("[DEPLOY_TOKEN]")
-        );
     }
 
     #[test]

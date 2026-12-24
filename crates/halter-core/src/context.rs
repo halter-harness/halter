@@ -449,9 +449,6 @@ impl Messages<'_> {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
-            | Entry::HelperStarted { .. }
-            | Entry::HelperEnded { .. }
-            | Entry::Inspected { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }

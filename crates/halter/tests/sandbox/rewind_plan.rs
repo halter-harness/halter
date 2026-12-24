@@ -315,49 +315,6 @@ async fn what_changed_while_a_job_of_another_session_ran_is_left_alone() {
     assert_eq!(planned.restore, []);
 }
 
-#[tokio::test]
-async fn what_changed_while_another_session_was_inspected_is_left_alone() {
-    let scratch = Scratch::new();
-    let work = scratch.path("work");
-    let [jobs, _] = both_places(&scratch, &find_git().unwrap(), halter());
-    within_3_seconds(jobs.open(&clock())).await.unwrap();
-    let mut own = session(&scratch, "own", "work");
-    let mut inspected = session(&scratch, "inspected", "work");
-    let same = snapshot(&jobs, "own").await;
-    for (second, line) in [
-        (
-            11,
-            serde_json::json!({"type": "helper_started", "helper": 1, "role": "inspector",
-                "model": "m", "record": "helpers/1/record.jsonl", "workspace_before": same}),
-        ),
-        (
-            13,
-            serde_json::json!({"type": "inspected", "helper": 1, "points": [], "findings": [],
-                "dropped": [], "put_back": ["beside"], "repository_moved": false,
-                "workspace_after": same}),
-        ),
-    ] {
-        let entry = serde_json::from_value(line).unwrap();
-        inspected.append(at(second), entry).unwrap();
-    }
-    for (second, name) in [(10, "beside"), (20, "apart")] {
-        begin(&mut own, second, &snapshot(&jobs, "own").await);
-        fs::write(work.join(name), "new").unwrap();
-        end(&mut own, second + 5, &snapshot(&jobs, "own").await);
-    }
-    let lines = read_lines(&sessions(&scratch), "own").unwrap();
-    let now = snapshot(&jobs, "own").await;
-
-    let others =
-        calls_of_other_sessions(&sessions(&scratch), &work, "own", at(0), (&now, at(30))).unwrap();
-    let planned = plan(&jobs, &lines, &now, &others).await.unwrap();
-
-    let restored: Vec<_> = planned.restore.iter().map(|path| &path.path).collect();
-    let left_alone: Vec<_> = planned.left_alone.iter().map(|(path, _)| path).collect();
-    assert_eq!(restored, [&WorkspacePath::new("apart").unwrap()]);
-    assert_eq!(left_alone, [&WorkspacePath::new("beside").unwrap()]);
-}
-
 #[test]
 fn a_call_of_another_session_counts_while_it_may_have_run() {
     let scratch = Scratch::new();

@@ -8,7 +8,7 @@ use halter_core::clock::ManualClock;
 use halter_core::network_use::HostRefusal;
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::shell::{Ending, Shell, ShellRun};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::oneshot;
 
 use crate::server::{NOT_WRITTEN, Place};
 use crate::support::{LIMIT, clock, exit_code, run, within_3_seconds};
@@ -22,10 +22,6 @@ pub(crate) mod pause;
 
 /// How long Halter waits between two looks at what a job's sandbox closes.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);
-
-/// Held by each test whose jobs start processes without end, so that one of them runs at a time.
-/// Together they slow each other down until a pause or an end takes longer than it may.
-static ENDLESS_STARTS: Mutex<()> = Mutex::const_new(());
 
 /// The shell of the job with the number 1.
 fn job_shell(place: &Place) -> Shell {

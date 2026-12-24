@@ -34,8 +34,7 @@ pub(crate) fn tool_findings(
 pub fn has_outside_text(lines: &[Line]) -> bool {
     lines.iter().any(|line| {
         match &line.entry {
-            Entry::ToolCallFinished { outside_text, .. }
-            | Entry::HelperEnded { outside_text, .. } => *outside_text,
+            Entry::ToolCallFinished { outside_text, .. } => *outside_text,
             // A stranger can have written what a picture or a PDF says.
             Entry::PromptStarted { attached, .. } | Entry::UserMessage { attached, .. } => {
                 !attached.is_empty()
@@ -164,17 +163,6 @@ mod tests {
         assert_eq!(found(ToolWord::Free, quiet), []);
         assert_eq!(
             found(ToolWord::Free, vec![read_outside_text()]),
-            [Finding::ToolAsksAfterOutsideText]
-        );
-        let helper = |outside_text| Entry::HelperEnded {
-            helper: 1,
-            outcome: crate::helper_run::HelperOutcome::CutOff,
-            used: crate::totals::session_totals(&[]),
-            outside_text,
-        };
-        assert_eq!(found(ToolWord::Free, vec![helper(false)]), []);
-        assert_eq!(
-            found(ToolWord::Free, vec![helper(true)]),
             [Finding::ToolAsksAfterOutsideText]
         );
         let bill = || crate::message_file::MessageFile {

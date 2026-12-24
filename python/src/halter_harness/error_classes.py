@@ -77,8 +77,6 @@ COUNTED_FOR_CLASS: dict[str, Counted] = {
     "DspyImportError": Counted.LOST,
     "MissingExtraError": Counted.LOST,
     "RegradeError": Counted.LOST,
-    # The adapter could not get ready to save the work at the first "done", so Halter never ran.
-    "NotSaved": Counted.LOST,
     # The sandbox failed. Running out of memory can be the agent's doing, but Harbor and the
     # board count it as lost, and the veto on lost tries covers a candidate that causes more.
     "EnvironmentStartTimeoutError": Counted.LOST,
