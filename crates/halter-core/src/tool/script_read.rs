@@ -78,13 +78,7 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 /// package planted beside a script shows as its folder. A folder that can't be listed lists
 /// nothing, since what it holds is shown, not checked.
 pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
-    let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
-    let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {
-        folders
-            .iter()
-            .map(|folder| fs::canonicalize(folder).unwrap_or(folder.clone()))
-            .collect()
-    });
+    let (workspace, writable) = real_paths(request);
     let mut files: Vec<ReadScript> = Vec::new();
     let mut folders: Vec<PathBuf> = Vec::new();
     for named in &request.paths {
@@ -121,6 +115,16 @@ pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     })
 }
 
+/// The workspace of `request` and the folders a command may write in, with no links in them.
+pub(super) fn real_paths(request: &ScriptRequest) -> (PathBuf, Option<Vec<PathBuf>>) {
+    let real = |folder: &PathBuf| fs::canonicalize(folder).unwrap_or(folder.clone());
+    let writable = request
+        .writable
+        .as_ref()
+        .map(|folders| folders.iter().map(real).collect());
+    (real(&request.workspace), writable)
+}
+
 /// The regular files and folders in `folder`, not links, that changed at or after `since` and
 /// that a command could have written, each a path and whether it is a folder.
 fn changed_in(
@@ -144,7 +148,8 @@ fn changed_in(
         .collect()
 }
 
-fn read_one(
+/// The script file that `named` leads to, with the folder it lies in.
+pub(super) fn read_one(
     workspace: &Path,
     named: &str,
     writable: Option<&[PathBuf]>,
@@ -213,7 +218,7 @@ pub fn read_as_shown(workspace: &Path, file: &ScriptFile) -> Option<Vec<u8>> {
 
 /// Whether a command could write the file at `path`: inside one of `writable`, or with no
 /// folders given, when the operating system lets this process write it or its folder.
-fn may_write(path: &Path, writable: Option<&[PathBuf]>) -> bool {
+pub(super) fn may_write(path: &Path, writable: Option<&[PathBuf]>) -> bool {
     match writable {
         Some(folders) => folders.iter().any(|folder| path.starts_with(folder)),
         None => {
@@ -227,7 +232,7 @@ fn may_write(path: &Path, writable: Option<&[PathBuf]>) -> bool {
 
 /// `path` relative to `workspace` when inside it, absolute otherwise, or none when it is not
 /// UTF-8.
-fn shown_path(workspace: &Path, path: &Path) -> Option<String> {
+pub(super) fn shown_path(workspace: &Path, path: &Path) -> Option<String> {
     let shown = path.strip_prefix(workspace).unwrap_or(path);
     shown.to_str().map(str::to_owned)
 }

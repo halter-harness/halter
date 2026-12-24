@@ -18,8 +18,8 @@ pub enum Question {
         /// The script files the command runs, as they were when the question was asked.
         script_files: Vec<ScriptFile>,
         /// Up to five other files and folders in the script files' folders that changed in
-        /// this session, which an import could load, a folder's path ending in `/`. Shown, not
-        /// tied to the answer.
+        /// this session, which an import could load, a folder's path ending in `/`. Shown, and
+        /// tied to the answer only when a background job ran while the question was open.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed_beside: Vec<String>,
         /// How many more changed beside them than are listed.

@@ -1132,6 +1132,7 @@ fn take_approval<'a>(
             Decision::Allowed => Asked::Allowed(Shown {
                 findings,
                 script_files,
+                beside: None,
             }),
             Decision::Refused => Asked::Refused {
                 findings,
@@ -2369,7 +2370,8 @@ mod tests {
             not_started[0].asked,
             Asked::Allowed(Shown {
                 findings: call_3_findings(),
-                script_files: call_3_script_files()
+                script_files: call_3_script_files(),
+                beside: None,
             })
         );
 

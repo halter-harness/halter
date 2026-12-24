@@ -11,6 +11,7 @@ mod answered_files;
 pub mod edit;
 pub mod edit_step;
 pub mod file_read;
+pub mod files_beside;
 pub(crate) mod job_file;
 pub mod job_output;
 pub(crate) mod kept_ends;

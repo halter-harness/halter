@@ -40,8 +40,8 @@ use crate::approval::{
 };
 use crate::boundary::Boundary;
 use crate::call_gate::{
-    CallGate, Earlier, GateStep, REFUSED_LOSS_NOT_SHOWN, REFUSED_SCRIPTS_UNREAD, findings_text,
-    refused_command, refused_tool_call, scripts_changed,
+    CallGate, Earlier, GateStep, REFUSED_CHANGED_BESIDE, REFUSED_LOSS_NOT_SHOWN,
+    REFUSED_SCRIPTS_UNREAD, findings_text, refused_command, refused_tool_call, scripts_changed,
 };
 use crate::changed_profile::{ChangedProfile, profile_now};
 use crate::checkpoint_store::difference::SnapshotPair;
@@ -99,6 +99,7 @@ use crate::session_checkpoints::{CheckpointSetup, SessionCheckpoints};
 use crate::sha256::sha256_hex;
 use crate::tool::edit::EditInput;
 use crate::tool::edit_step::{EditReply, EditRequest, EditStep};
+use crate::tool::files_beside::{FileBeside, changed_since};
 use crate::tool::live_output::{Dropped, LiveOutput, Piece};
 use crate::tool::output_file::{OutputFolder, OutputLimits};
 use crate::tool::script_read::ReadScript;
@@ -2215,12 +2216,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ControlFlow::Continue(reaches) => reaches,
             ControlFlow::Break(over) => return Ok(ControlFlow::Break(over)),
         };
-        // An answer covers the script files as the question showed them, so each is
-        // read again just before the call starts.
+        // An answer covers the script files as the question showed them, and no change that a job
+        // made beside them since. So both are read again just before the call starts.
         if let Some(shown) = shown
-            && let Some(text) = self
-                .scripts_not_as_shown(command, &shown.script_files)
-                .await
+            && let Some(text) = self.scripts_not_as_shown(command, &shown).await
         {
             self.inbox.jobs.go_on();
             self.refuse(call_id, text).await?;
@@ -2344,12 +2343,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             starts,
             ..
         } = gated;
-        let ScriptsSeen {
-            files: script_files,
-            changed_beside,
-            more_changed_beside,
-            runs_unshown_code,
-        } = match self.script_files(command).await {
+        let (
+            beside,
+            ScriptsSeen {
+                files: script_files,
+                changed_beside,
+                more_changed_beside,
+                runs_unshown_code,
+            },
+        ) = match self.code_to_show(command).await {
             Ok(seen) => seen,
             Err(problem) => {
                 let text = REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem);
@@ -2393,9 +2395,46 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let shown = Shown {
             findings,
             script_files,
+            beside,
         };
         self.decide(call_id, AskedAbout::Command, shown, decided, waited)
             .await
+    }
+
+    /// What a question shows about the code `command` runs, and what lies beside its script files
+    /// when a job runs that could change it before the answer. Under `allow` nobody looks, so the
+    /// latter is left out. It is read first, so a change between the two counts as one after the
+    /// question.
+    async fn code_to_show(
+        &self,
+        command: &str,
+    ) -> Result<(Option<Vec<FileBeside>>, ScriptsSeen), String> {
+        let job_runs = self.inbox.jobs.running().next().is_some();
+        let beside = if job_runs && self.gate.when_asked != WhenAsked::Allow {
+            Some(self.files_beside(command).await?)
+        } else {
+            None
+        };
+        Ok((beside, self.script_files(command).await?))
+    }
+
+    /// What changed in this session beside the script files `command` runs.
+    async fn files_beside(&self, command: &str) -> Result<Vec<FileBeside>, String> {
+        let paths = named_script_files(command).paths;
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.shell
+            .files_beside(&self.workspace, paths, self.started_at())
+            .await
+    }
+
+    /// The session's start, in seconds and nanoseconds since 1970.
+    fn started_at(&self) -> (i64, i64) {
+        (
+            self.started.as_second(),
+            i64::from(self.started.subsec_nanosecond()),
+        )
     }
 
     /// The script files `command` runs, as they are now, read where its commands run, with
@@ -2410,13 +2449,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 ..ScriptsSeen::default()
             });
         }
-        let since = (
-            self.started.as_second(),
-            i64::from(self.started.subsec_nanosecond()),
-        );
         let read = self
             .shell
-            .read_scripts(&self.workspace, named.paths, since)
+            .read_scripts(&self.workspace, named.paths, self.started_at())
             .await?;
         let holds_credential = |script: &&ReadScript| self.mask.text(&script.path) != script.path;
         if let Some(script) = read.files.iter().find(holds_credential) {
@@ -2452,12 +2487,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
     }
 
-    /// The result of a call whose script files are no longer as the question showed them,
-    /// `shown`, or none when each is as it was.
-    async fn scripts_not_as_shown(&self, command: &str, shown: &[ScriptFile]) -> Option<String> {
-        match self.script_files(command).await {
-            Ok(now) => scripts_changed(shown, &now.files),
-            Err(problem) => Some(REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem)),
+    /// The result of a call whose script files are no longer as the question showed them, `shown`,
+    /// or beside which something changed while a job ran. None when all is as it was.
+    async fn scripts_not_as_shown(&self, command: &str, shown: &Shown) -> Option<String> {
+        let unread = |problem: String| Some(REFUSED_SCRIPTS_UNREAD.replace("{problem}", &problem));
+        let now = match self.script_files(command).await {
+            Ok(now) => now,
+            Err(problem) => return unread(problem),
+        };
+        if let Some(text) = scripts_changed(&shown.script_files, &now.files) {
+            return Some(text);
+        }
+        let before = shown.beside.as_ref()?;
+        match self.files_beside(command).await {
+            Ok(now) => changed_since(before, &now)
+                .map(|path| REFUSED_CHANGED_BESIDE.replace("{path}", path)),
+            Err(problem) => unread(problem),
         }
     }
 
@@ -2637,6 +2682,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Decision::Allowed => Asked::Allowed(Shown {
                 findings,
                 script_files,
+                beside: None,
             }),
             Decision::Refused => Asked::Refused {
                 findings,
@@ -3914,6 +3960,9 @@ pub(crate) enum Asked {
 pub(crate) struct Shown {
     pub(crate) findings: Vec<Finding>,
     pub(crate) script_files: Vec<ScriptFile>,
+    /// What lay beside the script files then, when a job ran that could change it. A question that
+    /// a resume opens again has none, since no job outlives the session it started in.
+    pub(crate) beside: Option<Vec<FileBeside>>,
 }
 
 /// What a question shows about the code a command runs.
