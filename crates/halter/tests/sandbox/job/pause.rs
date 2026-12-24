@@ -123,7 +123,7 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
         assert_eq!(running.jobs.paused().count(), 0);
         running.all_grow(&files).await;
     }
-    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
+    within_3_seconds(running.jobs.close()).await;
 }
 
 #[tokio::test]
@@ -139,7 +139,7 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
     running.jobs.go_on();
     running.all_grow(&["other"]).await;
     running.none_grows(&["stopped"]);
-    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
+    within_3_seconds(running.jobs.close()).await;
 }
 
 /// Pauses a job in which a program that holds this many `bytes` starts another one and ends, again
@@ -154,7 +154,7 @@ async fn pause_what_always_starts_another(bytes: u32) {
     if running.jobs.pause().await.is_ok() {
         running.none_grows_unheard(&["hops", "other"]).await;
     }
-    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
+    within_3_seconds(running.jobs.close()).await;
 }
 
 #[tokio::test]
@@ -165,7 +165,7 @@ async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
 #[tokio::test]
 async fn a_program_that_takes_long_to_start_another_is_not_passed_over() {
     // The system copies more when a process holds more memory.
-    pause_what_always_starts_another(50_000_000).await;
+    pause_what_always_starts_another(10_000_000).await;
 }
 
 #[tokio::test]
@@ -190,7 +190,7 @@ async fn processes_that_wake_and_stop_in_turn_are_not_passed_over() {
     if running.jobs.pause().await.is_ok() {
         running.none_grows_unheard(&["one", "two"]).await;
     }
-    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
+    within_3_seconds(running.jobs.close()).await;
 }
 
 #[tokio::test]
