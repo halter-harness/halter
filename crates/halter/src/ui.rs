@@ -47,6 +47,7 @@ mod reply_text;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
+mod running_jobs;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;
@@ -2159,6 +2160,7 @@ mod tests {
         use halter_core::event::SessionChange;
         use halter_core::receipt::RewindKind;
         use halter_core::rewind::RewindTo;
+        use halter_core::rewind_plan::Include;
 
         for decision in [Decision::Allowed, Decision::Refused] {
             assert_eq!(
@@ -2179,7 +2181,10 @@ mod tests {
         let to = RewindTo {
             target: 8,
             kind: RewindKind::Files,
-            include_interrupted: true,
+            include: Include {
+                interrupted: true,
+                job_changes: false,
+            },
         };
         let change = SessionChange {
             hosts_taken_back: vec!["files.example".to_owned()],
