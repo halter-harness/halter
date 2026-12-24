@@ -15,7 +15,7 @@ use halter_core::clock::SystemClock;
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::Jobs;
 
-use super::numbered_job_shell;
+use super::{ENDLESS_STARTS, numbered_job_shell};
 use crate::server::Place;
 use crate::support::{Scratch, within_3_seconds};
 
@@ -191,6 +191,7 @@ async fn such_a_program_ends_beside_hundreds_of_others() {
 /// Runs `command`, which writes "left" to the pipe `held`, in a job that goes on after it. Checks that
 /// nothing that holds the pipe outlives the job.
 async fn ends_with_its_job(command: &str) {
+    let _turn = ENDLESS_STARTS.lock().await;
     let place = Place::new();
     let lines = lines_of_pipe(&place.path("work/held"));
     let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);

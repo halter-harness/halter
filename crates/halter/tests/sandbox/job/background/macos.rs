@@ -7,6 +7,7 @@ use std::time::Duration;
 use halter_core::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 
 use super::{STARTS_SUCCESSORS, Started, lines_of_pipe, nothing_holds_it};
+use crate::job::ENDLESS_STARTS;
 use crate::server::Place;
 
 /// Opens the pipes that Halter passes on, each for reading and writing. So none of them is ever
@@ -28,6 +29,7 @@ const GRACE_MS: u128 = 6000;
 
 #[test]
 fn a_program_that_always_starts_its_successor_ends_when_no_list_comes() {
+    let _turn = ENDLESS_STARTS.blocking_lock();
     let place = Place::new();
     let lines = lines_of_pipe(&place.path("work/held"));
     let entry = Path::new(env!("CARGO_BIN_EXE_halter"));
