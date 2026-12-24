@@ -3672,6 +3672,11 @@ impl Commands {
 }
 
 impl<C: Clock + Clone + 'static> Inbox<C> {
+    /// Whether a command can still come. One that was held outlives the last sender.
+    fn has_more(&self) -> bool {
+        self.open || !self.commands.held.is_empty()
+    }
+
     /// Resolves with a cancel or a close that comes while no prompt runs, and never once no command
     /// can come. Every other command is held for `receive`.
     async fn stopped_while_idle(&mut self) {
@@ -3707,7 +3712,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
         if self.take_cancel() {
             return Some(Arrival::Cancel);
         }
-        while self.open {
+        while self.has_more() {
             tokio::select! {
                 biased;
                 command = self.commands.receive() => match command {
@@ -3759,7 +3764,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// Waits, while no prompt runs, for the next prompt's text or a rewind. Returns none once the
     /// session is to end: after a close, or once every sender is gone. A cancel is dropped.
     async fn next_while_idle(&mut self) -> Option<WhileIdle> {
-        while self.open && !self.closing {
+        while self.has_more() && !self.closing {
             let command = tokio::select! {
                 biased;
                 command = self.commands.receive() => command,
@@ -3791,7 +3796,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
     /// Waits for the person to say what happens to a prompt that was cut off. Returns none once
     /// the session is to end with nothing chosen: after a close, or once every sender is gone.
     async fn next_choice(&mut self) -> Option<WithCutOff> {
-        while self.open {
+        while self.has_more() {
             let command = tokio::select! {
                 biased;
                 command = self.commands.receive() => command,

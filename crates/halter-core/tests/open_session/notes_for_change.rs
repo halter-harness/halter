@@ -206,6 +206,41 @@ async fn a_cancel_stops_the_notes_and_what_came_meanwhile_is_done_after_them() {
 }
 
 #[tokio::test]
+async fn a_message_sent_during_the_notes_is_answered_though_no_sender_is_left() {
+    let scratch = Scratch::new();
+    let model = HeldModel {
+        script: ScriptedModel::new(long_prompt(vec![done("the notes"), done("second")])),
+        permits: Arc::new(Semaphore::new(6)),
+        called: Arc::new(Semaphore::new(0)),
+    };
+    let mut session = after_a_long_prompt(setup(&scratch), model.clone()).await;
+    let ask = Command::WriteNotesFor(Box::new(to_a_window_of(50_000)));
+    session.send(ask).await;
+    within_patience(model.called.acquire_many(7))
+        .await
+        .unwrap()
+        .forget();
+    session
+        .send(Command::Message("second prompt".to_owned()))
+        .await;
+    let model_goes_on = async {
+        // The session sees that no sender is left before its notes are there.
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        model.permits.add_permits(2);
+    };
+    let (ended, ()) =
+        within_patience(async { tokio::join!(session.handle.finish(), model_goes_on) }).await;
+    ended.unwrap();
+    let requests = model.script.requests();
+    assert_eq!(
+        requests.last().unwrap().messages.last(),
+        Some(&user("second prompt"))
+    );
+}
+
+#[tokio::test]
 async fn a_close_stops_the_notes_and_ends_the_session() {
     let scratch = Scratch::new();
     let model = HeldModel {
