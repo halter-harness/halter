@@ -319,9 +319,9 @@ class HalterAgent(BaseInstalledAgent):
         One that can't be made is left out with a warning, so the session keeps its own trace.
         """
         traces = {}
-        for path in sorted((session / "helpers").glob("*.jsonl")):
+        for path in sorted((session / "helpers").glob("*/record.jsonl")):
             try:
-                traces[int(path.stem)] = trace_from_record(read_record(path))
+                traces[int(path.parent.name)] = trace_from_record(read_record(path))
             except (*NOT_TRACED, ValueError) as error:
                 self.logger.warning("no trace for the helper's record %s: %s", path, error)
         return traces

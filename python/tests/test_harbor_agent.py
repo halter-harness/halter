@@ -536,13 +536,12 @@ def test_a_trace_holds_those_of_the_helpers_and_does_without_a_damaged_one(
     setup_files: dict[str, Path],
 ) -> None:
     session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d97"
-    helpers = session / "helpers"
-    helpers.mkdir(parents=True)
+    for name in ("1", "2", "3", "notes"):
+        (session / "helpers" / name).mkdir(parents=True)
+        shutil.copy(RECORD, session / "helpers" / name / "record.jsonl")
+    (session / "helpers/1/record.jsonl").write_text("{}\n")
+    (session / "helpers/3/record.jsonl").write_text('{"type": "session_started"}\n')
     shutil.copy(RECORD.with_name("helper_record.jsonl"), session / "record.jsonl")
-    shutil.copy(RECORD, helpers / "2.jsonl")
-    (helpers / "1.jsonl").write_text("{}\n")
-    (helpers / "3.jsonl").write_text('{"type": "session_started"}\n')
-    shutil.copy(RECORD, helpers / "notes.jsonl")
     make_agent(setup_files).populate_context_post_run(AgentContext())
     trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())
     nested = trace["subagent_trajectories"]

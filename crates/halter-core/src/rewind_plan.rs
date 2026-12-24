@@ -709,7 +709,7 @@ mod tests {
         };
         let helper = |role: &str, before: Option<&str>| {
             let line = json!({"type": "helper_started", "helper": 1, "role": role, "model": "m",
-                "record": "helpers/1.jsonl"});
+                "record": "helpers/1/record.jsonl"});
             named(line, "workspace_before", before)
         };
         let inspected = |after: &str| {

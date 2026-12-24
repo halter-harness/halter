@@ -485,10 +485,10 @@ fn the_helper_record_holds_each_role_and_how_each_helper_ended() {
     assert_eq!(
         started,
         [
-            (1, HelperRole::Explorer, "helpers/1.jsonl", false),
-            (2, HelperRole::Inspector, "helpers/2.jsonl", true),
-            (3, HelperRole::Inspector, "helpers/3.jsonl", true),
-            (4, HelperRole::Advisor, "helpers/4.jsonl", false),
+            (1, HelperRole::Explorer, "helpers/1/record.jsonl", false),
+            (2, HelperRole::Inspector, "helpers/2/record.jsonl", true),
+            (3, HelperRole::Inspector, "helpers/3/record.jsonl", true),
+            (4, HelperRole::Advisor, "helpers/4/record.jsonl", false),
         ]
     );
     let ended: Vec<_> = lines
