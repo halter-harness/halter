@@ -79,8 +79,7 @@ async fn a_server_and_a_command_cannot_ask_how_the_other_or_halter_was_started()
     let holder = server.does("echo $PPID").await;
     let holder = holder.lines().next().expect("a process id");
 
-    // Not the whole token, since another test looks for that on every command line of the machine.
-    let look = look_for_in_the_start_of(&TOKEN[..TOKEN.len() - 1], holder);
+    let look = look_for_in_the_start_of(TOKEN, holder);
     let plain = run(&mut place.scratch.unsandboxed(), &look).await;
     assert_eq!(plain.output, "exit code 0\nshown\nshown\n");
     let from_a_command = place.command(&look).await;

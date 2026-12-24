@@ -69,6 +69,8 @@ pub(crate) struct Place {
     pub(crate) paths: SessionPaths,
     pub(crate) policy: Policy,
     access: WorkspaceAccess,
+    /// The value of the credential `TOKEN_NAME`.
+    token: &'static str,
     /// What makes the sandboxes.
     pub(crate) program: SandboxProgram,
 }
@@ -114,6 +116,7 @@ impl Place {
             paths,
             policy: Policy::default(),
             access: WorkspaceAccess::Writable,
+            token: TOKEN,
             program: program(),
         }
     }
@@ -160,7 +163,7 @@ impl Place {
             ("PATH".into(), self.search_path()),
             ("HOME".into(), self.paths.home.clone().into()),
             ("GOPATH".into(), self.path("work/go").into()),
-            (TOKEN_NAME.into(), TOKEN.into()),
+            (TOKEN_NAME.into(), self.token.into()),
             ("EXAMPLE_OTHER_TOKEN".into(), "another-made-up-token".into()),
         ]
     }
@@ -688,16 +691,22 @@ async fn the_secrets_of_a_server_are_hidden_in_what_it_wrote() {
 
 #[tokio::test]
 async fn a_credential_is_on_no_command_line_of_the_machine() {
-    let place = Place::new();
+    let mut place = Place::new();
+    // Other tests put theirs on a command line, as a word to look for or in a host's name.
+    place.token = "a-token-for-no-command-line";
     let mut settings = place.settings();
     settings.credentials = vec![TOKEN_NAME.to_owned()];
     let mut server = place.start(&settings);
-    assert_eq!(server.does("true").await, "0");
+    let given = server.does(&format!("echo ${TOKEN_NAME}")).await;
+    assert_eq!(given, format!("{}\n0", place.token));
     let listed = Command::new("ps").args(["axww", "-o", "args="]).output();
     let listed = String::from_utf8_lossy(&listed.unwrap().stdout).into_owned();
     assert!(listed.contains("program-entry"));
     // Only these lines, since the rest names what else runs on the machine.
-    let told: Vec<_> = listed.lines().filter(|line| line.contains(TOKEN)).collect();
+    let told: Vec<_> = listed
+        .lines()
+        .filter(|line| line.contains(place.token))
+        .collect();
     assert!(told.is_empty(), "{told:?}");
     server.end().await;
 }

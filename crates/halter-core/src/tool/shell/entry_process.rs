@@ -318,6 +318,8 @@ mod tests {
     use std::future::pending;
     use std::path::PathBuf;
 
+    use command_fds::CommandFdExt;
+
     use super::*;
     use crate::clock::ManualClock;
 
@@ -375,7 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn modes_that_start_at_the_same_moment_all_start() {
-        let (started, mut all_started) = tokio::sync::mpsc::channel::<()>(1);
+        let (started, mut all_started) = tokio::sync::mpsc::channel(8);
         for _ in 0..8 {
             let started = started.clone();
             let runtime = tokio::runtime::Handle::current();
@@ -384,14 +386,20 @@ mod tests {
             std::thread::spawn(move || {
                 let _entered = runtime.enter();
                 for _ in 0..10 {
-                    drop(mode("read -r"));
+                    let mut program = Command::new("/bin/bash");
+                    program.args(["-c", "read -r"]);
+                    // As a sandbox is started. Without a file to pass on, macOS starts a process in
+                    // one step, with no pipe to wait on.
+                    let passed = fs::File::open("/dev/null").unwrap();
+                    program.preserved_fds(vec![passed.into()]);
+                    drop(EntryProcess::start(&mut program).unwrap());
                 }
-                drop(started);
+                started.try_send(()).unwrap();
             });
         }
-        drop(started);
-        // It gives nothing, and ends once every thread is through.
-        assert_eq!(soon(all_started.recv()).await, None);
+        for _ in 0..8 {
+            soon(all_started.recv()).await.unwrap();
+        }
     }
 
     #[tokio::test]
