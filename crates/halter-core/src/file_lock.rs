@@ -104,6 +104,8 @@ mod tests {
         assert!(!leads_to(&path, &opened).unwrap());
         assert!(leads_to(&path, lock.file()).unwrap());
         assert!(FileLock::try_take(&path).unwrap().is_none());
+        // A place that can't be looked at is a failure and no deleted file.
+        assert!(leads_to(&path.join("inside-a-file"), &opened).is_err());
         fs::remove_file(&path).unwrap();
     }
 }
