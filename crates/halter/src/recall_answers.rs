@@ -9,10 +9,11 @@ use halter_core::clock::{Clock, SystemClock};
 use halter_core::profile::Profile;
 use halter_core::recall::{Asked, RecalledSession, RecalledView};
 use halter_core::record::read_lines;
+use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use serde::Deserialize;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::exit::Outcome;
 use crate::model_catalog::Wanted;
 use crate::price_list;
@@ -44,7 +45,12 @@ pub(crate) fn recall_answers(profile_path: &Path, sessions: &Path) -> Outcome {
         Ok(read) => read,
         Err(outcome) => return outcome,
     };
-    let model = match Adapter::new(&profile.model, None) {
+    let no_session = ForSession {
+        id: "of recall-answers",
+        setting: SandboxSetting::Os,
+        stored: None,
+    };
+    let model = match Adapter::new(&profile.model, &no_session) {
         Ok(model) => model,
         Err(problem) => return Outcome::CannotRun(problem),
     };
