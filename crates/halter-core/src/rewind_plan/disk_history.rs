@@ -10,6 +10,7 @@ use crate::checkpoint_store::difference::SnapshotPair;
 use crate::event::{Entry, Line};
 use crate::helper_run::HelperRole;
 use crate::job_ending::JobEnding;
+use crate::tool::EDIT_TOOL;
 
 /// The stretches between a session's snapshots, in the order they happened.
 #[derive(Debug)]
@@ -41,13 +42,17 @@ pub(super) struct Stretch {
     pub(super) whose: Whose,
     /// The numbers of the session's background jobs that ran at some moment of it.
     pub(super) jobs: Vec<u32>,
+    /// Whether it is a call of the edit tool, which writes what the model gave it.
+    pub(super) is_edit: bool,
 }
 
 /// Whose changes a stretch holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Whose {
-    /// Those of a call of the session, or of a rewind of it.
+    /// Those of a call of the session.
     Session(Span),
+    /// Those of a rewind of the session, which Halter made itself.
+    Rewind(Span),
     /// Those of a call or a rewind that was cut off, and of anyone who changed a file before a
     /// later process took its second snapshot. Or those of an inspection that Halter could not all
     /// put back, and of anyone who changed a file meanwhile.
@@ -123,6 +128,8 @@ struct Begun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum What {
     Call,
+    /// A call of the edit tool.
+    Edit,
     /// A run of the user's check. When Halter dies as it runs, no line ever ends it.
     Check,
     /// An inspection of the work. Halter puts back what it changed, and when Halter dies as it runs,
@@ -323,10 +330,11 @@ impl Reader {
                     before: workspace_before.clone(),
                     began: line_before,
                     began_by: line.ts,
-                    what: match line.entry {
+                    what: match &line.entry {
                         Entry::RewindStarted { .. } => What::Rewind,
                         Entry::CheckStarted { .. } => What::Check,
                         Entry::HelperStarted { .. } => What::Inspection,
+                        Entry::ToolCallStarted { name, .. } if name == EDIT_TOOL => What::Edit,
                         _ => What::Call,
                     },
                 });
@@ -343,7 +351,7 @@ impl Reader {
             } => {
                 // A call that never started, or can't write, has no snapshot and changed nothing.
                 let is_call_or_rewind = |begun: &mut Begun| match begun.what {
-                    What::Call | What::Rewind => true,
+                    What::Call | What::Edit | What::Rewind => true,
                     What::Check | What::Inspection => false,
                 };
                 if let Some(begun) = self.unfinished.take_if(is_call_or_rewind) {
@@ -397,10 +405,14 @@ impl Reader {
                     Whose::BesideJobs(span)
                 }
             }
+            (Some(_), false) if begun.what == What::Rewind => Whose::Rewind(span),
             (Some(_), false) => Whose::Session(span),
         };
         if let Some(after) = after {
             self.add(after, whose, (begun.began, ended));
+            if let Some(stretch) = self.stretches.last_mut() {
+                stretch.is_edit = begun.before.is_some() && begun.what == What::Edit;
+            }
         }
     }
 
@@ -533,6 +545,7 @@ impl Reader {
                 },
                 whose,
                 jobs: jobs.into_iter().collect(),
+                is_edit: false,
             });
         }
     }
