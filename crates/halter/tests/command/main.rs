@@ -19,6 +19,10 @@ mod credential_question;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod dialog;
 mod explorer;
+// The tests inside the library need the same, and this program can't reach what is only for those.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../../halter-core/src/sandbox/free_port.rs"]
+mod free_port;
 mod gate_verdicts;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod given_more;
@@ -26,6 +30,8 @@ mod given_more;
 mod hooks;
 mod inspect;
 mod instructions;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod jobs;
 mod keep_awake;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod local_model;

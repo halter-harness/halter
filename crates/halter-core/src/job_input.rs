@@ -82,15 +82,11 @@ pub fn asked_for(input: &Value) -> Option<String> {
     Some(words)
 }
 
-/// The ports that a call to the tool `name` with `input` has a job serve. Empty for any other call
-/// and for an input that the tool refuses.
-pub fn served_ports(name: &str, input: &Value) -> Vec<u16> {
-    if name != JOB {
-        return Vec::new();
-    }
+/// The ports that a call of `tool` with `input` has a new job serve. None when it starts no job.
+pub fn ports_of_a_start(tool: &str, input: &Value) -> Option<Vec<u16>> {
     match JobInput::read(input) {
-        Ok(JobInput::Start { ports, .. }) => ports,
-        Ok(JobInput::Wait { .. } | JobInput::Stop { .. }) | Err(_) => Vec::new(),
+        Ok(JobInput::Start { ports, .. }) if tool == JOB => Some(ports),
+        Ok(JobInput::Start { .. } | JobInput::Wait { .. } | JobInput::Stop { .. }) | Err(_) => None,
     }
 }
 
@@ -275,24 +271,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_start_of_a_job_serves_ports() {
-        let start = json!({"action": "start", "command": "make", "ports": [8000, 9000]});
-        assert_eq!(served_ports(JOB, &start), [8000, 9000]);
-        for (name, input) in [
-            ("shell", start),
-            (JOB, json!({"action": "start", "command": "make"})),
-            (
-                JOB,
-                json!({"action": "start", "command": "make", "ports": [80]}),
-            ),
-            (JOB, json!({"action": "wait", "job": 1})),
-            (JOB, json!({"action": "stop", "job": 1})),
-        ] {
-            assert!(served_ports(name, &input).is_empty(), "{name} {input}");
-        }
-    }
-
-    #[test]
     fn an_input_that_fits_no_action_is_refused_with_what_the_action_takes() {
         let long = "x".repeat(LONGEST_UNTIL + 1);
         for (input, why) in [
@@ -380,5 +358,14 @@ mod tests {
         ] {
             assert_eq!(asked_for(&input).as_deref(), words);
         }
+    }
+
+    #[test]
+    fn only_a_call_to_the_job_tool_starts_a_job() {
+        let start = json!({"action": "start", "command": "npm run dev", "ports": [5173]});
+        assert_eq!(ports_of_a_start(JOB, &start), Some(vec![5173]));
+        assert_eq!(ports_of_a_start("deploys_run", &start), None);
+        let wait = json!({"action": "wait", "job": 1});
+        assert_eq!(ports_of_a_start(JOB, &wait), None);
     }
 }

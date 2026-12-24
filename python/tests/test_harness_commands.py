@@ -133,6 +133,9 @@ def test_halter_goes_on_with_its_one_session_and_takes_a_prompt_once_the_last_ha
     assert harness.resume("Continue.", "") == ["/bin/it", "resume", "s1"]
     record.write_text('{"type": "prompt_started"}\n{"type": "prompt_ended"}\n')
     assert harness.resume("More.", "") == ["/bin/it", "resume", "s1", "More."]
+    ended = record.read_text()
+    record.write_text(ended + '{"type": "job_ended"}\n{"type": "checkpoint_failed"}\n')
+    assert harness.resume("More.", "") == ["/bin/it", "resume", "s1", "More."]
     record.write_text("not a line\n{}\n")
     with pytest.raises(SaidNothing, match="cannot be read"):
         harness.last_message("")

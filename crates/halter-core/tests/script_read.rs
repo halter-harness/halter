@@ -148,7 +148,7 @@ fn with_no_folders_given_a_file_in_a_folder_one_may_write_is_read() {
 }
 
 #[test]
-fn a_named_pipe_gives_nothing_and_is_never_opened() {
+fn a_named_pipe_fails_the_read_and_is_never_opened() {
     let workspace = folder();
     let made = Command::new("mkfifo")
         .arg(workspace.join("run.sh"))
@@ -161,7 +161,7 @@ fn a_named_pipe_gives_nothing_and_is_never_opened() {
         &["./run.sh"],
         Some(vec![workspace.clone()]),
     ));
-    assert_eq!(read, Ok(Vec::new()));
+    assert_eq!(read, Err("run.sh is a named pipe".to_owned()));
 }
 
 #[test]
@@ -214,6 +214,10 @@ fn files_and_folders_beside_a_script_that_changed_since_the_start_are_listed() {
         workspace.join("scripts/link.py"),
     )
     .unwrap();
+    let made = Command::new("mkfifo")
+        .arg(workspace.join("scripts/pipe.py"))
+        .status();
+    assert!(made.expect("mkfifo starts").success());
     fs::write(workspace.join("top.py"), "w = 4\n").unwrap();
     let mut asked = request(
         &workspace,
@@ -223,7 +227,10 @@ fn files_and_folders_beside_a_script_that_changed_since_the_start_are_listed() {
 
     let read = read_scripts(&asked).expect("the files are read");
     // A package planted beside the script shows as its folder.
-    assert_eq!(read.changed_beside, ["scripts/sub/", "scripts/util.py"]);
+    assert_eq!(
+        read.changed_beside,
+        ["scripts/pipe.py", "scripts/sub/", "scripts/util.py"]
+    );
     assert_eq!(read.more_changed_beside, 0);
 
     asked.changed_since = (i64::MAX, 0);

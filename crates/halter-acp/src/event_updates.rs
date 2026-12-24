@@ -1,6 +1,7 @@
 //! What the editor is told of each thing a session does.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{ContentChunk, MessageId, SessionUpdate, StopReason};
@@ -12,7 +13,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
-use halter_core::job_input::{JOB, served_ports};
+use halter_core::job_input::{JOB, ports_of_a_start};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::picture::SavedPicture;
@@ -66,13 +67,6 @@ impl Told {
     }
 }
 
-/// What a call of the latest reply was called with, for a question about it.
-#[derive(Debug, Clone, Default)]
-struct CalledWith {
-    text: String,
-    serves: Vec<u16>,
-}
-
 /// Turns a session's events into what the editor is told.
 #[derive(Debug)]
 pub(crate) struct EventUpdates {
@@ -101,6 +95,8 @@ pub(crate) struct EventUpdates {
     /// The question it stopped on before it was opened again. The user is asked it once a prompt
     /// carries that work on.
     left_open: Option<(String, Question)>,
+    /// The background jobs that run.
+    jobs_running: BTreeSet<u32>,
     /// The hosts of the question that waits for an answer, if it is about hosts.
     hosts_asked: Vec<String>,
     /// The calls of the last reply that have not ended, in the order that they run in. A provider
@@ -116,7 +112,9 @@ struct WaitingCall {
     /// The id the editor knows it by.
     shown_id: String,
     /// What it was made with, for a question about it.
-    called_with: CalledWith,
+    called_with: String,
+    /// The ports it names, when it starts a background job.
+    job_ports: Option<Vec<u16>>,
 }
 
 #[derive(Debug)]
@@ -146,6 +144,7 @@ impl EventUpdates {
             boundary: None,
             hosts_allowed: Vec::new(),
             left_open: None,
+            jobs_running: BTreeSet::new(),
             hosts_asked: Vec::new(),
             calls: Vec::new(),
         }
@@ -159,6 +158,9 @@ impl EventUpdates {
         for line in active_path(lines) {
             shown.extend(self.earlier(line));
         }
+        // No job outlives the process that ran it, and a rewind leaves the line about its end behind
+        // on another branch.
+        self.jobs_running.clear();
         // What the user took back stays so on every branch of the record.
         self.hosts_allowed = recorded_allowed_hosts(lines);
         // The process that runs the session says in its own line what commands reach, and a
@@ -284,13 +286,8 @@ impl EventUpdates {
                 retry_in_ms,
                 ..
             } => {
-                let cut_off = !std::mem::take(&mut self.streamed).is_empty();
-                self.attempt = attempt + 1;
-                // A failure with no retry ends the prompt, and the prompt's answer says so.
-                retry_in_ms
-                    .map(|wait| Told::Notice(retry_words(&failure, wait, cut_off)))
-                    .into_iter()
-                    .collect()
+                let notice = self.call_failed(attempt, &failure, retry_in_ms);
+                notice.into_iter().collect()
             }
             Entry::ToolCallStarted { call_id, name, .. } => {
                 self.call_started(line.seq, &call_id, &name)
@@ -330,6 +327,14 @@ impl EventUpdates {
                 decided_by,
                 ..
             } => vec![self.decided(decision, decided_by)],
+            Entry::JobStarted { job, .. } => {
+                self.jobs_running.insert(job);
+                Vec::new()
+            }
+            Entry::JobEnded { job, .. } => {
+                self.jobs_running.remove(&job);
+                Vec::new()
+            }
             entry @ (Entry::HookFinished { .. } | Entry::Inspected { .. }) => {
                 let words = failure_after_a_call(&entry).or_else(|| left_by_an_inspection(&entry));
                 words.map(Told::Notice).into_iter().collect()
@@ -353,8 +358,6 @@ impl EventUpdates {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
-            | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. }
             | Entry::HelperStarted { .. }
             | Entry::HelperEnded { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
@@ -363,6 +366,19 @@ impl EventUpdates {
                  {failure}."
             ))],
         }
+    }
+
+    /// The `attempt` to ask the model failed, and the next one starts after `retry_in_ms`.
+    fn call_failed(
+        &mut self,
+        attempt: u32,
+        failure: &ModelFailure,
+        retry_in_ms: Option<u64>,
+    ) -> Option<Told> {
+        let cut_off = !std::mem::take(&mut self.streamed).is_empty();
+        self.attempt = attempt + 1;
+        // A failure with no retry ends the prompt, and the prompt's answer says so.
+        retry_in_ms.map(|wait| Told::Notice(retry_words(failure, wait, cut_off)))
     }
 
     /// The call that the line `seq` started, with word of what a web search sends before the first.
@@ -399,9 +415,10 @@ impl EventUpdates {
     }
 
     /// Adds a call of the reply, made with `called_with`, and gives the id the editor knows it by.
+    /// It comes with its `job_ports` when it starts a background job.
     /// A model may give a call of a later reply the same id again, and a provider may give two of
     /// one reply the same, and the editor would then take the two for one.
-    fn add_call(&mut self, id: String, called_with: CalledWith) -> String {
+    fn add_call(&mut self, id: String, called_with: String, job_ports: Option<Vec<u16>>) -> String {
         let shown_id = match self.calls.iter().filter(|call| call.id == id).count() {
             0 => self.id_of_a_first(&id),
             before => format!("{}#{}", self.id_of_a_first(&id), before + 1),
@@ -410,6 +427,7 @@ impl EventUpdates {
             id,
             shown_id: shown_id.clone(),
             called_with,
+            job_ports,
         });
         shown_id
     }
@@ -439,12 +457,9 @@ impl EventUpdates {
                 Block::ToolCall { id, name, input } => {
                     let is_run = matches!(name.as_str(), "shell" | JOB);
                     let command = input["command"].as_str().filter(|_| is_run);
-                    let called_with = CalledWith {
-                        text: command.map_or_else(|| input.to_string(), str::to_owned),
-                        serves: served_ports(&name, &input),
-                    };
+                    let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
                     asked(
-                        &self.add_call(id, called_with),
+                        &self.add_call(id, called_with, ports_of_a_start(&name, &input)),
                         &name,
                         &input,
                         &self.workspace,
@@ -456,11 +471,7 @@ impl EventUpdates {
                     arguments,
                     ..
                 } => {
-                    let called_with = CalledWith {
-                        text: arguments.clone(),
-                        serves: Vec::new(),
-                    };
-                    let shown_id = self.add_call(id, called_with);
+                    let shown_id = self.add_call(id, arguments.clone(), None);
                     let arguments = Value::String(arguments);
                     asked(&shown_id, &name, &arguments, &self.workspace)
                 }
@@ -511,13 +522,16 @@ impl EventUpdates {
             allowed.extend_from_slice(&self.hosts_allowed);
         }
         (self.when_asked == WhenAsked::Ask).then(|| {
-            let CalledWith { text, serves } = self
+            let (called_with, job_ports) = self
                 .waiting(&call_id)
-                .map_or_else(CalledWith::default, |call| call.called_with.clone());
+                .map_or_else(Default::default, |call| {
+                    (call.called_with.clone(), call.job_ports.clone())
+                });
             Told::Question(Box::new(AskedQuestion {
                 shown_id: self.shown_id(&call_id),
-                called_with: text,
-                serves,
+                called_with,
+                job_ports,
+                jobs_run: !self.jobs_running.is_empty(),
                 call_id,
                 question,
                 boundary,
@@ -666,6 +680,7 @@ mod tests {
     use halter_core::approval::Finding;
     use halter_core::event::{LargestPart, RequestPart, SessionChange, ToolStatus};
     use halter_core::extensions::{HookEnding, HookTime};
+    use halter_core::job_ending::JobEnding;
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
 
@@ -1147,7 +1162,63 @@ mod tests {
             panic!("the editor is asked: {told:?}");
         };
         assert_eq!(asked.called_with, "npm run dev");
-        assert_eq!(asked.serves, [5173]);
+        assert_eq!(asked.job_ports, Some(vec![5173]));
+    }
+
+    #[test]
+    fn a_question_says_whether_background_jobs_run() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+        let started = |job| {
+            recorded(Entry::JobStarted {
+                job,
+                call_id: format!("call_{job}"),
+                command: "npm run dev".to_owned(),
+                ports: Vec::new(),
+                output_file: format!("outputs/job-{job}.txt"),
+                workspace_before: None,
+            })
+        };
+        let ended = |job| {
+            recorded(Entry::JobEnded {
+                job,
+                ending: JobEnding::StoppedByUser,
+                ran_ms: None,
+                output_bytes: None,
+                network: None,
+                workspace_after: None,
+            })
+        };
+        let events = [started(1), started(2), ended(1), ended(2)];
+
+        let jobs_run = events.map(|event| {
+            assert_eq!(updates.of(event).len(), 0);
+            let told = updates.of(recorded(requested("call_9", about_a_command())));
+            let [Told::Question(asked)] = told.as_slice() else {
+                panic!("the editor is asked: {told:?}");
+            };
+            asked.jobs_run
+        });
+
+        assert_eq!(jobs_run, [true, true, true, false]);
+    }
+
+    #[test]
+    fn no_job_of_before_runs_in_a_session_that_is_opened_again() {
+        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+        // A rewind leaves the line about the job's end on another branch, so it is missing here.
+        let started = Entry::JobStarted {
+            job: 1,
+            call_id: "call_1".to_owned(),
+            command: "npm run dev".to_owned(),
+            ports: Vec::new(),
+            output_file: "outputs/job-1.txt".to_owned(),
+            workspace_before: None,
+        };
+        updates.catch_up(&[line(0, started)]);
+
+        let told = updates.of(recorded(requested("call_9", about_a_command())));
+
+        assert!(matches!(&told[..], [Told::Question(asked)] if !asked.jobs_run));
     }
 
     #[test]

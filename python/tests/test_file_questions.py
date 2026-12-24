@@ -7,6 +7,7 @@ import subprocess
 import sys
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,7 @@ from halter_harness.file_questions import (
     Answered,
     NotAsked,
     count,
+    how_it_ended,
     is_right,
     main,
     read_answers,
@@ -279,6 +281,19 @@ def test_a_lost_session_is_paid_for_and_asked_again(
         answers = read_answers(tmp_path / "out", build)
         assert [answered.is_right for answered in answers] == [True, True]
     assert f"${paid + 0.02:.2f} |" in capsys.readouterr().out
+
+
+def test_a_job_that_ends_after_the_prompt_hides_no_lost_model_call() -> None:
+    lines: list[dict[str, Any]] = [
+        {"type": "model_call_failed"},
+        {"type": "job_ended"},
+        {"type": "prompt_ended", "reason": "time_cap"},
+        {"type": "job_ended"},
+        {"type": "checkpoint_failed"},
+    ]
+
+    assert how_it_ended(lines) == "model_error"
+    assert how_it_ended(lines[1:]) == "time_cap"
 
 
 def test_an_answer_with_no_known_cost_counts_as_the_dearest(tmp_path: Path) -> None:

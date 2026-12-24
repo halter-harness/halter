@@ -59,6 +59,13 @@ pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs whil
     runs, and {job} did not stop within 2 seconds. So the command did not run, and every job runs \
     on. Stop that job first, or try again.";
 
+/// What the model reads when a command did not run since something moved in a job that was paused
+/// while the user decided about it. `{job}` is filled in.
+pub(crate) const MOVED_BEFORE_TEXT: &str = "Halter paused the background jobs while the question \
+    about this command was open, and something in {job} moved all the same, so a file that the \
+    command uses may have changed. So the command did not run, and every job runs on. Stop that job \
+    first, or try again.";
+
 /// Why a command was killed when something moved in a paused job. `{job}` is
 /// filled in with the job that moved.
 pub(crate) const MOVED_REASON: &str = "{job} was paused for it and moved all the same, so a file \
@@ -146,6 +153,11 @@ pub(crate) fn paused_line(jobs: &[String], moved: Option<&str>) -> String {
 /// [`MOVED_REASON`] for the job with this name.
 pub(crate) fn moved_reason(job: &str) -> String {
     MOVED_REASON.replace("{job}", job)
+}
+
+/// [`MOVED_BEFORE_TEXT`] for the job with this name.
+pub(crate) fn moved_before_text(job: &str) -> String {
+    MOVED_BEFORE_TEXT.replace("{job}", job)
 }
 
 /// What the model reads when the job with this name could not be paused.
