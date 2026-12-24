@@ -579,7 +579,7 @@ fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
 
 #[test]
 fn a_halter_that_is_killed_leaves_no_model_running_and_the_next_one_starts_it_again() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     set_up(&scratch, "slow");
     let mut halter = prompt_to_run(&scratch, ("", ""), ToolCalls::Work)
         .stdout(Stdio::null())
