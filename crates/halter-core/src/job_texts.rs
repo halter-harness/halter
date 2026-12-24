@@ -58,10 +58,15 @@ pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs whil
     runs, and {job} did not stop within 2 seconds. So the command did not run, and every job runs \
     on. Stop that job first, or try again.";
 
-/// Why a command was killed, or another job was, when something moved in a paused job. `{job}` is
+/// Why a command was killed when something moved in a paused job. `{job}` is
 /// filled in with the job that moved.
 pub(crate) const MOVED_REASON: &str = "{job} was paused for it and moved all the same, so a file \
     that it uses may have changed";
+
+/// The line after [`PAUSED_LINE`] when something moved in a paused job too late to stop the command
+/// for it. `{job}` is filled in with that job.
+pub(crate) const MOVED_LINE: &str = "Something in {job} moved all the same, so a file that this \
+    command used may have changed.";
 
 /// How much of a command names a job.
 const NAME_CHARS: usize = 80;
@@ -120,9 +125,15 @@ pub(crate) fn still_running(jobs: &[String], stays_open: bool) -> String {
     text.replace("{jobs}", &jobs.join(" and "))
 }
 
-/// [`PAUSED_LINE`] for the jobs with these names.
-pub(crate) fn paused_line(jobs: &[String]) -> String {
-    PAUSED_LINE.replace("{jobs}", &jobs.join(" and "))
+/// [`PAUSED_LINE`] for the jobs with these names, and [`MOVED_LINE`] after it for the one that
+/// `moved`.
+pub(crate) fn paused_line(jobs: &[String], moved: Option<&str>) -> String {
+    let mut text = PAUSED_LINE.replace("{jobs}", &jobs.join(" and "));
+    if let Some(moved) = moved {
+        text.push('\n');
+        text.push_str(&MOVED_LINE.replace("{job}", moved));
+    }
+    text
 }
 
 /// [`MOVED_REASON`] for the job with this name.

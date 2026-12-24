@@ -1104,6 +1104,9 @@ mod tests {
              job 9 started: ./worker\n\
              job 9 was stopped with the session after 30s\n\
              job 10 started: cargo watch\n\
+             job 11 started: make deploy\n\
+             job 11 was stopped after 0s because job 10 was paused for its start and moved all the \
+             same, so a file that it uses may have changed\n\
              job 10 was cut off when Halter stopped\n"
         );
     }

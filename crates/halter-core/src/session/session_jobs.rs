@@ -146,6 +146,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.jobs.moved()
     }
 
+    /// The first paused job in which something moved that [`SessionJobs::moved`] has not told of.
+    pub(super) async fn has_moved(&mut self) -> Option<u32> {
+        self.jobs.has_moved().await
+    }
+
     /// Lets the paused jobs go on, and returns their numbers.
     pub(super) fn go_on(&mut self) -> Vec<u32> {
         let paused = self.jobs.paused().collect();

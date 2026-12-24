@@ -36,6 +36,12 @@ pub enum JobEnding {
         /// The file.
         path: String,
     },
+    /// Something moved in another job, which was paused while this one started. A file that this
+    /// one uses may have changed, so it was stopped.
+    PausedJobMoved {
+        /// The number of the other job.
+        paused_job: u32,
+    },
     /// It could not be started, so nothing of the command ran.
     FailedToStart {
         /// Why not.
@@ -52,6 +58,7 @@ impl JobEnding {
             JobEnding::Exited { .. }
             | JobEnding::DiskLimit
             | JobEnding::ClosedFileOpened { .. }
+            | JobEnding::PausedJobMoved { .. }
             | JobEnding::FailedToStart { .. } => true,
             JobEnding::StoppedByModel
             | JobEnding::StoppedByUser
@@ -93,6 +100,10 @@ impl JobEnding {
             JobEnding::ClosedFileOpened { path } => format!(
                 "was stopped{after} because {path} is a new file now, which its sandbox could not \
                  keep closed"
+            ),
+            JobEnding::PausedJobMoved { paused_job } => format!(
+                "was stopped{after} because job {paused_job} was paused for its start and moved all the \
+                 same, so a file that it uses may have changed"
             ),
             JobEnding::FailedToStart { reason } => format!("could not start: {reason}"),
             JobEnding::CutOff => "was cut off when Halter stopped".to_owned(),
@@ -146,6 +157,11 @@ mod tests {
                 "was stopped after 3m 12s because .env is a new file now, which its sandbox could \
                  not keep closed",
             ),
+            (
+                JobEnding::PausedJobMoved { paused_job: 1 },
+                "was stopped after 3m 12s because job 1 was paused for its start and moved all the \
+                 same, so a file that it uses may have changed",
+            ),
         ] {
             assert_eq!(ending.words(Some(192_900)), words);
         }
@@ -176,6 +192,7 @@ mod tests {
             JobEnding::ClosedFileOpened {
                 path: ".env".to_owned(),
             },
+            JobEnding::PausedJobMoved { paused_job: 1 },
             JobEnding::FailedToStart {
                 reason: "no bash".to_owned(),
             },
