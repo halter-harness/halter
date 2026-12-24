@@ -15,7 +15,8 @@ use reqwest::Response;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::hugging_face::{FileRefusal, HubFiles, RepositoryFile};
+use crate::hugging_face::{HubFiles, RepositoryFile};
+use crate::remote_files::FileRefusal;
 
 /// What stays free on the disk, in bytes. A Mac with less than this slows down and can't update.
 pub const KEPT_FREE: u64 = 10_000_000_000;
@@ -460,7 +461,7 @@ fn make_folder(path: &Path) -> io::Result<()> {
 
 /// The SHA-256 checksum of the file at `path`. It is read piece by piece, so that dropping the future
 /// stops the work.
-async fn checksum(path: &Path) -> io::Result<String> {
+pub(crate) async fn checksum(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     loop {

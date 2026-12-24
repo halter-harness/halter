@@ -157,12 +157,13 @@ impl PauseLine {
     pub(crate) async fn has_moved(&mut self) -> bool {
         // It fails when that program has ended. All that it had to say is in the pipe then.
         let is_asked = self.requests.write_all(&[LOOK]).is_ok();
+        let mut has_moved = false;
         loop {
             match next_byte(&self.answers).await {
-                Ok(MOVED) => return true,
-                Ok(LOOKED) => return false,
+                Ok(MOVED) => has_moved = true,
+                Ok(LOOKED) => return has_moved,
                 Ok(_) => {}
-                Err(_) => return is_asked,
+                Err(_) => return has_moved || is_asked,
             }
         }
     }
@@ -232,6 +233,8 @@ mod tests {
             drop(inside.answers);
 
             assert_eq!(line.has_moved().await, has_moved);
+            // Nothing of that look is left for the next.
+            assert!(next_byte(&line.answers).await.is_err());
 
             let mut asked = [0];
             inside.requests.read_exact(&mut asked).unwrap();

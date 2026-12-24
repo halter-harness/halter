@@ -1,22 +1,23 @@
-//! Where skills are looked for: the project's own folder and the user's.
+//! Where skills are looked for: the project's own folder, the user's and Halter itself.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::built_in::{built_in_folder, found_built_in};
 use crate::extensions::{OfferedSkill, SkillPlace};
 
 /// The folder that holds skills, in a project and in the user's home folder.
 const FOLDERS: [&str; 2] = [".agents", "skills"];
 
-/// A folder that should hold a skill. Nothing in it was read yet.
+/// A folder that should hold a skill, or one that comes with Halter. Nothing in it was read yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundSkill {
     /// The folder's name, which may be anything.
     pub name: String,
-    /// The folder.
+    /// The folder, or `halter:` and the name for one that comes with Halter.
     pub folder: PathBuf,
-    /// Which of the two places it is in.
+    /// Which place it is in.
     pub from: SkillPlace,
 }
 
@@ -31,10 +32,20 @@ impl FoundSkill {
 /// The skills there are for a session in a project.
 #[derive(Debug, Default)]
 pub struct FoundSkills {
-    /// In the order of their names. Where both places have a name, the project's comes first.
+    /// In the order of their names. Where more than one place has a name, the project's
+    /// comes first, then the user's own. What comes with Halter is last of all.
     pub skills: Vec<FoundSkill>,
     /// The folders that could not be looked through, with why.
     pub unreadable: Vec<(PathBuf, io::Error)>,
+}
+
+impl FoundSkills {
+    /// These, and after them the skills that come with Halter.
+    #[must_use]
+    pub fn with_built_in(mut self) -> FoundSkills {
+        self.skills.extend(found_built_in());
+        self
+    }
 }
 
 /// Where the skill that was `offered` to a session in `workspace` came from, with the same `home`.
@@ -44,13 +55,15 @@ pub fn place_of(
     workspace: &Path,
     home: Option<&Path>,
 ) -> Option<FoundSkill> {
-    let around = match offered.from {
-        SkillPlace::Workspace => workspace,
-        SkillPlace::Home => home?,
+    let name = &offered.name;
+    let folder = match offered.from {
+        SkillPlace::Workspace => skills_in(workspace).join(name),
+        SkillPlace::Home => skills_in(home?).join(name),
+        SkillPlace::Halter => built_in_folder(name),
     };
     Some(FoundSkill {
-        name: offered.name.clone(),
-        folder: skills_in(around).join(&offered.name),
+        name: name.clone(),
+        folder,
         from: offered.from,
     })
 }

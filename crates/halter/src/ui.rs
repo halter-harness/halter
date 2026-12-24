@@ -3,6 +3,7 @@
 
 mod ansi_text;
 mod background;
+mod branch_watch;
 mod changes_page;
 pub(crate) mod checkpoint_words;
 mod clipboard;
@@ -115,7 +116,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::OpenArgs;
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::credentials::Credentials;
@@ -143,6 +144,7 @@ use crate::skill_commands::{SkillCommand, offered_skills, skill_commands};
 use crate::skills_here::SkillsHere;
 use crate::stored_keys::stored_keys;
 use crate::ui::background::Shade;
+use crate::ui::branch_watch::BranchWatch;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::credential_question::{Answered, CredentialQuestion};
 use crate::ui::driver::News;
@@ -345,9 +347,16 @@ impl Shown {
             provider: model.provider,
             base_url: model.base_url,
             api_key_env: model.api_key_env,
+            file_sha256: model.file_sha256,
             effort: model.effort,
             last_used: now,
         }
+    }
+
+    /// Watches the branch of the session's workspace for a switch.
+    fn branch_watch(&self) -> BranchWatch<SystemClock> {
+        let facts = &self.facts;
+        BranchWatch::new(&facts.workspace, facts.branch.clone(), SystemClock)
     }
 
     fn limits(&self) -> Limits {
@@ -799,7 +808,7 @@ fn ready_again(
     );
     in_force.hooks = session_hooks(&setup.hooks);
     in_force.reviewer = settings_of(reviewer.as_ref());
-    in_force.no_key = model.missing_key().cloned();
+    in_force.missing = model.missing().cloned();
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
@@ -832,7 +841,7 @@ fn ready_again(
     )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
-    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
+    let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -918,7 +927,7 @@ fn in_force(
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
         reviewer: None,
-        no_key: None,
+        missing: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
@@ -996,7 +1005,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .collect(),
             hooks: session_hooks(&setup.hooks),
             reviewer: settings_of(reviewer.as_ref()),
-            no_key: model.missing_key().cloned(),
+            missing: model.missing().cloned(),
             ..in_force(
                 args,
                 &setup.workspace,
@@ -1023,7 +1032,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
-    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
+    let held = HeldPrompts::of(&settings, model.missing(), setup.policy.only_local);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -1113,7 +1122,8 @@ fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, 
     let model = shown.model.clone();
     let setting = shown.facts.in_force.sandbox;
     tokio::task::spawn_blocking(move || {
-        Adapter::new(&model, stored_keys(setting).as_ref()).map_err(Outcome::CannotRun)?;
+        let session = ForSession::of(&session_id, setting);
+        Adapter::new(&model, &session).map_err(Outcome::CannotRun)?;
         let sessions_folder =
             sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
         let manifest = first_line(&sessions_folder, &session_id)?;
@@ -1350,7 +1360,7 @@ async fn started_again(
         let (additions, model_from, says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
             Anew::WithItsKey => {
-                let says = vec!["This session has its new key now.".to_owned()];
+                let says = vec!["This session can go on now.".to_owned()];
                 (BTreeSet::new(), model_from, says)
             }
             Anew::OnAnotherModel(other) => {
@@ -1500,7 +1510,7 @@ fn stop_program(open_program: &foreground::OpenProgram) {
 fn carry_on_command(activity: Activity, session_id: &str, session_dir: Option<&Path>) -> String {
     let command = match activity {
         Activity::CutOff => format!("halter --resume {session_id}"),
-        Activity::Idle | Activity::Working | Activity::Waiting(_) => {
+        Activity::Idle | Activity::Working | Activity::Waiting(..) => {
             format!("halter resume {session_id} \"...\"")
         }
     };
@@ -1686,7 +1696,7 @@ fn show_session(
     args: &OpenArgs,
     mouse: Mouse,
 ) -> OnScreen {
-    let facts = shown.facts.clone();
+    let mut facts = shown.facts.clone();
     let (news, heard) = std_mpsc::channel::<News>();
     let (asked, actions) = mpsc::channel::<Action>(16);
     let keys = key_names::this_machine();
@@ -1732,7 +1742,7 @@ fn show_session(
         driver::run_screen(
             &mut drawn.screen,
             &mut drawn.state,
-            &facts,
+            &mut facts,
             &keys,
             &handover,
             &SystemClock,
@@ -1777,6 +1787,7 @@ async fn run_both(
     } = session;
     drawn.state.has_viewer = files.has_viewer();
     let mut files = MessageFiles::new(files);
+    let mut branch = shown.branch_watch();
     let OnScreen {
         thread,
         news,
@@ -1792,21 +1803,17 @@ async fn run_both(
     loop {
         tokio::select! {
             event = handle.events.recv() => match event {
-                Some(event) => {
-                    // The screen may have failed already, and then nobody draws the event.
-                    let _ = news.send(News::Session(Box::new(event)));
-                }
+                Some(event) => tell(&news, News::Session(Box::new(event))),
                 None => break,
             },
             done = files.next() => match done {
-                FileWork::Told(told) => {
-                    let _ = news.send(told);
-                }
+                FileWork::Told(told) => tell(&news, told),
                 // The send fails only once the session has ended, as below.
                 FileWork::Kept(message) => {
                     let _ = handle.commands.send(Command::MessageWithFiles(*message)).await;
                 }
             },
+            switched = branch.switched() => tell(&news, News::BranchSwitched(switched)),
             // What the user asks for after a message waits until its files are saved.
             mut action = actions.recv(), if !files.is_keeping() => {
                 note_first_use(&mut used, action.as_ref(), &shown, args).await;
@@ -2009,10 +2016,15 @@ fn quits_still(actions: &mut mpsc::Receiver<Action>) -> bool {
     quits
 }
 
+/// Tells the screen `what`. It may have failed already, and then nobody draws it.
+fn tell(news: &std_mpsc::Sender<News>, what: News) {
+    let _ = news.send(what);
+}
+
 /// Tells the screen why nothing takes the session's place. A screen that has failed tells nobody.
 fn tell_not_replaced(news: &std_mpsc::Sender<News>, outcome: &Outcome) {
     let (_, why) = outcome.status_and_last_line();
-    let _ = news.send(News::NotReplaced(why));
+    tell(news, News::NotReplaced(why));
 }
 
 /// Waits for the session that is being got ready, or for ever when none is.

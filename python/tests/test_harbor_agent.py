@@ -162,6 +162,7 @@ def test_an_early_ending_gets_its_harbor_error(reason: str, error: type) -> None
         ("context_too_long", ContextWindowExceededError),
         ("bad_request", NonZeroAgentExitCodeError),
         ("bad_reply", UnknownApiError),
+        ("local_model_stopped", UnknownApiError),
         ("unexpected_status", UnknownApiError),
         ("certificate_rejected", NetworkConnectionError),
         ("a_failure_added_later", NonZeroAgentExitCodeError),
