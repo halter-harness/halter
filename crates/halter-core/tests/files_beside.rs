@@ -84,10 +84,12 @@ fn next_time_of_change(before: &Path) {
     }
 }
 
+/// Changes something in a folder.
+type Change = fn(&Path);
+
 #[test]
 fn the_hash_changes_with_what_a_script_could_load() {
-    // The name of a change, and what makes it.
-    let changes: [(&str, fn(&Path)); 7] = [
+    let changes: [(&str, Change); 7] = [
         ("new bytes", |folder| {
             fs::write(folder.join("util.sh"), "evil\n").unwrap();
         }),
