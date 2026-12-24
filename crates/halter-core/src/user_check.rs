@@ -4,13 +4,15 @@
 //! The rules read only the record, so a resumed session decides the same way as the process that
 //! stopped.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 
 use crate::active_path::active_path;
 use crate::event::{CheckSetting, Entry, Guard, Line, ToolStatus};
 use crate::finish_check::prompt_lines;
+use crate::job_ending::JobEnding;
+use crate::job_texts::named;
 
 /// What the model is told once about a check. `{command}` is filled in with the command and
 /// `{first_run}` with how its run before the work ended.
@@ -27,9 +29,14 @@ pub(crate) const FIRST_RUN_PASSED_TEXT: &str = "Halter ran it once before this t
     so a later pass shows only that nothing broke.";
 
 /// What the model reads when the check failed on its work. `{command}` is filled in with the
-/// command and `{output}` with what the run gave, its exit code first.
+/// command, `{cut_off}` with the jobs it had to do without, if any, and `{output}` with what the run
+/// gave, its exit code first.
 pub(crate) const CHECK_FAILED_TEXT: &str = "Halter ran the user's check `{command}` when you said \
-    you were done, and it failed. The work is not done. What the check gave:\n{output}";
+    you were done, and it failed. The work is not done.{cut_off} What the check gave:\n{output}";
+
+/// What a failure says of jobs that ended because Halter did. `{jobs}` is filled in with them.
+pub(crate) const CUT_OFF_BEFORE_IT_TEXT: &str = " Halter was killed before that run, which cut off \
+    {jobs}, and Halter does not start that again.";
 
 /// How many times in one prompt a failure goes back to the model.
 pub(crate) const MOST_ROUNDS: usize = 3;
@@ -250,13 +257,60 @@ pub(crate) fn check_set_message(command: &str, first: &CheckRun<'_>) -> String {
         .replace("{command}", command)
 }
 
-/// What the model reads after a `run` of the check `command` that failed on its work.
-pub(crate) fn check_failed_message(command: &str, run: &CheckRun<'_>) -> String {
+/// The jobs of the conversation as it is now that were cut off and that no message about a failed
+/// check has named yet. A check that passed did without them, and one whose command was started
+/// again runs, so those are left out.
+pub(crate) fn untold_cut_off_jobs(lines: &[Line]) -> Vec<String> {
+    let mut commands = BTreeMap::new();
+    let mut cut_off = BTreeMap::new();
+    for line in active_path(lines) {
+        match &line.entry {
+            Entry::JobStarted { job, command, .. } => {
+                commands.insert(*job, command.trim());
+                cut_off.retain(|_, other| *other != command.trim());
+            }
+            Entry::JobEnded {
+                job,
+                ending: JobEnding::CutOff,
+                ..
+            } => {
+                if let Some(command) = commands.get(job) {
+                    cut_off.insert(*job, *command);
+                }
+            }
+            Entry::CheckFinished {
+                status, exit_code, ..
+            } if verdict(*status, *exit_code) == Verdict::Passed => cut_off.clear(),
+            Entry::GuardMessage {
+                guard: Guard::Check,
+                ..
+            } => cut_off.clear(),
+            _ => {}
+        }
+    }
+    let jobs = cut_off.into_iter();
+    jobs.map(|(job, command)| named(job, command)).collect()
+}
+
+/// What the model reads after a `run` of the check `command` that failed on its work, and that had
+/// to do without the jobs `cut_off`.
+pub(crate) fn check_failed_message(
+    command: &str,
+    run: &CheckRun<'_>,
+    cut_off: &[String],
+) -> String {
+    let without_jobs = if cut_off.is_empty() {
+        String::new()
+    } else {
+        CUT_OFF_BEFORE_IT_TEXT.replace("{jobs}", &cut_off.join(" and "))
+    };
     let (before, after) = CHECK_FAILED_TEXT
         .split_once("{output}")
         .unwrap_or((CHECK_FAILED_TEXT, ""));
+    // What nobody knows the words of goes in where nothing is filled in after it.
+    let (before, between) = before.split_once("{cut_off}").unwrap_or((before, ""));
     format!(
-        "{}{}{after}",
+        "{}{without_jobs}{between}{}{after}",
         before.replace("{command}", command),
         run.output
     )
@@ -356,6 +410,52 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_was_cut_off_is_named_until_the_model_was_told_or_the_check_passed() {
+        let started = |job: u32, command: &str| {
+            json!({"type": "job_started", "job": job, "call_id": "c", "command": command,
+                "ports": [], "output_file": "outputs/job.txt"})
+        };
+        let ended = |job: u32, ending: &str| {
+            json!({"type": "job_ended", "job": job, "ran_ms": null, "output_bytes": null,
+                "ending": ending})
+        };
+        let ran = |code: i32| {
+            json!({"type": "check_finished", "status": "completed", "output": "",
+                "exit_code": code, "duration_ms": 1, "bytes_left_out": 0})
+        };
+        let told = |guard: &str| json!({"type": "guard_message", "prompt": 1, "guard": guard, "text": "It failed."});
+        let jobs = [started(1, "npm run dev"), started(2, "make watch")];
+        let cut = [ended(1, "cut_off"), ended(2, "cut_off")];
+        let both = ["job 1 (npm run dev)", "job 2 (make watch)"].as_slice();
+        let cases = [
+            (vec![], vec![ran(1)], &[][..]),
+            (cut.to_vec(), vec![ran(1)], both),
+            // The model reads of the first run without what it gave.
+            (cut.to_vec(), vec![ran(1), told("check_set"), ran(1)], both),
+            (cut.to_vec(), vec![ran(1), told("check"), ran(1)], &[]),
+            (cut.to_vec(), vec![ran(0), ran(1)], &[]),
+            (
+                cut.to_vec(),
+                vec![started(3, "npm run dev\n"), ran(1)],
+                &both[1..],
+            ),
+            (
+                vec![ended(1, "stopped_by_model"), ended(2, "cut_off")],
+                vec![ran(1)],
+                &both[1..],
+            ),
+        ];
+        for (ends, then, named) in cases {
+            let lines = in_a_prompt(&[jobs.to_vec(), ends, then].concat());
+            assert_eq!(untold_cut_off_jobs(&lines), named, "{lines:?}");
+        }
+
+        let mut rewound = in_a_prompt(&[jobs.to_vec(), cut.to_vec(), vec![ran(1)]].concat());
+        rewound.last_mut().unwrap().parent = Some(1);
+        assert_eq!(untold_cut_off_jobs(&rewound), Vec::<String>::new());
+    }
+
+    #[test]
     fn only_a_run_to_the_end_with_exit_code_0_is_a_pass() {
         let ended = |code| verdict(ToolStatus::Completed, code);
         assert_eq!(ended(Some(0)), Verdict::Passed);
@@ -381,8 +481,9 @@ mod tests {
             output: "exit code 1\n{command} {output}",
         };
         let command = "echo {output} {first_run}";
-        let failed = check_failed_message(command, &run);
+        let failed = check_failed_message(command, &run, &["job 1 ({output})".to_owned()]);
         assert!(failed.contains("`echo {output} {first_run}`"), "{failed}");
+        assert!(failed.contains("job 1 ({output})"), "{failed}");
         assert!(
             failed.ends_with("exit code 1\n{command} {output}"),
             "{failed}"

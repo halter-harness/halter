@@ -10,6 +10,7 @@ use crate::sandbox_setting::SandboxSetting;
 mod answered_files;
 pub mod edit;
 pub mod edit_step;
+pub(crate) mod error_lines;
 pub mod file_read;
 pub(crate) mod job_file;
 pub mod job_output;
