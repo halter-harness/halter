@@ -13,7 +13,7 @@ use crate::tool::shell::KeptAnswer;
 use crate::view_input::{VIEW, ViewInput};
 use crate::viewed::{FILE_CHANGED_LINE, TOO_MANY_IN_STEP, Viewed};
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Saves what `viewed` holds under the record number `seq` of the call's `tool_call_started`
     /// line, and gives the call's answer.
     pub(super) fn keep_viewed(&mut self, viewed: Viewed, seq: u64) -> SavedAnswer {

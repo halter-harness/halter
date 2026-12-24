@@ -21,6 +21,7 @@ use crate::extensions::{HookTime, OfferedServer, OfferedSkill, OfferedTool};
 use crate::gate_environment::GateEnvironment;
 use crate::grant::Mask;
 use crate::hook::Hook;
+use crate::job_input::JOB;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
@@ -225,7 +226,8 @@ where
     });
     let (parts, resumed, step) = take_over(stopped, setup, step, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
-        session.resume(resumed, step).await
+        let ended = session.resume(resumed, step).await;
+        session.close_jobs(ended).await
     }))
 }
 
@@ -287,8 +289,10 @@ where
     let (mut parts, resumed, cut_off) = take_over(stopped, setup, cut_off, model, reviewer)?;
     parts.finish_check = false;
     parts.person = person;
+    parts.stays_open = true;
     Ok(spawn_open(parts, move |mut session| async move {
-        session.reopen(resumed, cut_off).await
+        let ended = session.reopen(resumed, cut_off).await;
+        session.close_jobs(ended).await
     }))
 }
 
@@ -505,6 +509,8 @@ fn take_over<C: Clock, M, T>(
         // `halter resume` runs headless, whatever mode line 0 names.
         finish_check: checks_finish(&manifest.profile),
         reads_pictures: manifest.profile.model.reads_pictures,
+        offers_jobs: manifest.tools.iter().any(|tool| tool.name == JOB),
+        stays_open: false,
         person: PersonAt::Nowhere,
         added_tools,
         hooks: hooks_in(setting, setup.hooks),

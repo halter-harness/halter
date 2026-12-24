@@ -2,7 +2,7 @@
 //! say what it needs, and when the user then allowed them.
 
 use crate::host_rule::is_public_host;
-use crate::network_use::{HostRefusal, NetworkUse, RefusedHost};
+use crate::network_use::{HostRefusal, RefusedHost};
 use crate::proxy::refusal_text;
 
 /// The line added to a call's result when the proxy refused hosts. `{hosts}` is filled in with
@@ -30,17 +30,13 @@ pub(crate) fn allowed_hosts_line(allowed: &[String]) -> String {
     ALLOWED_HOSTS_LINE.replace("{hosts}", &allowed.join(", "))
 }
 
-/// The hosts of `network` that the user can allow for the rest of the session: each refused
+/// The hosts among `refused` that the user can allow for the rest of the session: each refused
 /// for not being on the allowed hosts, and written as the policy could hold it. A host that
 /// holds a masked value can't be written so. An address of this machine, a private network or
 /// a metadata service is never offered: an allowed address skips the address check, so a
 /// keypress would open it, and the policy file is the place to open one on purpose.
-pub(crate) fn hosts_to_ask_about(network: Option<&NetworkUse>) -> Vec<String> {
-    let Some(network) = network else {
-        return Vec::new();
-    };
-    network
-        .refused
+pub(crate) fn hosts_to_ask_about(refused: &[RefusedHost]) -> Vec<String> {
+    refused
         .iter()
         .filter(|refused| {
             allowing_would_help(refused.reason)
@@ -70,7 +66,6 @@ fn allowing_would_help(reason: HostRefusal) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network_use::HostRefusal;
 
     #[test]
     fn each_refused_host_is_named_with_its_reason() {
@@ -98,29 +93,26 @@ mod tests {
             host: host.to_owned(),
             reason,
         };
-        let network = NetworkUse {
-            refused: vec![
-                refused("pypi.org", HostRefusal::NotAllowed),
-                refused("files.example:8443", HostRefusal::BadForm),
-                refused("8.8.8.8:8443", HostRefusal::BadForm),
-                refused("*.amazonaws.com", HostRefusal::NotAllowed),
-                refused("*.example:8443", HostRefusal::NotAllowed),
-                refused("pypi.org\",\"*.com", HostRefusal::NotAllowed),
-                refused("127.0.0.1:5432", HostRefusal::BadForm),
-                refused("169.254.169.254", HostRefusal::BadForm),
-                refused("[::1]:8080", HostRefusal::BadForm),
-                refused("[::ffff:10.0.0.5]", HostRefusal::BadForm),
-                refused("[64:ff9b::7f00:1]", HostRefusal::BadForm),
-                refused("[2001:db8::1]", HostRefusal::BadForm),
-                refused("[CI_TOKEN].example", HostRefusal::NotAllowed),
-                refused("blocked.example", HostRefusal::Rule),
-                refused("inside.example", HostRefusal::PrivateAddress),
-                refused("slow.example", HostRefusal::LookupFailed),
-            ],
-            ..NetworkUse::default()
-        };
+        let refused = [
+            refused("pypi.org", HostRefusal::NotAllowed),
+            refused("files.example:8443", HostRefusal::BadForm),
+            refused("8.8.8.8:8443", HostRefusal::BadForm),
+            refused("*.amazonaws.com", HostRefusal::NotAllowed),
+            refused("*.example:8443", HostRefusal::NotAllowed),
+            refused("pypi.org\",\"*.com", HostRefusal::NotAllowed),
+            refused("127.0.0.1:5432", HostRefusal::BadForm),
+            refused("169.254.169.254", HostRefusal::BadForm),
+            refused("[::1]:8080", HostRefusal::BadForm),
+            refused("[::ffff:10.0.0.5]", HostRefusal::BadForm),
+            refused("[64:ff9b::7f00:1]", HostRefusal::BadForm),
+            refused("[2001:db8::1]", HostRefusal::BadForm),
+            refused("[CI_TOKEN].example", HostRefusal::NotAllowed),
+            refused("blocked.example", HostRefusal::Rule),
+            refused("inside.example", HostRefusal::PrivateAddress),
+            refused("slow.example", HostRefusal::LookupFailed),
+        ];
         assert_eq!(
-            hosts_to_ask_about(Some(&network)),
+            hosts_to_ask_about(&refused),
             [
                 "pypi.org",
                 "files.example:8443",
@@ -128,7 +120,6 @@ mod tests {
                 "[2001:db8::1]"
             ]
         );
-        assert_eq!(hosts_to_ask_about(None), Vec::<String>::new());
     }
 
     #[test]

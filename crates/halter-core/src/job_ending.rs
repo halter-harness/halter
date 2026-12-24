@@ -46,6 +46,21 @@ pub enum JobEnding {
 }
 
 impl JobEnding {
+    /// Whether the job ended without anybody asking for it.
+    pub fn is_by_itself(&self) -> bool {
+        match self {
+            JobEnding::Exited { .. }
+            | JobEnding::DiskLimit
+            | JobEnding::ClosedFileOpened { .. }
+            | JobEnding::FailedToStart { .. } => true,
+            JobEnding::StoppedByModel
+            | JobEnding::StoppedByUser
+            | JobEnding::SessionClosed
+            | JobEnding::Rewound
+            | JobEnding::CutOff => false,
+        }
+    }
+
     /// How the job ended in words that follow its number, such as `ended after 3m 12s with exit
     /// code 1`.
     ///
@@ -149,5 +164,30 @@ mod tests {
         ] {
             assert_eq!(ending.words(None), words);
         }
+    }
+    #[test]
+    fn only_a_stop_that_somebody_asked_for_is_no_end_by_itself() {
+        let by_itself = [
+            JobEnding::Exited {
+                exit_code: Some(0),
+                signal: None,
+            },
+            JobEnding::DiskLimit,
+            JobEnding::ClosedFileOpened {
+                path: ".env".to_owned(),
+            },
+            JobEnding::FailedToStart {
+                reason: "no bash".to_owned(),
+            },
+        ];
+        assert!(by_itself.iter().all(JobEnding::is_by_itself));
+        let asked_for = [
+            JobEnding::StoppedByModel,
+            JobEnding::StoppedByUser,
+            JobEnding::SessionClosed,
+            JobEnding::Rewound,
+            JobEnding::CutOff,
+        ];
+        assert!(!asked_for.iter().any(JobEnding::is_by_itself));
     }
 }

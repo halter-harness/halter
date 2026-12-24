@@ -497,6 +497,7 @@ fn guard_name(guard: Guard) -> &'static str {
     match guard {
         Guard::FinishCheck => "finish check",
         Guard::Check => "check",
+        Guard::RunningJobs => "running jobs",
     }
 }
 
