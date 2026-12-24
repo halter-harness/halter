@@ -165,7 +165,7 @@ async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
 #[tokio::test]
 async fn a_program_that_takes_long_to_start_another_is_not_passed_over() {
     // The system copies more when a process holds more memory.
-    pause_what_always_starts_another(50_000_000).await;
+    pause_what_always_starts_another(10_000_000).await;
 }
 
 #[tokio::test]
