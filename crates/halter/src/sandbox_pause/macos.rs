@@ -20,9 +20,9 @@ use crate::inherited_files::take_pipe;
 /// The highest number macOS gives a process. After it the lowest free ones come again.
 const LAST_PID: u32 = 99_999;
 
-/// More processes than a Mac starts in a millisecond. Programs that did nothing else on all 18 cores of
-/// one started 12. It is less than what is asked for in a millisecond while many jobs pause at once,
-/// since the search would otherwise go through all numbers.
+/// More processes than a Mac starts in a millisecond. One with 18 cores that had other work too
+/// started 12. It is less than what is asked for in a millisecond while many jobs pause at once, since
+/// the search would otherwise go through all numbers.
 const STARTS_IN_A_MS: u128 = 40;
 
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
