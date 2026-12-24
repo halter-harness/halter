@@ -7,24 +7,29 @@ pub(crate) mod message;
 mod restoring;
 pub mod session_changes;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::Timestamp;
 
+use crate::active_path::active_path;
 use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
-use crate::event::Line;
+use crate::event::{Entry, Line};
 use crate::grant::Mask;
+use crate::job_ending::JobEnding;
+use crate::job_texts::named;
 use crate::outside_actions::{OutsideReach, outside_reach};
 use crate::receipt::{
     FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, Receipt, RestoredPath, RewindKind,
+    StoppedJob,
 };
 use crate::rewind_plan::other_calls::calls_of_other_sessions;
 use crate::rewind_plan::{
-    ChangedBySession, RewindPlan, RewindRequest, changed_by_session, plan_rewind,
+    ChangedBySession, Include, RewindPlan, RewindRequest, changed_by_session, plan_rewind,
 };
-use crate::rewind_targets::rewind_targets;
+use crate::rewind_targets::{rewind_targets, unfinished_rewind};
 use crate::workspace_path::WorkspacePath;
 use masked_names::{masked_changes, masked_reason, masked_receipt};
 pub(crate) use masked_names::{masked_failure, masked_summary};
@@ -42,11 +47,12 @@ pub struct RewindTo {
     pub target: u64,
     /// What to take back.
     pub kind: RewindKind,
-    /// Whether to put back what changed while a command was cut off as well.
-    pub include_interrupted: bool,
+    /// Which changes to put back that may not be the session's.
+    pub include: Include,
 }
 
-/// Why a rewind was not done. No line of it is in the record, and no file was touched.
+/// Why a rewind was not done. No line of it is in the record, and no file was touched. When the
+/// snapshot after the background jobs is what failed, they are stopped all the same.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RewindRefused {
     /// The line is not one a rewind can go back to.
@@ -170,7 +176,7 @@ impl RewoundSession<'_> {
             lines: self.lines,
             target: to.target,
             now,
-            include_interrupted: to.include_interrupted,
+            include: to.include,
         };
         let plan = plan_rewind(&request, &others, jobs, clock).await?;
         let jobs = jobs.clone();
@@ -188,7 +194,12 @@ impl RewoundSession<'_> {
         let reach = outside_reach(self.lines, to.target, self.workspace);
         let (calls, commands) = (reach.calls, reach.commands);
         let own_folders = reach.own_folders.clone();
-        let receipt = masked_receipt(with_outside(receipt, reach), self.mask);
+        let mut receipt = masked_receipt(with_outside(receipt, reach), self.mask);
+        let began = unfinished_rewind(self.lines).map(|line| line.seq);
+        let until = self
+            .lines
+            .partition_point(|line| began.is_none_or(|began| line.seq < began));
+        receipt.stopped_jobs = stopped_jobs(&self.lines[..until]);
         let own_folders: Vec<String> = own_folders
             .iter()
             .map(|name| self.mask.text(name))
@@ -211,13 +222,20 @@ impl RewoundSession<'_> {
         (calls, commands): (u32, u32),
         clock: &impl Clock,
     ) -> Option<String> {
+        let jobs = match to.kind {
+            // The model reads the lines about their ends, which stay in the conversation.
+            RewindKind::Files => Vec::new(),
+            RewindKind::FilesAndConversation | RewindKind::Conversation => {
+                running_at(self.lines, to.target)
+            }
+        };
         if let Some(reason) = &receipt.files_unfinished {
-            return message::after_unfinished_files(reason, receipt, commands);
+            return message::after_unfinished_files(reason, receipt, commands, &jobs);
         }
         match (to.kind, &receipt.files_untouched) {
             (RewindKind::Files, _) => message::after_files(receipt),
             (RewindKind::FilesAndConversation, None) => {
-                message::after_files_and_conversation(receipt, commands)
+                message::after_files_and_conversation(receipt, commands, &jobs)
             }
             (RewindKind::FilesAndConversation, Some(_)) | (RewindKind::Conversation, _) => {
                 let changed = self.changed_since(to.target, calls, clock).await;
@@ -226,15 +244,20 @@ impl RewoundSession<'_> {
                 changed.not_covered_unread &= calls > 0;
                 let folders = &receipt.not_tracked.outside_folders;
                 changed.not_tracked.outside_folders.clone_from(folders);
-                message::after_conversation(&changed, receipt, commands)
+                message::after_conversation(&changed, receipt, commands, &jobs)
             }
         }
     }
 
-    /// The receipt of the rewind `to`, which does `files`, as if every path goes as planned.
+    /// The receipt of the rewind `to`, which does `files`, as if every path goes as planned. The
+    /// record ends as it does just before that rewind begins, with the lines of the jobs it stops.
     pub(crate) fn preview(self, to: RewindTo, files: FilesPart) -> Receipt {
         let reach = outside_reach(self.lines, to.target, self.workspace);
-        masked_receipt(with_outside(planned_receipt(files), reach), self.mask)
+        let receipt = with_outside(planned_receipt(files), reach);
+        Receipt {
+            stopped_jobs: stopped_jobs(self.lines),
+            ..masked_receipt(receipt, self.mask)
+        }
     }
 
     /// What the session changed after the line `target`. When its snapshots can't tell, each of
@@ -261,6 +284,51 @@ fn with_outside(mut receipt: Receipt, reach: OutsideReach) -> Receipt {
     receipt.outside_calls = reach.outside_calls;
     receipt.network_known = reach.network_known;
     receipt
+}
+
+/// The jobs that a rewind stopped just before it began, at the end of `lines`.
+fn stopped_jobs(lines: &[Line]) -> Vec<StoppedJob> {
+    let last_lines = lines.iter().rev().map_while(|line| match &line.entry {
+        Entry::JobEnded { job, ending, .. } => Some(Some((*job, ending))),
+        Entry::CheckpointFailed { .. } => Some(None),
+        _ => None,
+    });
+    let stopped = last_lines
+        .flatten()
+        .filter(|(_, ending)| **ending == JobEnding::Rewound);
+    let mut stopped: Vec<StoppedJob> = stopped
+        .filter_map(|(job, _)| {
+            let command = lines.iter().find_map(|line| match &line.entry {
+                Entry::JobStarted {
+                    job: started,
+                    command,
+                    ..
+                } if *started == job => Some(command.clone()),
+                _ => None,
+            })?;
+            Some(StoppedJob { job, command })
+        })
+        .collect();
+    stopped.sort_by_key(|stopped| stopped.job);
+    stopped
+}
+
+/// The names of the jobs that run as far as the conversation up to the line `target` says.
+fn running_at(lines: &[Line], target: u64) -> Vec<String> {
+    let until = lines.partition_point(|line| line.seq <= target);
+    let mut running = BTreeMap::new();
+    for line in active_path(&lines[..until]) {
+        match &line.entry {
+            Entry::JobStarted { job, command, .. } => {
+                running.insert(*job, named(*job, command));
+            }
+            Entry::JobEnded { job, .. } => {
+                running.remove(job);
+            }
+            _ => {}
+        }
+    }
+    running.into_values().collect()
 }
 
 /// What no snapshot covers, as far as the `calls` since the target may have changed it. With
@@ -326,6 +394,11 @@ pub(crate) fn receipt(plan: RewindPlan, restored: Restored) -> Receipt {
         calls_without_checkpoint: plan.calls_without_checkpoint,
         ..Receipt::default()
     };
+    let beside_jobs = plan
+        .left_alone
+        .iter()
+        .filter(|(_, reason)| matches!(reason, LeftAloneReason::ChangedBesideJobs { .. }));
+    receipt.left_beside_jobs = beside_jobs.count() as u64;
     receipt.left_alone = plan
         .left_alone
         .into_iter()
@@ -363,6 +436,66 @@ mod tests {
     use super::*;
     use crate::receipt::RestoreAction;
 
+    /// A made-up record with a job for each way to end.
+    fn job_record() -> Vec<Line> {
+        let record = include_str!("../tests/fixtures/job_record.jsonl");
+        record
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_job_runs_at_a_target_between_its_start_and_its_end() {
+        let lines = job_record();
+        let is_start = |line: &Line| matches!(line.entry, Entry::JobStarted { job: 1, .. });
+        let is_end = |line: &Line| matches!(line.entry, Entry::JobEnded { job: 1, .. });
+        let started = lines.iter().find(|line| is_start(line)).unwrap().seq;
+        let ended = lines.iter().find(|line| is_end(line)).unwrap().seq;
+        let runs_at = |target| {
+            let running = running_at(&lines, target);
+            running.iter().any(|name| name.starts_with("job 1 "))
+        };
+        let runs = [started - 1, started, ended - 1, ended].map(runs_at);
+        assert_eq!(runs, [false, true, true, false]);
+    }
+
+    #[test]
+    fn only_the_jobs_a_rewind_stopped_just_now_are_named() {
+        let mut lines = job_record();
+        let rewound = |line: &Line| matches!(&line.entry, Entry::JobEnded { ending, .. } if *ending == JobEnding::Rewound);
+        let at = lines.iter().position(rewound).unwrap();
+        lines.truncate(at + 1);
+        let failed = Entry::CheckpointFailed {
+            call_id: None,
+            failure: CheckpointFailure::DiskFull,
+        };
+        let failed = Line {
+            entry: failed,
+            ..lines[at].clone()
+        };
+        let stopped: Vec<u32> = stopped_jobs(&lines).iter().map(|job| job.job).collect();
+        assert_eq!(stopped, [8]);
+
+        // The snapshot after a job can fail, and a second job can end before the first.
+        lines.push(failed);
+        let earlier = lines
+            .iter()
+            .find(|line| matches!(line.entry, Entry::JobEnded { job: 2, .. }));
+        let mut earlier = earlier.unwrap().clone();
+        if let Entry::JobEnded { ending, .. } = &mut earlier.entry {
+            *ending = JobEnding::Rewound;
+        }
+        lines.push(earlier);
+        let stopped = stopped_jobs(&lines);
+        assert_eq!((stopped[0].job, stopped[1].job, stopped.len()), (2, 8, 2));
+        assert_eq!(stopped[0].command, "make test");
+
+        // With another line after them they are an earlier rewind's.
+        lines.push(lines[1].clone());
+        assert_eq!(stopped_jobs(&lines), []);
+    }
+
     #[test]
     fn a_receipt_names_the_first_500_paths_of_each_list_and_counts_the_rest() {
         let name = |number: usize| format!("file-{number:03}");
@@ -381,6 +514,7 @@ mod tests {
             Ok(RestoredPath {
                 path: name(number),
                 action: RestoreAction::Removed,
+                beside_jobs: Vec::new(),
             })
         });
 

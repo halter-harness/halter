@@ -37,6 +37,7 @@ use halter_core::profile::Profile;
 use halter_core::receipt::{FilesUntouched, RewindKind};
 use halter_core::resume::{ResumeDecision, ResumeSetup, StoppedSession, resume, rewind};
 use halter_core::rewind::{RewindRefused, RewindTo};
+use halter_core::rewind_plan::Include;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{
@@ -630,7 +631,7 @@ async fn a_rewind_of_a_workspace_that_grew_over_the_limit_is_refused_with_that_r
     let to = RewindTo {
         target: started.unwrap().parent.unwrap(),
         kind: RewindKind::FilesAndConversation,
-        include_interrupted: false,
+        include: Include::default(),
     };
     let refused = Box::pin(rewind(stopped, setup, to)).await.unwrap();
 
@@ -1389,7 +1390,7 @@ async fn a_rewind_takes_no_second_snapshot_of_an_edit_that_was_never_made() {
     let to = RewindTo {
         target: 0,
         kind: RewindKind::Conversation,
-        include_interrupted: false,
+        include: Include::default(),
     };
 
     // The clock stands still, so a wait for the call's command to end would never be over.
