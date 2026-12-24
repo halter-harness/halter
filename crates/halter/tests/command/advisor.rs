@@ -46,8 +46,8 @@ fn has_the_tool(request: &Value) -> bool {
 }
 
 /// Sends one prompt in the session that `halter` has open, waits until the record has `ended` prompts
-/// that ended, and closes it.
-fn one_prompt(mut halter: OnTerminal, scratch: &Scratch, ended: usize) {
+/// that ended, and closes it. Returns what was written on the screen.
+fn one_prompt(mut halter: OnTerminal, scratch: &Scratch, ended: usize) -> String {
     halter.written.wait_for("Type what you want done");
     halter.press("fix the dates\r");
     halter.written.wait_until("the prompt's end", || {
@@ -55,6 +55,7 @@ fn one_prompt(mut halter: OnTerminal, scratch: &Scratch, ended: usize) {
     });
     let (exit, written) = halter.end_with(Last::Keys("\u{4}"));
     assert_eq!(exit.status.code(), Some(0), "{written:?}");
+    written
 }
 
 #[test]
@@ -84,6 +85,23 @@ fn the_named_advisor_answers_at_the_terminal_and_in_the_resumed_session() {
             assert!(messages.contains(wanted), "{messages}");
         }
     }
+}
+
+#[test]
+fn a_resumed_session_that_began_without_an_advisor_gets_none_and_no_word_about_it() {
+    let own = ModelServer::start(vec![text("Done."), text("Done.")]);
+    let scratch = Scratch::on_disk(&own.base_url);
+    name_an_advisor(&scratch, &profile(&own), false);
+    one_prompt(OnTerminal::start(&scratch), &scratch, 1);
+
+    name_an_advisor(&scratch, "schema_version = 1\n[model]\n", true);
+    let id = scratch.session_id();
+    let resumed = OnTerminal::start_with_env(&scratch, &["--resume", &id], &[]);
+    let written = one_prompt(resumed, &scratch, 2);
+    assert!(!written.contains("no advisor"), "{written:?}");
+    let requests = own.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests.iter().any(|request| has_the_tool(&request.body)));
 }
 
 #[test]
