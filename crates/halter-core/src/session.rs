@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
-use self::session_jobs::{OthersPorts, SessionJobs, Starts};
+use self::session_jobs::SessionJobs;
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
@@ -58,7 +58,7 @@ use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
-use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
+use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
@@ -952,11 +952,6 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
-    let sandbox = if parts.offers_jobs {
-        parts.sandbox.map(SessionSandbox::with_jobs)
-    } else {
-        parts.sandbox
-    };
     let session = Session {
         checkpoints,
         previewed: None,
@@ -967,12 +962,13 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             unsent: VecDeque::new(),
         },
         id: parts.id,
-        grants: sandbox
+        grants: parts
+            .sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         mask,
         files,
-        shell: match &sandbox {
+        shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
             None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs.clone()),
         },
@@ -985,7 +981,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         person: parts.person,
         inbox: Inbox {
             jobs: SessionJobs::new(
-                sandbox.filter(|_| parts.offers_jobs),
+                parts.sandbox.filter(|_| parts.offers_jobs),
                 parts.workspace.clone(),
                 outputs,
                 parts.clock.clone(),
@@ -1937,6 +1933,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(Answer::Allowed(shown)) => Some(shown),
             Some(Answer::Refused(ends)) => return Ok(ends),
         };
+        if let Some(reason) = call.checked.has_no_names(&call.name) {
+            self.write(finished(call.id, ToolStatus::Rejected, reason))
+                .await?;
+            return Ok(None);
+        }
         if let HookVerdict::Over(ends) = self.run_hooks_for(&call).await? {
             return Ok(ends);
         }
@@ -1957,17 +1958,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     for_hooks: &input,
                     command: &command,
                     grants: &grants,
-                    starts: Starts::Command,
                 };
-                let passed = self.pass_gate(&call.id, gated, allowed).await?;
-                let MayStart { before, reaches } = match passed {
-                    ControlFlow::Continue(may_start) => may_start,
+                let before = match self.pass_gate(&call.id, gated, allowed).await? {
+                    ControlFlow::Continue(before) => before,
                     ControlFlow::Break(ends) => return Ok(ends),
                 };
                 let line = started(&call.id, call.name.clone(), input.clone(), None, before);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
-                self.run_shell(call.id, &call.name, &input, (&command, limit), reaches)
+                self.run_shell(call.id, &call.name, &input, &command, limit)
                     .await
             }
             Checked::Edit { input, edit } => self.run_edit(call.id, call.name, input, &edit).await,
@@ -1983,21 +1982,20 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
     /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
-    /// or a credential goes with it, and the look at the ports of jobs. The caller ends that pause.
-    /// Breaks with how the prompt goes on when the command must
+    /// or a credential goes with it. The caller ends that pause. Goes on with the snapshot before
+    /// it, or none when none was taken. Breaks with how the prompt goes on when the command must
     /// not run, once its call has its result.
     async fn pass_gate(
         &mut self,
         call_id: &str,
         gated: GatedCommand<'_>,
         allowed: Option<Shown>,
-    ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
+    ) -> Result<ControlFlow<Option<EndReason>, Option<String>>, SessionError> {
         let GatedCommand {
             input,
             for_hooks,
             command,
             grants,
-            starts,
         } = gated;
         let earlier = Earlier::of(&self.log.lines);
         let mut findings = match self.gate.check(command, grants, &earlier) {
@@ -2064,7 +2062,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         if before.is_none() && !losses.iter().all(was_shown) {
             let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
-            return self.refuse_by_boundary(call_id, text).await;
+            self.write(finished(
+                call_id.to_owned(),
+                ToolStatus::RefusedByBoundary,
+                text,
+            ))
+            .await?;
+            return Ok(ControlFlow::Break(None));
         }
         // From here until the command has ended, no job may change a file that somebody looked at
         // or that a command with a credential reads. Under `allow` nobody looked. A process that
@@ -2076,10 +2080,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(ControlFlow::Break(over));
             }
         }
-        let reaches = match self.look_at_ports(call_id, starts).await? {
-            ControlFlow::Continue(reaches) => reaches,
-            ControlFlow::Break(over) => return Ok(ControlFlow::Break(over)),
-        };
         // An answer covers the script files as the question showed them, so each is
         // read again just before the call starts.
         if let Some(shown) = shown
@@ -2088,20 +2088,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await
         {
             self.inbox.jobs.go_on();
-            return self.refuse_by_boundary(call_id, text).await;
+            self.write(finished(
+                call_id.to_owned(),
+                ToolStatus::RefusedByBoundary,
+                text,
+            ))
+            .await?;
+            return Ok(ControlFlow::Break(None));
         }
-        Ok(ControlFlow::Continue(MayStart { before, reaches }))
-    }
-
-    /// Writes that Halter refused the call `call_id` with this `text`. The prompt goes on.
-    async fn refuse_by_boundary(
-        &mut self,
-        call_id: &str,
-        text: String,
-    ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
-        let refused = finished(call_id.to_owned(), ToolStatus::RefusedByBoundary, text);
-        self.write(refused).await?;
-        Ok(ControlFlow::Break(None))
+        Ok(ControlFlow::Continue(before))
     }
 
     /// What a question says about files of the workspace that `command` would lose. Empty when it
@@ -2603,11 +2598,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         call_id: String,
         name: &str,
         input: &serde_json::Value,
-        (command, limit): (&str, Duration),
-        reaches: OthersPorts,
+        command: &str,
+        limit: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
-        let limit = self.limit_within(limit);
-        let mut run = self.run_command(command, limit, reaches).await?;
+        let mut run = self.run_command(command, self.limit_within(limit)).await?;
         let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
@@ -2746,30 +2740,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Waits for `work` as [`unless_cancelled`] does.
-    async fn unless_stopped<T>(
-        &mut self,
-        work: impl Future<Output = T>,
-    ) -> Result<Option<T>, SessionError> {
-        let Session {
-            clock,
-            inbox,
-            log,
-            prompt,
-            ..
-        } = self;
-        unless_cancelled(work, inbox, log, &*clock, *prompt).await
-    }
-
-    /// Runs a command that `reaches` ports of jobs until it ends. A cancel stops it, and a message that comes meanwhile is
+    /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
     /// written at once. A cancel the command ended too soon to see is left for the next step.
     async fn run_command(
         &mut self,
         command: &str,
         limit: TimeLimit,
-        reaches: OthersPorts,
     ) -> Result<ShellRun, SessionError> {
-        self.shell.open_job_ports_next(reaches.answering);
         let (stop, stopped) = oneshot::channel::<()>();
         let moved = self.paused_job_moves();
         let stop_for = async {
@@ -2785,7 +2762,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             .shell
             .run_until(command, seq, limit, &self.clock, stop_for, live);
         let watched = Watched { seq, pieces };
-        let (mut run, asked_to_stop) = until_done(
+        let (run, asked_to_stop) = until_done(
             running,
             stop,
             watched,
@@ -2797,10 +2774,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         .await?;
         if asked_to_stop && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
-        }
-        if !reaches.unknown.is_empty() {
-            on_a_new_line(&mut run.output);
-            run.output.push_str(&unknown_ports_line(&reaches.unknown));
         }
         Ok(run)
     }
@@ -3637,15 +3610,6 @@ struct GatedCommand<'a> {
     command: &'a str,
     /// The granted credentials that the call lists.
     grants: &'a [String],
-    starts: Starts<'a>,
-}
-
-/// What is known when a command may start.
-struct MayStart {
-    /// The snapshot before it, or none when none was taken.
-    before: Option<String>,
-    /// The ports of jobs that it reaches.
-    reaches: OthersPorts,
 }
 
 /// A call about to run, and what the record shows it was asked before.

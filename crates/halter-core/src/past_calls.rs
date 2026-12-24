@@ -34,7 +34,7 @@ pub(crate) struct PastCall<'a> {
 
 /// Who did not let a call run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefusedBy {
+pub(crate) enum RefusedBy {
     /// One of the user's hooks.
     Hook,
     /// Who answered the last question about it with a no.

@@ -204,14 +204,14 @@ fn try_open(mut args: OpenArgs) -> Result<Outcome, Outcome> {
             let mut taken = ask_about_credentials(&args, &runtime, first)?;
             let ready = || ready_new(&args, &args.workspace);
             let signals = taken.as_mut().map(|taken| &mut taken.signals);
-            let opening = get_ready_on(&runtime, signals, ready)?;
+            let opening = ready_after_a_screen(&runtime, signals, ready)?;
             (opening, taken)
         }
-        Some(Some(session_id)) => (get_ready_on(&runtime, None, || again(&session_id))?, None),
+        Some(Some(session_id)) => (again(&session_id)?, None),
         Some(None) => match pick_session(&args, &runtime)? {
             (Some(session_id), mut taken) => {
                 let ready = || again(&session_id);
-                let opening = get_ready_on(&runtime, Some(&mut taken.signals), ready)?;
+                let opening = ready_after_a_screen(&runtime, Some(&mut taken.signals), ready)?;
                 (opening, Some(taken))
             }
             (None, _) => return Ok(Outcome::Shown(NOTHING_OPENED.to_owned())),
@@ -618,20 +618,13 @@ fn could_start(args: &OpenArgs, workspace: &Path) -> bool {
             .is_ok_and(|home| is_outside(&home) && is_outside(&home.join(USER_POLICY_FILE)))
 }
 
-/// Gets the first opening `ready`, with a line on the terminal that says so meanwhile, since the
-/// sandbox's checks can take seconds on a busy machine. After a screen that left `signals` listened
-/// to, one that comes meanwhile ends Halter at once, as it does where nothing listens yet.
-fn get_ready_on(
+/// Gets an opening `ready` off the async thread, after a screen that left `signals` listened
+/// to. One that comes meanwhile ends Halter at once, as it does where nothing listens yet.
+fn ready_after_a_screen(
     runtime: &Runtime,
     signals: Option<&mut Signals>,
     ready: impl FnOnce() -> Result<Opening, Outcome> + Send,
 ) -> Result<Opening, Outcome> {
-    let ready = || {
-        terminal::say_getting_ready();
-        let opening = ready();
-        terminal::wipe_getting_ready();
-        opening
-    };
     let Some(signals) = signals else {
         return ready();
     };

@@ -16,7 +16,6 @@ mod standing;
 mod what_ran;
 
 pub(crate) use shortening::fitting;
-pub(crate) use what_ran::in_workspace;
 
 /// Where commands find the results that Halter saved, by a call's number.
 const FILES_LINE: &str = "Each result of a call that ran is a file: $HALTER_OUTPUTS/<number>.txt";

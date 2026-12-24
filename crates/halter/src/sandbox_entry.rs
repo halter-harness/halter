@@ -7,29 +7,20 @@
 //! own first process inside closes both, and this process cannot be looked into, so no
 //! command can read, write or hold either of them.
 //!
-//! For a job that serves ports, its standard input is a socket. The listeners for them wait in it, and
-//! this mode says there which of the ports answer. The command never gets it.
-//!
 //! When the session has a proxy, this mode also listens on a loopback port inside and passes
-//! each connection to the proxy's socket, before bash starts. It does the same for the ports that
-//! the session's background jobs serve.
+//! each connection to the proxy's socket, before bash starts.
 
-use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use crate::inherited_files::{close_inherited, take_pipe, take_status_pipe};
-use crate::pass_on::WayOut;
 use crate::proxy_bridge::start_bridge;
-use crate::sandbox_pause::{Line, PauseNumbers, PausePipes, Processes};
-use crate::served_ports::ServedPorts;
-use crate::shown_ports::ShownPorts;
+use crate::sandbox_pause::{PauseNumbers, PausePipes, Processes};
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
@@ -37,9 +28,6 @@ use nix::sys::resource::{Resource, getrlimit, setrlimit};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 use rustix::process::WaitOptions;
-
-/// How long what the command sent last may take to leave the sandbox once the command has ended.
-const LAST_BYTES: Duration = Duration::from_millis(500);
 
 /// The process id of bubblewrap's first process inside a sandbox, which starts this mode.
 const FIRST_IN_SANDBOX: i32 = 1;
@@ -55,17 +43,6 @@ pub(crate) struct PipeNumbers {
     pub(crate) pause: PauseNumbers,
 }
 
-/// What this mode leads in and out of the sandbox.
-#[derive(Clone, Copy)]
-pub(crate) struct WaysThrough {
-    /// The loopback port that leads to the proxy, when there is one.
-    pub(crate) bridge_port: Option<u16>,
-    /// Whether standard input holds the listeners for the ports that the command serves.
-    pub(crate) serves_ports: bool,
-    /// Whether the command reaches the ports of background jobs.
-    pub(crate) job_ports: bool,
-}
-
 /// The same pipes, open in this process alone.
 struct OpenPipes {
     status: File,
@@ -76,11 +53,11 @@ struct OpenPipes {
 /// Runs `command` with bash and writes how it ended on the status pipe. A stop asked for
 /// through the stop pipe sends SIGTERM and SIGCONT to every other process in the sandbox, and
 /// SIGKILL `grace` later. A problem before bash starts goes to standard error, which is
-/// bubblewrap's.
+/// bubblewrap's. With a `bridge_port`, connections to that loopback port go on to the proxy.
 pub(crate) fn sandbox_entry(
     command: &str,
     grace: Duration,
-    ways: WaysThrough,
+    bridge_port: Option<u16>,
     pipes: PipeNumbers,
 ) -> ExitCode {
     let OpenPipes {
@@ -95,19 +72,12 @@ pub(crate) fn sandbox_entry(
             return ExitCode::FAILURE;
         }
     };
-    let way_out = WayOut::default();
-    let line = match run(command, grace, ways, &way_out, &mut status, stop, pause) {
+    let line = match run(command, grace, bridge_port, &mut status, stop, pause) {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(&problem),
     };
     // Nothing is left to tell if Halter has gone, and its side then reads no status.
     let _ = status.write_all(line.as_bytes());
-    if !way_out.is_clear() {
-        // The rest ends with this process. When it ends now, its connections do too, and then no
-        // more can come.
-        signal_everything(Signal::SIGKILL);
-        way_out.wait_until_clear(LAST_BYTES);
-    }
     ExitCode::SUCCESS
 }
 
@@ -139,15 +109,15 @@ fn prepare(pipes: PipeNumbers) -> Result<OpenPipes, String> {
 fn run(
     command: &str,
     grace: Duration,
-    ways: WaysThrough,
-    way_out: &WayOut,
+    bridge_port: Option<u16>,
     status: &mut File,
     stop: File,
     pause: Option<PausePipes>,
 ) -> Result<EntryStatus, String> {
-    let takes_connections = ways.job_ports;
-    let line = pause.as_ref().map(PausePipes::line);
-    ways.open(way_out, line.clone())?;
+    if let Some(port) = bridge_port {
+        start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE))
+            .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
+    }
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
     status
@@ -161,10 +131,9 @@ fn run(
     }
     let bash = start_bash(command)?;
     thread::spawn(move || stop_when_asked(stop, grace));
-    if pause.is_some() || takes_connections {
-        open_more_files();
-    }
+    let line = pause.as_ref().map(PausePipes::line);
     if let Some(pause) = pause {
+        open_more_files();
         let bash = bash.id();
         thread::spawn(move || pause.serve(bash, Processes));
     }
@@ -175,38 +144,11 @@ fn run(
     ended
 }
 
-impl WaysThrough {
-    /// Opens them on threads that end with this process. The ports are taken before this returns, so
-    /// a command started after it can connect at once and can't take the proxy's port first.
-    fn open(self, way_out: &WayOut, line: Option<Arc<Line>>) -> Result<(), String> {
-        if let Some(port) = self.bridge_port {
-            start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE), way_out.clone())
-                .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
-        }
-        let mut own = BTreeSet::new();
-        if self.serves_ports {
-            let served = ServedPorts::take()
-                .map_err(|error| format!("cannot take over the job's ports: {error}"))?;
-            own = served.numbers();
-            let way_out = way_out.clone();
-            thread::spawn(move || served.serve(&way_out));
-        }
-        if self.job_ports {
-            let shown = ShownPorts::new(own);
-            let way_out = way_out.clone();
-            thread::spawn(move || shown.serve(&way_out, line.as_deref()));
-        }
-        Ok(())
-    }
-}
-
 /// Lets this process open as many files as the system allows, since a pause takes one for each
-/// process of the job, and a connection to a job's port takes four. bash has started with the limit
-/// as it was.
+/// process of the job. bash has started with the limit as it was.
 fn open_more_files() {
     if let Ok((_, highest)) = getrlimit(Resource::RLIMIT_NOFILE) {
-        // Without it only a job of very many processes can't be paused, and only so many
-        // connections are passed on at once.
+        // Without it only a job of very many processes can't be paused.
         let _ = setrlimit(Resource::RLIMIT_NOFILE, highest, highest);
     }
 }

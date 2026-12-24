@@ -266,7 +266,7 @@ fn called(block: &Block) -> (String, Option<String>) {
 }
 
 /// `path` as a snapshot names it: from the workspace on, where it lies there.
-pub(crate) fn in_workspace(lines: &[&Line], path: &str) -> String {
+pub(super) fn in_workspace(lines: &[&Line], path: &str) -> String {
     let workspace = match lines.first().map(|line| &line.entry) {
         Some(Entry::SessionStarted(manifest)) => manifest.workspace.as_str(),
         _ => "",
