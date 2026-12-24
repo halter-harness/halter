@@ -1,14 +1,18 @@
 """Draw sessions for the recall test and write their questions, from made-up records."""
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from halter_harness.recall_answers import main
 from halter_harness.recall_questions import (
     RULES,
+    Command,
     NotUsable,
+    _telling_line,
     commands,
     cut,
     prepare,
@@ -66,7 +70,8 @@ def usable(name: str) -> Record:
         if number == 7:
             # Python's `splitlines` ends a line here, and a record does not.
             record.lines[-1]["output"] += "\u2028"
-        record.turn(f"make {name} {number}", 4_000 * (number + 1), exit_code, telling(number))
+        output = "done" if number in (9, 11) else telling(number)
+        record.turn(f"make {name} {number}", 4_000 * (number + 1), exit_code, output)
     record.turn("make late", 120_000)
     record.turn("make last", 130_000)
     record.turn("make after", 131_000)
@@ -109,6 +114,11 @@ def test_rules_take_the_place_of_lines_that_no_request_holds() -> None:
     assert changed[-1][0]["seq"] - changed[0][0]["seq"] > last / 2
 
 
+def test_a_session_with_fewer_turns_than_rules_is_not_usable() -> None:
+    with pytest.raises(NotUsable, match="too few turns"):
+        with_rules(usable("a").lines[:18], RULES[:5], 17)
+
+
 def test_a_command_that_begins_like_another_is_not_asked_about() -> None:
     record = Record()
     long = "x" * 100
@@ -131,6 +141,16 @@ def test_a_call_id_that_is_used_again_belongs_to_the_newest_call_before_the_resu
             line["call_id"] = "call_0"
     found = commands(record.lines, last=len(record.lines))
     assert [(one.shown, one.exit_code) for one in found] == [("make a", 1), ("make b", 0)]
+
+
+def test_the_commands_after_a_call_to_another_tool_are_asked_about_too() -> None:
+    record = Record()
+    record.turn("make a", 1_000)
+    record.add("tool_call_started", call_id="v", name="view", input={"path": "a.png"})
+    record.add("tool_call_finished", call_id="v", exit_code=None, output="a picture")
+    record.turn("make b", 2_000)
+    found = commands(record.lines, last=len(record.lines))
+    assert [one.shown for one in found] == ["make a", "make b"]
 
 
 def test_reasoning_goes_in_front_of_a_reply_as_text() -> None:
@@ -190,6 +210,7 @@ def test_a_session_gets_ten_questions_whose_right_answers_its_record_gives(tmp_p
     assert conflict["options"][conflict["right"]] == "no"
     named = conflict["text"].split("`")[1]
     assert named in failed and conflict["claim"].startswith(f"- `{named}` passed")
+    assert len(asked["files"]) == 2
     for question in asked["files"]:
         number = int(question["file"].removesuffix(".txt"))
         command = question["text"].split("`")[1]
@@ -217,7 +238,17 @@ def test_the_draw_is_fixed_by_its_seed_and_takes_one_session_of_a_task(tmp_path:
     first = prepare(paths, tmp_path / "a", 2, "seed")
     assert {asked["trial"].split("__")[0] for asked in first} == {"one", "two"}
     assert prepare(list(reversed(paths)), tmp_path / "b", 2, "seed") == first
-    assert any(prepare(paths, tmp_path / "c", 2, f"seed {n}") != first for n in range(4))
+    others = [prepare(paths, tmp_path / "c", 2, f"seed {n}") for n in range(12)]
+    assert any(other != first for other in others)
+    for asked in [one for drawn in [first, *others] for one in drawn]:
+        # The commands that never ran are of another try at the same task.
+        never_run = [one for one in asked["questions"] if one["kind"] == "never_run"]
+        begins = (f"make {asked['trial'].split('__')[0]}", "make after")
+        assert all(one["options"][one["right"]].startswith(begins) for one in never_run)
+        # A saved output is asked about only where the command passed.
+        assert not any(
+            f"{number}`" in one["text"] for number in (" 3", " 5") for one in asked["files"]
+        )
     with pytest.raises(NotUsable, match="only 2"):
         prepare(paths, tmp_path / "d", 3, "seed")
 
@@ -244,6 +275,61 @@ def test_with_one_failed_command_the_third_question_on_outcomes_asks_of_one_that
     (asked,) = prepare(paths, tmp_path / "out", 1, "seed")
     outcomes = [one for one in asked["questions"] if one["kind"] == "outcome"]
     assert sorted(one["options"][one["right"]] for one in outcomes) == ["no", "yes", "yes"]
+
+
+def test_two_commands_of_another_try_are_enough_and_one_is_not(tmp_path: Path) -> None:
+    for count, is_usable in ((2, True), (1, False)):
+        root = tmp_path / str(count)
+        paths = [written(root, "dates__one", usable("a")), written(root, "dates__two", Record())]
+        short = usable("b").lines[: 2 + 4 * count]
+        paths[1].write_text("".join(json.dumps(line) + "\n" for line in short))
+        if is_usable:
+            assert len(prepare(paths, root / "out", 1, "seed")) == 1
+        else:
+            with pytest.raises(NotUsable, match="only 0"):
+                prepare(paths, root / "out", 1, "seed")
+
+
+def test_the_drawn_questions_are_written_with_their_sha256(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    written(tmp_path, "dates__one", usable("é"))
+    written(tmp_path, "dates__two", usable("b"), SESSION[:-1] + "9")
+    out = tmp_path / "out"
+    given = ["--records", str(tmp_path), "--folder", str(out), "--sessions", "1"]
+    assert main(["prepare", *given, "--seed", "seed"]) == 0
+    questions = (out / "questions.jsonl").read_bytes()
+    assert [len(json.loads(line)["questions"]) for line in questions.splitlines()] == [10]
+    printed = json.loads(capsys.readouterr().out)
+    sha256 = hashlib.sha256(questions).hexdigest()
+    assert printed == {"sessions": 1, "questions_sha256": sha256}
+
+
+@pytest.mark.parametrize(
+    ("line", "is_telling"),
+    [
+        ("a" * 38 + "42", True),
+        ("a" * 37 + "42", False),
+        ("a" * 118 + "42", True),
+        ("a" * 119 + "42", False),
+        # The digits have to stand in the half that is asked for.
+        ("a" * 16 + "42" + "a" * 30, False),
+        ("a" * 48, False),
+    ],
+)
+def test_a_line_is_asked_about_when_its_second_half_holds_a_number(
+    line: str, is_telling: bool
+) -> None:
+    output = f"exit code 0\nshort 42\n  {line}  \n"
+    assert _telling_line(Command(1, "make", 0, output)) == (line if is_telling else None)
+
+
+def test_a_line_is_asked_about_when_no_other_begins_with_the_same_half() -> None:
+    line, half = "the build went to the folder number 7042", "the build went to the"
+    third = f"{line}\nthe build went"
+    assert _telling_line(Command(1, "make", 0, f"exit code 0\n{third}")) == line
+    twice = f"exit code 0\n{line}\n{half} moon"
+    assert _telling_line(Command(1, "make", 0, twice)) is None
 
 
 def test_a_long_command_is_shown_by_its_start_on_one_line() -> None:

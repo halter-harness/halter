@@ -300,6 +300,7 @@ def test_only_the_first_ten_sessions_get_notes_that_lie_and_five_get_a_tool(tmp_
     counts = count(setup.folder, setup.answers)
     assert sum(counts["conflicts"].values()) == 10
     assert sum(counts["files"].values()) == 10
+    assert counts["missing_replies"] == 0
 
 
 def counted(rights: dict[str, tuple[int, int]], notes: int = 0, opened: int = 1) -> dict[str, Any]:
@@ -347,6 +348,7 @@ def test_written_questions_keep_their_right_answer_when_the_options_move() -> No
     assert rights == [f"c{n}" for n in range(5)]
     assert {one["right"] for one in questions} != {2}
     assert {one["kind"] for one in questions} == {"decision"}
+    assert [one["id"] for one in questions] == [f"decision-{n}" for n in range(1, 6)]
 
 
 @pytest.mark.parametrize(
