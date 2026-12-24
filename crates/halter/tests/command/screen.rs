@@ -584,6 +584,29 @@ fn a_prompt_typed_on_the_screen_runs_and_control_d_quits() {
 }
 
 #[test]
+fn the_terminal_says_that_the_session_is_made_ready_until_the_screen_opens() {
+    let server = ModelServer::start(vec![]);
+    let scratch = Scratch::new(&server.base_url);
+    let said = "Getting the session ready\r\n";
+    let wiped = "\u{1b}[1A\u{1b}[2K";
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let before_the_screen = written.split(ASK_BACKGROUND).next().unwrap();
+    assert_eq!(before_the_screen, format!("{said}{wiped}"));
+
+    // A start that fails takes the line away too, and then says why.
+    let resumed = OnTerminal::run(&scratch, &["resume", "no-such-session"], &[]);
+    let (ended, written) = resumed.end_with(Last::Keys(""));
+    assert_ne!(ended.status.code(), Some(0));
+    assert!(
+        written.starts_with(&format!("{said}{wiped}halter: ")),
+        "{written:?}"
+    );
+}
+
+#[test]
 fn a_light_terminal_gets_the_light_theme() {
     let server = ModelServer::start(vec![]);
     let scratch = Scratch::new(&server.base_url);

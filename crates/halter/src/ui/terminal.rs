@@ -30,6 +30,13 @@ use crate::ui::background::{self, Shade};
 /// is still there to wipe.
 static ON_ALTERNATE_SCREEN: AtomicBool = AtomicBool::new(false);
 
+/// What the terminal shows until the first screen is ready. It is a line of its own, so that what
+/// ends Halter meanwhile writes below it.
+const GETTING_READY: &str = "Getting the session ready\n";
+
+/// Goes up to the line above the cursor and wipes it.
+const WIPE_LINE_ABOVE: &str = "\u{1b}[1A\u{1b}[2K";
+
 /// The terminal, drawn on through standard output.
 pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
 
@@ -42,6 +49,22 @@ pub(crate) enum Mouse {
     /// The terminal keeps it, so dragging selects text and the wheel does what the terminal
     /// makes of it.
     LeftToTerminal,
+}
+
+/// Says on the normal screen that the session is being made ready.
+pub(crate) fn say_getting_ready() {
+    write_at_once(GETTING_READY);
+}
+
+/// Takes that line away again. Nothing else may have been written since.
+pub(crate) fn wipe_getting_ready() {
+    write_at_once(WIPE_LINE_ABOVE);
+}
+
+fn write_at_once(text: &str) {
+    let mut out = io::stdout();
+    // A terminal that takes no text fails again as the screen is taken, which reports it.
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 /// Switches to the alternate screen in raw mode with pasted text marked, focus changes reported
