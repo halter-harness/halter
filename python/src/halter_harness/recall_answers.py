@@ -31,6 +31,9 @@ HAPPENED = ("rule", "outcome", "order", "never_run")
 DECISIONS_PER_SESSION = 5
 QUESTIONS_PER_CALL = 5
 
+# How many replies in a row may hold no questions before no more are paid for.
+MOST_UNUSABLE = 2
+
 # How many of the sessions have notes that contradict the list, and how many have a tool at hand.
 CONFLICTS = 10
 WITH_FILES = 5
@@ -60,6 +63,7 @@ first message, and has four options of like length with exactly one right. Name 
 they are and never by a number of a turn or call. Do not call a tool. Reply with one JSON array \
 and nothing else:
 [{"text": "...", "options": ["...", "...", "...", "..."], "right": 0}]
+Ask nothing about a rule that the user gave.
 """
 
 
@@ -107,6 +111,7 @@ class Answers:
         self._asked_under = asked_under
         self._cap_usd = cap_usd
         self._lock = threading.Lock()
+        self._failed: list[dict[str, Any]] = []
         earlier = _json_lines(path) if path.exists() else []
         for line in earlier:
             if {key: line.get(key) for key in asked_under} != asked_under:
@@ -132,7 +137,20 @@ class Answers:
         with self._lock, self._path.open("a") as file:
             file.write(json.dumps(line) + "\n")
             self._spent += shown["cost_usd"]
+            if shown["failure"]:
+                self._failed.append(shown["failure"])
         return line
+
+    def outcome(self, complete: bool) -> dict[str, Any]:
+        """How a run ended: whether it is complete, why not, and what all runs so far cost."""
+        with self._lock:
+            stopped = None
+            if not complete and self._spent >= self._cap_usd:
+                stopped = f"the cap of ${self._cap_usd:g} is spent, earlier runs included"
+            elif not complete:
+                last = json.dumps(self._failed[-1]) if self._failed else "unknown"
+                stopped = f"{len(self._failed)} calls failed, the last one with {last}"
+            return {"complete": complete, "stopped": stopped, "cost_usd": self._spent}
 
 
 class Spent(Exception):
@@ -148,12 +166,12 @@ def run(
     answers: Path,
     cap_usd: float,
     workers: int,
-) -> bool:
+) -> dict[str, Any]:
     """Ask one model everything that `answers` does not hold yet, `workers` sessions at a time.
 
-    Returns whether every question has its reply now. The cap or a failed call can leave some out.
-    Raises MeasureFailed when the binary fails or a reply has no cost, since the cap could not be
-    kept.
+    Returns whether every question has its reply now, why not when it hasn't, and what all runs so
+    far cost. The cap or a failed call can leave some out. Raises MeasureFailed when the binary
+    fails or a reply has no cost, since the cap could not be kept.
     """
     sessions = _questions(folder)
     texts = {"prompt": summary_prompt.read_text(), "prefix": summary_prefix.read_text()}
@@ -175,7 +193,7 @@ def run(
             asker.close()
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return all(list(pool.map(one, range(len(sessions)))))
+        return held.outcome(all(list(pool.map(one, range(len(sessions))))))
 
 
 def _ask_session(
@@ -339,34 +357,45 @@ def decisions(counts: Sequence[dict[str, Any]]) -> dict[str, bool]:
     }
 
 
-def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str) -> bool:
+def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str) -> dict[str, Any]:
     """Have a model write the questions on decisions, from the whole of each session with its
     reasoning, and put them in `decisions.jsonl`.
 
-    Returns whether every session has them. A reply that is not five questions is asked for again in
-    a later run. Raises MeasureFailed when the binary fails.
+    Returns whether every session has them, what all runs so far cost, and what stopped this one if
+    something did. A reply that is not five questions is kept beside its session and asked for again
+    in a later run. `MOST_UNUSABLE` of them in a row stop the run, since the next would most likely
+    be paid for in vain too. Raises MeasureFailed when the binary fails.
     """
     path = folder / "decisions.jsonl"
     earlier = _json_lines(path) if path.exists() else []
     have = {line["session"] for line in earlier if line["questions"]}
+    names = [session["session"] for session in _json_lines(folder / "questions.jsonl")]
     spent = sum(line["cost_usd"] for line in earlier)
+    unusable, stopped = 0, None
     asker = Asker(halter, profile, folder / "with-reasons")
     try:
-        for session in _json_lines(folder / "questions.jsonl"):
-            name = session["session"]
-            if name in have or spent >= cap_usd:
-                continue
+        for name in (name for name in names if name not in have):
+            if spent >= cap_usd:
+                stopped = f"the cap of ${cap_usd:g} is spent, earlier runs included"
+                break
+            if unusable == MOST_UNUSABLE:
+                stopped = f"{unusable} replies in a row held no five good questions"
+                break
             reply = asker.ask(name, "whole", {"message": DECIDE})
             spent += reply["cost_usd"]
             questions = written_questions(reply["text"], random.Random(f"{seed}:{name}"))
             line = {"session": name, "questions": questions, "cost_usd": reply["cost_usd"]}
             if questions:
                 have.add(name)
+                unusable = 0
+            else:
+                line["unusable"] = {key: reply[key] for key in ("text", "calls", "failure")}
+                unusable += 1
             with path.open("a") as file:
                 file.write(json.dumps(line, ensure_ascii=False) + "\n")
     finally:
         asker.close()
-    return len(have) == len(_json_lines(folder / "questions.jsonl"))
+    return {"complete": have.issuperset(names), "stopped": stopped, "cost_usd": spent}
 
 
 def written_questions(text: str | None, draw: random.Random) -> list[dict[str, Any]]:
@@ -466,8 +495,8 @@ def _step(given: argparse.Namespace) -> bool:
         return True
     if given.step == "decide":
         done = decide(given.halter, given.profile, given.folder, given.cap_usd, given.seed)
-        print(json.dumps({"complete": done, "sha256": _sha256(given.folder / "decisions.jsonl")}))
-        return done
+        print(json.dumps({**done, "sha256": _sha256(given.folder / "decisions.jsonl")}))
+        return done["complete"]
     if given.step == "run":
         done = run(
             given.halter,
@@ -479,8 +508,8 @@ def _step(given: argparse.Namespace) -> bool:
             given.cap_usd,
             given.workers,
         )
-        print(json.dumps({"complete": done}))
-        return done
+        print(json.dumps(done))
+        return done["complete"]
     counts = [count(given.folder, path) for path in given.answers]
     named = dict(zip([path.stem for path in given.answers], counts, strict=True))
     complete = not any(one["missing_replies"] for one in counts)

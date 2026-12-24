@@ -139,11 +139,29 @@ def test_every_view_gets_every_question_and_a_second_run_asks_nothing(setup: Set
     assert len(setup.asked()) == before
 
 
-def test_a_run_stops_at_its_cap_and_goes_on_with_a_higher_one(setup: Setup) -> None:
+def test_a_run_stops_at_its_cap_names_it_and_goes_on_with_a_higher_one(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert setup.main("run", "--cap-usd", "5", "--workers", "1") == 1
     assert len(setup.asked()) == 5
+    assert json.loads(capsys.readouterr().out) == {
+        "complete": False,
+        "stopped": "the cap of $5 is spent, earlier runs included",
+        "cost_usd": 5.0,
+    }
     assert setup.main("run") == 0
     assert len(setup.asked()) == 2 * 17
+    ended = json.loads(capsys.readouterr().out)
+    assert ended == {"complete": True, "stopped": None, "cost_usd": 34.0}
+
+
+def test_a_run_names_how_its_last_call_failed(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup.script({'"notes"': {"failure": {"kind": "refused"}, "text": None}})
+    assert setup.main("run") == 1
+    stopped = json.loads(capsys.readouterr().out)["stopped"]
+    assert stopped == '2 calls failed, the last one with {"kind": "refused"}'
 
 
 FAILED = {"failure": {"kind": "timed_out"}, "text": None}
@@ -388,12 +406,39 @@ def test_questions_on_decisions_are_written_from_the_sessions_with_their_reasoni
     assert setup.main("run") == 0
 
 
-def test_writing_questions_stops_at_its_cap(setup: Setup) -> None:
+def test_writing_questions_stops_at_its_cap_and_names_it(setup: Setup) -> None:
     (setup.folder / "decisions.jsonl").unlink()
     setup.script({"s": {"text": json.dumps(WRITTEN)}})
     profile = setup.root / "profile.toml"
-    assert not decide(setup.halter, profile, setup.folder, 0.5, "made up")
+    done = decide(setup.halter, profile, setup.folder, 0.5, "made up")
+    assert (done["complete"], done["cost_usd"]) == (False, 1.0)
+    assert "cap of $0.5" in done["stopped"]
     assert len(setup.asked()) == 1
+    assert decide(setup.halter, profile, setup.folder, 1.5, "made up") == {
+        "complete": True,
+        "stopped": None,
+        "cost_usd": 2.0,
+    }
+
+
+def test_two_replies_in_a_row_without_questions_stop_the_writing_and_are_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = Setup(tmp_path, sessions=6)
+    (setup.folder / "decisions.jsonl").unlink()
+    good = {"text": json.dumps(WRITTEN)}
+    call = {"text": None, "calls": [{"command": "ls"}]}
+    setup.script({"s0": {"text": "no"}, "s1": good, "s2": call, "s3": FAILED})
+    assert setup.main("decide") == 1
+    assert "2 replies in a row" in json.loads(capsys.readouterr().out)["stopped"]
+    assert [one["session"] for one in setup.asked()] == ["s0", "s1", "s2", "s3"]
+    lines = (setup.folder / "decisions.jsonl").read_text().splitlines()
+    assert [json.loads(line).get("unusable") for line in lines] == [
+        {"text": "no", "calls": [], "failure": None},
+        None,
+        {"text": None, "calls": [{"command": "ls"}], "failure": None},
+        {"text": None, "calls": [], "failure": {"kind": "timed_out"}},
+    ]
 
 
 def test_a_model_with_no_right_answer_to_a_kind_of_question_counts_as_none_right() -> None:
