@@ -183,7 +183,16 @@ def test_halter_stands_still_while_the_patch_is_taken_and_goes_on_after(
     during = tmp_path / "during"
     git = tmp_path / "bin" / "git"
     git.parent.mkdir()
-    git.write_text(f'#!/bin/sh\n{" ".join(state)} >> {during}\nexec {shutil.which("git")} "$@"\n')
+    # A stopped process shows as stopped a moment after its signal, so a patch looks a few times.
+    git.write_text(
+        "#!/bin/sh\n"
+        "looks=0\n"
+        f'until case "$({" ".join(state)}) $looks" in T*|*" 40") true;; *) false;; esac; do\n'
+        "  looks=$((looks + 1))\n"
+        "done\n"
+        f"{' '.join(state)} >> {during}\n"
+        f'exec {shutil.which("git")} "$@"\n'
+    )
     git.chmod(0o755)
     monkeypatch.setenv("PATH", str(git.parent), prepend=os.pathsep)
     after: list[str] = []
@@ -270,8 +279,15 @@ def test_looking_for_a_record_that_is_not_there_yet_keeps_no_file_open(tmp_path:
     assert len(os.listdir("/dev/fd")) == before
 
 
-def test_a_command_that_starts_right_after_the_save_does_no_harm(sandbox: LocalSandbox) -> None:
-    sandbox.before_a_save = lambda: sandbox.write({"type": "turn_started"})
+@pytest.mark.parametrize("just_before", [[], ["turn_started"], ["prompt_ended"]])
+def test_a_command_that_starts_right_after_the_save_does_no_harm(
+    sandbox: LocalSandbox, just_before: list[str]
+) -> None:
+    def write_just_before() -> None:
+        for kind in just_before:
+            sandbox.write({"type": kind})
+
+    sandbox.before_a_save = write_just_before
     sandbox.after_a_save = lambda: sandbox.write(CALL_STARTED)
 
     async def run() -> str:

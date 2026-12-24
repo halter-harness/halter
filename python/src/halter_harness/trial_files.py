@@ -29,7 +29,7 @@ def unreadable_reason(path: Path, folder: Path, most_bytes: int) -> str | None:
     try:
         found = os.stat(path)
     except OSError as error:
-        return f"can't be read: {error}"
+        return f"can't be read: {error.strerror}"
     if not stat.S_ISREG(found.st_mode):
         return "is not a plain file"
     if found.st_size > most_bytes:
@@ -37,7 +37,7 @@ def unreadable_reason(path: Path, folder: Path, most_bytes: int) -> str | None:
     return None
 
 
-def write_new_file(path: Path, text: str) -> None:
+def write_new_file(path: Path, content: bytes) -> None:
     """Write a file in a folder the sandbox can also write, never through a link it planted.
 
     The task's commands can write the agent's logs folder, which is the host's own folder for
@@ -47,5 +47,5 @@ def write_new_file(path: Path, text: str) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink()
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(descriptor, "w") as file:
-        file.write(text)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(content)
