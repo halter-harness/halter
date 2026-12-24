@@ -556,7 +556,7 @@ fn known_effort(wanted: Option<Effort>, efforts: &[Effort]) -> Option<Effort> {
 }
 
 /// The provider's name for the server that `model` is reached at, or else the server's address.
-fn server_name(model: &ModelSettings) -> String {
+pub(crate) fn server_name(model: &ModelSettings) -> String {
     let own = match model.provider {
         Provider::Anthropic => "Anthropic",
         Provider::OpenaiResponses | Provider::OpenaiCompatible => "OpenAI",
