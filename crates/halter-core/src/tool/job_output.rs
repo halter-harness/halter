@@ -332,6 +332,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn both_files_keep_their_names_when_the_newest_one_can_take_no_more() {
+        let session = Session::new();
+        let mut printer = session.printer(limits(4, 6));
+        for piece in ["1234", "56", "7"] {
+            printer.push(piece.as_bytes()).await;
+        }
+        printer.finish().await;
+
+        assert_eq!(session.file("job-1.txt").unwrap(), "56");
+        assert_eq!(session.file("job-1.old.txt").unwrap(), "1234");
+    }
+
+    #[tokio::test]
     async fn a_job_prints_on_when_the_session_has_no_room_for_its_file() {
         let session = Session::new();
         let mut printer = session.printer(limits(100, 5));
