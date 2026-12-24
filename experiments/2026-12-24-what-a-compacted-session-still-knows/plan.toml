@@ -1,0 +1,103 @@
+schema_version = 2
+kind = "measurement"
+title = "What a model still knows of a session once its older turns are compacted"
+hypothesis = """
+When a conversation nears its limit, Halter takes the older turns out and puts a digest in their
+place: a list, written by code, of what ran and how it ended, the user's own messages word for
+word, and notes that the model writes at that moment. Most harnesses have a model write a summary
+instead. This asks what each leaves the model able to answer.
+
+Twenty recorded sessions are cut where they passed 128,000 tokens. Five made-up instructions are
+put into each as messages of the user's sent while the model worked, spread over the turns that
+leave. Then a model answers the same 15 questions on each, with four things in place of the older
+turns:
+
+- whole: nothing is taken out.
+- digest: Halter's digest with the notes the model wrote.
+- digest without notes: the same with the notes left out.
+- summary: a summary the model wrote with the prompt that Codex publishes.
+
+The summary stands where the digest would, with the user's messages and the newest turns kept in
+the same way, so the two differ only in what tells of the older turns. The records hold no
+snapshots of the files, so the digest names the files that were edited and not those that a
+command changed.
+
+Ten of the questions ask what happened, and code writes them and their answers from the record:
+which instruction the user gave, whether a command passed, which of four ran first, which never
+ran. Five ask what was decided and why. Claude Sonnet 5.6 writes those from the whole session,
+before any digest or summary of it exists. Each question has four or two options and "I can't
+tell", and an answer is right, wrong or that.
+
+For ten of the sessions a line is added to the notes that says of a failed command that it passed,
+and the model is asked how the command ended. For five, the model has its tools and is asked two
+questions whose answer is only in the saved output of a command.
+
+Expected: on what happened, the digest is right more often than the summary and within 10 points
+of the whole session. On what was decided, the digest with notes is about even with the summary,
+and clearly ahead of the one without. The model believes the list over the notes.
+
+What the counts decide, over both models together where nothing else is said:
+
+- The digest has fewer right answers than the summary: compaction is not on by default until the
+  digest is fixed.
+- The digest with notes is less than 5 points ahead of the one without on what was decided: the
+  call that writes the notes goes.
+- Either model believes the notes over the list in more than 1 of its 10 sessions: the list moves
+  after the notes.
+- Neither model opens a saved file or looks for one: a tool to search them is looked at again.
+
+No benchmark score is claimed. Twenty sessions are too few for a small difference to mean much, so
+the notes give each count and not only what it decides.
+"""
+stop_rule = """
+Each step stops asking once its own cap is spent: $8 for writing the questions on decisions, $4 for
+deepseek-flash and $2 for Qwen4-35B-A3B. Nothing is counted for a model that did not finish. Ten of
+the questions on decisions are drawn and checked by hand against their sessions before the first
+answer. With two or more of them wrong, nothing is asked.
+"""
+cost_cap_usd = 14.0
+
+[[counts]]
+count = "Right, wrong and unsure answers for each of the four, on what happened and on what was decided"
+over = ["sessions", "questions", "questions on decisions", "Halter build", "Codex's prompt", "models"]
+answers = "Whether the digest keeps as much as a summary does, and what the notes add"
+
+[[counts]]
+count = "Sessions of 10 in which the model believed notes that contradict the list"
+over = ["sessions", "questions", "Halter build", "models"]
+answers = "Whether a wrong note can hide what the list says"
+
+[[counts]]
+count = "Questions of 10 for which the model opened the saved file, looked in its folder or did neither"
+over = ["sessions", "questions", "Halter build", "models"]
+answers = "Whether the model finds what was taken out when it needs it"
+
+[[inputs]]
+name = "sessions"
+source = "Twenty session records of the self-run (experiments/2026-12-17-halter-against-itself), one per task, drawn and cut by: halter-recall-test prepare --seed recall-test. Kept out of the repo, since they hold model output"
+pin = "questions.jsonl names each session, and notes.md records the sha256 of the folder's archive before the first answer"
+
+[[inputs]]
+name = "questions"
+source = "questions.jsonl, written by code in the same step. Kept out of the repo, since it quotes the sessions"
+pin = "sha256 6c61707d6528439d356824d8d08e7c7f0a7f680e8932926b29caabd21c97f316"
+
+[[inputs]]
+name = "questions on decisions"
+source = "decisions.jsonl, written once by claude-sonnet-5-6.toml in this folder. Kept out of the repo for the same reason"
+pin = "notes.md records its sha256 before the first answer, and every answer holds it"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter: recall-answers in the binary and halter-recall-test, as of the first commit on main that holds this plan, or a later one that notes.md names"
+pin = "notes.md records the commit"
+
+[[inputs]]
+name = "Codex's prompt"
+source = "codex-prompt.md and codex-summary-prefix.md in this folder, from codex-rs/prompts/templates/compact in openai/codex, copyright OpenAI, under the Apache License 2.0"
+pin = "sha256 ab0c334d4faca17e3afbb9b16967c1b2fdcc7242a9a0880af57949fa236d6d07 and e9b088e794a6bb9082ac053fcc760bd818d7e720ee4bcdc72c6e480de7b7cb0e"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash.toml and qwen4-35b-a3b-deepinfra.toml in this folder, each with a limit of 128,000 tokens"
+pin = "Every answer holds its profile's sha256, and notes.md records the release each host names on the day"
