@@ -11,7 +11,7 @@ use crate::ui::edit_diff::{DiffRow, EditDiff, RowKind};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, duration, pieces, plain, wrap};
 use crate::ui::layout::View;
 use crate::ui::rewind_receipt::{self, Tense};
-use crate::ui::state::{StepEnd, seconds_between};
+use crate::ui::state::{SentFile, StepEnd, seconds_between};
 use crate::ui::theme::{Theme, marks};
 
 /// Output lines kept from the start of a command that passed.
@@ -94,7 +94,12 @@ pub(crate) fn command_lines(
                     }
                 }
             }
-            lines.extend(command_result(end, width, theme));
+            let finished = if run.mark == marks::PICTURE {
+                what_was_sent(command, &end.output)
+            } else {
+                "finished".to_owned()
+            };
+            lines.extend(command_result(end, finished, width, theme));
         }
     }
     lines
@@ -192,12 +197,46 @@ pub(crate) fn notice_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<
 }
 
 /// A message the user added while the prompt ran, as Halter read it.
-pub(crate) fn message_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let rows = wrap(&plain(text), text_width(width))
+pub(crate) fn message_lines(
+    text: &str,
+    files: &[SentFile],
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let words = wrap(&plain(text), text_width(width))
         .into_iter()
-        .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))])
-        .collect();
+        .map(|words| vec![Span::styled(words, Style::new().fg(theme.text))]);
+    let files = sent_rows(files, text_width(width))
+        .into_iter()
+        .map(|words| vec![Span::styled(words, Style::new().fg(theme.quiet))]);
+    let rows = words.chain(files).collect();
     header(marks::MESSAGE, rows, theme)
+}
+
+/// A row for each of the `files` that came with a message, in `width` columns: its mark, its name and
+/// what the model got of it.
+pub(crate) fn sent_rows(files: &[SentFile], width: usize) -> Vec<String> {
+    let names: Vec<String> = files.iter().map(|file| plain(&file.name)).collect();
+    let longest = names.iter().map(|name| display_width(name)).max();
+    let sent_width = files.iter().map(|file| file.sent.len()).max();
+    let room = width
+        .saturating_sub(sent_width.unwrap_or_default() + 6)
+        // In a narrow window each gets about half.
+        .max(width / 2)
+        .max(1);
+    let name_width = longest.unwrap_or_default().min(room);
+    names
+        .iter()
+        .zip(files)
+        .map(|(name, file)| {
+            let name = cut_front(name, name_width);
+            let gap = " ".repeat(name_width - display_width(&name) + 3);
+            cut(
+                &format!("{}  {name}{gap}{}", marks::PICTURE, file.sent),
+                width,
+            )
+        })
+        .collect()
 }
 
 /// What a rewind did: one line, and below it every part of its receipt in the full view.
@@ -397,11 +436,28 @@ fn left_out_row(count: usize, theme: &Theme) -> Line<'static> {
     )
 }
 
-/// How a command ended: finished or failed with its exit code, or the first line of its output
-/// when it did not exit on its own, and how long it ran. A long reason goes on in the next rows.
-fn command_result(end: &StepEnd, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+/// What the model got of the file that the call `command` looked at, from the first line of its
+/// `output`, without the name of the file, which the call says already.
+fn what_was_sent(command: &str, output: &str) -> String {
+    let first = plain(output.lines().next().unwrap_or_default());
+    let asked = command.split_once(' ').map(|(_, asked)| plain(asked));
+    let sent = asked
+        .and_then(|asked| first.strip_prefix(&asked)?.strip_prefix(": "))
+        .unwrap_or(&first);
+    sent.trim_end_matches('.').to_owned()
+}
+
+/// How a command ended: in the words of `finished` when it went well, or failed with its exit code, or
+/// the first line of its output when it did not exit on its own, and how long it ran. A long reason
+/// goes on in the next rows.
+fn command_result(
+    end: &StepEnd,
+    finished: String,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     let (mark, words, colour) = match (end.status, end.exit_code) {
-        _ if end.passed => (marks::PASSED, "finished".to_owned(), theme.green),
+        _ if end.passed => (marks::PASSED, finished, theme.green),
         (ToolStatus::Completed, Some(code)) => (
             marks::FAILED,
             format!("failed with exit code {code}"),
@@ -590,9 +646,21 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
     kept
 }
 
+/// A path cut to its last `width` columns, starting with the folded mark when it was too long. Its end
+/// says most.
+pub(crate) fn cut_front(path: &str, width: usize) -> String {
+    if display_width(path) <= width {
+        return path.to_owned();
+    }
+    let ends = path.char_indices().map(|(at, _)| &path[at..]);
+    let mut ends = ends.filter(|end| display_width(end) < width);
+    format!("{}{}", marks::FOLDED, ends.next().unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::theme::DARK;
 
     fn lines(count: usize) -> Vec<String> {
         (1..=count).map(|number| format!("line {number}")).collect()
@@ -766,6 +834,42 @@ mod tests {
     }
 
     #[test]
+    fn a_look_at_a_file_ends_with_what_was_sent_of_it() {
+        for (command, output, shown) in [
+            (
+                "view scan.pdf, page 3",
+                "scan.pdf, page 3: sent at 952x1232.",
+                "sent at 952x1232 in 0.8s",
+            ),
+            (
+                "view a: b.pdf",
+                "a: b.pdf: PDF, 2 pages.\nIts text is below.",
+                "PDF, 2 pages in 0.8s",
+            ),
+            (
+                "view a.png",
+                "The file is read.",
+                "The file is read in 0.8s",
+            ),
+        ] {
+            let mut end = ended(ToolStatus::Completed, None, output);
+            end.passed = true;
+            let run = Run {
+                mark: marks::PICTURE,
+                started: Timestamp::UNIX_EPOCH,
+                live: "",
+                unended: Unended::CutOff,
+            };
+            let lines = command_lines(command, &run, Some(&end), View::Folded, 80, &DARK);
+            let last = lines.last().expect("a line on how it ended").to_string();
+            assert!(
+                last.ends_with(&format!("{} {shown}", marks::PASSED)),
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
     fn a_reason_loses_only_the_space_between_a_number_and_its_seconds() {
         let not_started = "the command could not start: 3 folders are missing";
         assert_eq!(reason(not_started), not_started);
@@ -891,5 +995,18 @@ mod tests {
         );
         assert_eq!(newest_lines("  1%\r  5%\r 20%"), [" 20%"]);
         assert_eq!(newest_lines("a\r\nb\r\n"), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_long_name_of_a_sent_file_leaves_room_for_what_was_sent() {
+        let file = SentFile {
+            name: format!("{}/a.png", "deep/".repeat(30)),
+            sent: "sent at 1385x866".to_owned(),
+        };
+
+        let rows = sent_rows(&[file], 100);
+
+        assert_eq!(display_width(&rows[0]), 100);
+        assert!(rows[0].ends_with("/a.png   sent at 1385x866"), "{rows:?}");
     }
 }
