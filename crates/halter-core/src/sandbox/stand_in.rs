@@ -302,6 +302,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stand_in_that_is_there_already_does_as_well_and_other_failures_are_told() {
+        let scratch = Scratch::new("made-meanwhile");
+        let own = scratch.file("config.worktree", "of another session", 0o644);
+        make_stand_in(&own).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "of another session");
+        let nowhere = scratch.0.join("no-such-folder/config.worktree");
+        let error = make_stand_in(&nowhere).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
     fn only_an_empty_file_nobody_may_write_is_a_stand_in() {
         let scratch = Scratch::new("which");
         assert!(is_stand_in(&scratch.file("made", "", 0o444)));
