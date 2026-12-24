@@ -3,8 +3,9 @@
 
 use halter_core::context::build_request;
 use halter_core::event::{Entry, Line};
-use halter_core::model::{Message, ModelRequest};
+use halter_core::model::{Message, ModelRequest, ProviderContent};
 use halter_core::project_instructions::ProjectInstructions;
+use serde_json::{Value, json};
 
 /// The made-up record the core's tests replay: two prompts, a resume, failed calls, a
 /// message typed while a call ran, and a clear of the first result at the end.
@@ -54,6 +55,47 @@ pub(crate) fn turn_requests() -> Vec<ModelRequest> {
         .filter(|(_, line)| matches!(line.entry, Entry::TurnStarted { .. }))
         .map(|(index, _)| build_request(&lines[..index]).expect("each turn's request builds"))
         .collect()
+}
+
+/// The request after a compaction in the middle of a series of tool calls. The turn before it, the
+/// newest at the time, and the one after it hold `before` and `after` as the provider sent them,
+/// with calls `call_2` and `call_3`.
+pub(crate) fn compacted_request(before: &ProviderContent, after: &ProviderContent) -> ModelRequest {
+    let first = RECORD.lines().next().expect("the record has lines");
+    let mut lines: Vec<Line> =
+        vec![serde_json::from_str(first).expect("the made-up lines are valid")];
+    let mut add = |kind: &str, mut fields: Value| {
+        let seq = lines.len();
+        fields["seq"] = json!(seq);
+        fields["parent"] = json!(seq - 1);
+        fields["ts"] = json!("2027-01-10T09:00:00.000Z");
+        fields["type"] = json!(kind);
+        lines.push(serde_json::from_value(fields).expect("the made-up lines are valid"));
+    };
+    let turn = |id: &str, content: &ProviderContent| {
+        let call =
+            json!({"type": "tool_call", "id": id, "name": "shell", "input": {"command": "ls"}});
+        let reply = json!({"turn": 1, "stop": "tool_use", "blocks": [call], "usage": null,
+            "cost_usd": null, "model": "example-model-1", "provider_content": content});
+        let result = json!({"call_id": id, "status": "completed", "output": format!("of {id}"),
+            "exit_code": 0, "duration_ms": 5, "bytes_left_out": 0});
+        [("assistant_message", reply), ("tool_call_finished", result)]
+    };
+    add("prompt_started", json!({"prompt": 1, "text": "Fix it."}));
+    for (kind, fields) in turn("call_1", before)
+        .into_iter()
+        .chain(turn("call_2", before))
+    {
+        add(kind, fields);
+    }
+    let compacted = json!({"because": "limit", "through_seq": 3, "digest": "Digest 1.",
+        "user_words": "The words.", "shortened": [], "calls": 1, "user_messages": 1,
+        "tokens_before": 9, "bytes_removed": 9});
+    add("compacted", compacted);
+    for (kind, fields) in turn("call_3", after) {
+        add(kind, fields);
+    }
+    build_request(&lines).expect("the request builds")
 }
 
 /// `before` with each result marked cleared that `after` marks cleared, by position, so a body

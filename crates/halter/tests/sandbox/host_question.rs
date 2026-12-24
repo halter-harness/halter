@@ -137,6 +137,7 @@ impl Scratch {
             added_tools: Vec::new(),
             hooks: Vec::new(),
             person: PersonAt::Terminal,
+            job_tool: false,
         }
     }
 }
@@ -233,7 +234,7 @@ fn fetch(id: &str, port: u16) -> Result<ModelReply, ModelFailure> {
 
 /// A port nothing listens on. Nothing is reached in these tests: an allowed name still has
 /// its addresses checked, and this machine's are refused.
-fn port() -> u16 {
+pub(crate) fn port() -> u16 {
     let listener =
         std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
     listener

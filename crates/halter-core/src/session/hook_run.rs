@@ -24,7 +24,7 @@ struct CallLine<'a> {
     status: Option<ToolStatus>,
 }
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// The hooks that run at this time of a call to the tool `name`, in order, without those that
     /// are switched off now.
     pub(super) fn hooks_of(&self, when: HookTime, name: &str) -> Vec<Hook> {

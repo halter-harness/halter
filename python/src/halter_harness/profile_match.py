@@ -12,6 +12,7 @@ DEFAULT_MAX_OUTPUT_TOKENS = 64_000
 DEFAULT_CLEAR_AT_PERCENT = 80
 DEFAULT_KEEP_RESULTS = 10
 DEFAULT_CLEAR_AT_LEAST_PERCENT = 10
+DEFAULT_COMPACTION_ON = True
 DEFAULT_FINISH_CHECK = False
 
 
@@ -19,8 +20,8 @@ def profile_as_applied(profile_file: dict[str, Any]) -> dict[str, Any]:
     """Return the parsed profile file with the values the binary fills in when they are missing.
 
     A missing `max_output_tokens` becomes 64,000. A `[context]` table fills what it leaves out
-    from the model's window, and a `[guards]` table leaves a guard it does not name off. The
-    file itself is not changed.
+    from the model's window, a `[compaction]` table is on unless it says otherwise, and a
+    `[guards]` table leaves a guard it does not name off. The file itself is not changed.
     """
     applied = dict(profile_file)
     model = applied.get("model")
@@ -35,6 +36,9 @@ def profile_as_applied(profile_file: dict[str, Any]) -> dict[str, Any]:
             "clear_at_least_tokens": window * DEFAULT_CLEAR_AT_LEAST_PERCENT // 100,
             **context,
         }
+    compaction = applied.get("compaction")
+    if isinstance(compaction, dict):
+        applied["compaction"] = {"on": DEFAULT_COMPACTION_ON, **compaction}
     guards = applied.get("guards")
     if isinstance(guards, dict):
         applied["guards"] = {"finish_check": DEFAULT_FINISH_CHECK, **guards}

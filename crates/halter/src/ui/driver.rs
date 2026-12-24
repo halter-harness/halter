@@ -16,7 +16,6 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
-use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
@@ -28,6 +27,7 @@ use halter_core::policy::{
 };
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
+use halter_core::request_estimate::conversation_tokens;
 use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
@@ -1410,7 +1410,9 @@ fn switch_here(
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::NewServer { .. }
         | PolicyChange::ToolsOff { .. }
-        | PolicyChange::Host { .. } => SwitchedHere::Not,
+        | PolicyChange::Host { .. }
+        | PolicyChange::HideFiles { .. }
+        | PolicyChange::LeaveReadable { .. } => SwitchedHere::Not,
     }
 }
 
@@ -1551,7 +1553,9 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::NewServer { .. }
         | PolicyChange::ToolsOff { .. }
-        | PolicyChange::Host { .. } => None,
+        | PolicyChange::Host { .. }
+        | PolicyChange::HideFiles { .. }
+        | PolicyChange::LeaveReadable { .. } => None,
     }
 }
 
@@ -1601,15 +1605,29 @@ fn opened(
     file: &Path,
     line: Option<usize>,
 ) -> io::Result<Option<String>> {
+    let Handover {
+        editor,
+        open_program,
+        mouse,
+        ..
+    } = handover;
+    open_in_editor(screen, editor, file, line, open_program, *mouse)
+}
+
+/// Gives the terminal to `editor` with `file` open at `line`, where the editor can, and takes it
+/// back with the mouse as asked once that closes. Says why where the editor could not start.
+/// `open_program` lets another thread end it. Fails when the terminal can't be taken back.
+pub(crate) fn open_in_editor(
+    screen: &mut Screen,
+    editor: &str,
+    file: &Path,
+    line: Option<usize>,
+    open_program: &OpenProgram,
+    mouse: Mouse,
+) -> io::Result<Option<String>> {
     terminal::give_back();
-    let opened = editor::open_file(
-        &handover.editor,
-        file,
-        line,
-        io::stdin().as_fd(),
-        &handover.open_program,
-    );
-    terminal::take_back(handover.mouse)?;
+    let opened = editor::open_file(editor, file, line, io::stdin().as_fd(), open_program);
+    terminal::take_back(mouse)?;
     redraw_everything(screen)?;
     Ok(opened
         .err()

@@ -104,7 +104,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         &PersonAt::Nowhere,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    warn_of_credential_files(&credential_files, &workspace, &policy.hidden, sandbox);
+    warn_of_credential_files(&credential_files, &workspace, &policy, sandbox);
     if let Some(sandbox) = &os_sandbox {
         warn_of_grants(sandbox.grants());
     }
@@ -112,13 +112,8 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     warn_of_no_checkpoints(no_checkpoints);
-    let (extensions, about_extensions) = extensions_setup(
-        &workspace,
-        &skills,
-        os_sandbox.as_ref(),
-        &sessions_dir,
-        &session_id,
-    );
+    let (extensions, about_extensions) =
+        extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, &session_id);
     warn_before_the_start(&about_extensions);
     warn_before_the_start(&added.notices);
     let setup = SessionSetup {
@@ -142,6 +137,7 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         added_tools: added.tools,
         hooks: added.hooks,
         person: PersonAt::Nowhere,
+        job_tool: false,
     };
     let folder = setup.sessions_dir.clone();
     let outcome = run_session(

@@ -809,6 +809,20 @@ fn a_digest_says_which_results_are_not_saved_whole() {
         ("two", SavedResult::Shown),
         ("three", long(true, true)),
         ("four", long(false, false)),
+        (
+            "wait 1",
+            SavedResult::OfJob {
+                job: 1,
+                has_shown: true,
+            },
+        ),
+        (
+            "wait 2",
+            SavedResult::OfJob {
+                job: 2,
+                has_shown: false,
+            },
+        ),
     ]
     .map(|(command, saved)| (record.run(command, 0, ""), saved));
     record.run("five", 0, "");
@@ -829,9 +843,15 @@ fn a_digest_says_which_results_are_not_saved_whole() {
             "#11 four",
             "    its file holds only the start of the output",
             "    the part you were shown is not saved",
-            "#14 five",
+            "#14 wait 1",
+            "    the newest output of job 1: $HALTER_OUTPUTS/job-1.txt",
+            "    the part you were shown: $HALTER_OUTPUTS/14-shown.txt",
+            "#17 wait 2",
+            "    the newest output of job 2: $HALTER_OUTPUTS/job-2.txt",
+            "    the part you were shown is not saved",
+            "#20 five",
             "    its result is not saved",
-            "#17 six → not run",
+            "#23 six → not run",
         ]
     );
 
@@ -845,8 +865,10 @@ fn a_digest_says_which_results_are_not_saved_whole() {
             "#5 two",
             "#8 three",
             "#11 four",
-            "#14 five",
-            "#17 six → not run"
+            "#14 wait 1",
+            "#17 wait 2",
+            "#20 five",
+            "#23 six → not run"
         ]
     );
 }
@@ -870,6 +892,98 @@ fn only_the_calls_that_leave_and_ran_decide_whether_results_could_be_saved() {
         ..Given::default()
     });
     assert!(text.contains("could not be saved"), "{text}");
+}
+
+#[test]
+fn a_background_job_may_have_changed_files_for_as_long_as_it_ran() {
+    let mut record = Record::new();
+    let started = json!({"job": 1, "call_id": "call_1", "command": "make watch", "ports": [],
+        "output_file": "outputs/job-1.txt"});
+    let ended = json!({"job": 1, "ending": "exited", "exit_code": 0, "ran_ms": 5_000,
+        "output_bytes": 5});
+    let check =
+        |seq: u64, state: &str| format!("The user's check `make`: passed at #{seq}, and {state}");
+    let not_since = "not run since the last change";
+    let unknown = "Not known: what background jobs changed while they ran: job 1";
+    let after = |record: &Record, after_seq: u64| {
+        let text = record.digest(&Given {
+            after_seq,
+            ..Given::default()
+        });
+        standing(&text).join("\n")
+    };
+    record.add("session_changed", json!({"check": {"command": "make"}}));
+    let first = record.check("make", 0, "");
+    record.add("job_started", started);
+    let not_yet_ended = format!("{unknown}\n{}", check(first, not_since));
+    assert_eq!(after(&record, 0), not_yet_ended);
+
+    // The job runs on while the check does, so what the check saw may be gone.
+    let second = record.check("make", 0, "");
+    let beside = format!("{unknown}\n{}", check(second, not_since));
+    assert_eq!(after(&record, second), beside);
+    let end = record.add("job_ended", ended);
+    assert_eq!(after(&record, second), beside);
+    let back = rewound(first, "files", &json!([]), &Value::Null);
+    record.add("rewound", back);
+    assert_eq!(after(&record, second), beside);
+
+    let third = record.check("make", 0, "");
+    let no_change = "no call is known to have changed a file since";
+    assert_eq!(after(&record, end), check(third, no_change));
+}
+
+#[test]
+fn a_background_job_is_listed_where_it_started_and_where_it_ended() {
+    let mut record = Record::new();
+    let started = |job: u32, command: &str| {
+        json!({"job": job, "call_id": "call_1", "command": command, "ports": [],
+            "output_file": format!("outputs/job-{job}.txt")})
+    };
+    let ended = |job: u32, ending: Value| {
+        let mut line = json!({"job": job, "ran_ms": 192_000, "output_bytes": 5});
+        let fields = ending.as_object().unwrap().clone();
+        line.as_object_mut().unwrap().extend(fields);
+        line
+    };
+    record.add("job_started", started(1, "npm run dev\n"));
+    record.add("job_started", started(2, "make watch"));
+    record.add("job_started", started(3, "make all"));
+    let after_seq = record.add(
+        "job_ended",
+        ended(3, json!({"ending": "exited", "exit_code": 0})),
+    );
+    record.add(
+        "job_ended",
+        ended(1, json!({"ending": "exited", "exit_code": 3})),
+    );
+    // Job 4 started in a part of the conversation that the user went back from.
+    record.add("job_ended", ended(4, json!({"ending": "cut_off"})));
+    let opened = json!({"ending": "closed_file_opened", "path": "a\n#9 make test"});
+    record.add("job_ended", ended(2, opened));
+
+    assert_eq!(
+        what_ran(&record.whole()),
+        [
+            "#1 job 1 started: npm run dev",
+            "#2 job 2 started: make watch",
+            "#3 job 3 started: make all",
+            "#4 job 3 `make all` → exit 0",
+            "#5 job 1 `npm run dev` → exit 3",
+            "#7 job 2 `make watch` was stopped after 3m 12s because a #9 make test is a new file \
+             now, which its sandbox could not keep closed",
+        ]
+    );
+
+    let later = record.digest(&Given {
+        after_seq,
+        ..Given::default()
+    });
+    assert_eq!(
+        what_ran(&later)[0],
+        "#5 job 1 `npm run dev` → exit 3",
+        "a job that started before the lines that leave keeps its command"
+    );
 }
 
 #[test]
