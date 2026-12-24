@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use super::jobs_listed::JobsListed;
-use super::{SavedResult, ToDigest, file_name, named, set_in};
+use super::{LIST_HEADING, SavedResult, ToDigest, file_name, named, set_in};
 use crate::approval::DecidedBy;
 use crate::changed_profile::is_same_model;
-use crate::context::is_complete;
+use crate::context::{id_and_name, is_complete};
 use crate::cut_text::{both_ends, last_lines, one_line};
 use crate::event::{Entry, Line, ToolStatus};
+use crate::job_input::JOB;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
@@ -16,6 +17,7 @@ use crate::rewind::message::line_ends_written_out;
 use crate::tool::job_file::job_file;
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
+use crate::web_tools::WebTool;
 
 /// How many characters of a command or a call's input the list holds.
 const CALL_CHARACTERS: usize = 110;
@@ -28,6 +30,13 @@ const FAILURE_CHARACTERS: usize = 300;
 /// prompt, which the user may answer.
 const REPLY_CHARACTERS: usize = 2_000;
 const LAST_REPLY_CHARACTERS: usize = 8_000;
+
+/// What the names of the files that a call changed come after.
+pub(super) const CHANGED: &str = "changed ";
+
+/// What the list says of a call with no result in the file of its number.
+pub(super) const NOT_SAVED: &str = "its result is not saved";
+pub(super) const ONLY_SHOWN: &str = "only the part you were shown is saved: ";
 
 /// How many files it names under one call.
 const FILES_UNDER_A_CALL: usize = 20;
@@ -137,7 +146,7 @@ pub(super) fn section(
             | Entry::PromptEnded { .. } => {}
         }
     }
-    (!text.is_empty()).then(|| format!("What ran\n{text}"))
+    (!text.is_empty()).then(|| format!("{LIST_HEADING}\n{text}"))
 }
 
 /// The replies that each ended a prompt, by the `seq` of their lines.
@@ -188,7 +197,7 @@ fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> 
     let mut below = Vec::new();
     if !changed.is_empty() {
         let names = named(changed.into_iter(), FILES_UNDER_A_CALL);
-        below.push(format!("changed {names}"));
+        below.push(format!("{CHANGED}{names}"));
     }
     if tells_of_unsaved && call.started {
         below.extend(saved_lines(
@@ -204,9 +213,9 @@ fn call_item(of: &ToDigest<'_>, call: &PastCall<'_>, tells_of_unsaved: bool) -> 
 fn saved_lines(number: u64, saved: Option<SavedResult>) -> Vec<String> {
     let shown = format!("$HALTER_OUTPUTS/{number}-shown.txt");
     match saved {
-        None => vec!["its result is not saved".to_owned()],
+        None => vec![NOT_SAVED.to_owned()],
         Some(SavedResult::Whole) => Vec::new(),
-        Some(SavedResult::Shown) => vec![format!("only the part you were shown is saved: {shown}")],
+        Some(SavedResult::Shown) => vec![format!("{ONLY_SHOWN}{shown}")],
         Some(SavedResult::Long { has_all, has_shown }) => {
             let start =
                 (!has_all).then(|| "its file holds only the start of the output".to_owned());
@@ -267,6 +276,29 @@ pub(super) fn in_workspace(lines: &[&Line], path: &str) -> String {
         .and_then(|rest| rest.strip_prefix('/'))
         .unwrap_or(path);
     inside.strip_prefix("./").unwrap_or(inside).to_owned()
+}
+
+/// The file that a call edited, by the name that the list gives it under a command, or none for
+/// another kind of call.
+pub(super) fn edited_file(path: &[&Line], call: &PastCall<'_>) -> Option<String> {
+    let (_, edited) = called(call.block);
+    edited.map(|file| file_name(&in_workspace(path, &file), CALL_CHARACTERS))
+}
+
+/// Whether a call did what it was to do.
+pub(super) fn worked(call: &PastCall<'_>) -> bool {
+    end(call).is_none()
+}
+
+/// Whether a call worked and is of a kind that does nothing outside the workspace that a later turn
+/// has to know of, for all that the call itself says: a command, a look at a file, a web call or one
+/// about a background job, whose start and end are items of their own. A tool of an MCP server may
+/// have made something there.
+pub(super) fn is_quiet(call: &PastCall<'_>) -> bool {
+    let is_look = id_and_name(call.block).is_some_and(|(_, name)| {
+        name == VIEW || name == JOB || WebTool::ALL.iter().any(|tool| tool.name() == name)
+    });
+    worked(call) && (call.is_command() || is_look)
 }
 
 /// How a call ended, or none when it did what it was to do.

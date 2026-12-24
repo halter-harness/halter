@@ -3,7 +3,6 @@
 use std::io;
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::key_store::KeyStore;
@@ -16,7 +15,7 @@ use tokio::runtime::Handle;
 
 use crate::key_test::KeyTest;
 use crate::model_choices::{ModelChoices, Picked};
-use crate::ui::driver::{FRAME, wait_for_the_terminal};
+use crate::ui::driver::{FRAME, input_came, wait_for_the_terminal};
 use crate::ui::item_lines::plain;
 use crate::ui::model_page::{Asked, ModelPage};
 use crate::ui::screen::draw_first_start;
@@ -86,7 +85,7 @@ impl FirstStart {
                 changed = false;
             }
             wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
-            while event::poll(Duration::ZERO)? {
+            while input_came()? {
                 changed = true;
                 let ends = match event::read()? {
                     TerminalEvent::Key(key) => self.take_key_at(key, clock.now(), machine),
