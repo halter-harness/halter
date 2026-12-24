@@ -29,6 +29,7 @@ mod hub_work;
 mod inherited_files;
 mod install_facts;
 mod job_numbers;
+mod keep_awake;
 mod kept_model;
 mod key_in_word;
 mod key_test;

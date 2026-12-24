@@ -7,6 +7,7 @@ use halter_core::event::Line;
 use halter_core::session::{Command, SessionError, SessionHandle};
 
 use crate::exit::Outcome;
+use crate::keep_awake::KeepAwake;
 use crate::output::{OutputForm, Printer};
 use crate::signals::{Request, Signals, exit_at_once};
 
@@ -35,6 +36,7 @@ pub(crate) fn run_session(
         };
         match start() {
             Ok(handle) => {
+                let _awake = KeepAwake::begin();
                 drive(
                     handle,
                     signals,
