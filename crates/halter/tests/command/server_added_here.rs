@@ -7,7 +7,7 @@ use crate::mcp_servers::{TOKEN, TOKEN_NAME, write_script};
 use crate::model_server::ModelServer;
 use crate::scratch::Scratch;
 use crate::screen::OnTerminal;
-use crate::server_review_here::{FIRST_STEP, SECOND_STEP, leave, say_yes, say_yes_again};
+use crate::server_review_here::{FIRST_STEP, SECOND_STEP, leave, say_yes};
 
 /// Opens a session in which no server is set up and goes to the page that adds one.
 fn on_the_page_that_adds_one(scratch: &Scratch) -> OnTerminal {
@@ -190,7 +190,7 @@ fn a_server_with_its_key_in_the_key_file_offers_the_one_tool_that_the_user_allow
 
     use crate::mcp_servers::{offered, results, set_up, write_program};
     use crate::model_server::{text, tool_call};
-    use crate::server_review_here::{go_back, looks_around, on_the_list_with};
+    use crate::server_review_here::{go_back, looks_around, on_the_list_with, say_yes_again};
 
     let model = ModelServer::start(vec![
         tool_call("c1", "tracker__look", &json!({})),
