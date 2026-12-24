@@ -2,6 +2,7 @@
 
 pub(crate) mod bubblewrap_run;
 pub(crate) mod entry_process;
+mod git_watch;
 pub mod restoration;
 mod sandboxed_edit;
 mod start_lock;
@@ -32,6 +33,7 @@ use crate::disk_room::{DiskFilled, filled, free_space};
 use crate::event::ToolStatus;
 use crate::grant::Mask;
 use crate::host_rule::BadHost;
+use crate::nested_git::{GitFindings, WatchedPlaces, could_be_git};
 use crate::network_log::NetworkLog;
 use crate::network_use::NetworkUse;
 use crate::proxy::running_proxy::RunningProxy;
@@ -46,7 +48,7 @@ use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
-use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
+use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EditStep, EntryRequest, answer};
 use crate::tool::file_read::{FileRequest, read_file};
 use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
@@ -177,6 +179,9 @@ pub struct ShellRun {
     /// when the shell has no proxy or the command asked for no host. A refused host is also
     /// named at the end of `output`.
     pub network: Option<NetworkUse>,
+    /// What the command added to Git repositories in the project that could start a program outside
+    /// the sandbox, and whether it is gone. It is also told at the end of `output`.
+    pub git: GitFindings,
 }
 
 /// What the command of a job did, once none of its processes is left.
@@ -244,6 +249,8 @@ pub struct Shell {
     /// The paths that are looked at once a second while a command runs, since it can run for
     /// hours. None for a shell whose commands are over too soon for that to matter.
     watched: Option<Vec<PathBuf>>,
+    /// Where to look for Git repositories around each command, or none when that is not done.
+    git_watch: Option<WatchedPlaces>,
     /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
     free_space: FreeSpace,
 }
@@ -267,8 +274,18 @@ impl fmt::Debug for Shell {
             .field("granted_next", &granted_next)
             .field("writable", &self.writable)
             .field("watched", &self.watched)
+            .field("git_watch", &self.git_watch)
             .finish_non_exhaustive()
     }
+}
+
+/// Adds `line` to `text`, on a line of its own. The text the model reads starts with how the command
+/// ended, so it is never empty.
+fn push_line(text: &mut String, line: &str) {
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(line);
 }
 
 /// How a command is started.
@@ -308,6 +325,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            git_watch: None,
             free_space: Arc::new(free_space),
         }
     }
@@ -335,6 +353,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            git_watch: None,
             free_space: Arc::new(free_space),
         }
     }
@@ -371,6 +390,14 @@ impl Shell {
                 .cloned()
                 .collect(),
         );
+        self
+    }
+
+    /// This shell, which takes away after each command what that command added to Git repositories
+    /// in `places` and that could start a program outside the sandbox. A job is not watched.
+    #[must_use]
+    pub fn watching_git(mut self, places: WatchedPlaces) -> Shell {
+        self.git_watch = Some(places);
         self
     }
 
@@ -461,6 +488,7 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            git_watch: None,
             free_space: Arc::new(free_space),
         }
     }
@@ -481,6 +509,10 @@ impl Shell {
     ///   runs.
     /// - In a sandbox, nothing starts while the workspace holds `HEAD` with `objects` or
     ///   `commondir`, as a bare Git repository does; the run ends as could not start.
+    /// - A shell that watches Git looks at the project's repositories before the command, and
+    ///   nothing runs when it can't. However the command ends, what it added to their settings and
+    ///   hooks that could start a program is taken away again before this returns, and the output
+    ///   says so. That is not done when the future is dropped or Halter dies.
     /// - A shell for a job looks once a second whether the paths its sandbox closes are still
     ///   closed, and stops the command when one may be open: with SIGKILL at once on Linux, and
     ///   as at a limit on macOS.
@@ -541,9 +573,20 @@ impl Shell {
                 ending = stop => ending,
             }
         };
-        // On the heap, so the future that holds it stays small.
-        let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
-        let (ending, duration) = launched.await;
+        let mut stop = pin!(stop);
+        // Each is on the heap, so the future that holds them stays small.
+        let (ending, duration, git) = match Box::pin(self.look_at_git(stop.as_mut())).await {
+            Err(ending) => (ending, Duration::ZERO, GitFindings::default()),
+            Ok(before) => {
+                let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
+                let (ending, duration) = launched.await;
+                let git = match before {
+                    Some(before) => Box::pin(self.undo_in_git(before, clock)).await,
+                    None => GitFindings::default(),
+                };
+                (ending, duration, git)
+            }
+        };
         let CommandOutput { mut cap, mut live } = output;
         cap.end(&mut live);
         let capped = cap.finish();
@@ -554,11 +597,10 @@ impl Shell {
         if let Some(network) = &network
             && !network.refused.is_empty()
         {
-            // The model's text always starts with how the command ended, so it is never empty.
-            if !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(&refused_hosts_line(&network.refused));
+            push_line(&mut output, &refused_hosts_line(&network.refused));
+        }
+        if !git.is_empty() {
+            push_line(&mut output, &git.for_the_model());
         }
         ShellRun {
             output,
@@ -567,6 +609,7 @@ impl Shell {
             duration,
             output_file,
             network,
+            git,
         }
     }
 
@@ -748,7 +791,30 @@ impl Shell {
     /// A caller can rely on what `answer` promises. In the sandbox a step can also come back
     /// `Refused` when the sandbox could not start, and `Unknown` when it ended a write or a
     /// landing check without a reply.
-    pub async fn edit(&self, request: &EditRequest) -> EditReply {
+    ///
+    /// A shell that watches Git does so around the write of a file whose path has a name that Git
+    /// gives its own files, as around a command. An edit from which something was taken away is
+    /// refused, with what and why.
+    pub async fn edit(&self, request: &EditRequest, clock: &impl Clock) -> EditReply {
+        let is_write = matches!(request.step, EditStep::Apply { .. });
+        if self.git_watch.is_none() || !is_write || !could_be_git(&request.input.path) {
+            return self.edit_unwatched(request).await;
+        }
+        let before = match self.look_at_git(pending()).await {
+            Ok(before) => before.unwrap_or_default(),
+            Err(ending) => return sandboxed_edit::not_started(request, &model_text(&ending, "")),
+        };
+        let reply = self.edit_unwatched(request).await;
+        let findings = self.undo_in_git(before, clock).await;
+        if findings.is_empty() {
+            return reply;
+        }
+        EditReply::Refused {
+            text: findings.for_the_model(),
+        }
+    }
+
+    async fn edit_unwatched(&self, request: &EditRequest) -> EditReply {
         match &self.launch {
             Launch::Plain => answer(request),
             // Bubblewrap makes this check itself, in `start_edit`.

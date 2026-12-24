@@ -162,6 +162,16 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let outcome = HelperOutcome::Ended {
             end: run.end.clone(),
         };
+        // The user reads the session and not the helper's record.
+        for line in &run.lines {
+            if let Entry::GitChecked { findings, .. } = &line.entry {
+                self.write(Entry::GitChecked {
+                    call_id: call_id.map(str::to_owned),
+                    findings: findings.clone(),
+                })
+                .await?;
+            }
+        }
         self.write_helper_ended(number, outcome, reckoning(&run.lines))
             .await?;
         Ok((run, asked_to_stop))

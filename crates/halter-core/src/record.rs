@@ -502,6 +502,7 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ApprovalReviewed { .. }
         | Entry::ApprovalDecided { .. }
         | Entry::HookFinished { .. }
+        | Entry::GitChecked { .. }
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }

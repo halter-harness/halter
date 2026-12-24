@@ -441,6 +441,7 @@ impl Messages<'_> {
             | Entry::CheckpointFailed { .. }
             | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
+            | Entry::GitChecked { .. }
             | Entry::RewindStarted { .. }
             | Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }

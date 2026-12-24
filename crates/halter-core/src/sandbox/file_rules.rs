@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::nested_git::WatchedPlaces;
 use crate::policy::{Policy, PolicyRule, USER_POLICY_FILE};
 use crate::sandbox::bare_repository::HEAD;
 use crate::sandbox::changeable_link::{
@@ -394,6 +395,26 @@ impl FileRules {
             .into_iter()
             .chain([self.temp.as_path()])
             .chain(self.writable.iter().map(PathBuf::as_path))
+    }
+
+    /// Where a command could change the settings and hooks of Git repositories that the user works
+    /// in, or none when the workspace is read-only and there is no other such folder. The temporary
+    /// and the cache folder are the session's own.
+    pub(crate) fn git_places(&self) -> Option<WatchedPlaces> {
+        // The cache is the first.
+        let of_the_policy = self.writable.iter().skip(1);
+        let also_searched: Vec<PathBuf> = of_the_policy
+            .filter(|path| !path.starts_with(&self.workspace))
+            .cloned()
+            .collect();
+        if self.workspace_access == WorkspaceAccess::ReadOnly && also_searched.is_empty() {
+            return None;
+        }
+        Some(WatchedPlaces {
+            also_searched,
+            writable: self.all_writable().map(Path::to_path_buf).collect(),
+            closed: self.protected.iter().chain(&self.hidden).cloned().collect(),
+        })
     }
 
     /// Whether no command can change what is at `path`, or where it leads. A command of another

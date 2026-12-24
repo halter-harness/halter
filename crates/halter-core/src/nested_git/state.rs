@@ -117,6 +117,9 @@ fn name_of(git: &Path, workspace: &Path) -> String {
         .strip_prefix(workspace)
         .or_else(|_| folder.strip_prefix(&real))
         .unwrap_or(folder);
+    if inside.as_os_str().is_empty() {
+        return "the project's folder".to_owned();
+    }
     plain_name(&inside.to_string_lossy())
 }
 

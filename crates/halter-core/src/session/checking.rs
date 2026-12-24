@@ -151,7 +151,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let limit = self.limit_within(CHECK_TIME);
-        let run = self.run_command(command, limit).await?;
+        let run = self.run_command(command, None, limit).await?;
         let after = self.checkpoint_after(None).await?;
         self.write(Entry::CheckFinished {
             status: run.status(),

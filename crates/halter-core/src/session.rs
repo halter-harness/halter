@@ -1700,7 +1700,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 };
                 let (status, mut output) = match self
                     .shell
-                    .edit(&self.edit_request(&edit, &call_id, step))
+                    .edit(&self.edit_request(&edit, &call_id, step), &self.clock)
                     .await
                 {
                     EditReply::NotLanded if in_doubt.hook_after_ended => (
@@ -2708,7 +2708,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         command: &str,
         limit: Duration,
     ) -> Result<Option<EndReason>, SessionError> {
-        let mut run = self.run_command(command, self.limit_within(limit)).await?;
+        let mut run = self
+            .run_command(command, Some(&call_id), self.limit_within(limit))
+            .await?;
         let paused = self.end_pause().await;
         let mut ends = match run.ending {
             Ending::Cancelled => Some(EndReason::Cancelled),
@@ -2850,10 +2852,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Runs a command until it ends. A cancel stops it, and a message that comes meanwhile is
-    /// written at once. A cancel the command ended too soon to see is left for the next step.
+    /// written at once. What it added to Git repositories gets a line that names `call_id`, the call
+    /// that runs it, if one does. A cancel the command ended too soon to see is left for the next step.
     async fn run_command(
         &mut self,
         command: &str,
+        call_id: Option<&str>,
         limit: TimeLimit,
     ) -> Result<ShellRun, SessionError> {
         let (stop, stopped) = oneshot::channel::<()>();
@@ -2884,6 +2888,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if asked_to_stop && !matches!(run.ending, Ending::Cancelled) {
             self.inbox.cancel_waiting = true;
         }
+        if !run.git.is_empty() {
+            self.write(Entry::GitChecked {
+                call_id: call_id.map(str::to_owned),
+                findings: run.git.clone(),
+            })
+            .await?;
+        }
         Ok(run)
     }
 
@@ -2908,7 +2919,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<Option<EndReason>, SessionError> {
         let (before_sha256, after_sha256) = match self
             .shell
-            .edit(&self.edit_request(edit, &call_id, EditStep::Plan))
+            .edit(
+                &self.edit_request(edit, &call_id, EditStep::Plan),
+                &self.clock,
+            )
             .await
         {
             EditReply::Planned {
@@ -2992,7 +3006,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         };
         let (status, output) = match self
             .shell
-            .edit(&self.edit_request(edit, call_id, step))
+            .edit(&self.edit_request(edit, call_id, step), &self.clock)
             .await
         {
             EditReply::Made { text } => (ToolStatus::Completed, text),
@@ -3506,6 +3520,7 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::CheckpointFailed { .. }
             | Entry::SessionChanged(_)
             | Entry::HookFinished { .. }
+            | Entry::GitChecked { .. }
             | Entry::RewindStarted { .. }
             | Entry::Rewound { .. }
             | Entry::ContextCleared { .. }

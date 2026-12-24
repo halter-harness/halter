@@ -23,6 +23,7 @@ use crate::manifest::{BuildInfo, Manifest};
 use crate::message_file::MessageFile;
 use crate::model::{Block, ModelFailure, ProviderContent, StopReason, Usage};
 use crate::more_tools::MoreTools;
+use crate::nested_git::GitFindings;
 use crate::network_use::NetworkUse;
 use crate::picture::SavedPicture;
 use crate::receipt::{Receipt, RewindKind};
@@ -426,6 +427,16 @@ pub enum Entry {
         ending: HookEnding,
         /// How long it ran, or 0 when it never started.
         duration_ms: u64,
+    },
+    /// A command had added something to Git repositories in the workspace that could start a program
+    /// outside the sandbox. Written just after the command ended, and before its result. One for a
+    /// command of a helper stands in the helper's record and in the session's.
+    GitChecked {
+        /// The id of the tool call that ran the command or asked the helper, or none for the user's
+        /// check.
+        call_id: Option<String>,
+        /// What it added, and whether it is gone.
+        findings: GitFindings,
     },
     /// A snapshot of the workspace could not be taken. The work goes on without it.
     CheckpointFailed {

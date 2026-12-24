@@ -54,8 +54,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             ..
         } => approval_decided(*decision, *decided_by, editor.as_deref(), *waited_ms),
         Entry::ToolCallStarted { name, input, .. } => tool_call(name, input),
-        // The call's result says that a hook refused the call or failed after it.
-        Entry::HookFinished { .. } => return None,
+        // The call's result says that a hook refused the call or failed after it, and what was taken
+        // out of Git repositories.
+        Entry::HookFinished { .. } | Entry::GitChecked { .. } => return None,
         Entry::SessionChanged(change) => session_changed(change),
         Entry::ToolCallFinished {
             status,

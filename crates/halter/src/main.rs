@@ -18,6 +18,7 @@ mod extensions_setup;
 mod file_picker;
 mod gate_environment;
 mod gate_verdicts;
+mod git_watch_entry;
 mod grant_warning;
 mod halter_home;
 mod held_prompts;
@@ -283,6 +284,10 @@ enum Command {
     /// person never does.
     #[command(hide = true)]
     RestoreEntry,
+    /// Look at the settings and hooks of the project's Git repositories inside the session's
+    /// sandbox, or undo what a command added to them. Halter starts this; a person never does.
+    #[command(hide = true)]
+    GitWatchEntry,
     /// Do one job on the project's checkpoint store. Halter starts this; a person never does.
     #[command(hide = true)]
     SnapshotEntry(snapshot_entry::SnapshotEntryArgs),
@@ -679,6 +684,10 @@ fn main() -> ExitCode {
     if let Some(Command::RestoreEntry) = &cli.command {
         return restore_entry::restore_entry();
     }
+    // And the git watch mode's.
+    if let Some(Command::GitWatchEntry) = &cli.command {
+        return git_watch_entry::git_watch_entry();
+    }
     // And the snapshot mode's.
     if let Some(Command::SnapshotEntry(args)) = &cli.command {
         return snapshot_entry::snapshot_entry(args);
@@ -733,6 +742,9 @@ fn main() -> ExitCode {
             }
             Some(Command::RestoreEntry) => {
                 Outcome::Bug("the restore mode is handled before this".to_owned())
+            }
+            Some(Command::GitWatchEntry) => {
+                Outcome::Bug("the git watch mode is handled before this".to_owned())
             }
             Some(Command::SnapshotEntry(_)) => {
                 Outcome::Bug("the snapshot mode is handled before this".to_owned())

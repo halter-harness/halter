@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::grant::Mask;
+
 /// The halter binary's hidden mode that looks at the repositories, in the session's sandbox.
 pub const GIT_WATCH_MODE: &str = "git-watch-entry";
 
@@ -63,8 +65,21 @@ impl GitFindings {
         self.undone.is_empty() && self.left.is_empty() && self.not_looked.is_none()
     }
 
-    /// What the model reads after the command's output. It is fixed text but for the names, and the
-    /// prompt changelog lists it.
+    /// The same with the values that `mask` knows replaced, since a command can put a credential in a
+    /// name.
+    #[must_use]
+    pub(crate) fn masked(mut self, mask: &Mask) -> GitFindings {
+        for finding in self.undone.iter_mut().chain(&mut self.left) {
+            finding.folder = mask.text(&finding.folder);
+            for name in &mut finding.names {
+                *name = mask.text(name);
+            }
+        }
+        self.not_looked = self.not_looked.map(|why| mask.text(&why));
+        self
+    }
+
+    /// What the model reads after the command's output.
     pub(crate) fn for_the_model(&self) -> String {
         format!("[{}]", self.for_the_user())
     }
@@ -74,23 +89,21 @@ impl GitFindings {
         let mut sentences = Vec::new();
         if !self.undone.is_empty() {
             sentences.push(format!(
-                "Halter removed Git settings or hooks that the command added: {}. Git would start \
-                 a program from them outside the sandbox. To keep one, set it up again outside \
-                 Halter.",
+                "Halter removed new Git settings or hooks: {}. Git could start a program from them \
+                 outside the sandbox. To keep one, set it up again outside Halter.",
                 listed(&self.undone)
             ));
         }
         if !self.left.is_empty() {
             sentences.push(format!(
-                "Halter could not remove Git settings or hooks that the command added: {}. Look at \
-                 them before Git runs there outside Halter, since it could start a program from \
-                 them.",
+                "Halter could not remove new Git settings or hooks: {}. Look at them before Git \
+                 runs there outside Halter, since it could start a program from them.",
                 listed(&self.left)
             ));
         }
         if let Some(problem) = &self.not_looked {
             sentences.push(format!(
-                "Halter could not look at the Git repositories in the project after the command \
+                "Halter could not look at the Git repositories in the project afterwards \
                  ({problem}). Look at their settings and hooks before Git runs there outside \
                  Halter."
             ));
@@ -123,6 +136,22 @@ fn first_names(names: &[String]) -> String {
     }
 }
 
+/// Whether a write to `path` could change which settings and hooks Git reads. Letter case is no
+/// difference, as on a Mac's disk.
+pub(crate) fn could_be_git(path: &str) -> bool {
+    const NAMES: [&str; 7] = [
+        ".git",
+        "commondir",
+        "config",
+        "config.worktree",
+        "head",
+        "hooks",
+        "objects",
+    ];
+    path.split('/')
+        .any(|part| NAMES.contains(&part.to_ascii_lowercase().as_str()))
+}
+
 /// `name`, which a command chose, cut to a length and to characters that change nothing around it.
 pub(crate) fn plain_name(name: &str) -> String {
     const LONGEST: usize = 100;
@@ -130,7 +159,9 @@ pub(crate) fn plain_name(name: &str) -> String {
         .chars()
         .take(LONGEST)
         .map(|character| match character {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '_' | '-' | '/' | '@' | '+' => character,
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '_' | '-' | '/' | '@' | '+' | ' ' => {
+                character
+            }
             other if other.is_alphanumeric() => other,
             _ => '?',
         })
@@ -163,9 +194,8 @@ mod tests {
         };
         assert_eq!(
             findings.for_the_user(),
-            "Halter removed Git settings or hooks that the command added: core.fsmonitor, \
-             hooks/pre-commit in vendor/lib; alias.x in other. Git would start a program from them \
-             outside the sandbox. To keep one, set it up again outside Halter."
+            "Halter removed new Git settings or hooks: core.fsmonitor, hooks/pre-commit in \
+             vendor/lib; alias.x in other. Git could start a program from them outside the sandbox. To keep one, set it up again outside Halter."
         );
     }
 
@@ -179,7 +209,7 @@ mod tests {
         let text = findings.for_the_user();
         assert!(text.starts_with("Halter could not remove"), "{text}");
         assert!(text.contains("core.pager in lib"), "{text}");
-        assert!(text.contains("after the command (it ended)"), "{text}");
+        assert!(text.contains("afterwards (it ended)"), "{text}");
     }
 
     #[test]

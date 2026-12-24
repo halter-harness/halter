@@ -336,6 +336,7 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::CheckpointFailed { .. }
         | Entry::SessionChanged(_)
         | Entry::HookFinished { .. }
+        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::Rewound { .. }
         | Entry::ContextCleared { .. }
@@ -408,6 +409,7 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ToolCallStarted { .. }
         | Entry::CheckpointFailed { .. }
         | Entry::HookFinished { .. }
+        | Entry::GitChecked { .. }
         | Entry::RewindStarted { .. }
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command as Program;
 use std::sync::Arc;
@@ -475,6 +476,39 @@ async fn the_users_hooks_see_a_helpers_commands() {
         let status = helper_results(&scratch)[0].status;
         assert_eq!(status, ToolStatus::RefusedByBoundary);
         assert!(!scratch.0.join("work/new.txt").exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn what_a_helper_plants_in_a_nested_repository_is_told_in_the_session_too() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        // The sandbox maps root to another user, who must still be able to use the folder.
+        let open = fs::Permissions::from_mode(0o777);
+        fs::set_permissions(scratch.0.join("work"), open).unwrap();
+        let plant = "mkdir -p lib/.git/objects && echo x > lib/.git/HEAD && \
+                     printf '[core]\\n\\tpager = ./planted\\n' > lib/.git/config";
+        let helper = vec![runs("h1", plant), done()];
+        let setup = with_role(
+            HelperRole::Inspector,
+            scratch.setup(Policy::default()),
+            helper,
+        );
+        run(setup, vec![asks("call_1"), done()], 0).await;
+        let told: Vec<_> = scratch
+            .lines()
+            .into_iter()
+            .filter_map(|line| match line.entry {
+                Entry::GitChecked { call_id, findings } => Some((call_id, findings)),
+                _ => None,
+            })
+            .collect();
+        let [(Some(call), findings)] = &told[..] else {
+            panic!("one line for the call: {told:?}");
+        };
+        assert_eq!(call, "call_1");
+        assert_eq!(findings.undone[0].names, ["core.pager"]);
     })
     .await;
 }

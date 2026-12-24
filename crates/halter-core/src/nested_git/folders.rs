@@ -51,7 +51,7 @@ pub(crate) fn git_folders(workspace: &Path, places: &WatchedPlaces) -> Vec<GitFo
             continue;
         };
         let is_workspace = folder == workspace;
-        if !is_workspace && looks_like_git_folder(&names) {
+        if looks_like_git_folder(&names) {
             found.add(folder.clone());
             // Git takes no path through a `.git` for a part of a project, so no more than these
             // can count. A folder with another name can hold more of the project.

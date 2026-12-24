@@ -380,7 +380,11 @@ impl SessionSandbox {
     /// outputs in `outputs`. The shell keeps the session's proxy running, so it may outlive
     /// this value.
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
-        self.shell_with(self.environment.passed.clone(), workspace, outputs)
+        let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
+        match self.rules.git_places() {
+            Some(places) => shell.watching_git(places),
+            None => shell,
+        }
     }
 
     fn shell_with(
