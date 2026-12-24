@@ -18,6 +18,7 @@ use halter_core::resume::{StoppedSession, reopen};
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::{FileContents, FileDifference, HeldFile};
 use halter_core::rewind::session_changes::SessionChanges;
+use halter_core::rewind_plan::Include;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, open};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
@@ -140,7 +141,7 @@ async fn a_session_tells_what_it_changed_since_it_began_whatever_was_rewound() {
     let to = RewindTo {
         target: second.expect("a second prompt has started"),
         kind: RewindKind::FilesAndConversation,
-        include_interrupted: false,
+        include: Include::default(),
     };
     send(&session, Command::Rewind(to)).await;
     let lines = scratch.lines().len();

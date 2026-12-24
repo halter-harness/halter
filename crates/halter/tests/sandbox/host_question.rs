@@ -28,6 +28,7 @@ use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::rewind::RewindTo;
+use halter_core::rewind_plan::Include;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -517,7 +518,7 @@ async fn rewind_after_a_host_was_taken_back(later: impl FnOnce(Command) -> [Comm
     let rewind = Command::Rewind(RewindTo {
         target,
         kind: RewindKind::Conversation,
-        include_interrupted: false,
+        include: Include::default(),
     });
     send(&session, rewind).await;
     let taken_back = Command::Change(SessionChange {
@@ -996,7 +997,7 @@ async fn a_host_allowed_in_what_a_rewind_leaves_is_asked_about_again() {
         let to = RewindTo {
             target: 0,
             kind: RewindKind::Conversation,
-            include_interrupted: false,
+            include: Include::default(),
         };
         send(&session, Command::Rewind(to)).await;
         send(&session, Command::Message("fetch the page".to_owned())).await;
