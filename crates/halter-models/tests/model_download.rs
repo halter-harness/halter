@@ -698,6 +698,13 @@ fn only_files_in_the_folder_of_models_are_deleted() {
         outside.clone(),
         scratch.path.join("models/../mine.gguf"),
         scratch.place("../../../../mine.gguf"),
+        // The folder of a version is no file, and one of the user's own has another name.
+        inside.parent().unwrap().to_owned(),
+        scratch
+            .path
+            .join("models/example-lab/mine")
+            .join("my".repeat(20))
+            .join("mine.gguf"),
     ];
     for other in others {
         assert!(!scratch.folder.holds(std::slice::from_ref(&other)));
