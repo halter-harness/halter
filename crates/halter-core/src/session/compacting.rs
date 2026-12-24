@@ -9,7 +9,7 @@ use crate::changed_by_calls::snapshots_around;
 use crate::changed_profile::profile_now;
 use crate::clock::Clock;
 use crate::compacted_line::compacted_line;
-use crate::compaction::{Compaction, Due, due_before_turn};
+use crate::compaction::{Compaction, Due, due_before_turn, due_when_asked};
 use crate::event::{CompactionCause, EndReason, Entry, Line, NotesFailure};
 use crate::handover_notes::{notes_in, notes_request, waiting_notes};
 use crate::model::{DeltaSink, ModelClient};
@@ -17,13 +17,19 @@ use crate::saved_results::{SavedResults, save_results};
 
 impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Compacts the older turns when that is due: saves the results that leave, has the model write
-    /// its notes and writes a `compacted` line. Returns the reason the prompt ends, if a cancel or a
-    /// cap came first or the request is still too large.
+    /// its notes and writes a `compacted` line. It is also due when the user asked for one. Returns
+    /// the reason the prompt ends, if a cancel or a cap came first or the request is still too large.
     ///
     /// Stopped part way, it leaves the conversation as it was, and the next one goes on from the notes
     /// that are in the record.
     pub(super) async fn compact_if_due(&mut self) -> Result<Option<EndReason>, SessionError> {
-        match due_before_turn(&self.log.lines) {
+        let asked = self.inbox.asked_to_compact.take();
+        let due = match &asked {
+            Some(_) => due_when_asked(&self.log.lines).map(Due::Compact),
+            None => None,
+        };
+        let keep = asked.and_then(|asked| asked.keep);
+        match due.or_else(|| due_before_turn(&self.log.lines)) {
             None => return Ok(None),
             Some(Due::TooLarge(largest)) => return Ok(Some(EndReason::ContextFull { largest })),
             Some(Due::Compact(compaction)) => {
@@ -31,7 +37,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     return Ok(Some(EndReason::Cancelled));
                 };
                 let saved = self.save_leaving(&compaction).await;
-                if let Some(reason) = self.write_notes_if_none(&compaction).await? {
+                if let Some(reason) = self.write_notes_if_due(&compaction, keep).await? {
                     return Ok(Some(reason));
                 }
                 let line = compacted_line(&self.log.lines, &compaction, &changed, &saved);
@@ -49,20 +55,24 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// ends. The call isn't a turn, its text doesn't stream to the client and a failure isn't tried
     /// again. Returns the reason the prompt ends, if a cancel or a cap ended it.
     ///
-    /// There is no call when the record holds notes that no compaction has used yet, and none when the
-    /// provider refused the conversation as too long or its model has no window for it.
-    async fn write_notes_if_none(
+    /// There is no call when the provider refused the conversation as too long or its model has no
+    /// window for it. There is none either when the record holds notes that no compaction has used yet,
+    /// unless the user said what to `keep`.
+    async fn write_notes_if_due(
         &mut self,
         of: &Compaction,
+        keep: Option<String>,
     ) -> Result<Option<EndReason>, SessionError> {
         let window = profile_now(&self.log.lines).and_then(|now| now.model.window_tokens);
         let is_refused = of.because == CompactionCause::TooLong
             || window.is_some_and(|window| of.tokens_before > window);
-        if is_refused || waiting_notes(&self.log.lines).is_some() {
+        if is_refused || keep.is_none() && waiting_notes(&self.log.lines).is_some() {
             return Ok(None);
         }
         let mut request = self.next_request().await?;
-        request.messages.push(notes_request(of.limit));
+        request
+            .messages
+            .push(notes_request(of.limit, keep.as_deref()));
         let left = self.limits.time_left(self.prompt_time());
         let (sink, _unread) = DeltaSink::channel();
         let Session {
@@ -93,6 +103,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             usage,
             cost_usd: self.cost_of(usage.as_ref()),
             failure,
+            asked_to_keep: keep,
         })
         .await?;
         Ok(ends.or_else(|| self.limits.reached(&self.used())))

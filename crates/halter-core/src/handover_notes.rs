@@ -11,6 +11,9 @@ use crate::tool_findings::has_outside_text;
 /// What the model is asked, with `{words}` for how many words it may write.
 pub(crate) const NOTES_REQUEST: &str = include_str!("prompt/handover_notes.md");
 
+/// What comes below it when the user said what to keep, with `{words}` for what they wrote.
+pub(crate) const KEEP_REQUEST: &str = "\nThe user asks you to keep this above all:\n{words}\n";
+
 /// The notes take one part in this many of the session's limit.
 const NOTES_PART: u64 = 50;
 
@@ -22,13 +25,17 @@ fn most_tokens(limit: u64) -> u64 {
     (limit / NOTES_PART).min(MOST_NOTES_TOKENS)
 }
 
-/// The message that asks for the notes. It goes at the end of the conversation as it stands, so that
-/// the provider has nearly all of the request in its cache.
-pub(crate) fn notes_request(limit: u64) -> Message {
+/// The message that asks for the notes, with what the user asks to `keep` in them. It goes at the end
+/// of the conversation as it stands, so that the provider has nearly all of the request in its cache.
+pub(crate) fn notes_request(limit: u64, keep: Option<&str>) -> Message {
     // Three words of English take about four tokens.
     let words = most_tokens(limit) * 3 / 4;
+    let mut text = NOTES_REQUEST.replace("{words}", &words.to_string());
+    if let Some(keep) = keep {
+        text.push_str(&KEEP_REQUEST.replace("{words}", keep));
+    }
     Message::User {
-        text: NOTES_REQUEST.replace("{words}", &words.to_string()),
+        text,
         pictures: Vec::new(),
     }
 }

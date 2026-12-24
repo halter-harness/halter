@@ -1,7 +1,7 @@
 //! When older turns leave the model's view, and which.
 
 use halter_core::clearing::batch_after_too_long;
-use halter_core::compaction::{Compaction, Due, due_before_turn};
+use halter_core::compaction::{Compaction, Due, due_before_turn, due_when_asked};
 use halter_core::event::{CompactionCause, RequestPart};
 use halter_core::profile::ContextSettings;
 use halter_core::tool_findings::has_outside_text;
@@ -704,4 +704,39 @@ fn tools_that_came_after_the_last_reported_size_count_also_once_they_were_rewoun
     assert_eq!(compaction(&record).tokens_before, 102_400);
     record.rewind_conversation(ends[2]);
     assert_eq!(compaction(&record).tokens_before, 102_400);
+}
+
+#[test]
+fn a_user_can_ask_for_a_compaction_under_any_limit_and_in_any_window() {
+    for (window, table, limit) in [
+        (Some(1_000_000), NO_TABLE, 400_000),
+        (Some(128_000), json!({"on": false}), 102_400),
+        (
+            Some(1_000_000),
+            json!({"on": true, "limit_tokens": 60_000}),
+            60_000,
+        ),
+        (Some(20_000), NO_TABLE, 40_000),
+        (None, NO_TABLE, 40_000),
+    ] {
+        let (mut record, ends) = three_turns(window, &table, 9_000);
+        record.change(ends[2], |line| line["output"] = json!("x".repeat(90_000)));
+        assert_eq!(due_before_turn(&record.lines), None, "{window:?} {table}");
+        let due = due_when_asked(&record.lines).expect("an older turn can leave");
+        assert_eq!(due.because, CompactionCause::Asked);
+        assert_eq!(
+            (due.limit, due.through_seq),
+            (limit, ends[1]),
+            "{window:?} {table}"
+        );
+    }
+}
+
+#[test]
+fn nothing_is_compacted_on_request_twice_with_no_turn_between() {
+    let (mut record, ends) = three_turns(Some(1_000_000), &NO_TABLE, 9_000);
+    record.change(ends[2], |line| line["output"] = json!("x".repeat(90_000)));
+    let due = due_when_asked(&record.lines).expect("an older turn can leave");
+    record.compact(due.through_seq, "Digest 1.", "");
+    assert_eq!(due_when_asked(&record.lines), None);
 }
