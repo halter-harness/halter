@@ -183,6 +183,7 @@ impl Scratch {
             hooks: Vec::new(),
             person: PersonAt::Terminal,
             job_tool: false,
+            check: None,
         }
     }
 
@@ -200,6 +201,7 @@ impl Scratch {
             skills: None,
             person: PersonAt::Terminal,
             decision: None,
+            check: None,
             added_tools,
             hooks: Vec::new(),
         }

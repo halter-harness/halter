@@ -136,6 +136,7 @@ fn setup(scratch: &Scratch, id: &str, workspace: PathBuf) -> SessionSetup<Manual
         hooks: Vec::new(),
         person: PersonAt::Nowhere,
         job_tool: false,
+        check: None,
     }
 }
 

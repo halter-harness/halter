@@ -509,3 +509,20 @@ fn start_and_wait_for_command(scratch: &Scratch) -> (Child, mpsc::Receiver<()>) 
         .unwrap();
     (child, command_gone)
 }
+
+#[test]
+fn a_resume_keeps_the_check_and_can_name_another() {
+    let done = || text("Done.");
+    let server = ModelServer::start(vec![done(), done(), done()]);
+    let scratch = Scratch::new(&server.base_url);
+    let caps = ["--max-turns", "1"];
+    let first = output(scratch.run(TASK, &[&caps[..], &["--check", "exit 1"]].concat()));
+    assert_eq!(first.status.code(), Some(1));
+
+    let kept = output(scratch.resume(&[&[SECOND][..], &caps].concat()));
+    assert_eq!(kept.status.code(), Some(1), "{}", last_error_line(&kept));
+    let another = ["--check", "true"];
+    let changed = output(scratch.resume(&[&[SECOND][..], &caps, &another].concat()));
+    let last = last_error_line(&changed);
+    assert_eq!(changed.status.code(), Some(0), "{last}");
+}

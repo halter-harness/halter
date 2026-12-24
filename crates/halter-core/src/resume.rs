@@ -97,6 +97,9 @@ pub struct ResumeSetup<C> {
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
+    /// The command that tells good work from bad from here on, if the user named one now. The
+    /// session keeps the one it has without it. Only `resume` uses it.
+    pub check: Option<String>,
 }
 
 /// A person's answer, given to a resume, to the question a waiting session stopped on.
@@ -215,6 +218,7 @@ where
     M: ModelClient + Send + Sync + 'static,
 {
     let decision = setup.decision.take();
+    let check = setup.check.take();
     let step = next_step(stopped.lines(), prompt).and_then(|mut step| {
         answer_open_question(&mut step, decision, setup.when_asked)?;
         let in_doubt = call_in_doubt(&step);
@@ -222,7 +226,7 @@ where
     });
     let (parts, resumed, step) = take_over(stopped, setup, step, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
-        let ended = session.resume(resumed, step).await;
+        let ended = session.resume(resumed, step, check).await;
         session.close_jobs(ended).await
     }))
 }
