@@ -8,8 +8,10 @@ use serde::de::DeserializeOwned;
 use tokio::process::Command;
 
 use crate::checkpoint_store::StoreError;
-use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
-use crate::checkpoint_store::serve_job::{JobLine, SNAPSHOT_MODE, StoreJob, StorePaths};
+use crate::checkpoint_store::difference::{Difference, SnapshotPair};
+use crate::checkpoint_store::serve_job::{
+    CopyProgress, JobLine, SNAPSHOT_MODE, StoreJob, StorePaths,
+};
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure};
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits};
@@ -105,7 +107,7 @@ impl StoreJobs {
     /// Makes the store in its folder, which exists, or opens the one that is there. Returns
     /// the version of the git that keeps it.
     pub async fn open(&self, clock: &impl Clock) -> Result<String, StoreError> {
-        let mut ignore = |_| ();
+        let mut ignore = |_: SnapshotProgress| ();
         let answer: Result<Result<String, StoreError>, JobFailure> = tokio::select! {
             biased;
             answer = self.run(&StoreJob::Open, &mut ignore) => answer,
@@ -141,11 +143,18 @@ impl StoreJobs {
     ) -> Result<String, CheckpointFailure> {
         let job = StoreJob::Snapshot {
             session: session.to_owned(),
-            coverage: Coverage {
-                limits: *limits,
-                hidden: self.hidden.clone(),
-            },
+            coverage: self.coverage(limits),
         };
+        self.snapshot_answer(&job, clock, progress).await
+    }
+
+    /// The answer to a job that takes a snapshot, with the time that such a one has.
+    async fn snapshot_answer<A: DeserializeOwned + Send>(
+        &self,
+        job: &StoreJob,
+        clock: &impl Clock,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+    ) -> Result<A, CheckpointFailure> {
         let is_long = AtomicBool::new(false);
         let limit = async {
             clock.sleep(SNAPSHOT_LIMIT).await;
@@ -166,14 +175,66 @@ impl StoreJobs {
             is_long.store(true, Ordering::Relaxed);
             progress(done);
         };
-        let answer: Result<Result<String, CheckpointFailure>, JobFailure> = tokio::select! {
+        let answer: Result<Result<A, CheckpointFailure>, JobFailure> = tokio::select! {
             biased;
-            answer = self.run(&job, &mut report) => answer,
+            answer = self.run(job, &mut report) => answer,
             () = limit => Err(JobFailure::TimedOut),
         };
         #[cfg(feature = "crash-points")]
         crate::crash_point::snapshot_taken();
         answer.unwrap_or_else(|failure| Err(failure.into()))
+    }
+
+    /// Copies the workspace for the running program `program`, group by group, and returns once
+    /// the copy is whole. `progress` hears of each group, and of a disk that is nearly full, for
+    /// which the copy waits.
+    ///
+    /// Other jobs run beside it: it lets go of the store's lock between two groups. It has no time
+    /// limit. After a failure, and when the future is dropped, a next call goes on from the last
+    /// group.
+    pub async fn copy(
+        &self,
+        program: &str,
+        limits: &SnapshotLimits,
+        progress: &mut (impl FnMut(CopyProgress) + Send),
+    ) -> Result<(), CheckpointFailure> {
+        let job = StoreJob::Copy {
+            program: program.to_owned(),
+            coverage: self.coverage(limits),
+        };
+        let answer: Result<Result<(), CheckpointFailure>, JobFailure> =
+            self.run(&job, progress).await;
+        answer.unwrap_or_else(|failure| Err(failure.into()))
+    }
+
+    /// Takes a snapshot for `session` that holds the copy of the running program `program`, with
+    /// what the workspace holds now at `paths` and below them. Returns its id, or none when the
+    /// copy has to be made first, as after a change of what the whole workspace ignores. It has as
+    /// long as [`StoreJobs::snapshot`], and `progress` hears how far it is when thousands of files
+    /// changed.
+    pub async fn snapshot_on_copy(
+        &self,
+        session: &str,
+        program: &str,
+        paths: &[WorkspacePath],
+        limits: &SnapshotLimits,
+        clock: &impl Clock,
+        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+    ) -> Result<Option<String>, CheckpointFailure> {
+        let job = StoreJob::SnapshotOnCopy {
+            session: session.to_owned(),
+            program: program.to_owned(),
+            paths: paths.to_vec(),
+            coverage: self.coverage(limits),
+        };
+        self.snapshot_answer(&job, clock, progress).await
+    }
+
+    fn coverage(&self, limits: &SnapshotLimits) -> Coverage {
+        Coverage {
+            limits: *limits,
+            hidden: self.hidden.clone(),
+        }
     }
 
     /// Drops the snapshots of every session that took its last one more than `keep_days` ago, at
@@ -187,7 +248,7 @@ impl StoreJobs {
         clock: &impl Clock,
     ) -> Result<Tidied, CheckpointFailure> {
         let job = StoreJob::Tidy { keep_days };
-        let mut ignore = |_| ();
+        let mut ignore = |_: SnapshotProgress| ();
         let answer: Result<Result<Tidied, CheckpointFailure>, JobFailure> = tokio::select! {
             biased;
             answer = self.run(&job, &mut ignore) => answer,
@@ -196,8 +257,8 @@ impl StoreJobs {
         answer.unwrap_or_else(|failure| Err(failure.into()))
     }
 
-    /// The paths that differ in each of `pairs`, sorted by path. None for a pair of which the
-    /// store no longer has both snapshots. It ends within [`READ_LIMIT`].
+    /// What differs in each of `pairs`. None for a pair of which the store no longer has both
+    /// snapshots. It ends within [`READ_LIMIT`].
     ///
     /// A change of permission bits alone is not told, unless it decides whether the file can be
     /// executed, and neither is a change of a path that neither snapshot holds.
@@ -205,7 +266,7 @@ impl StoreJobs {
         &self,
         pairs: &[SnapshotPair],
         clock: &impl Clock,
-    ) -> Result<Vec<Option<Vec<PathChange>>>, CheckpointFailure> {
+    ) -> Result<Vec<Option<Difference>>, CheckpointFailure> {
         let job = StoreJob::Compare {
             pairs: pairs.to_vec(),
         };
@@ -260,16 +321,26 @@ impl StoreJobs {
         job: &StoreJob,
         clock: &impl Clock,
     ) -> Result<A, CheckpointFailure> {
-        let mut ignore = |_| ();
+        self.answer_within(READ_LIMIT, job, clock).await
+    }
+
+    async fn answer_within<A: DeserializeOwned + Send>(
+        &self,
+        limit: Duration,
+        job: &StoreJob,
+        clock: &impl Clock,
+    ) -> Result<A, CheckpointFailure> {
+        let mut ignore = |_: SnapshotProgress| ();
         let answer: Result<Result<A, CheckpointFailure>, JobFailure> = tokio::select! {
             biased;
             answer = self.run(job, &mut ignore) => answer,
-            () = clock.sleep(READ_LIMIT) => Err(JobFailure::TimedOut),
+            () = clock.sleep(limit) => Err(JobFailure::TimedOut),
         };
         answer.unwrap_or_else(|failure| Err(failure.into()))
     }
 
-    /// Starts reading the stored `contents`, ids that a [`PathChange`] gave. It has started
+    /// Starts reading the stored `contents`, ids that a
+    /// [`PathChange`](super::difference::PathChange) gave. It has started
     /// within [`READ_LIMIT`].
     pub async fn read(
         &self,
@@ -284,15 +355,15 @@ impl StoreJobs {
         }
     }
 
-    async fn run<A: DeserializeOwned + Send>(
+    async fn run<A: DeserializeOwned + Send, P: DeserializeOwned>(
         &self,
         job: &StoreJob,
-        progress: &mut (impl FnMut(SnapshotProgress) + Send),
+        progress: &mut (impl FnMut(P) + Send),
     ) -> Result<A, JobFailure> {
         let program = self
             .program()
             .map_err(|problem| JobFailure::NoAnswer { problem })?;
-        let mut read_line = |line: JobLine<A>| match line {
+        let mut read_line = |line: JobLine<A, P>| match line {
             JobLine::Progress(done) => {
                 progress(done);
                 None
