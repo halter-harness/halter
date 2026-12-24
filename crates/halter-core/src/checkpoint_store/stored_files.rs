@@ -98,8 +98,8 @@ impl StoredFiles {
     }
 }
 
-/// The id of what the file at `path` holds and what the disk says of it, when the `ledger` knows it as
-/// it looks now.
+/// The id of what the file at `path` holds and what the disk says of it, when the `ledger` knows
+/// it as it looks now.
 fn unchanged(
     ledger: &FileLedger,
     workspace: &WorkspaceFiles,

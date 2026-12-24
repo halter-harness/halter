@@ -37,9 +37,81 @@ pub struct PathChange {
 pub struct Difference {
     /// The paths that both snapshots knew and that are not the same, sorted by path.
     pub changes: Vec<PathChange>,
-    /// Where one of the two knew nothing yet. What changed there cannot be told.
+    /// Where a change cannot be told.
     #[serde(flatten)]
-    pub not_known: NotKnown,
+    pub untold: Untold,
+    /// What the earlier snapshot did not know.
+    #[serde(default, skip_serializing_if = "NotKnown::is_empty")]
+    pub not_known_before: NotKnown,
+}
+
+/// Where nobody can tell what changed between two snapshots. Elsewhere, what is not among the
+/// changes stayed as it was, also in a place that one of the two did not know: each session's later
+/// snapshots say what changed in one, so until then it is as a later one finds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Untold {
+    /// Where something may have changed that the earlier snapshot did not know.
+    #[serde(default, skip_serializing_if = "NotKnown::is_empty")]
+    pub changed_unknown: NotKnown,
+    /// What each of the two did not know, when the later one no longer knew something that the
+    /// earlier one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forgotten: Option<Forgotten>,
+}
+
+/// What two snapshots did not know, of which the later one knew less.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forgotten {
+    before: NotKnown,
+    after: NotKnown,
+}
+
+impl Untold {
+    /// Between a snapshot that did not know `before` and a later one that did not know `after`,
+    /// with something changed in `changed_unknown`.
+    pub(crate) fn new(changed_unknown: NotKnown, before: &NotKnown, after: &NotKnown) -> Untold {
+        let forgotten = Forgotten {
+            before: before.clone(),
+            after: after.clone(),
+        };
+        let is_one = forgotten.places().next().is_some();
+        Untold {
+            changed_unknown,
+            forgotten: is_one.then_some(forgotten),
+        }
+    }
+
+    /// Whether every change is told.
+    pub fn is_empty(&self) -> bool {
+        self.changed_unknown.is_empty() && self.forgotten.is_none()
+    }
+
+    /// Whether `path` can have changed without anyone knowing.
+    pub fn holds(&self, path: &WorkspacePath) -> bool {
+        self.changed_unknown.holds(path) || self.has_forgotten(path)
+    }
+
+    /// Whether the earlier snapshot knew `path` and the later one did not.
+    pub(crate) fn has_forgotten(&self, path: &WorkspacePath) -> bool {
+        self.forgotten
+            .as_ref()
+            .is_some_and(|it| it.after.holds(path) && !it.before.holds(path))
+    }
+
+    /// The files and folders in which something can have changed.
+    pub(crate) fn places(&self) -> impl Iterator<Item = &WorkspacePath> {
+        let forgotten = self.forgotten.iter().flat_map(Forgotten::places);
+        self.changed_unknown.places().iter().chain(forgotten)
+    }
+}
+
+impl Forgotten {
+    fn places(&self) -> impl Iterator<Item = &WorkspacePath> {
+        let after = self.after.places().iter();
+        let after = after.filter(|place| !self.before.holds(place));
+        let known = self.before.known().iter();
+        after.chain(known.filter(|path| self.after.holds(path)))
+    }
 }
 
 /// What a snapshot says is at a path.
@@ -67,8 +139,8 @@ pub enum AtPath {
     NotCovered,
 }
 
-/// What differs in each of `pairs`. None for a pair of which the store no longer has both
-/// snapshots. Two that are the same one still tell what it did not know.
+/// What differs in each of `pairs` of snapshots of one session. None for a pair of which the store
+/// no longer has both. Nothing differs between two that are the same one.
 ///
 /// A path is said to be created or deleted only when both snapshots cover it. A renamed file is
 /// one deleted and one created. Two changes are not told: one of permission bits alone, unless
@@ -90,11 +162,15 @@ pub(crate) fn compare(
         let (Some(before), Some(after)) = (note(&pair.before), note(&pair.after)) else {
             return Ok(None);
         };
-        let not_known = before.not_known.or(&after.not_known);
+        let not_known_before = before.not_known.clone();
         if pair.before == pair.after {
-            let changes = Vec::new();
-            return Ok(Some(Difference { changes, not_known }));
+            return Ok(Some(Difference {
+                not_known_before,
+                ..Difference::default()
+            }));
         }
+        let changed_unknown = changed_unknown_between(pair, before, after, &mut reader)?;
+        let untold = Untold::new(changed_unknown, &before.not_known, &after.not_known);
         let listed = git.command().map(|mut command| {
             command
                 .args(["diff-tree", "-r", "-z", "--raw", "--no-renames"])
@@ -102,20 +178,64 @@ pub(crate) fn compare(
             command
         });
         let listed = output_of("comparing two snapshots", listed)?;
-        let changes = changes_in(&listed, before, after, &not_known)
+        let changes = changes_in(&listed, before, after)
             .ok_or_else(|| failure("comparing two snapshots failed: git's answer is not a list"))?;
-        Ok(Some(Difference { changes, not_known }))
+        Ok(Some(Difference {
+            changes,
+            untold,
+            not_known_before,
+        }))
     });
     changes.collect()
 }
 
-/// The changes outside `not_known` in what `git diff-tree` printed: for each path a line with both
-/// modes and both ids, a zero byte, the path and another zero byte. None when it is anything else.
+/// How many snapshots may lie between two before nobody looks through all of them. Each has a note
+/// that names every file it leaves out.
+const LOOKED_THROUGH: usize = 10;
+
+/// Where something may have changed between the snapshots of `pair`, in what the earlier one did
+/// not know. That is all of it when the later one does not go on from the earlier one, does so
+/// through more than [`LOOKED_THROUGH`] others or through one that knew more, whose changes since
+/// then no note names.
+fn changed_unknown_between(
+    pair: &SnapshotPair,
+    before: &SnapshotNote,
+    after: &SnapshotNote,
+    reader: &mut ObjectReader<'_>,
+) -> Result<NotKnown, CheckpointFailure> {
+    if before.not_known.is_empty() {
+        return Ok(NotKnown::default());
+    }
+    let mut changed = after.changed_unknown.clone();
+    let mut id = pair.after.clone();
+    for _ in 0..=LOOKED_THROUGH {
+        let snapshot = reader.read_snapshot(&id)?;
+        let Some(parent) = snapshot.and_then(|snapshot| snapshot.parent) else {
+            break;
+        };
+        if parent == pair.before {
+            // One in between can have known less than the earlier one.
+            return Ok(changed.and(&before.not_known));
+        }
+        let Some(note) = reader.read_note(&parent)? else {
+            break;
+        };
+        if note.not_known.and(&before.not_known) != before.not_known {
+            break;
+        }
+        changed = changed.or(&note.changed_unknown);
+        id = parent;
+    }
+    Ok(before.not_known.clone())
+}
+
+/// The changes in what `git diff-tree` printed, of the paths that both snapshots knew: for each
+/// path a line with both modes and both ids, a zero byte, the path and another zero byte. None
+/// when it is anything else.
 fn changes_in(
     listed: &[u8],
     before: &SnapshotNote,
     after: &SnapshotNote,
-    not_known: &NotKnown,
 ) -> Option<Vec<PathChange>> {
     let mut fields = listed.split(|&byte| byte == 0);
     let mut changes = Vec::new();
@@ -128,7 +248,7 @@ fn changes_in(
         let about = std::str::from_utf8(about).ok()?.strip_prefix(':')?;
         let [old_mode, new_mode, old_id, new_id, _] =
             about.split(' ').collect::<Vec<_>>().try_into().ok()?;
-        if not_known.holds(&path) {
+        if before.not_known.holds(&path) || after.not_known.holds(&path) {
             continue;
         }
         changes.push(PathChange {
@@ -174,6 +294,7 @@ mod tests {
                 &not_known.iter().map(|name| path(name)).collect::<Vec<_>>(),
                 &[],
             ),
+            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,
@@ -183,7 +304,7 @@ mod tests {
         assert_eq!(not_known.places(), ["a", "a-b", "b"].map(path));
         let line = ":000000 100644 0000 1111 A";
         let listed = ["a", "a/x", "ab", "b/c/d"].map(|name| format!("{line}\0{name}\0"));
-        let changes = changes_in(listed.concat().as_bytes(), &before, &after, &not_known);
+        let changes = changes_in(listed.concat().as_bytes(), &before, &after);
         let told: Vec<_> = changes
             .unwrap()
             .into_iter()
@@ -199,12 +320,13 @@ mod tests {
             left_out: Vec::new(),
             unnamed: 0,
             not_known: NotKnown::default(),
+            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,
         };
         let listed = b":100644 160000 1111 2222 T\0lib\0";
-        let changes = changes_in(listed, &note, &note, &NotKnown::default()).unwrap();
+        let changes = changes_in(listed, &note, &note).unwrap();
         let expected = PathChange {
             path: WorkspacePath::new(b"lib").unwrap(),
             before: AtPath::File {
@@ -215,12 +337,7 @@ mod tests {
         };
         assert_eq!(changes, [expected]);
         assert_eq!(
-            changes_in(
-                b":100644 170000 1 2 T\0lib\0",
-                &note,
-                &note,
-                &NotKnown::default()
-            ),
+            changes_in(b":100644 170000 1 2 T\0lib\0", &note, &note),
             None
         );
     }
