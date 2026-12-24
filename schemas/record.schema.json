@@ -728,6 +728,10 @@
           "description": "Whether it also puts back what changed while a command was cut off.",
           "type": "boolean"
         },
+        "include_job_changes": {
+          "description": "Whether to put back what changed between two calls while a background job ran as well.",
+          "type": "boolean"
+        },
         "kind": {
           "description": "What the rewind takes back.",
           "$ref": "#/$defs/RewindKind"
@@ -3153,6 +3157,29 @@
           ]
         },
         {
+          "description": "It changed between two calls while background jobs of the session ran, so nobody can tell\nwhether a job changed it or someone else did.",
+          "type": "object",
+          "properties": {
+            "jobs": {
+              "description": "The jobs that ran, by number.",
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "reason": {
+              "type": "string",
+              "const": "changed_beside_jobs"
+            }
+          },
+          "required": [
+            "reason",
+            "jobs"
+          ]
+        },
+        {
           "description": "Another session changed it, or may have, while one of this session's calls ran.",
           "type": "object",
           "properties": {
@@ -3863,6 +3890,13 @@
             "type": "string"
           }
         },
+        "not_known": {
+          "description": "The files and folders whose state no snapshot had yet at the target or at the rewind. What\ncommands changed there before then can't be told.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "outside_folders": {
           "description": "The folders outside the workspace that commands could write to.",
           "type": "array",
@@ -4047,6 +4081,15 @@
           "items": {
             "type": "string"
           }
+        },
+        "job": {
+          "description": "The number of the background job that the command ran as, if it did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         },
         "requests_unnamed": {
           "description": "How many more requests it sent once `hosts` had no room left. Some of them may have been\nrefused.",
@@ -4526,6 +4569,12 @@
             "$ref": "#/$defs/LeftAlonePath"
           }
         },
+        "left_beside_jobs": {
+          "description": "How many of the paths left as they are changed between two calls while a background job ran,\nthose that `left_alone` does not name too. A rewind that includes them puts them back.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "more_left_alone": {
           "description": "How many more paths were left as they are than `left_alone` names.",
           "type": "integer",
@@ -4576,6 +4625,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/RestoredPath"
+          }
+        },
+        "stopped_jobs": {
+          "description": "The background jobs that were running, which the rewind stopped.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoppedJob"
           }
         }
       },
@@ -4718,6 +4774,15 @@
         "action": {
           "description": "What was done to it.",
           "$ref": "#/$defs/RestoreAction"
+        },
+        "beside_jobs": {
+          "description": "The background jobs that ran while it changed, by number, so the change may be theirs.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
         },
         "path": {
           "description": "The path.",
@@ -5042,6 +5107,26 @@
           "type": "string",
           "const": "refused"
         }
+      ]
+    },
+    "StoppedJob": {
+      "description": "A background job that a rewind stopped.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "job": {
+          "description": "Its number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "job",
+        "command"
       ]
     },
     "SwitchedHook": {

@@ -17,6 +17,10 @@ pub struct SnapshotNote {
     /// How many more there are than `left_out` names. Above zero, a path the snapshot does not
     /// hold may be one of them.
     pub unnamed: u64,
+    /// The files and folders whose state nobody had looked at yet, sorted, with none in another.
+    /// The snapshot holds nothing of them, and any of it may have changed at any time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_known: Vec<WorkspacePath>,
     /// The permission bits of the stored files.
     pub modes: FileModes,
     /// Where the user's repository stood, or none when the workspace lies in none.
@@ -32,10 +36,26 @@ impl SnapshotNote {
             found.ok().map(|at| &self.left_out[at].reason)
         };
         self.unnamed > 0
+            || !self.is_known(path)
             || reason(path).is_some()
             || iter::successors(path.folder(), WorkspacePath::folder)
                 .any(|folder| reason(&folder).is_some_and(LeftOutReason::can_be_a_folders))
     }
+
+    /// Whether someone had looked at `path` when the snapshot was taken.
+    pub fn is_known(&self, path: &WorkspacePath) -> bool {
+        lies_at_or_in(path, &self.not_known).is_none()
+    }
+}
+
+/// The one of `places` that `path` is or lies in, or none. They are sorted, and none lies in
+/// another.
+pub(crate) fn lies_at_or_in<'a>(
+    path: &WorkspacePath,
+    places: &'a [WorkspacePath],
+) -> Option<&'a WorkspacePath> {
+    iter::successors(Some(path.clone()), WorkspacePath::folder)
+        .find_map(|path| places.binary_search(&path).ok().map(|at| &places[at]))
 }
 
 /// One path a snapshot does not cover.
@@ -218,6 +238,7 @@ mod tests {
                 left_out("data", big),
             ],
             unnamed: 0,
+            not_known: Vec::new(),
             modes: FileModes::new(0o644),
             repository: None,
         };
@@ -249,6 +270,7 @@ mod tests {
                 },
             ],
             unnamed: 0,
+            not_known: Vec::new(),
             modes,
             repository: None,
         };

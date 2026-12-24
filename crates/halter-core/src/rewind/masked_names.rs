@@ -21,6 +21,7 @@ pub(crate) fn masked_receipt(mut receipt: Receipt, mask: &Mask) -> Receipt {
             LeftAloneReason::ChangedOutsideHalter
             | LeftAloneReason::CoverageChanged
             | LeftAloneReason::CutOff
+            | LeftAloneReason::ChangedBesideJobs { .. }
             | LeftAloneReason::OtherSession { .. }
             | LeftAloneReason::RefusedByBoundary
             | LeftAloneReason::ChangedDuringRewind => {}
@@ -65,7 +66,7 @@ pub(crate) fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> Checkpo
 
 /// The same for what a session changed.
 pub(super) fn masked_changes(mut changed: ChangedBySession, mask: &Mask) -> ChangedBySession {
-    for path in &mut changed.paths {
+    for path in changed.paths.iter_mut().chain(&mut changed.beside_jobs) {
         mask_path(path, mask);
     }
     mask_not_tracked(&mut changed.not_tracked, mask);
@@ -94,6 +95,7 @@ fn mask_not_tracked(not_tracked: &mut NotTracked, mask: &Mask) {
         unreadable_files,
         nested_repositories,
         outside_folders,
+        not_known,
         more_paths: _,
     } = not_tracked;
     for name in [
@@ -102,6 +104,7 @@ fn mask_not_tracked(not_tracked: &mut NotTracked, mask: &Mask) {
         unreadable_files,
         nested_repositories,
         outside_folders,
+        not_known,
     ]
     .into_iter()
     .flatten()
@@ -147,6 +150,7 @@ mod tests {
             unreadable_files: names(),
             nested_repositories: names(),
             outside_folders: names(),
+            not_known: names(),
             more_paths: 1,
         };
         let repository = RepositoryChange {
@@ -171,6 +175,7 @@ mod tests {
         };
         Receipt {
             restored: vec![RestoredPath {
+                beside_jobs: Vec::new(),
                 path: format!("back/{name}.txt"),
                 action: RestoreAction::Removed,
             }],
@@ -229,9 +234,12 @@ mod tests {
         let changes = |name: &str| {
             let (not_tracked, repository) = not_covered(name);
             // The last byte makes the name no text.
-            let path = [b"out/", name.as_bytes(), b"\xff"].concat();
+            let path = |folder: &[u8]| {
+                WorkspacePath::new([folder, name.as_bytes(), b"\xff"].concat()).unwrap()
+            };
             ChangedBySession {
-                paths: vec![WorkspacePath::new(path).unwrap()],
+                paths: vec![path(b"out/")],
+                beside_jobs: vec![path(b"log/")],
                 calls_without_checkpoint: 0,
                 not_tracked,
                 repository: Some(repository),

@@ -1,14 +1,16 @@
 //! The checkpoints a session's process takes of its workspace: one when it starts, and one just
-//! before and just after every call that can change a file.
+//! before and just after every call and every background job that can change a file.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::checkpoint_store::StoreError;
-use crate::checkpoint_store::difference::{PathChange, SnapshotPair};
+use crate::checkpoint_store::difference::{Difference, PathChange, SnapshotPair};
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::SnapshotLimits;
@@ -150,25 +152,50 @@ pub(crate) struct Compared {
     pub(crate) after: SnapshotNote,
 }
 
+/// Takes the snapshots of one session, one after the other. Its clones share all they know, so a
+/// background job can take one beside the session.
+#[derive(Clone)]
+pub(crate) struct Snapshots {
+    store: CheckpointStore,
+    session: String,
+    /// Held while a snapshot is taken, so that the newest one is also the last one that began.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    known: Arc<Mutex<Known>>,
+    /// The snapshot the client is told of the store from, or why there is none. Setting it tells.
+    told: watch::Sender<Option<Result<String, CheckpointFailure>>>,
+    /// The client, which hears how far a long snapshot is.
+    events: Sender<Event>,
+}
+
+/// What the snapshots of a session have shown so far.
+#[derive(Debug, Default)]
+struct Known {
+    /// Why no more snapshots are taken, once the workspace turned out to be too large.
+    ended: Option<CheckpointFailure>,
+    /// The id of the last snapshot taken since the client was last told of the store.
+    untold: Option<String>,
+    /// The id of the last snapshot.
+    newest: Option<String>,
+}
+
+impl fmt::Debug for Snapshots {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Snapshots")
+            .field("known", &self.known)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The checkpoints of one session while its process runs.
 ///
 /// Dropping it stops everything it runs in the background.
 pub(crate) struct SessionCheckpoints {
     /// None when the process takes no checkpoints from its start.
-    store: Option<CheckpointStore>,
-    /// Why no more snapshots are taken, once the workspace turned out to be too large.
-    ended: Option<CheckpointFailure>,
+    snapshots: Option<Snapshots>,
     /// Whether a person is asked before a command loses files that no checkpoint can bring back.
     pub(crate) asks_before_loss: bool,
-    session: String,
     /// How the first snapshot ended, until somebody has asked.
     first: Option<oneshot::Receiver<Result<String, CheckpointFailure>>>,
-    /// The id of the last snapshot taken since the client was last told of the store.
-    untold: Option<String>,
-    /// The snapshot the client is told of the store from, or why there is none. Setting it tells.
-    told: watch::Sender<Option<Result<String, CheckpointFailure>>>,
-    /// The client, which hears how far a long snapshot is.
-    events: Sender<Event>,
     /// Holds the task that takes the first snapshot and then tidies the store, and the one that
     /// tells the client of the store. Dropping the set stops them.
     background: JoinSet<()>,
@@ -185,13 +212,25 @@ impl SessionCheckpoints {
         events: Sender<Event>,
     ) -> SessionCheckpoints {
         let asks_before_loss = !setup.is_the_users_choice();
-        let store = setup.into_store();
+        let snapshots = setup.into_store().map(|store| Snapshots {
+            store,
+            session,
+            turn: Arc::default(),
+            known: Arc::default(),
+            told: watch::channel(None).0,
+            events,
+        });
         let mut background = JoinSet::new();
-        let (told, _) = watch::channel(None);
-        let first = store.clone().map(|store| {
+        let first = snapshots.clone().map(|snapshots| {
             let (ended, first) = oneshot::channel();
-            let (session, clock, events) = (session.clone(), clock.clone(), events.clone());
-            let told = told.clone();
+            let clock = clock.clone();
+            let Snapshots {
+                store,
+                session,
+                told,
+                events,
+                ..
+            } = snapshots;
             background.spawn(async move {
                 let taken = store.snapshot(&session, &clock, &events).await;
                 // Before the next snapshot can end, since that one is told of in its place.
@@ -207,14 +246,9 @@ impl SessionCheckpoints {
             first
         });
         SessionCheckpoints {
-            store,
-            ended: None,
+            snapshots,
             asks_before_loss,
-            session,
             first,
-            untold: None,
-            told,
-            events,
             background,
         }
     }
@@ -224,11 +258,17 @@ impl SessionCheckpoints {
     /// in the background, so nothing waits for it, and skips what is out of date by its turn.
     /// Credentials that `mask` knows are hidden in the names it tells.
     pub(crate) fn keep_telling<C: Clock + Clone + 'static>(&mut self, clock: &C, mask: Mask) {
-        let Some(store) = self.store.clone() else {
+        let Some(Snapshots {
+            store,
+            told,
+            events,
+            ..
+        }) = &self.snapshots
+        else {
             return;
         };
-        let (clock, events) = (clock.clone(), self.events.clone());
-        let mut told = self.told.subscribe();
+        let (store, clock, events) = (store.clone(), clock.clone(), events.clone());
+        let mut told = told.subscribe();
         // What was set before this counts too.
         told.mark_changed();
         self.background.spawn(async move {
@@ -241,25 +281,26 @@ impl SessionCheckpoints {
         });
     }
 
-    /// Has the client told that the last snapshot could not be taken. [`SessionCheckpoints::take`]
-    /// does so itself, but not when its future is dropped because the snapshot's time ran out.
-    pub(crate) fn tell_of_failure(&mut self, failure: CheckpointFailure) {
-        self.untold = None;
-        self.told.send_replace(Some(Err(failure)));
+    /// Has the client told that the last snapshot could not be taken. [`Snapshots::take`] does so
+    /// itself, but not when its future is dropped because the snapshot's time ran out.
+    pub(crate) fn tell_of_failure(&self, failure: CheckpointFailure) {
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.tell_of_failure(failure);
+        }
     }
 
     /// Has the client told of the store as the last snapshot left it, if one was taken since it
     /// was last told.
-    pub(crate) fn tell_newest(&mut self) {
-        if let Some(snapshot) = self.untold.take() {
-            self.told.send_replace(Some(Ok(snapshot)));
+    pub(crate) fn tell_newest(&self) {
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.tell_newest();
         }
     }
 
     /// Whether the process takes checkpoints, as far as it is known. The first snapshot can still
     /// find the workspace too large.
     pub(crate) fn are_on(&self) -> bool {
-        self.store.is_some()
+        self.snapshots.is_some()
     }
 
     /// Waits for the first snapshot, and returns why it could not be taken, the first time this
@@ -272,19 +313,34 @@ impl SessionCheckpoints {
         // The sender goes away unused only when the task panicked, which the task's own message
         // reports. The next snapshot then stands in for the first.
         let failure = ended.ok()?.err()?;
-        self.end_when_too_large(&failure);
+        if let Some(snapshots) = &self.snapshots {
+            snapshots.end_when_too_large(&failure);
+        }
         Some(failure)
     }
 
+    /// What takes the snapshots, or none when the process takes no checkpoints.
+    pub(crate) fn snapshots(&self) -> Option<&Snapshots> {
+        self.snapshots.as_ref()
+    }
+
+    /// The snapshot for the line of a call that starts now, when `taken` was taken for it. A job
+    /// that has ended since took a later one, which is as good for the call. The line about that
+    /// job can be in the record already, and no line names an older snapshot than those above it.
+    pub(crate) fn newest_before(&self, taken: Option<String>) -> Option<String> {
+        let newest = self.snapshots.as_ref().and_then(Snapshots::newest);
+        taken.map(|taken| newest.unwrap_or(taken))
+    }
+
     /// Why no more snapshots are taken, or none while they are, or were never to be.
-    pub(crate) fn ended(&self) -> Option<&CheckpointFailure> {
-        self.ended.as_ref()
+    pub(crate) fn ended(&self) -> Option<CheckpointFailure> {
+        self.snapshots.as_ref()?.known().ended.clone()
     }
 
     /// What works on the store, or none when the process takes no checkpoints. The snapshots in
     /// it can still be read once no more are taken.
     pub(crate) fn jobs(&self) -> Option<&StoreJobs> {
-        self.store.as_ref().map(|store| &store.jobs)
+        self.snapshots().map(|snapshots| &snapshots.store.jobs)
     }
 
     /// What changed in the workspace between two snapshots, or none when the store no longer has
@@ -296,7 +352,7 @@ impl SessionCheckpoints {
         between: SnapshotPair,
         clock: &impl Clock,
     ) -> Result<Option<Compared>, CheckpointFailure> {
-        let Some(CheckpointStore { jobs, .. }) = &self.store else {
+        let Some(jobs) = self.jobs() else {
             return Ok(None);
         };
         let ids = [between.before.clone(), between.after.clone()];
@@ -307,8 +363,8 @@ impl SessionCheckpoints {
             .pop()
             .flatten()
             .zip(before.zip(after))
-            .map(|(changes, (before, after))| Compared {
-                changes,
+            .map(|(difference, (before, after))| Compared {
+                changes: difference.changes,
                 before,
                 after,
             }))
@@ -316,7 +372,8 @@ impl SessionCheckpoints {
 
     /// The paths that changed between the two snapshots of each of `around`, by the number it comes
     /// with. A pair that the store can't compare any more is left out, and so are the pairs from a
-    /// comparison that fails on.
+    /// comparison that fails on. One is left out too when no change is known and a part of the
+    /// workspace was not.
     ///
     /// Dropping the future stops the comparison.
     pub(crate) async fn changed_in(
@@ -324,23 +381,22 @@ impl SessionCheckpoints {
         around: Vec<(u64, SnapshotPair)>,
         clock: &impl Clock,
     ) -> BTreeMap<u64, Vec<WorkspacePath>> {
-        let (same, different): (Vec<_>, Vec<_>) = around
-            .into_iter()
-            .partition(|(_, pair)| pair.before == pair.after);
-        let unchanged = same.into_iter().map(|(number, _)| (number, Vec::new()));
-        let mut changed: BTreeMap<_, _> = unchanged.collect();
-        let Some(store) = &self.store else {
+        let mut changed = BTreeMap::new();
+        let Some(jobs) = self.jobs() else {
             return changed;
         };
-        for some in different.chunks(PAIRS_AT_ONCE) {
+        for some in around.chunks(PAIRS_AT_ONCE) {
             let pairs: Vec<SnapshotPair> = some.iter().map(|(_, pair)| pair.clone()).collect();
-            let Ok(compared) = store.jobs.compare(&pairs, clock).await else {
+            let Ok(compared) = jobs.compare(&pairs, clock).await else {
                 return changed;
             };
             let numbers = some.iter().map(|(number, _)| *number);
             for (number, differences) in numbers.zip(compared) {
-                if let Some(differences) = differences {
-                    let paths = differences.into_iter().map(|difference| difference.path);
+                let Some(Difference { changes, not_known }) = differences else {
+                    continue;
+                };
+                if !changes.is_empty() || not_known.is_empty() {
+                    let paths = changes.into_iter().map(|change| change.path);
                     changed.insert(number, paths.collect());
                 }
             }
@@ -348,23 +404,39 @@ impl SessionCheckpoints {
         changed
     }
 
-    /// Takes a snapshot of the workspace as it is now and returns its id, or none when the
-    /// process takes none or no more. The first snapshot has ended before this is called. When the
-    /// workspace has grown over the store's limit, no snapshot is taken from then on.
+    /// Takes a snapshot as [`Snapshots::take`] does, or returns none when the process takes no
+    /// checkpoints. The first snapshot has ended before this is called.
+    pub(crate) async fn take(
+        &self,
+        clock: &impl Clock,
+    ) -> Option<Result<String, CheckpointFailure>> {
+        self.snapshots.as_ref()?.take(clock).await
+    }
+}
+
+impl Snapshots {
+    /// Takes a snapshot of the workspace as it is now and returns its id, or none when no more are
+    /// taken. It waits for one that is being taken. When the workspace has grown over the store's
+    /// limit, no snapshot is taken from then on.
     ///
     /// Dropping the future stops the snapshot.
     pub(crate) async fn take(
-        &mut self,
+        &self,
         clock: &impl Clock,
     ) -> Option<Result<String, CheckpointFailure>> {
-        if self.ended.is_some() {
+        let _turn = self.turn.lock().await;
+        if self.known().ended.is_some() {
             return None;
         }
-        let store = self.store.as_ref()?;
-        let taken = store.snapshot(&self.session, clock, &self.events).await;
+        let taken = self.store.snapshot(&self.session, clock, &self.events);
+        let taken = taken.await;
         match &taken {
             Ok(snapshot) => {
-                self.untold = Some(snapshot.clone());
+                {
+                    let mut known = self.known();
+                    known.untold = Some(snapshot.clone());
+                    known.newest = Some(snapshot.clone());
+                }
                 if matches!(&*self.told.borrow(), Some(Err(_))) {
                     self.tell_newest();
                 }
@@ -377,10 +449,32 @@ impl SessionCheckpoints {
         Some(taken)
     }
 
-    fn end_when_too_large(&mut self, failure: &CheckpointFailure) {
-        if matches!(failure, CheckpointFailure::OverLimit { .. }) {
-            self.ended = Some(failure.clone());
+    /// The id of the last snapshot that [`Snapshots::take`] took, or none when it took none.
+    pub(crate) fn newest(&self) -> Option<String> {
+        self.known().newest.clone()
+    }
+
+    fn tell_of_failure(&self, failure: CheckpointFailure) {
+        self.known().untold = None;
+        self.told.send_replace(Some(Err(failure)));
+    }
+
+    fn tell_newest(&self) {
+        let untold = self.known().untold.take();
+        if let Some(snapshot) = untold {
+            self.told.send_replace(Some(Ok(snapshot)));
         }
+    }
+
+    fn end_when_too_large(&self, failure: &CheckpointFailure) {
+        if matches!(failure, CheckpointFailure::OverLimit { .. }) {
+            self.known().ended = Some(failure.clone());
+        }
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        // No code that holds the lock can panic, so what a poisoned one guards is still sound.
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -419,5 +513,53 @@ impl CheckpointStore {
         self.jobs
             .snapshot(session, &self.limits, clock, &mut progress)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkpoint_store::serve_job::StorePaths;
+    use crate::checkpoint_store::store_jobs::StorePlace;
+
+    /// Checkpoints whose last snapshot was `newest`, in a store that is never asked for anything.
+    fn checkpoints(newest: &str) -> SessionCheckpoints {
+        let paths = StorePaths {
+            git: "/no/git".into(),
+            store: "/no/store".into(),
+            workspace: "/no/workspace".into(),
+        };
+        let store = CheckpointStore {
+            jobs: StoreJobs::new(StorePlace::Outside("/no/halter".into()), paths),
+            name: "work-1".to_owned(),
+            git_version: "2.43.0".to_owned(),
+            limits: SnapshotLimits::DEFAULT,
+            keep_days: 1,
+        };
+        let snapshots = Snapshots {
+            store,
+            session: "s1".to_owned(),
+            turn: Arc::default(),
+            known: Arc::default(),
+            told: watch::channel(None).0,
+            events: mpsc::channel(1).0,
+        };
+        snapshots.known().newest = Some(newest.to_owned());
+        SessionCheckpoints {
+            snapshots: Some(snapshots),
+            asks_before_loss: true,
+            first: None,
+            background: JoinSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_call_begins_with_the_snapshot_a_job_took_after_its_own() {
+        let taken = || Some("before the call".to_owned());
+        let after_the_job = checkpoints("after the job");
+        let newest = after_the_job.newest_before(taken());
+        assert_eq!(newest.as_deref(), Some("after the job"));
+        // A call whose own snapshot failed has none, so nobody takes it for one that has.
+        assert_eq!(after_the_job.newest_before(None), None);
     }
 }

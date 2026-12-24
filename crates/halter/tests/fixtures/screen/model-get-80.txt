@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Download an open model
+
+      This Mac has 48 GB of memory and 212 GB free disk space. Both of these
+      models fit.
+
+      Tested with Halter     Download   Memory
+
+   ❯  Qwen4-35B-A3B          36.1 GB    ~24 GB
+      Muse-Glimmer-1.5-30B   15.7 GB    ~18 GB
+
+      Those tests ran on hosted versions. These downloads are quantized, so
+      they may score a little lower.
+
+
+      Find another
+
+      return   look at this model before downloading
+      /        search Hugging Face, or paste a link
+
+   esc go back                           context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
