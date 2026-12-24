@@ -36,7 +36,7 @@ use linux::{Holds, Watch};
 #[cfg(target_os = "macos")]
 use macos::{Holds, Watch};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{ListNumbers, Processes};
+pub(crate) use macos::{ListNumbers, Processes, kill_every_other};
 
 /// What stands for every process a signal can reach.
 const EVERY_PROCESS: Pid = Pid::from_raw(-1);
