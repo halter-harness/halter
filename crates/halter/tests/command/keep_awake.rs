@@ -8,6 +8,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
 use crate::acp::Editor;
+use crate::mcp_review::wait_until;
 use crate::model_server::{ModelServer, Reply, text};
 use crate::scratch::{Scratch, finish};
 use crate::screen::{Last, PAGER_READY, start_with_saving_pager};
@@ -108,10 +109,10 @@ fn a_prompt_keeps_the_mac_awake_to_its_end_also_when_a_pager_hides_the_screen() 
     halter.written.wait_for(PAGER_READY);
     assert_eq!(is_kept_awake(pid), IS_MAC);
     model.answer.send(()).unwrap();
-    // Under the pager nothing is written that could be waited for. Each look starts a process, so a
-    // few hundred are seconds.
-    let is_over = || !is_kept_awake(pid) && scratch.record().contains("prompt_ended");
-    assert!((0..500).any(|_| is_over()));
+    // Under the pager nothing is written that could be waited for.
+    wait_until("the prompt is over and the Mac may sleep", || {
+        scratch.record().contains("prompt_ended") && !is_kept_awake(pid)
+    });
     halter.end_with(Last::Signal(Signal::SIGTERM));
 }
 
