@@ -48,6 +48,9 @@ pub struct Jobs<C> {
     outputs: OutputFolder,
     clock: C,
     running: BTreeMap<u32, RunningJob>,
+    /// The jobs that ended in the pause that is on, each with the line that may still hold what its
+    /// program inside said.
+    ended_in_pause: BTreeMap<u32, Option<PauseLine>>,
     // One task for each job. It returns once the job has ended.
     tasks: JoinSet<EndedJob>,
     /// The jobs that a dropped [`Jobs::stop_all`] saw the end of.
@@ -155,6 +158,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             outputs,
             clock,
             running: BTreeMap::new(),
+            ended_in_pause: BTreeMap::new(),
             tasks: JoinSet::new(),
             untold: VecDeque::new(),
             snapshots: None,
@@ -324,7 +328,8 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 });
             }
         }
-        // One that ended meanwhile has nothing left to pause.
+        // One that ended meanwhile is no longer there to pause.
+        self.ended_in_pause.clear();
         Ok(self.paused().collect())
     }
 
@@ -390,15 +395,45 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         })
     }
 
+    /// The first job in which something moved in the pause that is on, or none. It takes one more
+    /// look, so call it when what the pause was for has ended, and before [`Jobs::go_on`]. A job in
+    /// which that look takes too long counts as one that moved. One that [`Jobs::moved`] told of
+    /// does not.
+    pub async fn has_moved(&mut self) -> Option<u32> {
+        let paused = self.running.iter_mut();
+        let paused = paused.filter(|(_, running)| running.is_paused);
+        let lines = paused.map(|(job, running)| (job, &mut running.pause));
+        for (job, pause) in lines.chain(&mut self.ended_in_pause) {
+            let Some(line) = pause else {
+                continue;
+            };
+            let has_moved = tokio::select! {
+                biased;
+                has_moved = line.has_moved() => has_moved,
+                () = self.clock.sleep(ANSWER_TIME) => {
+                    // As when a pause takes too long.
+                    *pause = None;
+                    true
+                }
+            };
+            if has_moved {
+                return Some(*job);
+            }
+        }
+        None
+    }
+
     /// Lets every paused job go on.
     pub fn go_on(&mut self) {
+        self.ended_in_pause.clear();
         self.running.values_mut().for_each(RunningJob::go_on);
     }
 
-    /// The numbers of the jobs that are paused, in order.
+    /// The numbers of the jobs that are paused, in order, and then of those that ended in the pause.
     pub fn paused(&self) -> impl Iterator<Item = u32> {
         let paused = self.running.iter().filter(|(_, running)| running.is_paused);
-        paused.map(|(job, _)| *job)
+        let ended = self.ended_in_pause.keys().copied();
+        paused.map(|(job, _)| *job).chain(ended)
     }
 
     /// Asks the job with the number `job` to stop, to count as ended as `ending`. Its processes get
@@ -450,7 +485,11 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             // Nothing cancels a task while this value is there, so it panicked.
             Err(error) => resume_unwind(error.into_panic()),
         };
-        self.running.remove(&ended.job);
+        if let Some(running) = self.running.remove(&ended.job)
+            && running.is_paused
+        {
+            self.ended_in_pause.insert(ended.job, running.pause);
+        }
         ended
     }
 

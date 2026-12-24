@@ -132,6 +132,16 @@ impl Watch {
             .map(Watch)
     }
 
+    /// Whether one of the processes has ended.
+    pub(super) fn has_moved(&self) -> bool {
+        let processes = self.0.iter();
+        let mut watched: Vec<PollFd<'_>> = processes
+            .map(|process| PollFd::new(process.as_fd(), PollFlags::POLLIN))
+            .collect();
+        // It fails only when the system has no memory left, and then one may have ended.
+        poll(&mut watched, PollTimeout::ZERO) != Ok(0)
+    }
+
     /// Waits until Halter asks for something over `line`, and returns true when one of the processes
     /// ended before that.
     pub(super) fn waits(&self, line: &Line) -> bool {
@@ -220,6 +230,30 @@ mod tests {
     }
 
     #[test]
+    fn a_look_at_the_watched_processes_tells_whether_one_has_ended() {
+        let mut children: Vec<_> = (0..2)
+            .map(|_| Command::new("sleep").arg("1000").spawn().unwrap())
+            .collect();
+        let others: Vec<Other> = children
+            .iter()
+            .map(|child| Other {
+                pid: Pid::from_raw(i32::try_from(child.id()).unwrap()),
+                state: State::Stopped,
+            })
+            .collect();
+        let watch = Watch::new(&others).unwrap();
+        let before = watch.has_moved();
+        children[1].kill().unwrap();
+        children[1].wait().unwrap();
+        let after = watch.has_moved();
+        children[0].kill().unwrap();
+        children[0].wait().unwrap();
+
+        assert!(!before);
+        assert!(after);
+    }
+
+    #[test]
     fn only_a_process_that_ended_can_be_passed_over() {
         let state = State::Stopped;
         let mut ended = Command::new("true").spawn().unwrap();
@@ -246,6 +280,32 @@ mod tests {
         ended.wait().unwrap();
 
         assert!(matches!(kept, [Kept::NotYet, Kept::Refused]));
+    }
+
+    #[test]
+    fn a_process_that_can_not_be_read_may_run_unless_it_has_ended() {
+        let tasks = std::env::temp_dir().join(format!("halter-tasks-{}", Pid::this()));
+        let thread = tasks.join("1");
+        fs::create_dir_all(&thread).unwrap();
+        let without_a_stat = state_of(&tasks);
+        // Reading a folder as a file fails for another reason than an end.
+        fs::create_dir(thread.join("stat")).unwrap();
+        let with_an_odd_stat = state_of(&tasks);
+        fs::remove_dir(thread.join("stat")).unwrap();
+        fs::write(thread.join("stat"), "1 (bash) T 1 1 1 0").unwrap();
+        let stopped = state_of(&tasks);
+        let not_a_folder = state_of(&thread.join("stat"));
+        fs::remove_dir_all(&tasks).unwrap();
+
+        assert_eq!(without_a_stat, None);
+        assert_eq!(with_an_odd_stat, Some(State::Running));
+        assert_eq!(stopped, Some(State::Stopped));
+        assert_eq!(not_a_folder, Some(State::Running));
+        assert_eq!(state_of(&tasks), None);
+        // The kernel says so when a process ends between the opening and the reading.
+        assert!(has_ended(&io::Error::from_raw_os_error(
+            Errno::ESRCH as i32
+        )));
     }
 
     #[test]

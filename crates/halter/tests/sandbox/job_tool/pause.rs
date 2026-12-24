@@ -12,6 +12,8 @@ use halter_core::grant_use::GrantUse;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::session::{Command, SessionSetup};
 use halter_core::when_asked::WhenAsked;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::json;
 
 use super::{Open, call, completed, results, shell, start_job, with_jobs};
@@ -195,12 +197,47 @@ async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
     assert_eq!(results[2], looked);
 }
 
-/// Sends `signal` from outside the sandbox to every process whose command line holds `word`.
-fn signal_all(signal: &str, word: &str) {
-    let sent = std::process::Command::new("pkill")
-        .args([signal, "-f", word])
-        .status();
-    assert!(sent.expect("pkill is installed").success());
+/// The processes whose command line holds `word`, the oldest first.
+fn all_with(word: &str) -> Vec<Pid> {
+    let listed = std::process::Command::new("pgrep")
+        .args(["-f", word])
+        .output();
+    let listed = listed.expect("pgrep is installed").stdout;
+    let mut all: Vec<i32> = String::from_utf8_lossy(&listed)
+        .lines()
+        .map(|line| line.parse().expect("each line is a number"))
+        .collect();
+    all.sort_unstable();
+    assert_ne!(all, [0; 0]);
+    all.into_iter().map(Pid::from_raw).collect()
+}
+
+/// Stops from outside the sandbox every process whose command line holds `word`, and waits until
+/// they stand still. Until then Halter's program inside could begin a pause and find the others
+/// stopped, which it leaves as they are when the pause ends.
+async fn stop_all(word: &str) {
+    for process in all_with(word) {
+        kill(process, Signal::SIGSTOP).expect("it is still there");
+        let stands_still = || {
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &process.to_string()])
+                .output();
+            state.expect("ps is installed").stdout.starts_with(b"T")
+        };
+        within_3_seconds(async {
+            while !stands_still() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+}
+
+/// Lets them go on, Halter's program inside after all that it started, for the same reason.
+fn wake_all(word: &str) {
+    for process in all_with(word).into_iter().rev() {
+        kill(process, Signal::SIGCONT).expect("it is still there");
+    }
 }
 
 #[tokio::test]
@@ -216,13 +253,13 @@ async fn a_cancel_during_the_pause_keeps_the_command_from_running() {
     open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
         .await;
     // Nothing in the job can answer until it is woken.
-    signal_all("-STOP", &word);
+    stop_all(&word).await;
     let call_id = "call_1".to_owned();
     let decision = Decision::Allowed;
     send(&open.session, Command::Decide { call_id, decision }).await;
     within_3_seconds(open.clock.sleep_begins(Duration::from_secs(3))).await;
     send(&open.session, Command::Cancel).await;
-    signal_all("-CONT", &word);
+    wake_all(&word);
     assert_eq!(open.end().await, EndReason::Cancelled);
     writes_on(&scratch).await;
     open.close().await;
@@ -249,14 +286,14 @@ async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
     open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
         .await;
     // Nothing in the job can answer now.
-    signal_all("-STOP", &word);
+    stop_all(&word).await;
     let call_id = "call_1".to_owned();
     let decision = Decision::Allowed;
     send(&open.session, Command::Decide { call_id, decision }).await;
     let time = open.clock.advance_through_sleep(Duration::from_secs(3));
     within_3_seconds(time).await;
     assert_eq!(open.end().await, EndReason::Completed);
-    signal_all("-CONT", &word);
+    wake_all(&word);
     writes_on(&scratch).await;
     open.close().await;
 
