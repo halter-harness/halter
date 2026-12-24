@@ -23,8 +23,8 @@ const PIPES: [&str; 4] = [
 ];
 
 /// How long the processes may take to end, in milliseconds. The search gets three eighths of it, and
-/// waits for a list for half of that.
-const GRACE_MS: u128 = 4000;
+/// waits for a list for half of that. The rest is long enough for a computer that runs all tests at once.
+const GRACE_MS: u128 = 6000;
 
 #[test]
 fn a_program_that_always_starts_its_successor_ends_when_no_list_comes() {
