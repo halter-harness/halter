@@ -526,6 +526,7 @@ mod tests {
     enum Did {
         Call(&'static str, &'static str),
         CutOffCall(&'static str, &'static str),
+        Check(&'static str, &'static str),
         CallWithNoSnapshotAfter(&'static str),
         CallWithNoSnapshot,
         CallThatCannotWrite,
@@ -571,6 +572,13 @@ mod tests {
         let entries = did.iter().flat_map(|did| match *did {
             Did::Call(before, after) => [started(Some(before)), finished(Some(after), false)],
             Did::CutOffCall(before, after) => [started(Some(before)), finished(Some(after), true)],
+            Did::Check(before, after) => [
+                json!({"type": "check_started", "command": "make test",
+                    "workspace_before": before}),
+                json!({"type": "check_finished", "status": "completed", "output": "",
+                    "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
+                    "workspace_after": after}),
+            ],
             Did::CallWithNoSnapshotAfter(before) => [started(Some(before)), finished(None, false)],
             Did::CallWithNoSnapshot => [started(None), finished(None, false)],
             Did::CallThatCannotWrite => {
@@ -886,6 +894,38 @@ mod tests {
         let plan = Story::new(disk, did).plan("b");
         assert_eq!(restored(&plan), [put_back("x", "2", "1")]);
         assert_eq!(plan.calls_without_checkpoint, 0);
+    }
+
+    #[test]
+    fn what_a_run_of_the_check_changed_is_put_back_and_what_came_before_it_is_the_users() {
+        let story = Story::new(
+            &[
+                ("a", &[("x", "1"), ("made", "1")]),
+                ("b", &[("x", "u"), ("made", "1")]),
+                ("c", &[("x", "u"), ("made", "2")]),
+                ("d", &[("x", "u"), ("made", "2"), ("y", "3")]),
+            ],
+            vec![
+                Did::Call("a", "a"),
+                Did::Check("b", "c"),
+                Did::Call("c", "d"),
+            ],
+        );
+        let plan = story.plan("d");
+        assert_eq!(
+            restored(&plan),
+            [put_back("made", "2", "1"), put_back("y", "3", "nothing")]
+        );
+        assert_eq!(left_alone(&plan), []);
+        assert_eq!(plan.calls_without_checkpoint, 0);
+    }
+
+    #[test]
+    fn a_run_of_the_check_names_the_latest_snapshot() {
+        let lines = record(&[Did::Call("a", "b"), Did::Check("c", "d")]);
+        assert_eq!(disk_history::latest_snapshot(&lines, 0), Some("d"));
+        // Killed while the check ran.
+        assert_eq!(disk_history::latest_snapshot(&lines[..4], 0), Some("c"));
     }
 
     #[test]

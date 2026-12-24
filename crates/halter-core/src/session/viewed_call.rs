@@ -108,6 +108,10 @@ fn shown_before(asked: &ViewInput, lines: &[Line]) -> Option<String> {
             | Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckStarted { .. }
+            | Entry::CheckFinished { .. }
             | Entry::SessionResumed { .. }
             | Entry::PromptEnded { .. } => {}
         }

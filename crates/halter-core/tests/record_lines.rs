@@ -2,7 +2,8 @@
 
 use halter_core::approval::{DecidedBy, Decision, Finding, Question, ReviewAnswer};
 use halter_core::event::{
-    CalledServer, EndReason, Entry, Line, SCHEMA_VERSION, SessionChange, ToolStatus,
+    CalledServer, CheckSetting, CompactionCause, EndReason, Entry, Line, NotesFailure,
+    SCHEMA_VERSION, SessionChange, ShortenedDigest, ToolStatus,
 };
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
 use halter_core::model::ModelFailure;
@@ -25,6 +26,8 @@ const REWOUND_RECORD: &str = include_str!("fixtures/rewound_record.jsonl");
 const EXTENSION_RECORD: &str = include_str!("fixtures/extension_record.jsonl");
 /// A session that looked at a picture and at a part of it, and whose copy of the first went missing.
 const PICTURE_RECORD: &str = include_str!("fixtures/picture_record.jsonl");
+/// A session whose older turns were compacted for each reason and whose check never passed.
+const LONG_RUN_RECORD: &str = include_str!("fixtures/long_run_record.jsonl");
 /// A session that a build from before checkpoints wrote.
 const VERSION_2_RECORD: &str = include_str!("fixtures/version_2_record.jsonl");
 
@@ -43,6 +46,7 @@ fn every_line_is_written_back_byte_for_byte() {
         .chain(REWOUND_RECORD.lines())
         .chain(EXTENSION_RECORD.lines())
         .chain(PICTURE_RECORD.lines())
+        .chain(LONG_RUN_RECORD.lines())
         .chain(VERSION_2_RECORD.lines())
     {
         let line = parse(text);
@@ -366,6 +370,91 @@ fn a_session_with_nothing_set_up_writes_no_word_about_extensions() {
             assert!(!written.contains(field), "{field} is in {written}");
         }
     }
+}
+
+#[test]
+fn the_long_run_record_holds_what_the_model_reads_in_place_of_older_turns() {
+    let lines: Vec<Line> = LONG_RUN_RECORD.lines().map(parse).collect();
+    let compacted: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::Compacted {
+                because,
+                through_seq,
+                shortened,
+                ..
+            } => Some((line.seq, *because, *through_seq, shortened.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let shortened = [ShortenedDigest {
+        seq: 14,
+        digest: "Digest 1, shortened. 1 command that worked.\n".to_owned(),
+    }];
+    assert_eq!(
+        compacted,
+        [
+            (14, CompactionCause::Limit, 8, [].as_slice()),
+            (20, CompactionCause::TooLong, 14, shortened.as_slice()),
+            (34, CompactionCause::Asked, 25, [].as_slice()),
+        ]
+    );
+}
+
+#[test]
+fn the_long_run_record_holds_why_a_call_for_notes_gave_none() {
+    let failures: Vec<_> = LONG_RUN_RECORD
+        .lines()
+        .filter_map(|text| match parse(text).entry {
+            Entry::NotesWritten { text, failure, .. } => Some((text.is_empty(), failure)),
+            _ => None,
+        })
+        .collect();
+    let overloaded = NotesFailure::ModelError {
+        failure: ModelFailure::Overloaded,
+    };
+    assert_eq!(
+        failures,
+        [
+            (false, None),
+            (true, Some(NotesFailure::NoText)),
+            (true, Some(overloaded)),
+            (true, Some(NotesFailure::Stopped)),
+        ]
+    );
+}
+
+#[test]
+fn the_long_run_record_holds_the_check_its_runs_and_how_each_prompt_ended() {
+    let lines: Vec<Line> = LONG_RUN_RECORD.lines().map(parse).collect();
+    let set: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::SessionChanged(change) => change.check.clone(),
+            _ => None,
+        })
+        .collect();
+    let command = CheckSetting::Command("make test".to_owned());
+    assert_eq!(set, [command, CheckSetting::Off]);
+    let ran: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::CheckFinished {
+                status, exit_code, ..
+            } => Some((*status, *exit_code)),
+            _ => None,
+        })
+        .collect();
+    let failed = (ToolStatus::Completed, Some(2));
+    assert_eq!(ran, [failed, failed, failed, (ToolStatus::TimedOut, None)]);
+    let ends: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::PromptEnded { end, .. } => Some(end.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, [EndReason::CheckFailed, EndReason::CheckNotRun]);
 }
 
 #[test]

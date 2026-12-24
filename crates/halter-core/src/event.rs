@@ -53,6 +53,8 @@ pub const FIRST_VERSION_WITH_CHECKPOINTS: u32 = 3;
 pub enum Guard {
     /// Asks the model to check its work once, when a prompt would end as completed.
     FinishCheck,
+    /// Sends the model the output of the user's check when that failed.
+    Check,
 }
 
 /// One line of the session record.
@@ -113,6 +115,22 @@ pub struct SessionChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ChangedProfile")]
     pub profile: Option<Box<ChangedProfile>>,
+    /// The check that the user named or took away, or none when it stays the same. A resume keeps
+    /// it.
+    // Left out of the line when absent, so the schema has no null for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CheckSetting")]
+    pub check: Option<CheckSetting>,
+}
+
+/// The command that tells whether the work is done, as the user set it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckSetting {
+    /// Halter runs this command. The work is done when it exits with 0.
+    Command(String),
+    /// No command is run.
+    Off,
 }
 
 /// A hook that the user switched on or off in an open session.
@@ -463,6 +481,85 @@ pub enum Entry {
         /// The copies, each by its path inside the session folder.
         files: Vec<String>,
     },
+    /// The model was asked for notes on the work so far, before older turns leave its view. It is
+    /// written however the call ended, since the provider bills a failed or stopped one too.
+    NotesWritten {
+        /// The model that was asked, by the name in its profile.
+        model: String,
+        /// The notes, or empty when there are none.
+        text: String,
+        /// The tokens the call used, or none when the server did not report them.
+        usage: Option<Usage>,
+        /// What the call cost in US dollars, or none without prices or without usage.
+        cost_usd: Option<f64>,
+        /// Why there are no notes, or none when there are.
+        failure: Option<NotesFailure>,
+    },
+    /// The older turns left the model's view to keep the requests inside its window. From here on,
+    /// each request has the texts of this line in place of the lines up to `through_seq`. Those
+    /// stay in the record.
+    Compacted {
+        /// What made it due.
+        because: CompactionCause,
+        /// The `seq` of the newest line that the requests no longer show.
+        through_seq: u64,
+        /// What the model reads about the turns that left with this compaction.
+        digest: String,
+        /// Every message of the user's up to `through_seq`, in place of the ones an earlier
+        /// compaction wrote.
+        user_words: String,
+        /// The digests of earlier compactions that were made shorter, oldest first.
+        shortened: Vec<ShortenedDigest>,
+        /// How many tool calls left with this compaction.
+        calls: u32,
+        /// How many messages of the user's `user_words` holds.
+        user_messages: u32,
+        /// How many tokens the next request was estimated at before.
+        tokens_before: u64,
+        /// How many bytes of text the requests no longer hold, before the texts of this line are
+        /// added.
+        bytes_removed: u64,
+    },
+    /// The user's check is about to run.
+    CheckStarted {
+        /// The command.
+        command: String,
+        /// The snapshot of the workspace taken just before it, or none when there is none.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_before: Option<String>,
+    },
+    /// The user's check ended. Only one that ran to its end with the exit code 0 is a pass.
+    CheckFinished {
+        /// How it ended, in the words for a command of the model's.
+        status: ToolStatus,
+        /// The output, cut as a command's is.
+        output: String,
+        /// The exit code, or none when it did not run to its end.
+        exit_code: Option<i32>,
+        /// How long it ran, or none when it never started.
+        duration_ms: Option<u64>,
+        /// How many bytes of output were cut from the middle to keep it short.
+        bytes_left_out: u64,
+        /// Where the whole output was saved, as a path inside the session folder, or none when
+        /// it was short or could not be saved.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        output_file: Option<String>,
+        /// The hosts it reached and was refused through the proxy, or none when there is no proxy
+        /// or it asked for no host.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "NetworkUse")]
+        network: Option<Box<NetworkUse>>,
+        /// The snapshot of the workspace taken just after it, or none when there is none.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_after: Option<String>,
+    },
     /// A new process took over the record.
     SessionResumed {
         /// The build that took over.
@@ -510,6 +607,42 @@ pub enum Entry {
         /// What the whole session has used so far.
         session_totals: Totals,
     },
+}
+
+/// Why the model gave no notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum NotesFailure {
+    /// The call failed.
+    ModelError {
+        /// How.
+        failure: ModelFailure,
+    },
+    /// The call was stopped part way, by a cancel or by the prompt's time running out.
+    Stopped,
+    /// The reply held no text, or was refused.
+    NoText,
+}
+
+/// What made a compaction due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionCause {
+    /// The next request was estimated at the session's limit or more.
+    Limit,
+    /// The provider refused a request as too long.
+    TooLong,
+    /// The user asked for it.
+    Asked,
+}
+
+/// The digest of an earlier compaction, made shorter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ShortenedDigest {
+    /// The `seq` of the `compacted` line that wrote the digest.
+    pub seq: u64,
+    /// What the model reads in its place from here on.
+    pub digest: String,
 }
 
 /// The MCP server a call goes to.
@@ -574,6 +707,10 @@ pub enum EndReason {
     OutputLimit,
     /// The conversation outgrew the model's context window.
     ContextFull,
+    /// The model said it was done, and the user's check still failed after the last try.
+    CheckFailed,
+    /// The model said it was done, and the user's check could not be run to its end.
+    CheckNotRun,
     /// The model call still failed after its retries.
     ModelError {
         /// The last failure.

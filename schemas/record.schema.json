@@ -889,6 +889,211 @@
       ]
     },
     {
+      "description": "The model was asked for notes on the work so far, before older turns leave its view. It is\nwritten however the call ended, since the provider bills a failed or stopped one too.",
+      "type": "object",
+      "properties": {
+        "cost_usd": {
+          "description": "What the call cost in US dollars, or none without prices or without usage.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "failure": {
+          "description": "Why there are no notes, or none when there are.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotesFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "description": "The model that was asked, by the name in its profile.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The notes, or empty when there are none.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "notes_written"
+        },
+        "usage": {
+          "description": "The tokens the call used, or none when the server did not report them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "model",
+        "text"
+      ]
+    },
+    {
+      "description": "The older turns left the model's view to keep the requests inside its window. From here on,\neach request has the texts of this line in place of the lines up to `through_seq`. Those\nstay in the record.",
+      "type": "object",
+      "properties": {
+        "because": {
+          "description": "What made it due.",
+          "$ref": "#/$defs/CompactionCause"
+        },
+        "bytes_removed": {
+          "description": "How many bytes of text the requests no longer hold, before the texts of this line are\nadded.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "calls": {
+          "description": "How many tool calls left with this compaction.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "digest": {
+          "description": "What the model reads about the turns that left with this compaction.",
+          "type": "string"
+        },
+        "shortened": {
+          "description": "The digests of earlier compactions that were made shorter, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShortenedDigest"
+          }
+        },
+        "through_seq": {
+          "description": "The `seq` of the newest line that the requests no longer show.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tokens_before": {
+          "description": "How many tokens the next request was estimated at before.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string",
+          "const": "compacted"
+        },
+        "user_messages": {
+          "description": "How many messages of the user's `user_words` holds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "user_words": {
+          "description": "Every message of the user's up to `through_seq`, in place of the ones an earlier\ncompaction wrote.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "because",
+        "through_seq",
+        "digest",
+        "user_words",
+        "shortened",
+        "calls",
+        "user_messages",
+        "tokens_before",
+        "bytes_removed"
+      ]
+    },
+    {
+      "description": "The user's check is about to run.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command.",
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "check_started"
+        },
+        "workspace_before": {
+          "description": "The snapshot of the workspace taken just before it, or none when there is none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "command"
+      ]
+    },
+    {
+      "description": "The user's check ended. Only one that ran to its end with the exit code 0 is a pass.",
+      "type": "object",
+      "properties": {
+        "bytes_left_out": {
+          "description": "How many bytes of output were cut from the middle to keep it short.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "description": "How long it ran, or none when it never started.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "exit_code": {
+          "description": "The exit code, or none when it did not run to its end.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        },
+        "network": {
+          "description": "The hosts it reached and was refused through the proxy, or none when there is no proxy\nor it asked for no host.",
+          "$ref": "#/$defs/NetworkUse"
+        },
+        "output": {
+          "description": "The output, cut as a command's is.",
+          "type": "string"
+        },
+        "output_file": {
+          "description": "Where the whole output was saved, as a path inside the session folder, or none when\nit was short or could not be saved.",
+          "type": "string"
+        },
+        "status": {
+          "description": "How it ended, in the words for a command of the model's.",
+          "$ref": "#/$defs/ToolStatus"
+        },
+        "type": {
+          "type": "string",
+          "const": "check_finished"
+        },
+        "workspace_after": {
+          "description": "The snapshot of the workspace taken just after it, or none when there is none.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "status",
+        "output",
+        "bytes_left_out"
+      ]
+    },
+    {
       "description": "A new process took over the record.",
       "type": "object",
       "properties": {
@@ -1083,6 +1288,32 @@
             "reason": {
               "type": "string",
               "const": "context_full"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The model said it was done, and the user's check still failed after the last try.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "check_failed"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The model said it was done, and the user's check could not be run to its end.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "check_not_run"
             }
           },
           "required": [
@@ -1509,6 +1740,29 @@
         "settings"
       ]
     },
+    "CheckSetting": {
+      "description": "The command that tells whether the work is done, as the user set it.",
+      "oneOf": [
+        {
+          "description": "Halter runs this command. The work is done when it exits with 0.",
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "description": "No command is run.",
+          "type": "string",
+          "const": "off"
+        }
+      ]
+    },
     "CheckpointFailure": {
       "description": "Why a snapshot of the workspace could not be taken, or the store not be read.",
       "oneOf": [
@@ -1778,6 +2032,26 @@
           "required": [
             "status"
           ]
+        }
+      ]
+    },
+    "CompactionCause": {
+      "description": "What made a compaction due.",
+      "oneOf": [
+        {
+          "description": "The next request was estimated at the session's limit or more.",
+          "type": "string",
+          "const": "limit"
+        },
+        {
+          "description": "The provider refused a request as too long.",
+          "type": "string",
+          "const": "too_long"
+        },
+        {
+          "description": "The user asked for it.",
+          "type": "string",
+          "const": "asked"
         }
       ]
     },
@@ -2359,6 +2633,11 @@
           "description": "Asks the model to check its work once, when a prompt would end as completed.",
           "type": "string",
           "const": "finish_check"
+        },
+        {
+          "description": "Sends the model the output of the user's check when that failed.",
+          "type": "string",
+          "const": "check"
         }
       ]
     },
@@ -3266,6 +3545,55 @@
         "outside_folders"
       ]
     },
+    "NotesFailure": {
+      "description": "Why the model gave no notes.",
+      "oneOf": [
+        {
+          "description": "The call failed.",
+          "type": "object",
+          "properties": {
+            "failure": {
+              "description": "How.",
+              "$ref": "#/$defs/ModelFailure"
+            },
+            "reason": {
+              "type": "string",
+              "const": "model_error"
+            }
+          },
+          "required": [
+            "reason",
+            "failure"
+          ]
+        },
+        {
+          "description": "The call was stopped part way, by a cancel or by the prompt's time running out.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "stopped"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "description": "The reply held no text, or was refused.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "const": "no_text"
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        }
+      ]
+    },
     "OfferedServer": {
       "description": "An MCP server and the tools it offers in the session.",
       "type": "object",
@@ -4166,6 +4494,10 @@
       "description": "What the user changed in an open session. Each part holds until a later change gives it again,\nwhatever a rewind takes back.",
       "type": "object",
       "properties": {
+        "check": {
+          "description": "The check that the user named or took away, or none when it stays the same. A resume keeps\nit.",
+          "$ref": "#/$defs/CheckSetting"
+        },
         "hooks": {
           "description": "The hooks that the user switched on or off. It holds in this process: a resume goes by the\npolicy file again.",
           "type": "array",
@@ -4250,6 +4582,26 @@
         "tools",
         "command",
         "pin_sha256"
+      ]
+    },
+    "ShortenedDigest": {
+      "description": "The digest of an earlier compaction, made shorter.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "description": "What the model reads in its place from here on.",
+          "type": "string"
+        },
+        "seq": {
+          "description": "The `seq` of the `compacted` line that wrote the digest.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "seq",
+        "digest"
       ]
     },
     "SkillPlace": {
