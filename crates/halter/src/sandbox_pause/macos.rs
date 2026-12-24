@@ -14,7 +14,7 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use proc_pidinfo::{ProcBSDInfo, ProcBSDShortInfo, ProcTaskInfo, proc_pidinfo};
+use proc_pidinfo::{ProcBSDShortInfo, ProcTaskInfo, proc_pidinfo};
 
 use super::{Kept, Line, Other, State, signal};
 use crate::inherited_files::take_pipe;
@@ -177,14 +177,10 @@ impl Processes {
             }
             // Half of the time is left for a search without a list.
             let listed = self.others(line, began + (end - began) / 2);
-            let all = listed.unwrap_or_else(|_| {
-                self.last_reader = None;
-                look_for_every_other(end).collect()
-            });
-            // What starts from now on gets the numbers after the reader's, or after the newest one's.
-            let newest = all.iter().max_by_key(|other| started_at(other.pid));
-            let newest = newest.map(|other| (other.pid.as_raw().unsigned_abs(), began));
-            let mut newest = self.last_reader.or(newest);
+            // What starts from now on gets the numbers after the reader's.
+            let reader = self.last_reader.filter(|_| listed.is_ok());
+            let mut newest = reader.map_or_else(Newest::unknown, Newest::known);
+            let all = listed.unwrap_or_else(|_| look_for_every_other(end).collect());
             // All get it at one moment, since a stopped one can run again when another ends, and one
             // that can't end yet may wait for another.
             for other in &all {
@@ -205,8 +201,7 @@ impl Processes {
                 // What one that is gone was starting is there by now, so this comes first.
                 left.retain(|pid| look_inside(*pid).is_some());
                 let is_one_gone = left.len() < before;
-                let successors = newest.as_mut().map(|newest| kill_successors(newest, end));
-                let successors = successors.unwrap_or_default();
+                let successors = newest.kill_successors(end);
                 if is_one_gone || !successors.is_empty() {
                     last_change = Instant::now();
                 } else {
@@ -257,34 +252,64 @@ impl ListPipes {
     }
 }
 
-/// Kills each process that started since the one with the number in `newest`, which was there at the
-/// moment in it, and gives them back. Puts the last of them in `newest`. It looks for none after `end`.
-///
-/// A killed process first finishes the system call that it is in. So one that was starting another
-/// dies only once the other runs, which can do the same again. That one has to be killed before it
-/// gets to it, so this goes on from each one that it finds at once.
-fn kill_successors(newest: &mut (u32, Instant), end: Instant) -> Vec<Pid> {
-    let mut killed = Vec::new();
-    loop {
-        // This runs in its own process, outside the clock Halter passes around.
-        let next = numbers_since(*newest).take_while(|_| Instant::now() < end);
-        let mut others = next.filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())));
-        let Some(other) = others.next() else {
-            return killed;
-        };
-        signal(other.pid, Signal::SIGKILL);
-        *newest = (other.pid.as_raw().unsigned_abs(), Instant::now());
-        killed.push(other.pid);
-    }
+/// The newest process that is known of, whose successors have the numbers after its own.
+#[derive(Clone, Copy)]
+struct Newest {
+    number: u32,
+    /// A moment at which it was there.
+    then: Instant,
+    /// Whether another one can be anywhere, so that all numbers are asked for.
+    is_a_guess: bool,
 }
 
-/// When the process `pid` started, in seconds and millionths. One that is gone counts as the newest,
-/// since a program that starts its successor and ends is gone the soonest.
-fn started_at(pid: Pid) -> (u64, u64) {
-    let number = proc_pidinfo::Pid(pid.as_raw().unsigned_abs());
-    match proc_pidinfo::<ProcBSDInfo>(number) {
-        Ok(Some(info)) => (info.pbi_start_tvsec, info.pbi_start_tvusec),
-        Ok(None) | Err(_) => (u64::MAX, u64::MAX),
+impl Newest {
+    fn known((number, then): (u32, Instant)) -> Newest {
+        Newest {
+            number,
+            then,
+            is_a_guess: false,
+        }
+    }
+
+    fn unknown() -> Newest {
+        Newest {
+            number: Pid::this().as_raw().unsigned_abs(),
+            // This runs in its own process, outside the clock Halter passes around.
+            then: Instant::now(),
+            is_a_guess: true,
+        }
+    }
+
+    /// Whether macOS can have given out `count` numbers since this one was there.
+    fn has_up_to(self, count: u128) -> bool {
+        self.is_a_guess || count <= given_out_since(self.then)
+    }
+
+    /// Kills each process that started since this one, and gives them back. The last of them is the
+    /// newest after that. It looks for none after `end`.
+    ///
+    /// A killed process first finishes the system call that it is in. So one that was starting another
+    /// dies only once the other runs, which can do the same again. That one has to be killed before it
+    /// gets to it, so each is killed as soon as it is found. This goes on after it, and asks for all
+    /// numbers that were due before too, since many can lie between two processes of the sandbox.
+    fn kill_successors(&mut self, end: Instant) -> Vec<Pid> {
+        let first = *self;
+        let mut killed = Vec::new();
+        let mut before_this = 0;
+        for (number, count) in numbers_after(first.number).zip(1..) {
+            let is_due = first.has_up_to(count) || self.has_up_to(count - before_this);
+            // This runs in its own process, outside the clock Halter passes around.
+            if !is_due || Instant::now() >= end {
+                break;
+            }
+            if let Some(other) = look_inside(Pid::from_raw(number.cast_signed())) {
+                signal(other.pid, Signal::SIGKILL);
+                killed.push(other.pid);
+                *self = Newest::known((number, Instant::now()));
+                before_this = count;
+            }
+        }
+        killed
     }
 }
 
@@ -327,16 +352,16 @@ fn look_inside(pid: Pid) -> Option<Other> {
 /// process can look. But each successor gets the next free one, so to ask for the numbers after
 /// `known` one by one overtakes it. This asks for more of them than can have been given out by the time
 /// it ends.
-fn started_since(known: (u32, Instant)) -> impl Iterator<Item = Other> {
-    numbers_since(known).filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())))
-}
-
-/// The numbers that macOS can have given out since the process `known` was there at `then`.
-fn numbers_since((known, then): (u32, Instant)) -> impl Iterator<Item = u32> {
+fn started_since((known, then): (u32, Instant)) -> impl Iterator<Item = Other> {
     numbers_after(known)
         .zip(1..)
-        .take_while(move |&(_, count)| count <= (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS)
-        .map(|(number, _)| number)
+        .take_while(move |&(_, count)| count <= given_out_since(then))
+        .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
+}
+
+/// How many numbers macOS can have given out since `then`.
+fn given_out_since(then: Instant) -> u128 {
+    (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS
 }
 
 /// Nothing can be held on macOS. A stopped process stays stopped there while nothing else in the
