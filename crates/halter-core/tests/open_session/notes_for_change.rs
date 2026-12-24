@@ -14,7 +14,7 @@ const LONG_OUTPUT: &str = "head -c 16000 /dev/zero | tr '\\0' x";
 /// The change to another model, whose window holds `tokens`.
 fn to_a_window_of(tokens: u64) -> ChangedProfile {
     let mut settings = Profile::from_toml(PROFILE).expect("the test profile is valid");
-    settings.model.id = "example-model-2".to_owned();
+    settings.model.id = String::from("example-model-2");
     settings.model.window_tokens = Some(tokens);
     ChangedProfile::new(settings, None)
 }
@@ -38,7 +38,7 @@ async fn after_a_long_prompt(
     model: impl ModelClient + Send + Sync + 'static,
 ) -> Opened {
     let mut session = Opened {
-        handle: open(setup, model, None).unwrap(),
+        handle: open(setup, model, None).expect("the session opens"),
         lines: Vec::new(),
     };
     for message in ["Fix the dates.".to_owned(), "p".repeat(200_000)] {
@@ -53,7 +53,13 @@ async fn until_notes_are_done(session: &mut Opened) -> Vec<Line> {
     within_patience(async {
         let mut lines = Vec::new();
         loop {
-            match session.handle.events.recv().await.unwrap() {
+            match session
+                .handle
+                .events
+                .recv()
+                .await
+                .expect("the session still runs")
+            {
                 Event::Recorded(line) => lines.push(line),
                 Event::NotesDone => return lines,
                 other => panic!("another event came first: {other:?}"),

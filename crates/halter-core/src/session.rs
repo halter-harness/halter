@@ -3686,7 +3686,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                 None => self.open = false,
             }
         }
-        pending().await
+        pending::<()>().await;
     }
 
     /// Resolves with the next cancel, message or line while a prompt runs, and never once no command
