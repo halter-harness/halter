@@ -357,6 +357,7 @@ async fn notes_that_use_up_the_cost_cap_end_the_prompt_before_the_compaction() {
     // The two turns cost $0.0947 and the notes $0.00098.
     let capped = Limits {
         max_cost_usd: Some(0.095),
+        wait_for_model_minutes: 0,
         ..limits()
     };
     let mut setup = setup(&scratch, capped, &clock());

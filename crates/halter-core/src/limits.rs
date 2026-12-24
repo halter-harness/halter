@@ -17,6 +17,20 @@ pub struct Limits {
     pub max_seconds: u64,
     /// The most the session may spend, in US dollars, or no cap.
     pub max_cost_usd: Option<f64>,
+    /// How many minutes a model call that keeps failing in a way that passes, such as a server
+    /// that is down, is tried again once its first five attempts are used up.
+    // Left out of the line at 0, so a session without it writes its lines as before.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wait_for_model_minutes: u32,
+}
+
+/// Whether nothing is waited for past the first attempts.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a field to this by reference"
+)]
+fn is_zero(minutes: &u32) -> bool {
+    *minutes == 0
 }
 
 impl Limits {
@@ -43,6 +57,11 @@ impl Limits {
     /// How long the prompt may still run, which bounds each command and each wait.
     pub fn time_left(&self, prompt_time: Duration) -> Duration {
         self.prompt_time().saturating_sub(prompt_time)
+    }
+
+    /// How long a failing model call is tried again once its first attempts are used up.
+    pub fn wait_for_model(&self) -> Duration {
+        Duration::from_secs(u64::from(self.wait_for_model_minutes) * 60)
     }
 
     fn prompt_time(&self) -> Duration {
