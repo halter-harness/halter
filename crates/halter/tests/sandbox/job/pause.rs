@@ -129,33 +129,42 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
 
 #[tokio::test]
 async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
-    let command = format!(
-        "({}) & {}",
-        perl("while (1) { _exit(0) if fork; note(\"hops\") }"),
-        "writes other"
-    );
-    let mut running = Running::new(&[&command], &["hops", "other"]).await;
+    // The system takes longer to make a process that holds more memory.
+    for bytes in [0, 100_000_000] {
+        let hops =
+            format!("my $held = \"x\" x {bytes}; while (1) {{ _exit(0) if fork; note(\"hops\") }}");
+        let command = format!("({}) & writes other", perl(&hops));
+        let mut running = Running::new(&[&command], &["hops", "other"]).await;
 
-    // On macOS nothing may be able to stop it, and then the pause has to fail.
-    if running.jobs.pause().await.is_ok() {
-        running.none_grows(&["hops", "other"]);
+        // On macOS nothing may be able to stop it, and then the pause has to fail.
+        if running.jobs.pause().await.is_ok() {
+            running.none_grows(&["hops", "other"]);
+        }
+        within_3_seconds(running.jobs.close()).await;
     }
-    within_3_seconds(running.jobs.close()).await;
 }
 
 #[tokio::test]
 async fn processes_that_wake_and_stop_in_turn_are_not_passed_over() {
+    // Each stops itself only while the other goes on waking it until it has written.
     let command = perl(
-        "while (1) { \
-             if (!fork) { select(undef, undef, undef, 0.002); kill CONT => getppid; _exit(0) } \
-             kill STOP => $$; note(\"turns\"); wait \
-         }",
+        "sub turns { \
+             my ($mine, $other, $pid, $ahead) = @_; \
+             for (my $turn = 1; ; $turn++) { \
+                 note($mine); \
+                 kill CONT => $pid until (-s $other // 0) >= $turn + $ahead; \
+                 kill STOP => $$ \
+             } \
+         } \
+         my $child = fork; \
+         if ($child) { turns(\"one\", \"two\", $child, 0) } \
+         else { turns(\"two\", \"one\", getppid, 1) }",
     );
-    let mut running = Running::new(&[&command], &["turns"]).await;
+    let mut running = Running::new(&[&command], &["one", "two"]).await;
 
     // On macOS nothing may be able to stop them, and then the pause has to fail.
     if running.jobs.pause().await.is_ok() {
-        running.none_grows(&["turns"]);
+        running.none_grows(&["one", "two"]);
     }
     within_3_seconds(running.jobs.close()).await;
 }

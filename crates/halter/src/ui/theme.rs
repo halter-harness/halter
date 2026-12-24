@@ -241,6 +241,8 @@ pub(crate) mod marks {
     pub(crate) const REMOVED: &str = "−";
     /// A line an edit put in.
     pub(crate) const ADDED: &str = "+";
+    /// One column of a line across a reply, such as the one under a table's headings.
+    pub(crate) const RULE: &str = "─";
     /// The end of a prompt's rail.
     pub(crate) const END: &str = "╰─";
     /// The header's mark before Halter's name.
