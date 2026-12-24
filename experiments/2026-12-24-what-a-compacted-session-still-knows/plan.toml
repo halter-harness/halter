@@ -49,12 +49,12 @@ No benchmark score is claimed. Twenty sessions are too few for a small differenc
 the notes give each count and not only what it decides.
 """
 stop_rule = """
-Each step stops asking once its own cap is spent: $8 for writing the questions on decisions, $6 for
+Each step stops asking once its own cap is spent: $8 for writing the questions on decisions, $4 for
 deepseek-flash and $2 for Qwen4-35B-A3B. Nothing is counted for a model that did not finish. Ten of
 the questions on decisions are drawn and checked by hand against their sessions before the first
 answer. With two or more of them wrong, nothing is asked.
 """
-cost_cap_usd = 16.0
+cost_cap_usd = 14.0
 
 [[counts]]
 count = "Right, wrong and unsure answers for each of the four, on what happened and on what was decided"
