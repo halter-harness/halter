@@ -22,6 +22,9 @@ pub(super) struct Repository {
     /// What the page says the checksum of the file is, when that is wrong.
     pub(super) wrong_sha256: Option<String>,
     pub(super) asks_for_terms: bool,
+    pub(super) made_from: Option<&'static str>,
+    /// The template that stands beside the file.
+    pub(super) template: Option<&'static str>,
 }
 
 /// The site, which ends when this is dropped.
@@ -56,6 +59,15 @@ impl MadeUpSite {
                     asks_for_a_key: repository.asks_for_terms,
                 },
             );
+            if let Some(template) = repository.template {
+                kept.insert(
+                    format!("/{id}/resolve/{COMMIT}/chat_template.jinja"),
+                    Kept {
+                        bytes: template.as_bytes().to_vec(),
+                        asks_for_a_key: repository.asks_for_terms,
+                    },
+                );
+            }
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -86,6 +98,7 @@ fn page(repository: &Repository) -> Value {
         "id": repository.id,
         "sha": COMMIT,
         "gated": if repository.asks_for_terms { json!("manual") } else { json!(false) },
+        "cardData": {"base_model": repository.made_from},
         "pipeline_tag": "text-generation",
         "siblings": [{
             "rfilename": "example-Q4_K_M.gguf",
