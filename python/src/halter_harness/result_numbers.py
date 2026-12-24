@@ -62,7 +62,9 @@ def result_numbers(task_rows: Sequence[dict[str, Any]], settings: Settings) -> d
     scored = [task for task in tasks if task.is_scored()]
     if len(scored) < 2:
         raise ValueError(f"a result needs two tasks graded in both arms, not {len(scored)}")
-    score_t, score_bootstrap = _score_intervals(scored, settings)
+    score_t, score_bootstrap = difference_intervals(
+        scored, settings.bootstrap_draws, settings.bootstrap_seed
+    )
     lost = _lost_tries(tasks)
     cost = cost_per_solve_difference(
         scored, settings.bootstrap_draws, settings.bootstrap_seed, LEVEL_PERCENT
@@ -83,9 +85,9 @@ def result_numbers(task_rows: Sequence[dict[str, Any]], settings: Settings) -> d
             "confidence": LEVEL_PERCENT / 100,
             "tasks": len(scored),
             "estimate": score_t.estimate,
-            "paired_t": _edges(score_t),
-            "bootstrap": _edges(score_bootstrap),
-            "per_benchmark": _per_benchmark(scored),
+            "paired_t": edges(score_t),
+            "bootstrap": edges(score_bootstrap),
+            "per_benchmark": per_benchmark_differences(scored),
         },
         "cost_per_solve_difference": {
             "estimate": _number_or_none(cost.estimate),
@@ -96,7 +98,7 @@ def result_numbers(task_rows: Sequence[dict[str, Any]], settings: Settings) -> d
             "baseline_percent": 100 * lost.baseline_lost / lost.baseline_planned,
             "candidate_percent": 100 * lost.candidate_lost / lost.candidate_planned,
             "estimate": lost.paired_t.estimate,
-            "paired_t": _edges(lost.paired_t),
+            "paired_t": edges(lost.paired_t),
         },
         "decision": _decision_fields(decision),
         "tasks_left_out": [
@@ -112,15 +114,15 @@ def result_numbers(task_rows: Sequence[dict[str, Any]], settings: Settings) -> d
     return numbers
 
 
-def _score_intervals(scored: Sequence[PairedTask], settings: Settings) -> tuple[Interval, Interval]:
+def difference_intervals(
+    scored: Sequence[PairedTask], draws: int, seed: int
+) -> tuple[Interval, Interval]:
     """Return the paired t and project bootstrap intervals of the score difference, in points."""
     projects = [[_difference_points(task) for task in group] for group in by_project(scored)]
     differences = [value for group in projects for value in group]
     return (
         t_interval(differences, LEVEL_PERCENT),
-        bootstrap_mean_interval(
-            projects, settings.bootstrap_draws, settings.bootstrap_seed, LEVEL_PERCENT
-        ),
+        bootstrap_mean_interval(projects, draws, seed, LEVEL_PERCENT),
     )
 
 
@@ -148,7 +150,7 @@ def _lost_tries(tasks: Sequence[PairedTask]) -> LostTries:
     )
 
 
-def _per_benchmark(scored: Sequence[PairedTask]) -> list[dict[str, Any]]:
+def per_benchmark_differences(scored: Sequence[PairedTask]) -> list[dict[str, Any]]:
     """Return the paired difference for each benchmark with at least two scored tasks."""
     differences: defaultdict[str, list[float]] = defaultdict(list)
     for task in scored:
@@ -164,7 +166,7 @@ def _per_benchmark(scored: Sequence[PairedTask]) -> list[dict[str, Any]]:
                 "benchmark": benchmark,
                 "tasks": len(values),
                 "estimate": interval.estimate,
-                "paired_t": _edges(interval),
+                "paired_t": edges(interval),
             }
         )
     return entries
@@ -222,7 +224,7 @@ def _name(task: PairedTask) -> dict[str, str]:
     return {"benchmark": task.benchmark, "task": task.task}
 
 
-def _edges(interval: Interval) -> dict[str, float]:
+def edges(interval: Interval) -> dict[str, float]:
     """Return an interval's edges in the shape of `result.json`."""
     return {"lower": interval.low, "upper": interval.high}
 

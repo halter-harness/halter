@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::command_walk::walk_command;
 use crate::event::{Entry, Guard, Line, ToolStatus};
+use crate::helper_run::HelperRole;
 use crate::receipt::RewindKind;
 use crate::tool_call::{Checked, check};
 use crate::user_check::check_now;
@@ -241,13 +242,21 @@ fn since_last_run(lines: &[Line]) -> Option<SinceLastRun> {
                 since.has_unseen_edit |= edited.is_some_and(|before| before == after);
                 since.take_in(after, None);
             }
-            // Halter died with this run, so no line says what it left.
+            // Halter died with this run of the check, so no line says what it left.
             Entry::CheckStarted {
                 workspace_before, ..
+            }
+            | Entry::HelperStarted {
+                role: HelperRole::Inspector,
+                workspace_before,
+                ..
             } => {
                 since.take_in(workspace_before.as_deref(), None);
                 since.something_runs();
             }
+            Entry::Inspected {
+                workspace_after, ..
+            } => since.take_in(workspace_after.as_deref(), None),
             Entry::JobStarted {
                 job,
                 workspace_before,

@@ -34,6 +34,7 @@ from halter_harness.harbor_agent import (
     BINARY,
     CERTIFICATES,
     INSTRUCTION,
+    KEEPERS,
     PROFILE,
     HalterAgent,
     HalterBaseline,
@@ -41,6 +42,7 @@ from halter_harness.harbor_agent import (
     error_for_last_line,
     stop_command,
 )
+from halter_harness.kept_work import KeptAs, PatchKeeper
 
 REPO = Path(__file__).resolve().parents[2]
 RECORD = REPO / "crates" / "halter-core" / "tests" / "fixtures" / "record.jsonl"
@@ -64,6 +66,9 @@ class Executed:
     return_code: int = 0
 
 
+ENDED_WELL = Executed(stdout="halter: prompt ended: completed\n")
+
+
 @dataclass
 class FakeSandbox:
     """A task sandbox that records what it is asked to do and answers from a script."""
@@ -77,6 +82,9 @@ class FakeSandbox:
     commands: list[tuple[str, dict[str, str] | None, str | None]] = field(default_factory=list)
     uploads: dict[str, bytes] = field(default_factory=dict)
 
+    def is_path_mounted(self, *_: Any) -> bool:
+        return True
+
     async def exec(
         self, command: str, env: dict[str, str] | None = None, user: str | None = None, **_: Any
     ) -> Executed:
@@ -89,6 +97,8 @@ class FakeSandbox:
             if self.halter_is_cancelled:
                 raise asyncio.CancelledError
             return self.halter_output
+        if "rev-parse" in command:
+            return Executed(stdout="0" * 40 + "\n")
         return Executed()
 
     async def upload_file(self, source_path: Path | str, target_path: str) -> None:
@@ -272,6 +282,53 @@ def test_a_cancelled_run_stops_halter_as_root_and_stays_cancelled(
     assert sandbox.commands[-1] == (stop_command(), None, "root")
 
 
+def test_a_cancelled_run_still_tells_how_the_saving_went(setup_files: dict[str, Path]) -> None:
+    agent = make_agent(setup_files, save_first_done="patch")
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            agent.run("Do the task.", FakeSandbox(halter_is_cancelled=True), AgentContext())  # type: ignore[arg-type]
+        )
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+    assert context.metadata is not None
+    assert context.metadata["first_done"]["problem"] == "no record of the run could be read"
+
+
+def test_a_time_limit_that_passes_while_the_end_is_saved_loses_no_state(
+    setup_files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = setup_files["logs"] / "halter" / "session-1" / "record.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_text('{"type":"tool_call_started"}\n')
+    begun, whole = asyncio.Event(), asyncio.Event()
+
+    class SlowKeeper(PatchKeeper):
+        async def keep_end(self, unchanged_since: str | None) -> str:
+            begun.set()
+            await whole.wait()
+            return "the end"
+
+    monkeypatch.setitem(KEEPERS, KeptAs.PATCH, SlowKeeper)
+    agent = make_agent(setup_files, save_first_done="patch")
+
+    async def cut_off() -> None:
+        sandbox = FakeSandbox(halter_output=ENDED_WELL)
+        run = asyncio.create_task(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
+        await begun.wait()
+        run.cancel()
+        # The cancel reaches the run before the copy is whole.
+        await asyncio.sleep(0)
+        whole.set()
+        await run
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cut_off())
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+    assert context.metadata is not None
+    assert context.metadata["first_done"]["end"] == "the end"
+
+
 def test_a_build_that_knows_the_flags_runs_outside_and_refuses_what_the_gate_stops(
     setup_files: dict[str, Path],
 ) -> None:
@@ -319,6 +376,38 @@ def test_a_build_whose_help_fails_is_not_run_without_its_flags(
     with pytest.raises(NonZeroAgentExitCodeError, match=f"status {status}"):
         asyncio.run(agent.run("Do the task.", sandbox, AgentContext()))  # type: ignore[arg-type]
     assert not [command for command, _, _ in sandbox.commands if "--profile" in command]
+
+
+def test_the_work_at_the_first_done_is_saved_only_when_asked(setup_files: dict[str, Path]) -> None:
+    run_agent(setup_files, ENDED_WELL, "Do the task.")
+    assert not (setup_files["logs"] / "first-done").exists()
+
+    run_agent(setup_files, ENDED_WELL, "Do the task.", save_first_done="patch")
+    assert (setup_files["logs"] / "first-done").exists()
+
+
+def test_how_the_saving_went_is_told_beside_the_sessions_own_facts(
+    setup_files: dict[str, Path],
+) -> None:
+    agent = make_agent(setup_files, save_first_done="patch")
+    asyncio.run(agent.run("Do the task.", FakeSandbox(halter_output=ENDED_WELL), AgentContext()))  # type: ignore[arg-type]
+    usage = {"input_tokens": 1, "cache_read_tokens": 1, "cache_write_tokens": 1, "output_tokens": 1}
+    write_prompt_ended(setup_files["logs"] / "halter" / "session-1", usage, 0.5)
+    context = AgentContext()
+    agent.populate_context_post_run(context)
+    problem = "no record of the run could be read"
+    assert context.metadata == {
+        "first_done": {
+            "kept_as": "patch",
+            "done_seq": None,
+            "first": None,
+            "end": None,
+            "problem": problem,
+            "detail": "",
+        },
+        "halter_session_id": "session-1",
+        "end_reason": "completed",
+    }
 
 
 def test_run_passes_the_time_and_cost_caps(setup_files: dict[str, Path]) -> None:
@@ -530,6 +619,24 @@ def test_a_finished_trial_leaves_its_trace_beside_the_record(setup_files: dict[s
     trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())
     assert trace["schema_version"] == "ATIF-v1.7"
     assert trace["final_metrics"]["total_cost_usd"] == 0.00269
+
+
+def test_a_trace_holds_those_of_the_helpers_and_does_without_a_damaged_one(
+    setup_files: dict[str, Path],
+) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d97"
+    for name in ("1", "2", "3", "4", "notes"):
+        (session / "helpers" / name).mkdir(parents=True)
+        shutil.copy(RECORD, session / "helpers" / name / "record.jsonl")
+    (session / "helpers/1/record.jsonl").unlink()
+    (session / "helpers/1/record.jsonl").symlink_to(RECORD)
+    (session / "helpers/3/record.jsonl").write_text('{"type": "session_started"}\n')
+    (session / "helpers/4/record.jsonl").write_text("{}\n")
+    shutil.copy(RECORD.with_name("helper_record.jsonl"), session / "record.jsonl")
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())
+    nested = trace["subagent_trajectories"]
+    assert [each["trajectory_id"] for each in nested] == ["helper-2"]
 
 
 def test_a_record_that_makes_no_trace_still_gives_harbor_its_tokens(

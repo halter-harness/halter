@@ -185,8 +185,8 @@ fn a_command_that_would_lose_files_for_good_stops_for_a_decision() {
     assert_eq!(ended.status.code(), Some(5), "{}", last_error_line(&ended));
     assert!(
         last_error_line(&ended).contains(
-            "would delete or overwrite files in the workspace, and no checkpoint could be taken \
-             to bring them back (`rm -rf src`)"
+            "would delete or overwrite files in the workspace that no checkpoint can bring back \
+             (`rm -rf src`)"
         ),
         "{}",
         last_error_line(&ended)

@@ -284,13 +284,23 @@ impl DownloadsHere {
 }
 
 /// The folder that holds the models Halter downloaded, for the Halter whose home folder is `home`.
-fn model_folder(home: &Path) -> ModelFolder {
+pub(crate) fn model_folder(home: &Path) -> ModelFolder {
     ModelFolder::new(home.join(MODELS), free_space)
 }
 
 /// How many bytes of `model` are on the disk of the Halter whose home folder is `home`.
 fn bytes_here(home: &Path, model: &UnfinishedModel) -> u64 {
     model_folder(home).kept(&wanted(model))
+}
+
+/// Where the files of `model` are once they are downloaded to the Halter whose home folder is `home`.
+pub(crate) fn file_places(home: &Path, model: &UnfinishedModel) -> Vec<PathBuf> {
+    let (folder, wanted) = (model_folder(home), wanted(model));
+    let places = wanted
+        .files
+        .iter()
+        .map(|file| folder.place_of(&wanted, file));
+    places.collect()
 }
 
 /// What to download for `model`.
@@ -352,8 +362,8 @@ impl Offer {
     }
 
     /// The model as Halter downloads it. A model whose files are all in `list` already keeps its name
-    /// there, which profiles go by. Any other gets the name of the repository, and its quantization or its
-    /// checksum added where that is taken.
+    /// there. Any other gets the name of the repository, and its quantization or its checksum added where
+    /// that is taken.
     pub(crate) fn to_get(&self, list: &ModelList) -> UnfinishedModel {
         let version = self.files();
         let files = version.files.iter().map(|file| UnfinishedFile {
@@ -362,31 +372,12 @@ impl Offer {
             sha256: file.sha256.clone(),
         });
         let files: Vec<_> = files.collect();
-        let checksum = files.first().map_or("", |file| file.sha256.as_str());
-        let sums = files.iter().map(|file| file.sha256.as_str());
-        let local = list.local.iter().map(|it| {
-            let files = it.files.iter().map(|file| file.sha256.as_str());
-            (&it.id, files.collect::<Vec<_>>())
-        });
-        let unfinished = list.unfinished.iter().map(|it| {
-            let files = it.files.iter().map(|file| file.sha256.as_str());
-            (&it.id, files.collect())
-        });
-        let known: Vec<_> = local.chain(unfinished).collect();
-        let mut same = known
-            .iter()
-            .filter(|(_, files)| files.iter().copied().eq(sums.clone()));
-        let has_already = same.next().map(|(id, _)| (*id).clone());
-        let is_free = |name: &String| known.iter().all(|(id, _)| *id != name);
+        let sums: Vec<_> = files.iter().map(|file| file.sha256.as_str()).collect();
         let name = short_name(&self.page.id);
         let quantization = version.quantization.as_deref().unwrap_or("other");
         let names = [name.to_owned(), format!("{name}-{quantization}")];
-        let name = has_already.or_else(|| names.into_iter().find(is_free));
         UnfinishedModel {
-            id: name.unwrap_or_else(|| {
-                let start = checksum.get(..8).unwrap_or(checksum);
-                format!("{}-{start}", short_name(&self.page.id))
-            }),
+            id: free_name(list, &sums, &names),
             repository: self.page.id.clone(),
             commit: self.page.commit.clone(),
             files,
@@ -394,6 +385,30 @@ impl Offer {
             template: self.template.clone(),
         }
     }
+}
+
+/// What to call the model whose files have the checksums `sums`. One in `list` with all these files
+/// keeps its name there, which profiles go by. Any other gets the first of `names` that is free, or the
+/// first one with the start of its checksum.
+pub(crate) fn free_name(list: &ModelList, sums: &[&str], names: &[String]) -> String {
+    let local = list.local.iter().map(|it| {
+        let files = it.files.iter().map(|file| file.sha256.as_str());
+        (&it.id, files.collect::<Vec<_>>())
+    });
+    let unfinished = list.unfinished.iter().map(|it| {
+        let files = it.files.iter().map(|file| file.sha256.as_str());
+        (&it.id, files.collect())
+    });
+    let known: Vec<_> = local.chain(unfinished).collect();
+    if let Some((id, _)) = known.iter().find(|(_, files)| files == sums) {
+        return (*id).clone();
+    }
+    let is_free = |name: &&String| known.iter().all(|(id, _)| id != name);
+    names.iter().find(is_free).cloned().unwrap_or_else(|| {
+        let checksum = sums.first().copied().unwrap_or_default();
+        let start = checksum.get(..8).unwrap_or(checksum);
+        format!("{}-{start}", names[0])
+    })
 }
 
 /// The name of the model `id` without its owner and without the ending that names the format.
@@ -419,9 +434,11 @@ pub(crate) fn uploader(id: &str) -> &str {
 pub(crate) mod tests {
     use halter_core::clock::ManualClock;
     use halter_models::{DownloadStage, FoundModels, MakerTemplate, ModelChip};
+    use tokio::runtime::Handle;
 
     use super::made_up_site::{KEY, MadeUpSite, Repository, model_file};
     use super::*;
+    use crate::hub_work::Download;
 
     pub(super) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -621,6 +638,27 @@ pub(crate) mod tests {
     }
 
     const KNOWN: &str = "Qwen/Example-8B-GGUF";
+
+    /// Whether this process keeps the machine awake.
+    fn is_kept_awake() -> bool {
+        let mut looking = std::process::Command::new("pgrep");
+        let pid = std::process::id().to_string();
+        looking.args(["-P", &pid, "-x", "caffeinate"]);
+        looking.output().unwrap().status.success()
+    }
+
+    #[tokio::test]
+    async fn a_download_keeps_the_mac_awake() {
+        let scratch = Scratch::new("awake", &[repository(KNOWN)]).await;
+        let offer = scratch.look(KNOWN, None).await.unwrap();
+        let model = offer.to_get(&ModelList::default());
+        let download = Download::begin(&Handle::current(), scratch.models(None), model);
+        tokio::task::yield_now().await;
+        assert_eq!(is_kept_awake(), cfg!(target_os = "macos"));
+        drop(download);
+        tokio::task::yield_now().await;
+        assert!(!is_kept_awake());
+    }
 
     #[tokio::test]
     async fn a_model_is_looked_at_downloaded_and_ready_to_run() {

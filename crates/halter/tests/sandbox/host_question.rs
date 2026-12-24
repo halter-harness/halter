@@ -3,7 +3,7 @@
 //! allows again only what the person allowed.
 
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -178,6 +178,7 @@ fn limits() -> Limits {
         max_turns: 20,
         max_seconds: 7200,
         max_cost_usd: None,
+        wait_for_model_minutes: 0,
     }
 }
 
@@ -234,15 +235,19 @@ fn fetch(id: &str, port: u16) -> Result<ModelReply, ModelFailure> {
     )
 }
 
-/// A port nothing listens on. Nothing is reached in these tests: an allowed name still has
-/// its addresses checked, and this machine's are refused.
+/// A port that nothing listens on and that no other test gets. The system gives out none of these by
+/// itself, so no proxy or connection takes it meanwhile. Nothing is reached in the tests about hosts:
+/// an allowed name still has its addresses checked, and this machine's are refused.
 pub(crate) fn port() -> u16 {
-    let listener =
-        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
-    listener
-        .local_addr()
-        .expect("a bound listener has an address")
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        // Another run of the tests on this machine starts somewhere else.
+        let next = std::process::id() * 100 + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 10_000 + u16::try_from(next % 20_000).expect("it is less than 20,000");
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Reads events until the session asks about hosts, and returns the call and the hosts.
@@ -948,7 +953,7 @@ fn reviewed(
 }
 
 /// Answers the next question about hosts.
-async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
+pub(crate) async fn decide_hosts(session: &mut OpenSessionHandle, decision: Decision) {
     let (call_id, _) = next_host_question(&mut session.events).await;
     send(session, Command::Decide { call_id, decision }).await;
 }

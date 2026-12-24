@@ -1,13 +1,13 @@
 //! Tells which paths differ between two snapshots, and where only what they cover differs.
 
-use std::collections::{BTreeSet, HashMap};
-use std::iter;
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::checkpoint_store::not_known::NotKnown;
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::failure;
-use crate::checkpoint_store::snapshot_note::{SnapshotNote, lies_at_or_in};
+use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::store_git::{StoreGit, output_of};
 use crate::checkpoints::CheckpointFailure;
 use crate::workspace_path::WorkspacePath;
@@ -37,9 +37,9 @@ pub struct PathChange {
 pub struct Difference {
     /// The paths that both snapshots knew and that are not the same, sorted by path.
     pub changes: Vec<PathChange>,
-    /// The files and folders that one of the two did not know yet, sorted, with none in another.
-    /// What changed there cannot be told.
-    pub not_known: Vec<WorkspacePath>,
+    /// Where one of the two knew nothing yet. What changed there cannot be told.
+    #[serde(flatten)]
+    pub not_known: NotKnown,
 }
 
 /// What a snapshot says is at a path.
@@ -90,7 +90,7 @@ pub(crate) fn compare(
         let (Some(before), Some(after)) = (note(&pair.before), note(&pair.after)) else {
             return Ok(None);
         };
-        let not_known = in_either(&before.not_known, &after.not_known);
+        let not_known = before.not_known.or(&after.not_known);
         if pair.before == pair.after {
             let changes = Vec::new();
             return Ok(Some(Difference { changes, not_known }));
@@ -109,31 +109,13 @@ pub(crate) fn compare(
     changes.collect()
 }
 
-/// The places in one of two lists, sorted, with none in another.
-pub(crate) fn in_either(one: &[WorkspacePath], other: &[WorkspacePath]) -> Vec<WorkspacePath> {
-    let all: BTreeSet<&WorkspacePath> = one.iter().chain(other).collect();
-    let mut places: Vec<WorkspacePath> = Vec::new();
-    for place in all {
-        // What sorts between a folder and a path in it can be a name of its own, such as `a-b`
-        // between `a` and `a/b`.
-        let folders = iter::successors(place.folder(), WorkspacePath::folder);
-        if !folders
-            .into_iter()
-            .any(|folder| places.binary_search(&folder).is_ok())
-        {
-            places.push(place.clone());
-        }
-    }
-    places
-}
-
 /// The changes outside `not_known` in what `git diff-tree` printed: for each path a line with both
 /// modes and both ids, a zero byte, the path and another zero byte. None when it is anything else.
 fn changes_in(
     listed: &[u8],
     before: &SnapshotNote,
     after: &SnapshotNote,
-    not_known: &[WorkspacePath],
+    not_known: &NotKnown,
 ) -> Option<Vec<PathChange>> {
     let mut fields = listed.split(|&byte| byte == 0);
     let mut changes = Vec::new();
@@ -146,7 +128,7 @@ fn changes_in(
         let about = std::str::from_utf8(about).ok()?.strip_prefix(':')?;
         let [old_mode, new_mode, old_id, new_id, _] =
             about.split(' ').collect::<Vec<_>>().try_into().ok()?;
-        if lies_at_or_in(&path, not_known).is_some() {
+        if not_known.holds(&path) {
             continue;
         }
         changes.push(PathChange {
@@ -188,13 +170,17 @@ mod tests {
         let note = |not_known: &[&str]| SnapshotNote {
             left_out: Vec::new(),
             unnamed: 0,
-            not_known: not_known.iter().map(|name| path(name)).collect(),
+            not_known: NotKnown::new(
+                &not_known.iter().map(|name| path(name)).collect::<Vec<_>>(),
+                &[],
+            ),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         };
         let (before, after) = (note(&["a", "b/c"]), note(&["a/x", "a-b", "b"]));
-        let not_known = in_either(&before.not_known, &after.not_known);
-        assert_eq!(not_known, ["a", "a-b", "b"].map(path));
+        let not_known = before.not_known.or(&after.not_known);
+        assert_eq!(not_known.places(), ["a", "a-b", "b"].map(path));
         let line = ":000000 100644 0000 1111 A";
         let listed = ["a", "a/x", "ab", "b/c/d"].map(|name| format!("{line}\0{name}\0"));
         let changes = changes_in(listed.concat().as_bytes(), &before, &after, &not_known);
@@ -212,12 +198,13 @@ mod tests {
         let note = SnapshotNote {
             left_out: Vec::new(),
             unnamed: 0,
-            not_known: Vec::new(),
+            not_known: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         };
         let listed = b":100644 160000 1111 2222 T\0lib\0";
-        let changes = changes_in(listed, &note, &note, &[]).unwrap();
+        let changes = changes_in(listed, &note, &note, &NotKnown::default()).unwrap();
         let expected = PathChange {
             path: WorkspacePath::new(b"lib").unwrap(),
             before: AtPath::File {
@@ -228,7 +215,12 @@ mod tests {
         };
         assert_eq!(changes, [expected]);
         assert_eq!(
-            changes_in(b":100644 170000 1 2 T\0lib\0", &note, &note, &[]),
+            changes_in(
+                b":100644 170000 1 2 T\0lib\0",
+                &note,
+                &note,
+                &NotKnown::default()
+            ),
             None
         );
     }

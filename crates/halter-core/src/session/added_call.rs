@@ -13,8 +13,8 @@ use super::{
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
-    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, listed_names, switched_off,
-    tool_switched_off,
+    REFUSED_HOLDS_A_CREDENTIAL, REFUSED_NOT_SET_UP, ToolAnswer, ToolRunner, listed_names,
+    switched_off, tool_switched_off,
 };
 use crate::approval::{DecidedBy, Decision, Finding, Question};
 use crate::call_gate::findings_text;
@@ -28,6 +28,7 @@ use crate::person_at::PersonAt;
 use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
+use crate::tool::ToolSpec;
 use crate::tool::shell::KeptAnswer;
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
@@ -105,7 +106,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         if let HookVerdict::Over(ends) = self.run_hooks_before(&call_id, &name, &input).await? {
             return Ok(ends);
         }
-        let can_write = tool.writes_workspace || self.has_hook_after(&name);
+        let can_write = self.can_write(&tool);
         let before = loop {
             if let ControlFlow::Break(ends) =
                 self.ask_once(&call_id, &tool, &input, &mut allowed).await?
@@ -115,8 +116,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if !can_write {
                 break None;
             }
-            let before = match self.checkpoint_before(Some(&call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            let before = match self.checkpoint_before(Some(&call_id), &[]).await? {
+                Before::Ready { snapshot, .. } => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
             // The user can mark the tool as one to ask about while the snapshot is taken. The
@@ -144,7 +145,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         .await?;
         let seq = self.last_seq();
         let began = self.clock.now();
-        let (answer, asked_to_stop) = self.answer_of(&tool, &name, &input).await?;
+        let (answer, asked_to_stop) = self.answer_of(&tool, &call_id, &input).await?;
         let lasted = self.since(began);
         let answered = matches!(
             answer.ending,
@@ -174,6 +175,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         self.write(answer.line(call_id, lasted, after)).await?;
         Ok(ends)
+    }
+
+    /// Whether a call to `tool` may change the workspace, by itself or by a hook after it. A helper
+    /// may where no sandbox holds its commands, and by a hook after one of them.
+    fn can_write(&self, tool: &AddedTool) -> bool {
+        let by_helper = tool.own == Some(OwnTool::Helper)
+            && (self.sandbox.is_none() || self.has_hook_after("shell"));
+        tool.writes_workspace || by_helper || self.has_hook_after(&tool.spec.name)
     }
 
     /// Asks about a call to `tool` with `input` where it needs an answer and has none yet, which
@@ -208,9 +217,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let (word, lines) = (self.word_on(tool), &self.log.lines);
         match tool.own {
             Some(OwnTool::Web(web)) => web.findings(word, input, lines),
-            Some(OwnTool::ProposeNote | OwnTool::View) | None => {
-                tool_findings(word, &tool.spec.name, input, lines)
-            }
+            Some(
+                OwnTool::ProposeNote | OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding,
+            )
+            | None => tool_findings(word, &tool.spec.name, input, lines),
         }
     }
 
@@ -293,6 +303,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
@@ -306,7 +317,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             WhenAsked::Review => self.fallback_answer(call_id, &findings).await?,
         };
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let shown = Shown {
             findings,
             script_files: Vec::new(),
@@ -362,6 +373,25 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// The tools that the model is offered now.
+    fn offered(&self) -> Cow<'_, [ToolSpec]> {
+        match self.log.lines.first().map(|line| &line.entry) {
+            Some(Entry::SessionStarted(manifest)) => offered_tools(manifest, &self.log.lines),
+            Some(_) | None => Cow::default(),
+        }
+    }
+
+    /// Whether the model is offered a tool by this name. A helper is not offered every one.
+    pub(super) fn offers(&self, name: &str) -> bool {
+        self.offered().iter().any(|spec| spec.name == name)
+    }
+
+    /// The result of a call to the tool `name`, which the model is not offered.
+    pub(super) fn no_such_tool(&self, name: &str) -> String {
+        let tools = listed_names(&self.offered());
+        format!("there is no tool named {name:?}; the tools are {tools}")
+    }
+
     /// The tool beyond the two that a call to `name` with `input` runs, or the status and the
     /// text of its result when it can't run.
     fn tool_to_run(
@@ -369,14 +399,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         name: &str,
         input: &serde_json::Value,
     ) -> Result<AddedTool, (ToolStatus, String)> {
-        let offered = match self.log.lines.first().map(|line| &line.entry) {
-            Some(Entry::SessionStarted(manifest)) => offered_tools(manifest, &self.log.lines),
-            Some(_) | None => Cow::default(),
-        };
-        if !offered.iter().any(|spec| spec.name == name) {
-            let tools = listed_names(&offered);
-            let text = format!("there is no tool named {name:?}; the tools are {tools}");
-            return Err((ToolStatus::Rejected, text));
+        if !self.offers(name) {
+            return Err((ToolStatus::Rejected, self.no_such_tool(name)));
         }
         if !input.is_object() {
             let text = format!("the input does not fit the {name} tool: it is not a JSON object");
@@ -395,7 +419,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let refusal = match tool.own {
             Some(OwnTool::Web(web)) => web.refusal(self.word_on(tool), input, &self.log.lines),
             Some(OwnTool::ProposeNote) => proposal::refusal(input, &self.log.lines),
-            Some(OwnTool::View) | None => None,
+            Some(OwnTool::View | OwnTool::Helper | OwnTool::ReportFinding) | None => None,
         };
         match refusal {
             Some(refusal) => Err(refusal),
@@ -408,14 +432,26 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn answer_of(
         &mut self,
         tool: &AddedTool,
-        name: &str,
+        call_id: &str,
         input: &serde_json::Value,
     ) -> Result<(ToolAnswer, bool), SessionError> {
         let limit = tool.limit.min(self.limits.time_left(self.prompt_time()));
+        let runner = match &tool.runner {
+            ToolRunner::Tool(runner) => runner,
+            ToolRunner::Helper(helper) => {
+                return self.answer_of_helper(helper, call_id, input, limit).await;
+            }
+            ToolRunner::Report(work) => {
+                return Ok((self.answer_of_report(work, input), false));
+            }
+        };
         let (stop, stopped) = oneshot::channel::<()>();
-        let running = tool
-            .runner
-            .run(name, input, limit, Box::pin(only_when_sent(stopped)));
+        let running = runner.run(
+            &tool.spec.name,
+            input,
+            limit,
+            Box::pin(only_when_sent(stopped)),
+        );
         until_done(
             running,
             stop,

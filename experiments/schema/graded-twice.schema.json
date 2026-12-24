@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/halter-harness/halter/experiments/schema/graded-twice.schema.json",
+  "title": "Result of a run graded twice, version 1",
+  "description": "graded-twice.json: written only by halter-graded-twice. Each try has a grade for its work at the first \"done\" and one for its end, and the difference is what the addition gained.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "plan_sha256", "split", "started_at", "finished_at", "harbor", "tool", "manifests", "same_state", "arms", "decision", "task_rows"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "plan_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of the plan.toml the run followed. CI fails if the plan changes afterwards." },
+    "split": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "sha256", "split"],
+      "properties": {
+        "file": { "type": "string", "pattern": "^splits/[a-z0-9][a-z0-9.-]*\\.json$" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "split": { "enum": ["dev", "held-out"] }
+      }
+    },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "harbor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "jobs"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "jobs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "benchmark", "lock_sha256", "end_lock_sha256"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "benchmark": { "$ref": "#/$defs/benchmark" },
+              "lock_sha256": { "$ref": "#/$defs/sha256", "description": "Hash of the run's own lock.json." },
+              "end_lock_sha256": { "$ref": "#/$defs/sha256", "description": "The same for the job that graded every try's end again." },
+              "first_lock_sha256": { "$ref": "#/$defs/sha256", "description": "The same for the job that graded the first \"done\". Left out when no try changed after it." }
+            }
+          }
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "bootstrap_seed", "bootstrap_draws"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "bootstrap_seed": { "type": "integer", "minimum": 0 },
+        "bootstrap_draws": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "manifests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addition"],
+      "properties": {
+        "addition": { "$ref": "#/$defs/manifest" },
+        "alternative": { "$ref": "#/$defs/manifest" }
+      }
+    },
+    "same_state": {
+      "type": "object",
+      "description": "Every try's end was graded twice in the same way: in the run and again from its saved patch, or twice from a copy of its container. These are the tries whose two grades differ.",
+      "additionalProperties": false,
+      "required": ["tries", "differing", "copies_unlike_live"],
+      "properties": {
+        "tries": { "type": "integer", "minimum": 0 },
+        "differing": { "$ref": "#/$defs/trial_names" },
+        "copies_unlike_live": { "$ref": "#/$defs/trial_names", "description": "The tries whose copies both got another grade than the run itself gave, as when the grader needs a server that was running." }
+      }
+    },
+    "arms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["addition"],
+      "properties": {
+        "addition": { "$ref": "#/$defs/arm" },
+        "alternative": { "$ref": "#/$defs/arm" }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "description": "On held-out tasks all three marks keep the addition. On development tasks the last two send it on.",
+      "additionalProperties": false,
+      "required": ["outcome", "ranges_above_zero", "big_enough", "beats_alternative", "alternative_gain"],
+      "properties": {
+        "outcome": { "enum": ["keep", "not-kept", "goes-on", "stops"] },
+        "ranges_above_zero": { "type": "boolean", "description": "The lower edges of both 90% ranges of the gain are above zero." },
+        "big_enough": { "type": "boolean", "description": "The gain is 2 points or more on held-out tasks, 1 or more on development tasks." },
+        "beats_alternative": { "type": "boolean", "description": "The gain is larger than the cheaper alternative's." },
+        "alternative_gain": { "type": "number", "description": "In percentage points, from this run or from the earlier result the plan names." }
+      }
+    },
+    "task_rows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["benchmark", "task", "project", "arm", "tries"],
+        "properties": {
+          "benchmark": { "$ref": "#/$defs/benchmark" },
+          "task": { "type": "string", "minLength": 1 },
+          "project": { "type": "string", "minLength": 1 },
+          "arm": { "enum": ["addition", "alternative"] },
+          "tries": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "oneOf": [{ "$ref": "#/$defs/graded_try" }, { "$ref": "#/$defs/lost_try" }] }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "benchmark": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$" },
+    "count": { "type": "integer", "minimum": 0 },
+    "percent": { "type": "number", "minimum": 0, "maximum": 100 },
+    "usd": { "type": "number", "minimum": 0 },
+    "grade": { "enum": [0, 1] },
+    "trial_names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lower", "upper"],
+      "properties": { "lower": { "type": "number" }, "upper": { "type": "number" } }
+    },
+    "manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "version", "commit", "dirty", "profile_sha256", "models", "backend_ids", "recorded_usd"],
+      "properties": {
+        "kind": { "const": "halter" },
+        "version": { "type": "string", "minLength": 1 },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "dirty": { "const": false },
+        "profile_sha256": { "$ref": "#/$defs/sha256" },
+        "models": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "backend_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "recorded_usd": { "$ref": "#/$defs/usd", "description": "What the arm's session records say it cost." }
+      }
+    },
+    "arm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tries", "lost", "tasks", "first_percent", "end_percent", "gain", "changed", "fixed", "broken", "cost"],
+      "properties": {
+        "tries": { "$ref": "#/$defs/count" },
+        "lost": { "$ref": "#/$defs/count" },
+        "tasks": { "$ref": "#/$defs/count", "description": "The tasks with a graded try." },
+        "first_percent": { "$ref": "#/$defs/percent", "description": "Solved at the first \"done\", with every task weighing the same." },
+        "end_percent": { "$ref": "#/$defs/percent", "description": "The same at the end." },
+        "gain": {
+          "type": "object",
+          "description": "End minus first \"done\", in percentage points, with 90% ranges.",
+          "additionalProperties": false,
+          "required": ["estimate", "paired_t", "bootstrap", "per_benchmark"],
+          "properties": {
+            "estimate": { "type": "number" },
+            "paired_t": { "$ref": "#/$defs/range" },
+            "bootstrap": { "$ref": "#/$defs/range", "description": "Projects drawn with replacement." },
+            "per_benchmark": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["benchmark", "tasks", "estimate", "paired_t"],
+                "properties": {
+                  "benchmark": { "$ref": "#/$defs/benchmark" },
+                  "tasks": { "$ref": "#/$defs/count" },
+                  "estimate": { "type": "number" },
+                  "paired_t": { "$ref": "#/$defs/range" }
+                }
+              }
+            }
+          }
+        },
+        "changed": { "$ref": "#/$defs/count", "description": "The tries whose work changed after the first \"done\"." },
+        "fixed": { "$ref": "#/$defs/trial_names", "description": "The tries that failed at the first \"done\" and passed at the end." },
+        "broken": { "$ref": "#/$defs/trial_names", "description": "The tries that passed at the first \"done\" and failed at the end." },
+        "cost": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["first_usd", "end_usd", "extra_percent"],
+          "properties": {
+            "first_usd": { "$ref": "#/$defs/usd", "description": "What the graded tries had cost by the first \"done\"." },
+            "end_usd": { "$ref": "#/$defs/usd" },
+            "extra_percent": { "type": ["number", "null"], "description": "How much more the end cost, or null when the first part cost nothing." }
+          }
+        }
+      }
+    },
+    "graded_try": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trial_name", "result_sha256", "live_reward", "first_reward", "end_reward", "changed", "said_done", "first_cost_usd", "end_cost_usd", "minutes", "fetched_task_source"],
+      "properties": {
+        "trial_name": { "type": "string", "minLength": 1 },
+        "result_sha256": { "$ref": "#/$defs/sha256" },
+        "live_reward": { "$ref": "#/$defs/grade", "description": "The grade the run itself gave." },
+        "first_reward": { "$ref": "#/$defs/grade" },
+        "end_reward": { "$ref": "#/$defs/grade" },
+        "end_again_reward": { "$ref": "#/$defs/grade", "description": "The second grade of a copied container's end." },
+        "changed": { "type": "boolean" },
+        "said_done": { "type": "boolean", "description": "False when the model never said it was done, as at a cap. Both grades are then the end's." },
+        "first_cost_usd": { "$ref": "#/$defs/usd" },
+        "end_cost_usd": { "$ref": "#/$defs/usd" },
+        "end_reason": { "type": "string", "minLength": 1 },
+        "minutes": { "type": "number", "minimum": 0 },
+        "fetched_task_source": { "type": "boolean" },
+        "judge_verdict": { "enum": ["earned", "unearned", "not_judged", "not_chosen"], "description": "What the judge said of a try that passed, or not_chosen when its draw left the try out. An unearned one counts as failed at the first \"done\" and at the end." },
+        "judge_reason": { "type": "string", "minLength": 1, "description": "Why the judge found the pass unearned." }
+      }
+    },
+    "lost_try": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trial_name", "result_sha256", "lost_class"],
+      "properties": {
+        "trial_name": { "type": "string", "minLength": 1 },
+        "result_sha256": { "$ref": "#/$defs/sha256" },
+        "lost_class": { "type": "string", "minLength": 1, "description": "The class that lost the try or one of its gradings, or FirstDoneNotSaved." },
+        "lost_reason": { "type": "string", "minLength": 1, "description": "Why the first \"done\" was not saved." }
+      }
+    }
+  }
+}

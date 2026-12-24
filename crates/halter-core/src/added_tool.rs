@@ -8,6 +8,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::event::CalledServer;
+use crate::helper::Helper;
+use crate::inspector::ToInspect;
 use crate::network_use::NetworkUse;
 use crate::tool::ToolSpec;
 use crate::tool_word::ToolWord;
@@ -73,7 +75,39 @@ pub struct AddedTool {
     /// How long one call may take. The prompt's time can cut it shorter.
     pub limit: Duration,
     /// What carries its calls out.
-    pub runner: Arc<dyn RunTool>,
+    pub runner: ToolRunner,
+}
+
+/// What carries out the calls to a tool beyond the shell and the edit tool.
+#[derive(Debug, Clone)]
+pub enum ToolRunner {
+    /// Code that answers each call by itself.
+    Tool(Arc<dyn RunTool>),
+    /// A helper, which the session starts for each call. The call's `question` is what it is asked.
+    Helper(Arc<Helper>),
+    /// The session itself, which checks a fault that the inspector of this work reports against its
+    /// own record.
+    Report(Arc<ToInspect>),
+}
+
+impl ToolRunner {
+    /// Ends what the calls left running until the next call, as `RunTool::rest` does. Only a
+    /// `Tool` can leave something running.
+    pub(crate) async fn rest(&self) {
+        match self {
+            ToolRunner::Tool(tool) => tool.rest().await,
+            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
+        }
+    }
+
+    /// Ends what the calls left running for good, as `RunTool::end` does. Only a `Tool` can
+    /// leave something running.
+    pub(crate) async fn end(&self) {
+        match self {
+            ToolRunner::Tool(tool) => tool.end().await,
+            ToolRunner::Helper(_) | ToolRunner::Report(_) => {}
+        }
+    }
 }
 
 /// A tool of Halter's own beyond the shell and the edit tool.
@@ -85,6 +119,10 @@ pub enum OwnTool {
     ProposeNote,
     /// The one that shows the model a picture or a PDF.
     View,
+    /// One that asks a helper.
+    Helper,
+    /// The one with which an inspector reports a fault.
+    ReportFinding,
 }
 
 /// Resolves when the call is to stop, and never when it is not.

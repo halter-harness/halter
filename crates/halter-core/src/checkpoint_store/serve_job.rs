@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::changed_files::ToSnapshot;
 use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
 use crate::checkpoint_store::names_alike::names_alike;
@@ -22,7 +23,7 @@ use crate::checkpoint_store::store_folder::prepare_store;
 use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoint_store::store_lock::{LockError, StoreLock};
 use crate::checkpoint_store::store_summary::summarize;
-use crate::checkpoint_store::tidying::tidy;
+use crate::checkpoint_store::tidying::{cannot_pack, join_small_packs, remove_half_packs, tidy};
 use crate::checkpoint_store::workspace_copy::{
     CopiedGroup, GroupSize, WorkspaceCopy, take_snapshot_on_copy,
 };
@@ -87,8 +88,8 @@ pub enum StoreJob {
         session: String,
         /// The running program with the copy.
         program: String,
-        /// Where something may have changed.
-        paths: Vec<WorkspacePath>,
+        /// What it looks at.
+        paths: ToSnapshot,
         /// What it covers, the same as for the copy.
         coverage: Coverage,
     },
@@ -192,7 +193,15 @@ pub async fn serve_job(
             write_answer(output, &JobLine::Answer(answer))
         }
         StoreJob::Copy { program, coverage } => {
-            let answer = copy(paths, clock, (&program, &coverage), free_bytes, output).await;
+            let answer = copy(
+                paths,
+                clock,
+                (&program, &coverage),
+                free_bytes,
+                PACKS_TO_JOIN,
+                output,
+            )
+            .await;
             write_answer(output, &JobLine::Answer(answer))
         }
         StoreJob::SnapshotOnCopy {
@@ -322,14 +331,20 @@ async fn snapshot(
     })
 }
 
-/// Copies the workspace to its end, while `free_bytes` says that the store's disk has room.
+/// How many groups of a copy leave a pack of their own before these are joined.
+const PACKS_TO_JOIN: usize = 100;
+
+/// Copies the workspace to its end, while `free_bytes` says that the store's disk has room. It joins
+/// the packs that this leaves each time there are `packs_to_join`.
 async fn copy(
     paths: &StorePaths,
     clock: &impl Clock,
     (program, coverage): (&str, &Coverage),
     free_bytes: impl Fn(&Path) -> io::Result<u64>,
+    packs_to_join: usize,
     output: &mut impl Write,
 ) -> Result<(), CheckpointFailure> {
+    let mut packs = 0;
     let mut copy = WorkspaceCopy::new(&paths.store, program, coverage, GroupSize::DEFAULT);
     loop {
         let free = free_bytes(&paths.store).map_err(|error| {
@@ -338,6 +353,9 @@ async fn copy(
             ))
         })?;
         let progress = if free < KEPT_FREE {
+            // What a killed git had written of a pack can be what fills the disk.
+            let _lock = take_lock(paths, clock).await?;
+            remove_half_packs(&paths.store).map_err(|error| cannot_pack(&error))?;
             CopyProgress::LowDisk { free }
         } else {
             let lock = take_lock(paths, clock).await?;
@@ -349,7 +367,16 @@ async fn copy(
             .map_err(|problem| failure(&problem))?;
         match progress {
             CopyProgress::Copied(group) if group.is_whole => return Ok(()),
-            CopyProgress::Copied(_) => clock.sleep(BETWEEN_GROUPS).await,
+            CopyProgress::Copied(group) => {
+                packs += usize::from(group.read > 0);
+                if packs >= packs_to_join {
+                    packs = 0;
+                    // Until the tidying after the copy joins them, they only cost time.
+                    let room = free.saturating_sub(KEPT_FREE);
+                    let _ = join_small_packs(paths, room, clock).await;
+                }
+                clock.sleep(BETWEEN_GROUPS).await;
+            }
             CopyProgress::LowDisk { .. } => clock.sleep(UNTIL_THE_NEXT_LOOK).await,
         }
     }
@@ -434,15 +461,26 @@ mod tests {
             })
         };
         let mut output = Vec::new();
-        let copied = copy(&paths, &clock, ("one", &EVERYTHING), free, &mut output);
+        let copied = copy(
+            &paths,
+            &clock,
+            ("one", &EVERYTHING),
+            free,
+            PACKS_TO_JOIN,
+            &mut output,
+        );
+        let half = paths.store.join("objects/pack/tmp_pack_AbCdEf");
         let others = async {
             let is_free = || StoreLock::try_take(&paths.store).unwrap().is_some();
-            clock.advance_through_sleep(BETWEEN_GROUPS).await;
+            let () = clock.sleep_begins(BETWEEN_GROUPS).await;
+            fs::write(&half, "half").unwrap();
+            clock.advance(BETWEEN_GROUPS);
             clock.advance_through_sleep(UNTIL_THE_NEXT_LOOK).await;
             assert!(is_free());
         };
         let (copied, ()) = tokio::join!(copied, others);
         assert_eq!(copied, Ok(()));
+        assert!(!half.exists());
         let lines = output.split(|&byte| byte == b'\n');
         let lines = lines.filter(|line| !line.is_empty());
         let progress: Vec<_> = lines
@@ -466,6 +504,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_copy_joins_the_small_packs_once_they_are_many() {
+        let paths = project("copy-packs");
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        for name in ["one", "two"] {
+            for number in 0..150 {
+                let file = paths.workspace.join(format!("a/{name}-{number}"));
+                fs::write(file, format!("{name} {number}")).unwrap();
+            }
+            let mut output = Vec::new();
+            let taken = snapshot(&paths, &clock, name, &EVERYTHING, &mut output);
+            taken.await.unwrap();
+        }
+        let packs = || {
+            let files = fs::read_dir(paths.store.join("objects/pack")).unwrap();
+            let names = files.map(|file| file.unwrap().path());
+            names
+                .filter(|name| name.extension().unwrap() == "idx")
+                .count()
+        };
+        let copy_joining = async |packs_to_join, program, room| {
+            let mut output = Vec::new();
+            let whose = (program, &EVERYTHING);
+            let free = |_: &Path| Ok(KEPT_FREE + room);
+            let copied = copy(&paths, &clock, whose, free, packs_to_join, &mut output);
+            let pause = clock.advance_through_sleep(BETWEEN_GROUPS);
+            tokio::join!(copied, pause).0.unwrap();
+        };
+
+        // Two groups, and nothing is joined after the last one.
+        copy_joining(2, "first", KEPT_FREE).await;
+        assert_eq!(packs(), 2);
+        // The disk has no room for a second copy of them.
+        fs::remove_file(paths.store.join("file-ledger")).unwrap();
+        copy_joining(1, "second", 1_000).await;
+        assert_eq!(packs(), 2);
+        fs::remove_file(paths.store.join("file-ledger")).unwrap();
+        copy_joining(1, "third", KEPT_FREE).await;
+        assert_eq!(packs(), 1);
+
+        let lock = StoreLock::try_take(&paths.store).unwrap().unwrap();
+        let mut check = locked_git(&paths, &lock).unwrap().command().unwrap();
+        let checked = check.args(["fsck", "--full"]).output().unwrap();
+        assert!(checked.status.success(), "{checked:?}");
+        // The tidying still packs what is in it closely.
+        assert!(!paths.store.join("joined-packs").exists());
+        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_joining_that_fails_leaves_the_packs_and_no_half_one() {
+        let mut paths = project("failed-joining");
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let folder = paths.store.join("objects/pack");
+        let real = paths.git.clone();
+        let packs = || {
+            let files = fs::read_dir(&folder).unwrap();
+            let mut names: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        for number in 0..1_100 {
+            fs::write(
+                paths.workspace.join(format!("{number}")),
+                format!("{number}"),
+            )
+            .unwrap();
+        }
+        let mut output = Vec::new();
+        let taken = snapshot(&paths, &clock, "one", &EVERYTHING, &mut output);
+        taken.await.unwrap();
+        let before = packs();
+        assert_ne!(before.len(), 0);
+
+        // One git fails on a full disk, and the other claims that it wrote a pack.
+        let full = "echo half > \"$GIT_DIR/objects/pack/tmp_pack_AbCdEf\"; exit 128";
+        for says in [full, "exit 0"] {
+            paths.git = paths.store.with_file_name("git");
+            let script = format!(
+                "#!/bin/sh\ncase \"$*\" in *pack-objects*) cat > /dev/null; {says};; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            );
+            let mut write = std::process::Command::new("/bin/sh");
+            write.args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh"]);
+            assert!(
+                write
+                    .arg(script)
+                    .arg(&paths.git)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let joined = join_small_packs(&paths, u64::MAX, &clock).await;
+            assert!(joined.is_err(), "{says}");
+            assert_eq!(packs(), before, "{says}");
+        }
+        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_copy_ends_when_nobody_listens_any_more() {
         struct Closed;
         impl Write for Closed {
@@ -479,7 +616,15 @@ mod tests {
         let paths = project("copy-unheard");
         let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
         let free = |_: &Path| Ok(0);
-        let copied = copy(&paths, &clock, ("one", &EVERYTHING), free, &mut Closed).await;
+        let copied = copy(
+            &paths,
+            &clock,
+            ("one", &EVERYTHING),
+            free,
+            PACKS_TO_JOIN,
+            &mut Closed,
+        )
+        .await;
         assert!(copied.is_err(), "{copied:?}");
         fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
     }

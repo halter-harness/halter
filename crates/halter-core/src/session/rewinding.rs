@@ -78,7 +78,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// workspace that it takes first.
     pub(super) async fn tell_changes(&mut self) -> Result<(), SessionError> {
         let now = self.snapshot_now().await?;
-        let changes = self.rewound_session().changes(now, &self.clock).await;
+        let changes = self
+            .rewound_session()
+            .changes(now, self.clock.now(), &self.clock)
+            .await;
         send(&self.log.events, Event::Changes(changes.map(Box::new))).await;
         Ok(())
     }
@@ -147,6 +150,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<Result<Line, RewindRefused>, SessionError> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
+        self.write_cut_off_helpers().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             self.stop_at(step).await?;

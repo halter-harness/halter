@@ -37,7 +37,7 @@ use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
 use crate::ui::key_hints::KeyHint;
 use crate::ui::key_names::KeyNames;
 use crate::ui::layout::{Spacing, View};
-use crate::ui::settings::spacing_name;
+use crate::ui::settings::{Bell, bell_name, spacing_name};
 use crate::ui::slash_command::{SlashCommand, Then, choices};
 use crate::ui::step_lines::cut;
 use crate::ui::theme::{Theme, ThemeName, marks};
@@ -48,6 +48,7 @@ mod allowed_hosts;
 mod hooks;
 mod joining;
 mod local_models;
+mod model_outages;
 mod note_proposals;
 mod reviewed;
 mod server_steps;
@@ -109,6 +110,10 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
         PolicyChange::Checkpoints(_) | PolicyChange::CheckpointDays(_) => {
             (in_force.checkpoints_off == Some(CheckpointsOff::Flag)).then_some("--no-checkpoints")
         }
+        PolicyChange::WaitForModel(_) => in_force
+            .wait_for_model
+            .is_a_flag
+            .then_some("--wait-for-model-minutes"),
         PolicyChange::Host { host, allowed } => {
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
@@ -230,6 +235,8 @@ pub(crate) struct InForce {
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
     pub(crate) keep_days: u32,
+    /// How long it waits for a model that can't be reached.
+    pub(crate) wait_for_model: WaitForModel,
     /// Whether it allows only models that run on this machine, and which files say so.
     pub(crate) only_local: OnlyLocal,
 }
@@ -270,6 +277,15 @@ impl InForce {
     }
 }
 
+/// How long the open session waits for a model that can't be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WaitForModel {
+    /// The minutes.
+    pub(crate) minutes: u32,
+    /// Whether they were given as a flag, which each session Halter starts goes by.
+    pub(crate) is_a_flag: bool,
+}
+
 /// How the screen looks now.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Appearance {
@@ -279,6 +295,8 @@ pub(crate) struct Appearance {
     pub(crate) spacing: Option<Spacing>,
     /// How much of each step is shown.
     pub(crate) view: View,
+    /// Whether the bell rings.
+    pub(crate) bell: Bell,
 }
 
 /// What a key asks for.
@@ -409,6 +427,8 @@ enum Sheet {
     Checkpoints,
     /// How long checkpoints are kept.
     KeepDays,
+    /// How long a session waits for a model that can't be reached.
+    WaitForModel,
     /// Who answers a call that needs approval.
     Approvals,
     /// The three choices of how the screen looks.
@@ -839,6 +859,7 @@ impl SettingsPage {
             | Sheet::Hosts
             | Sheet::Checkpoints
             | Sheet::KeepDays
+            | Sheet::WaitForModel
             | Sheet::Approvals
             | Sheet::Appearance
             | Sheet::Look(_) => {}
@@ -1507,10 +1528,12 @@ impl Sheet {
             Sheet::AddHost(_) => "Add a host",
             Sheet::Checkpoints => "Checkpoints",
             Sheet::KeepDays => "How long to keep checkpoints",
+            Sheet::WaitForModel => "How long to wait for a model",
             Sheet::Approvals => "Approvals",
             Sheet::Appearance => "Appearance",
             Sheet::Look("/theme") => "Theme",
             Sheet::Look("/spacing") => "Spacing",
+            Sheet::Look("/bell") => "Bell",
             Sheet::Look(_) => "View",
         };
         title.to_owned()
@@ -1608,6 +1631,10 @@ fn tables(
             ["Time", "policy.toml"],
             day_rows(policy.checkpoints.keep_days),
         )],
+        Sheet::WaitForModel => vec![table(
+            ["Time", "policy.toml"],
+            model_outages::choices(policy.wait_for_model()),
+        )],
         Sheet::Approvals => vec![table(
             ["Who answers", "policy.toml"],
             approval_rows(policy, in_force),
@@ -1665,8 +1692,8 @@ fn settings_rows(
             name: "Appearance".to_owned(),
             value: format!("{} theme, {spacing}", capitalized(look.theme.name())),
             about: vec![
-                "The theme, the spacing and how much of each step you see. /theme, /spacing and \
-                 /view change the same settings."
+                "The theme, the spacing, how much of each step you see and the bell. /theme, \
+                 /spacing, /view and /bell change the same settings."
                     .to_owned(),
             ],
             does: "open appearance".to_owned(),
@@ -1674,6 +1701,7 @@ fn settings_rows(
             more: Vec::new(),
             removes: None,
         },
+        model_outages::settings_row(policy, in_force),
         local_models::settings_row(policy, in_force),
     ]
 }
@@ -1908,6 +1936,16 @@ fn appearance_rows(look: Appearance) -> Vec<Row> {
             "How much of each step the conversation shows.",
             "/view",
         ),
+        Row {
+            does: "choose whether the bell rings".to_owned(),
+            ..row(
+                "Bell",
+                capitalized(bell_name(look.bell)),
+                "The terminal's bell rings when Halter waits for your answer, and when a prompt \
+                 of more than a minute ends. Many terminals show it as a badge.",
+                "/bell",
+            )
+        },
     ]
 }
 
@@ -1921,6 +1959,7 @@ fn look_rows(command: &str, look: Appearance) -> Vec<Row> {
             };
             let holds = run == SlashCommand::Theme(look.theme)
                 || run == SlashCommand::View(look.view)
+                || run == SlashCommand::Bell(look.bell)
                 || look.spacing.map(SlashCommand::Spacing).as_ref() == Some(&run);
             Some(Row {
                 name: capitalized(&choice.label),
@@ -2163,6 +2202,10 @@ pub(crate) mod tests {
             missing: None,
             checkpoints_off: None,
             keep_days: 30,
+            wait_for_model: WaitForModel {
+                minutes: 60,
+                is_a_flag: false,
+            },
             only_local: OnlyLocal::default(),
         }
     }
@@ -2171,6 +2214,7 @@ pub(crate) mod tests {
         theme: ThemeName::Dark,
         spacing: None,
         view: View::Folded,
+        bell: Bell::On,
     };
 
     pub(crate) fn at(milliseconds: i64) -> Timestamp {
@@ -2391,6 +2435,7 @@ pub(crate) mod tests {
         let compact = Appearance {
             spacing: Some(Spacing::Compact),
             view: View::Full,
+            bell: Bell::Off,
             ..LOOK
         };
         // Each list opens on the choice that holds, and the one above it can be asked for.
@@ -2398,6 +2443,7 @@ pub(crate) mod tests {
             (0, SlashCommand::Theme(ThemeName::Auto)),
             (1, SlashCommand::Spacing(Spacing::Roomy)),
             (2, SlashCommand::View(View::Folded)),
+            (3, SlashCommand::Bell(Bell::On)),
         ] {
             let mut page = on_checkpoints(file(""), in_force());
             let mut press = |code| page.take_key(code, compact);

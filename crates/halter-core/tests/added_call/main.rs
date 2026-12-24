@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use halter_core::added_tool::{
     AddedTool, AnsweredFile, CallEnding, EndingTool, OwnTool, RunTool, RunningCall, StopCall,
-    ToolAnswer,
+    ToolAnswer, ToolRunner,
 };
 use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
@@ -241,6 +241,7 @@ fn limits() -> Limits {
         max_turns: 20,
         max_seconds: 7200,
         max_cost_usd: None,
+        wait_for_model_minutes: 0,
     }
 }
 
@@ -377,7 +378,7 @@ fn issue_tool(runner: &Arc<StandIn>) -> AddedTool {
         word: ToolWord::Read,
         writes_workspace: false,
         limit: Duration::from_secs(60),
-        runner: Arc::clone(runner) as Arc<dyn RunTool>,
+        runner: ToolRunner::Tool(Arc::clone(runner) as Arc<dyn RunTool>),
     }
 }
 

@@ -14,10 +14,12 @@ use crate::sandbox::stand_in::is_left_stand_in;
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
 /// by a command would run outside the sandbox the next time the user runs Git, and `.halter`
 /// holds the project's own rules. Git also reads settings and hooks from the folder
-/// `.git/commondir` names, and from the folders of submodules and linked worktrees.
-const ALWAYS_PROTECTED: [&str; 6] = [
+/// `.git/commondir` names, and from the folders of submodules and linked worktrees. It reads
+/// `.git/config.worktree` too once `git sparse-checkout` was used.
+const ALWAYS_PROTECTED: [&str; 7] = [
     ".git/hooks",
     ".git/config",
+    GIT_WORKTREE_SETTINGS,
     GIT_COMMON_FOLDER_FILE,
     ".git/modules",
     ".git/worktrees",
@@ -28,6 +30,11 @@ const ALWAYS_PROTECTED: [&str; 6] = [
 /// has none, and Git stops working when it is there and empty, so a sandbox keeps it from
 /// being made rather than putting an empty file there.
 pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
+
+/// The settings of the main worktree alone. Git gives up when they are there and can't be read, as
+/// a device in a bubblewrap sandbox can't, so a missing one is kept from being made by a real empty
+/// file.
+pub(crate) const GIT_WORKTREE_SETTINGS: &str = ".git/config.worktree";
 
 /// The folder in a checkpoint store that the store's own sandbox has as its temporary folder.
 pub(crate) const STORE_TEMPORARY_FOLDER: &str = "temporary";
@@ -461,6 +468,21 @@ impl FileRules {
         rules
     }
 
+    /// These rules with a workspace that commands can only read, as for a session that began so. The
+    /// project's cache stays writable where it lies in there.
+    #[must_use]
+    pub(crate) fn read_only(&self) -> FileRules {
+        let mut rules = self.clone();
+        rules.workspace_access = WorkspaceAccess::ReadOnly;
+        rules.protected.clear();
+        // The cache is the first.
+        let cache = self.writable.first();
+        rules
+            .writable
+            .retain(|path| Some(path) == cache || !path.starts_with(&self.workspace));
+        rules
+    }
+
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
     fn check_no_links_to_protected(&self) -> Result<(), FileRulesError> {
         for path in &self.protected {
@@ -669,6 +691,26 @@ mod tests {
                 .all_writable()
                 .any(|path| path == Path::new("/work/shop"))
         );
+    }
+
+    #[test]
+    fn rules_made_read_only_are_those_of_a_session_that_began_read_only() {
+        let policy = PolicyPaths {
+            writable: vec![PathBuf::from("/work/shop/build"), PathBuf::from("/data")],
+            frozen: vec![PathBuf::from("vendor/lock.json")],
+            ..PolicyPaths::default()
+        };
+        let cache_inside = SessionPaths {
+            cache: PathBuf::from("/work/shop/.halter-cache"),
+            ..session_paths()
+        };
+        for paths in [session_paths(), cache_inside] {
+            let rules = |access| FileRules::for_session(&paths, &policy, access).unwrap();
+            assert_eq!(
+                rules(WorkspaceAccess::Writable).read_only(),
+                rules(WorkspaceAccess::ReadOnly)
+            );
+        }
     }
 
     #[test]

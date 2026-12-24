@@ -36,6 +36,34 @@ fn a_manual_clock_moves_only_when_told() {
 }
 
 #[test]
+fn the_system_clock_counts_the_time_awake_and_never_goes_back() {
+    let first = SystemClock.awake();
+    let mut later = SystemClock.awake();
+    while later == first {
+        later = SystemClock.awake();
+    }
+
+    assert!(later > first);
+}
+
+#[test]
+fn a_machine_that_slept_shows_a_later_time_and_no_more_time_awake() {
+    let clock = ManualClock::new(start());
+    let mut sleep = pin!(clock.sleep(Duration::from_secs(5)));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(sleep.as_mut().poll(&mut context).is_pending());
+
+    clock.advance(Duration::from_secs(4));
+    clock.advance_asleep(Duration::from_secs(3600));
+
+    assert_eq!(clock.now(), start() + Duration::from_secs(3604));
+    assert_eq!(clock.awake(), Duration::from_secs(4));
+    assert!(sleep.as_mut().poll(&mut context).is_pending());
+    clock.advance(Duration::from_secs(1));
+    assert!(sleep.as_mut().poll(&mut context).is_ready());
+}
+
+#[test]
 fn a_sleep_ends_once_its_time_has_passed() {
     let clock = ManualClock::new(start());
     let mut sleep = pin!(clock.sleep(Duration::from_secs(5)));

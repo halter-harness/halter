@@ -5,9 +5,11 @@ mod added_call;
 mod checking;
 mod compacting;
 mod file_keeper;
+mod helper_call;
 mod hook_run;
 mod hooks_after;
 mod hooks_before;
+mod inspecting;
 mod job_call;
 mod masked_line;
 mod rewinding;
@@ -22,15 +24,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
+pub use self::inspecting::inspect;
 use self::session_jobs::{SessionJobs, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
-    AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
+    AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT, ToolRunner,
 };
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
@@ -77,7 +80,7 @@ use crate::receipt::{FilesUntouched, Receipt};
 use crate::record::{Record, RecordError};
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about};
 use crate::resume::{InDoubt, Step, last_prompt_number};
-use crate::retry::{retry_wait, spread_permille};
+use crate::retry::{MAX_ATTEMPTS, retry_wait, spread_permille};
 use crate::reviewer::{
     Fallback, REVIEW_TIME, ReviewFacts, Reviewer, no_answer, quoted_answer, review_request,
     reviewer_retired, scripts_for_review,
@@ -101,11 +104,11 @@ use crate::tool::script_read::ReadScript;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
-use crate::totals::{cost_usd, prompt_and_session_totals};
+use crate::totals::{cost_usd, helper_totals, prompt_and_session_totals};
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
-use crate::workspace_loss::workspace_losses;
+use crate::workspace_loss::{WorkspaceLoss, findings_of, workspace_losses};
 
 /// How long the snapshot after a call may take when the prompt's time is over or nearly so. A
 /// command that ran out of time is one a user may well want undone.
@@ -332,6 +335,11 @@ pub enum Command {
     /// as a `Cancel` ends it, unless the line is not one to go back to. It is dropped while a
     /// prompt runs.
     Rewind(RewindTo),
+    /// Stop everything in the background job with this number. Its `job_ended` line, which says that
+    /// the user stopped it, answers it once nothing of it is left. It works at any time, and also
+    /// ends a wait for that job. One that is paused for a command the user approved is stopped as
+    /// soon as that command has ended. It is dropped when no such job runs.
+    StopJob(u32),
 }
 
 /// Why a session could not start or carry on.
@@ -390,6 +398,15 @@ pub enum SessionError {
     /// The session is set to `review` and was given no reviewer.
     #[error("the review setting needs a reviewer, and none was set up")]
     NoReviewer,
+    /// The inspector of an inspection could not start. Nothing of it is in the record.
+    #[error("{why}")]
+    InspectorNotStarted {
+        /// Why not, as a sentence.
+        why: String,
+    },
+    /// The session was an inspection. The work it was about can be inspected again.
+    #[error("the session was an inspection, which can't be carried on; start it again")]
+    WasInspection,
     /// A gated call waits for a person who answers later. The question is the record's last
     /// line and the prompt has not ended, so a resume that carries the decision goes on.
     #[error("call {call_id} waits for a decision: it {finding}")]
@@ -587,19 +604,14 @@ fn create<C: Clock, M>(
         public_hosts,
         reviewer,
     )?;
-    let Some(workspace_text) = workspace.to_str() else {
-        return Err(SessionError::Workspace {
-            path: setup.workspace,
-            problem: "its path is not valid UTF-8".to_owned(),
-        });
-    };
-    let workspace_text = workspace_text.to_owned();
+    let workspace_text = workspace.to_str().ok_or_else(|| SessionError::Workspace {
+        path: setup.workspace,
+        problem: "its path is not valid UTF-8".to_owned(),
+    })?;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
-    let hidden_env = hidden_keys(
-        setup.profile.model.api_key_env.iter().cloned().collect(),
-        review.as_ref(),
-    );
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
+    let own_key = setup.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(own_key, review.as_ref(), &added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
@@ -612,7 +624,7 @@ fn create<C: Clock, M>(
         setup.halter,
         setup.profile,
         setup.limits,
-        workspace_text,
+        workspace_text.to_owned(),
         setup.sandbox,
         &facts,
     )?;
@@ -620,10 +632,12 @@ fn create<C: Clock, M>(
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
     manifest.checkpoints = Some(setup.checkpoints.recorded());
-    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
+    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?
+        .map(|sandbox| sandbox.holding_back(&hidden_env));
     let gate = CallGate {
         sandbox: setup.sandbox,
         when_asked: setup.when_asked,
+        refuses_unreadable: false,
         rules: setup.policy.rules.clone(),
         environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
         grants: granted_uses(sandbox.as_ref()),
@@ -670,12 +684,13 @@ fn create<C: Clock, M>(
         stays_open: mode == Mode::Interactive,
         person: match mode {
             Mode::Interactive => setup.person,
-            Mode::Headless => PersonAt::Nowhere,
+            Mode::Headless | Mode::Inspection => PersonAt::Nowhere,
         },
         started: first_line.ts,
         checkpoints: setup.checkpoints,
         added_tools,
         hooks: hooks_in(setup.sandbox, setup.hooks),
+        allowed_hosts: Some(Vec::new()),
     };
     Ok((parts, first_line))
 }
@@ -685,10 +700,23 @@ pub(crate) fn checks_finish(profile: &Profile) -> bool {
     profile.guards.is_some_and(|guards| guards.finish_check)
 }
 
-/// The key variables no command may see: the session's own and the reviewer's.
-pub(crate) fn hidden_keys<M>(session_keys: Vec<String>, review: Option<&Review<M>>) -> Vec<String> {
-    let reviewer_key = review.and_then(|review| review.reviewer.profile.model.api_key_env.clone());
-    session_keys.into_iter().chain(reviewer_key).collect()
+/// The key variables no command may see: the session's own, the reviewer's and those of the helpers
+/// that a tool in `added_tools` asks.
+pub(crate) fn hidden_keys<M>(
+    session_keys: Vec<String>,
+    review: Option<&Review<M>>,
+    added_tools: &[AddedTool],
+) -> Vec<String> {
+    let reviewer = review.map(|review| &review.reviewer.profile);
+    let helpers = added_tools.iter().filter_map(|tool| match &tool.runner {
+        ToolRunner::Helper(helper) => Some(&helper.profile),
+        ToolRunner::Tool(_) | ToolRunner::Report(_) => None,
+    });
+    let others = reviewer.into_iter().chain(helpers);
+    session_keys
+        .into_iter()
+        .chain(others.filter_map(|profile| profile.model.api_key_env.clone()))
+        .collect()
 }
 
 /// The session's reviewer with what it is told a command can reach. A session set to `review`
@@ -736,14 +764,14 @@ pub(crate) fn os_sandbox(
 }
 
 /// The tools beyond the two that a session in `setting` has: `given` in the `os` setting, and
-/// only the one that shows files in the `outside` setting.
+/// only the one that shows files and those that ask a helper in the `outside` setting.
 pub(crate) fn added_tools_in(setting: SandboxSetting, given: Vec<AddedTool>) -> Vec<AddedTool> {
     match setting {
         SandboxSetting::Os => given,
         SandboxSetting::Outside => {
             let given = given.into_iter();
             given
-                .filter(|tool| tool.own == Some(OwnTool::View))
+                .filter(|tool| matches!(tool.own, Some(OwnTool::View | OwnTool::Helper)))
                 .collect()
         }
     }
@@ -815,6 +843,9 @@ pub(crate) struct Parts<C, M> {
     pub(crate) added_tools: Vec<AddedTool>,
     /// The hooks, in the order they run.
     pub(crate) hooks: Vec<Hook>,
+    /// The hosts that the user allowed by the record. None for a helper's session, which has those
+    /// of the session that started it.
+    pub(crate) allowed_hosts: Option<Vec<String>>,
 }
 
 /// A session's reviewer and what it is told a command can reach.
@@ -953,6 +984,13 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    // A helper that only reads could change files through a server that a job runs.
+    let sandbox_of_helpers = parts.sandbox.clone();
+    let sandbox = if parts.offers_jobs {
+        parts.sandbox.map(SessionSandbox::with_jobs)
+    } else {
+        parts.sandbox
+    };
     let snapshots = checkpoints.snapshots().cloned();
     let session = Session {
         checkpoints,
@@ -962,18 +1000,24 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             lines: parts.lines,
             events,
             unsent: VecDeque::new(),
+            hook_changes: None,
         },
         id: parts.id,
-        grants: parts
-            .sandbox
+        grants: sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         mask,
         files,
-        shell: match &parts.sandbox {
+        shell: match &sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
-            None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs.clone()),
+            None => Shell::new(
+                parts.workspace.clone(),
+                parts.hidden_env.clone(),
+                outputs.clone(),
+            ),
         },
+        hidden_env: parts.hidden_env,
+        sandbox: sandbox_of_helpers,
         gate: parts.gate,
         limits: parts.limits,
         model: parts.model,
@@ -983,7 +1027,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         person: parts.person,
         inbox: Inbox {
             jobs: SessionJobs::new(
-                parts.sandbox.filter(|_| parts.offers_jobs),
+                sandbox.filter(|_| parts.offers_jobs),
                 snapshots,
                 parts.workspace.clone(),
                 outputs,
@@ -1001,14 +1045,16 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         },
         workspace: parts.workspace,
         prompt: last_prompt,
-        prompt_started: Timestamp::UNIX_EPOCH,
+        prompt_started: Duration::ZERO,
         opened: parts.clock.now(),
         clock: parts.clock,
         started: parts.started,
         added_tools: parts.added_tools,
         hooks: parts.hooks,
     };
-    session.allow_recorded_hosts();
+    if let Some(hosts) = parts.allowed_hosts {
+        session.shell.allow_only_hosts(&hosts);
+    }
     (session, events_receiver, commands_sender)
 }
 
@@ -1151,6 +1197,11 @@ pub(crate) struct Session<C, M> {
     log: Log,
     id: String,
     shell: Shell,
+    /// The sandbox that a helper's is made from, or none in the `outside` setting. The shell's reaches
+    /// the ports of background jobs besides, in a session that has them.
+    sandbox: Option<SessionSandbox>,
+    /// Variables taken out of every command's environment.
+    hidden_env: Vec<String>,
     workspace: PathBuf,
     gate: CallGate,
     limits: Limits,
@@ -1164,7 +1215,9 @@ pub(crate) struct Session<C, M> {
     person: PersonAt,
     inbox: Inbox<C>,
     prompt: u32,
-    prompt_started: Timestamp,
+    /// When the prompt started, by the time the machine was awake. It moves on by each time that
+    /// does not count.
+    prompt_started: Duration,
     /// When this process took the session on.
     opened: Timestamp,
     /// When line 0 was written. A script file changed since was changed in this session.
@@ -1188,6 +1241,8 @@ struct Log {
     /// Events not yet passed to the client, oldest first. A step that runs while the client
     /// is behind leaves its events here, so a slow client never holds up a command or a cancel.
     unsent: VecDeque<Event>,
+    /// Where to tell of each hook the user switches while a helper runs, which has them too.
+    hook_changes: Option<UnboundedSender<Vec<SwitchedHook>>>,
 }
 
 impl Log {
@@ -1201,6 +1256,12 @@ impl Log {
     /// Writes a line to the record and queues its event, without waiting for the client.
     fn write_now(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
         let line = self.record.append(clock.now(), entry)?;
+        if let (Some(helper), Entry::SessionChanged(change)) = (&self.hook_changes, &line.entry)
+            && !change.hooks.is_empty()
+        {
+            // It fails only once the helper has ended.
+            let _ = helper.send(change.hooks.clone());
+        }
         self.lines.push(line.clone());
         self.unsent.push_back(Event::Recorded(line));
         Ok(())
@@ -1393,8 +1454,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         number: u32,
         kept: KeptMessage,
     ) -> Result<EndReason, SessionError> {
+        self.start_prompt(number, kept).await?;
+        self.run_turns(1).await
+    }
+
+    /// Starts the prompt with this number and writes its first line.
+    async fn start_prompt(&mut self, number: u32, kept: KeptMessage) -> Result<(), SessionError> {
         self.prompt = number;
-        self.prompt_started = self.clock.now();
+        self.prompt_started = self.clock.awake();
         // A cancel taken in while the last prompt ran, after its last step, was meant for it.
         self.inbox.cancel_waiting = false;
         self.write(Entry::PromptStarted {
@@ -1402,8 +1469,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             text: kept.text,
             attached: kept.attached,
         })
-        .await?;
-        self.run_turns(1).await
+        .await
     }
 
     /// Writes the `session_resumed` line and those of the jobs that were cut off, sets the user's check
@@ -1417,6 +1483,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
+        self.write_cut_off_helpers().await?;
         self.set_check(check).await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
@@ -1433,6 +1500,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
+        self.write_cut_off_helpers().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;
@@ -1491,7 +1559,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Step::EndPrompt { end, .. } if self.owes_a_check(&end) => {
                 let prompt = self.prompt;
                 self.write(kept.during(prompt)).await?;
-                self.prompt_started = self.clock.now();
+                self.prompt_started = self.clock.awake();
                 self.run_turns(last_turn(&self.log.lines) + 1).await
             }
             Step::EndPrompt { prompt, end } => {
@@ -1520,7 +1588,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Takes the step a resume worked out and carries the prompt on from there.
     async fn carry_on(&mut self, step: Step) -> Result<EndReason, SessionError> {
         // The prompt's time starts again in each process.
-        self.prompt_started = self.clock.now();
+        self.prompt_started = self.clock.awake();
         match step {
             Step::NewPrompt { number, text } => self.run_prompt(number, text.into()).await,
             Step::EndPrompt { prompt, end } => {
@@ -1999,6 +2067,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             return Ok(ends);
         }
         match call.checked {
+            Checked::Shell { .. } | Checked::Edit { .. } if !self.offers(&call.name) => {
+                let text = self.no_such_tool(&call.name);
+                self.write(finished(call.id, ToolStatus::Rejected, text))
+                    .await?;
+                Ok(None)
+            }
             Checked::Rejected(reason) => {
                 self.write(finished(call.id, ToolStatus::Rejected, reason))
                     .await?;
@@ -2060,30 +2134,27 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             GateStep::Run => Vec::new(),
             GateStep::Ask(findings) => findings,
             GateStep::Refuse(text) => {
-                self.write(finished(
-                    call_id.to_owned(),
-                    ToolStatus::RefusedByBoundary,
-                    text,
-                ))
-                .await?;
+                self.refuse(call_id, text).await?;
                 return Ok(ControlFlow::Break(None));
             }
         };
         // Whether a command that loses files can be undone is known once the snapshot
-        // before it was tried.
+        // before it was tried, which can lack a part of the workspace.
         let mut before = None;
+        let mut unsaved = Vec::new();
         let losses = self.losses_to_ask_about(command);
         if !losses.is_empty() {
-            before = match self.checkpoint_before(Some(call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            before = match self.checkpoint_before(Some(call_id), &losses).await? {
+                Before::Ready { snapshot, lost } => {
+                    unsaved = lost;
+                    snapshot
+                }
                 Before::Ended(end) => {
                     let over = self.end_before(call_id.to_owned(), end).await?;
                     return Ok(ControlFlow::Break(over));
                 }
             };
-            if before.is_none() {
-                findings.extend_from_slice(&losses);
-            }
+            findings.extend_from_slice(&unsaved);
         }
         let shown = if findings.is_empty() {
             None
@@ -2104,8 +2175,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(shown)
         };
         if before.is_none() {
-            before = match self.checkpoint_before(Some(call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            before = match self.checkpoint_before(Some(call_id), &losses).await? {
+                Before::Ready { snapshot, lost } => {
+                    unsaved = lost;
+                    snapshot
+                }
                 Before::Ended(end) => {
                     let over = self.end_before(call_id.to_owned(), end).await?;
                     return Ok(ControlFlow::Break(over));
@@ -2118,14 +2192,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .as_ref()
                 .is_some_and(|shown| shown.findings.contains(loss))
         };
-        if before.is_none() && !losses.iter().all(was_shown) {
+        if !unsaved.iter().all(was_shown) {
             let text = REFUSED_LOSS_NOT_SHOWN.to_owned();
-            self.write(finished(
-                call_id.to_owned(),
-                ToolStatus::RefusedByBoundary,
-                text,
-            ))
-            .await?;
+            self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
         // From here until the command has ended, no job may change a file that somebody looked at
@@ -2146,21 +2215,22 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .await
         {
             self.inbox.jobs.go_on();
-            self.write(finished(
-                call_id.to_owned(),
-                ToolStatus::RefusedByBoundary,
-                text,
-            ))
-            .await?;
+            self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
         Ok(ControlFlow::Continue(before))
     }
 
+    /// Ends a call that the boundary refuses with `text` as its result.
+    async fn refuse(&mut self, call_id: &str, text: String) -> Result<(), SessionError> {
+        let status = ToolStatus::RefusedByBoundary;
+        self.write(finished(call_id.to_owned(), status, text)).await
+    }
+
     /// What a question says about files of the workspace that `command` would lose. Empty when it
     /// loses none or the user chose to go without checkpoints. A checkpoint may still bring the
     /// files back.
-    fn losses_to_ask_about(&self, command: &str) -> Vec<Finding> {
+    fn losses_to_ask_about(&self, command: &str) -> Vec<WorkspaceLoss> {
         if !self.checkpoints.asks_before_loss {
             return Vec::new();
         }
@@ -2204,7 +2274,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     asked_at,
                     reviewed,
                 } => {
-                    let from = self.clock.now();
+                    let spent = self.prompt_time();
                     let decided = match &call.checked {
                         Checked::Shell { .. } | Checked::Job { .. } | Checked::Other { .. }
                             if self.gate.when_asked == WhenAsked::Ask =>
@@ -2229,7 +2299,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                             });
                         }
                     };
-                    self.leave_out_of_prompt_time(self.since(from));
+                    self.go_on_from_prompt_time(spent);
                     asked = Asked::AnsweredOnResume {
                         findings,
                         script_files,
@@ -2285,6 +2355,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let decided = match self.gate.when_asked {
             WhenAsked::Allow => (Decision::Allowed, DecidedBy::AllowSetting),
             WhenAsked::Refuse => (Decision::Refused, DecidedBy::RefuseSetting),
@@ -2301,7 +2372,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let shown = Shown {
             findings,
             script_files,
@@ -2744,9 +2815,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let asked_at = self.clock.now();
+        let spent = self.prompt_time();
         let (decision, decided_by) = self.wait_for_person(call_id).await?;
         let waited = self.since(asked_at);
-        self.leave_out_of_prompt_time(waited);
+        self.go_on_from_prompt_time(spent);
         let allowed = match decision {
             Decision::Allowed => self.allow_hosts(hosts),
             Decision::Refused => Vec::new(),
@@ -2877,8 +2949,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 return Ok(None);
             }
         };
-        let before = match self.checkpoint_before(Some(&call_id)).await? {
-            Before::Ready(snapshot) => snapshot,
+        let before = match self.checkpoint_before(Some(&call_id), &[]).await? {
+            Before::Ready { snapshot, .. } => snapshot,
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
@@ -2960,10 +3032,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when it
-    /// is none, once the process's first one has ended. Each failure gets its line, and the call goes on without a snapshot. The
-    /// prompt's time runs meanwhile.
-    async fn checkpoint_before(&mut self, call_id: Option<&str>) -> Result<Before, SessionError> {
+    /// Takes the snapshot just before the call `call_id` starts, or a run of the user's check when
+    /// it is none, once the process's first one has ended. Each failure gets its line, and the call
+    /// goes on without a snapshot. The prompt's time runs meanwhile. `losses` are what the call
+    /// would lose for good.
+    async fn checkpoint_before(
+        &mut self,
+        call_id: Option<&str>,
+        losses: &[WorkspaceLoss],
+    ) -> Result<Before, SessionError> {
         let left = self.limits.time_left(self.prompt_time());
         let Session {
             checkpoints,
@@ -2995,16 +3072,34 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             inbox,
             log,
             prompt,
+            workspace,
             ..
         } = self;
-        let taking = in_time(checkpoints.take(&*clock), left, &*clock);
-        let taken = match unless_cancelled(taking, inbox, log, &*clock, *prompt).await? {
+        let taking = async {
+            let taken = checkpoints.take(&*clock).await;
+            let not_known = match &taken {
+                Some(Ok(snapshot)) if !losses.is_empty() => {
+                    checkpoints.not_known(snapshot, &*clock).await
+                }
+                _ => None,
+            };
+            (taken, not_known)
+        };
+        let taking = in_time(taking, left, &*clock);
+        let taken = unless_cancelled(taking, inbox, log, &*clock, *prompt).await?;
+        let (taken, not_known) = match taken {
             None => return Ok(Before::Ended(EndReason::Cancelled)),
             Some(None) => return Ok(Before::Ended(EndReason::TimeCap)),
             Some(Some(taken)) => taken,
         };
+        let lost = losses.iter().filter(|loss| {
+            // Nothing is known to be saved when the snapshot can't be asked.
+            let not_known = not_known.as_ref();
+            not_known.is_none_or(|not_known| loss.may_reach(not_known, workspace))
+        });
+        let lost = findings_of(lost);
         let snapshot = self.snapshot_or_line(call_id, taken).await?;
-        Ok(Before::Ready(snapshot))
+        Ok(Before::Ready { snapshot, lost })
     }
 
     /// Takes the snapshot just after the call `call_id` ended, or a run of the user's check when it
@@ -3157,14 +3252,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Calls the model until it replies, the failure is not worth another try, the attempts run
-    /// out, the prompt's time would run out during the wait, or the prompt is cancelled.
+    /// Calls the model until it replies, the failure is not worth another try, the attempts and the
+    /// time to wait for the model run out, the prompt's time would run out during the wait, or the prompt is cancelled.
     async fn call_with_retries(
         &mut self,
         request: &ModelRequest,
         turn: u32,
     ) -> Result<CallOutcome, SessionError> {
         let mut attempt = 1;
+        // When the first attempts were used up, by the clock that stands still while the machine
+        // sleeps.
+        let mut used_up_at = None;
         loop {
             let Attempt { ended, usage } = self.call_once(request, turn, attempt).await?;
             let failure = match ended {
@@ -3183,7 +3281,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let time_left = self.limits.time_left(self.prompt_time());
             let shorten_first =
                 failure == ModelFailure::ContextTooLong && can_shorten(&self.log.lines);
-            let (wait, ends) = match retry_wait(&failure, attempt, spread) {
+            let mut patience = self.limits.wait_for_model();
+            if attempt >= MAX_ATTEMPTS {
+                let now = self.clock.awake();
+                let waited = now.saturating_sub(*used_up_at.get_or_insert(now));
+                patience = patience.saturating_sub(waited);
+            }
+            let (wait, ends) = match retry_wait(&failure, attempt, spread, patience) {
                 // A failed attempt can be billed, so it can use up the cost cap too.
                 Some(wait) if wait < time_left => match self.cap_after(usage.as_ref()) {
                     Some(cap) => (None, Some(cap)),
@@ -3337,6 +3441,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             end: end.clone(),
             prompt_totals,
             session_totals,
+            helper_totals: helper_totals(&self.log.lines).map(Box::new),
+            open_findings: Vec::new(),
         })
         .await?;
         Ok(end)
@@ -3353,16 +3459,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
+    /// How long the prompt has run. Time in which the machine slept is not in it.
     fn prompt_time(&self) -> Duration {
-        self.since(self.prompt_started)
+        self.clock.awake().saturating_sub(self.prompt_started)
     }
 
-    /// Moves the prompt's start on by `waited`, so time spent on a question does not count.
-    fn leave_out_of_prompt_time(&mut self, waited: Duration) {
-        self.prompt_started = self
-            .prompt_started
-            .checked_add(waited)
-            .unwrap_or(self.prompt_started);
+    /// Goes on from `spent`, the prompt's time when a question was asked, so that the wait for its
+    /// answer does not count.
+    fn go_on_from_prompt_time(&mut self, spent: Duration) {
+        self.prompt_started = self.clock.awake().saturating_sub(spent);
     }
 
     /// The time since `then`. A clock stepped back counts as no time.
@@ -3434,6 +3539,9 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::CheckFinished { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. }
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. }
+            | Entry::Inspected { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -3701,7 +3809,11 @@ struct EditMade {
 /// What came of the snapshot before a call.
 enum Before {
     /// The call can start, with this snapshot before it, or none when none was taken.
-    Ready(Option<String>),
+    Ready {
+        snapshot: Option<String>,
+        /// What a question says of the files that the call would lose and the snapshot lacks.
+        lost: Vec<Finding>,
+    },
     /// The prompt ends for this reason, and the call does not start.
     Ended(EndReason),
 }
@@ -3929,6 +4041,7 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     return Some(WhileIdle::Line(changed(change)));
                 }
                 Some(Command::Rewind(to)) => return Some(WhileIdle::Rewind(to)),
+                Some(Command::StopJob(job)) => self.jobs.stop_for_the_user(job),
                 Some(Command::WriteNotesFor(change)) => {
                     return Some(WhileIdle::NotesFor(change));
                 }
@@ -3967,8 +4080,11 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
                     self.asked_to_compact = Some(AskedToCompact { keep });
                     continue;
                 }
-                // No question is open before the prompt is carried on.
-                Some(Command::Decide { .. } | Command::WriteNotesFor(_)) => continue,
+                // No question is open before the prompt is carried on. And a session that was just
+                // opened again has no job, since none outlives its process.
+                Some(Command::Decide { .. } | Command::WriteNotesFor(_) | Command::StopJob(_)) => {
+                    continue;
+                }
                 Some(Command::Close) | None => return None,
             };
             return Some(WithCutOff::Choice(choice));
@@ -3995,6 +4111,10 @@ impl<C: Clock + Clone + 'static> Inbox<C> {
             Command::Close => {
                 self.closing = true;
                 Some(Arrival::Cancel)
+            }
+            Command::StopJob(job) => {
+                self.jobs.stop_for_the_user(job);
+                None
             }
             Command::Decide { call_id, decision } => Some(Arrival::Decide { call_id, decision }),
             Command::Change(change) => Some(Arrival::Line(changed(change))),

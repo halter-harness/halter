@@ -29,12 +29,18 @@ use crate::support::within_3_seconds;
 
 mod killed;
 mod pause;
+#[cfg(target_os = "linux")]
+mod ports;
 mod rewind;
 
 use self::killed::kill_before_an_end;
 
 /// How long a start waits for a job that runs on.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
+
+/// How long a start waits for a job whose ports don't answer.
+#[cfg(target_os = "linux")]
+const PORTS_LOOK: Duration = Duration::from_secs(30);
 
 /// A job that prints `up`, waits until something is written to the file `gate`, prints that and
 /// ends with exit code 3.
@@ -413,6 +419,42 @@ async fn a_stopped_job_is_gone_when_the_call_returns() {
 }
 
 #[tokio::test]
+async fn the_user_can_stop_a_job_while_the_model_waits_for_it_and_while_no_prompt_runs() {
+    let scratch = Scratch::new();
+    let replies = vec![
+        start_job(LASTING),
+        start_job(LASTING),
+        wait(1),
+        done(),
+        done(),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    open.ask("do it").await;
+    open.let_start(2).await;
+    open.waiting().await;
+    // No job has this number, so nothing comes of it.
+    send(&open.session, Command::StopJob(7)).await;
+    send(&open.session, Command::StopJob(1)).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    let result = &completed(&scratch)[2];
+    assert!(result.contains("was stopped by the user after"), "{result}");
+
+    send(&open.session, Command::StopJob(2)).await;
+    open.line(|entry| matches!(entry, Entry::JobEnded { .. }))
+        .await;
+    let stopped = JobEnding::StoppedByUser;
+    assert_eq!(endings(&scratch), [(1, stopped.clone()), (2, stopped)]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    let request = open.model.requests().pop().unwrap();
+    let line = told(&request)
+        .into_iter()
+        .rfind(|text| text.starts_with("Halter:"));
+    assert!(line.unwrap().contains("job 2 (") && line.unwrap().contains("stopped by the user"));
+    open.close().await;
+}
+
+#[tokio::test]
 async fn a_wait_ends_when_its_text_appears() {
     let scratch = Scratch::new();
     let command = "mkfifo gate; echo up; read -r word < gate; echo ready; exec sleep 1000";
@@ -421,12 +463,24 @@ async fn a_wait_ends_when_its_text_appears() {
     open.ask("do it").await;
     open.let_start(1).await;
     open.result().await;
+    let time = open.clock.advance_through_sleep(Duration::from_secs(1));
+    within_3_seconds(time).await;
+    // The machine sleeps during the wait, and the job with it.
+    open.clock.advance_asleep(Duration::from_hours(8));
     fs::write(scratch.0.join("work/gate"), "go\n").unwrap();
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
 
+    let took = scratch
+        .lines()
+        .into_iter()
+        .filter_map(|line| match line.entry {
+            Entry::ToolCallFinished { duration_ms, .. } => duration_ms,
+            _ => None,
+        });
+    assert_eq!(took.collect::<Vec<_>>()[1], 1_000);
     let waited = &completed(&scratch)[1];
-    let expected = "is running, 5s so far.\n\"ready\" appeared.\nOutput since the last result, all \
+    let expected = "is running, 6s so far.\n\"ready\" appeared.\nOutput since the last result, all \
         of it in $HALTER_OUTPUTS/job-1.txt:\nready\n";
     assert!(waited.ends_with(expected), "{waited}");
 }
@@ -560,7 +614,7 @@ async fn calls_that_fit_no_job_start_nothing_and_say_why() {
     );
     assert_eq!(
         results[1],
-        rejected("the input does not fit the job tool: start takes command and nothing else")
+        rejected("the input does not fit the job tool: start takes command, and may take ports")
     );
     assert_eq!(
         results[3],

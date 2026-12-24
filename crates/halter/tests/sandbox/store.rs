@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use halter_core::checkpoint_store::StoreError;
+use halter_core::checkpoint_store::changed_files::ToSnapshot;
 use halter_core::checkpoint_store::difference::{AtPath, Difference, SnapshotPair};
 use halter_core::checkpoint_store::git_program::{find_git, usable_version};
 use halter_core::checkpoint_store::serve_job::{CopyProgress, StorePaths};
@@ -150,10 +151,13 @@ async fn a_snapshot_on_a_copy_tells_how_far_it_is_when_thousands_of_files_change
     for number in 0..5_001 {
         fs::write(scratch.path(&format!("work/new/{number}")), "").unwrap();
     }
-    let at = [WorkspacePath::new("new").unwrap()];
+    let at = ToSnapshot {
+        changed: vec![WorkspacePath::new("new").unwrap()],
+        ..ToSnapshot::default()
+    };
     let mut heard = Vec::new();
     let mut hear = |progress| heard.push(progress);
-    let taken = jobs.snapshot_on_copy("s-1", "one", &at, &limits, &clock, &mut hear);
+    let taken = jobs.snapshot_on_copy("s-1", "one", at, &limits, &clock, &mut hear);
     assert!(taken.await.unwrap().is_some());
     let first = SnapshotProgress {
         stored: 0,
@@ -176,9 +180,12 @@ async fn a_copy_and_a_snapshot_on_it_work_in_the_sandbox_and_outside_it() {
         .zip(both_places(&scratch, &git, halter()))
     {
         jobs.open(&clock).await.unwrap();
-        let at = [WorkspacePath::new("a.txt").unwrap()];
+        let at = ToSnapshot {
+            changed: vec![WorkspacePath::new("a.txt").unwrap()],
+            ..ToSnapshot::default()
+        };
         let mut quiet = |_| panic!("only a long snapshot tells how far it is");
-        let early = jobs.snapshot_on_copy("s-1", program, &at, &limits, &clock, &mut quiet);
+        let early = jobs.snapshot_on_copy("s-1", program, at.clone(), &limits, &clock, &mut quiet);
         assert_eq!(early.await, Ok(None));
         let mut heard = Vec::new();
         let mut hear = |progress| heard.push(progress);
@@ -188,7 +195,7 @@ async fn a_copy_and_a_snapshot_on_it_work_in_the_sandbox_and_outside_it() {
         };
         assert!(group.is_whole && group.files == 1, "{group:?}");
         fs::write(scratch.path("work/a.txt"), program).unwrap();
-        let taken = jobs.snapshot_on_copy("s-1", program, &at, &limits, &clock, &mut quiet);
+        let taken = jobs.snapshot_on_copy("s-1", program, at.clone(), &limits, &clock, &mut quiet);
         let taken = taken.await.unwrap().unwrap();
         if let Some(before) = before.replace(taken.clone()) {
             let pair = SnapshotPair {

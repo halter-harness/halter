@@ -88,12 +88,15 @@ def passing_tries(jobs: Sequence[Job]) -> list[PassingTry]:
 def tasks_that_differ(jobs: Sequence[Job]) -> set[str]:
     """Return the tasks whose two arms passed a different number of times.
 
-    Raises JudgeFailed unless the jobs ran exactly two agents, one for each arm.
+    A run with one arm, whose tries are graded twice, has none. Raises JudgeFailed when the jobs
+    ran more than two agents.
     """
     trials = [trial for job in jobs for trial in job.trials]
     agents = sorted({trial.agent_name for trial in trials})
-    if len(agents) != 2:
-        raise JudgeFailed(f"the jobs ran {len(agents)} agents, not one for each of two arms")
+    if len(agents) > 2:
+        raise JudgeFailed(f"the jobs ran {len(agents)} agents, more than one for each of two arms")
+    if len(agents) < 2:
+        return set()
     passes = Counter((trial.task_name, trial.agent_name) for trial in trials if trial.reward == 1)
     tasks = {trial.task_name for trial in trials}
     return {task for task in tasks if passes[(task, agents[0])] != passes[(task, agents[1])]}

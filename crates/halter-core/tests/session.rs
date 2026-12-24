@@ -4,6 +4,10 @@
 mod checking;
 #[path = "session/compacting.rs"]
 mod compacting;
+#[path = "session/helpers.rs"]
+mod helpers;
+#[path = "session/inspecting.rs"]
+mod inspecting;
 
 use std::collections::HashSet;
 use std::fs;
@@ -106,6 +110,7 @@ fn limits() -> Limits {
         max_turns: 150,
         max_seconds: 7200,
         max_cost_usd: None,
+        wait_for_model_minutes: 0,
     }
 }
 
@@ -814,6 +819,7 @@ async fn the_cost_cap_ends_the_prompt_once_the_session_has_spent_it() {
     // tokens read at $0.05 and 300 written at $0.60 per million, which is $0.00098.
     let capped = Limits {
         max_cost_usd: Some(0.0019),
+        wait_for_model_minutes: 0,
         ..limits()
     };
     let script = vec![
@@ -1198,6 +1204,137 @@ async fn a_wait_that_would_outlast_the_prompts_time_is_not_started() {
     assert_eq!(model.requests().len(), 1);
 }
 
+#[tokio::test]
+async fn time_the_machine_slept_counts_against_no_limit() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![
+        Err(ModelFailure::RateLimited {
+            retry_after_ms: Some(1_000),
+        }),
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", &ready.then_sleep())],
+        ),
+        done("never sent"),
+    ]);
+    let short = Limits {
+        max_seconds: 100,
+        ..limits()
+    };
+    let mut running = Running::start(&scratch, short, &clock, model);
+
+    running
+        .line_where(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    clock.advance_asleep(Duration::from_hours(8));
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(1))).await;
+    ready.closed().await;
+    // All of the prompt's time but the one second is left to the command.
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(99))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert_eq!(ended.results()[0].1, ToolStatus::TimedOut);
+}
+
+/// Lets each wait for the model pass, and gives the waits in milliseconds. The machine sleeps for
+/// 8 hours in the middle of the seventh.
+async fn wait_for_the_model(running: &mut Running, clock: &ManualClock) -> Vec<u64> {
+    let mut waits = Vec::new();
+    loop {
+        let line = running
+            .line_where(|entry| {
+                matches!(
+                    entry,
+                    Entry::ModelCallFailed { .. }
+                        | Entry::AssistantMessage { .. }
+                        | Entry::PromptEnded { .. }
+                )
+            })
+            .await;
+        let Entry::ModelCallFailed {
+            retry_in_ms: Some(wait),
+            ..
+        } = line.entry
+        else {
+            return waits;
+        };
+        waits.push(wait);
+        if waits.len() == 7 {
+            clock.advance_asleep(Duration::from_hours(8));
+        }
+        within_3_seconds(clock.advance_through_sleep(Duration::from_millis(wait))).await;
+    }
+}
+
+fn waits_an_hour() -> Limits {
+    Limits {
+        wait_for_model_minutes: 60,
+        ..limits()
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_goes_on_after_an_outage_of_40_minutes_and_a_sleep_of_8_hours() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let kinds = [
+        ModelFailure::ConnectionLost,
+        ModelFailure::ServerError,
+        ModelFailure::Overloaded,
+        ModelFailure::Stalled,
+    ];
+    let outage = kinds.into_iter().cycle().take(17).map(Err);
+    let model = ScriptedModel::new(outage.chain([done("done")]).collect());
+    let mut running = Running::start(&scratch, waits_an_hour(), &clock, model.clone());
+
+    let waits = wait_for_the_model(&mut running, &clock).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(model.requests().len(), 18);
+    let waited: u64 = waits.iter().sum();
+    assert!(waited >= 40 * 60_000, "waited only {waited} ms");
+    assert!(waits.iter().all(|wait| *wait <= 5 * 60_000), "{waits:?}");
+}
+
+#[tokio::test]
+async fn an_outage_past_the_wait_ends_the_prompt_with_the_models_failure() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let model = ScriptedModel::new(vec![Err(ModelFailure::ServerError); 100]);
+    let mut running = Running::start(&scratch, waits_an_hour(), &clock, model);
+
+    let waits = wait_for_the_model(&mut running, &clock).await;
+    let ended = running.end().await;
+
+    let failure = ModelFailure::ServerError;
+    assert_eq!(ended.end, EndReason::ModelError { failure });
+    // The hour starts once the fifth attempt has failed, and the last try comes at its end.
+    let after_the_fifth: u64 = waits[4..].iter().sum();
+    assert_eq!(after_the_fifth, 60 * 60_000);
+}
+
+#[tokio::test]
+async fn a_wait_for_the_model_ends_with_the_prompts_time() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let model = ScriptedModel::new(vec![Err(ModelFailure::ServerError); 100]);
+    let ten_minutes = Limits {
+        max_seconds: 600,
+        ..waits_an_hour()
+    };
+    let mut running = Running::start(&scratch, ten_minutes, &clock, model);
+
+    let waits = wait_for_the_model(&mut running, &clock).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert!(waits.iter().sum::<u64>() < 600_000, "{waits:?}");
+}
+
 /// A named pipe a command writes to, so a test can tell when the command got somewhere.
 struct NamedPipe(PathBuf);
 
@@ -1451,6 +1588,7 @@ async fn a_failed_attempt_that_uses_up_the_cost_cap_is_not_tried_again() {
     let scratch = Scratch::new();
     let capped = Limits {
         max_cost_usd: Some(0.0005),
+        wait_for_model_minutes: 0,
         ..limits()
     };
     let model = BilledModel {
@@ -1576,6 +1714,7 @@ async fn a_reply_with_no_token_counts_has_no_cost_and_the_prompt_goes_on_without
 async fn with_a_cost_cap_a_reply_with_no_token_counts_ends_the_prompt_after_its_calls() {
     let capped = Limits {
         max_cost_usd: Some(10.0),
+        wait_for_model_minutes: 0,
         ..limits()
     };
     let script = vec![
@@ -1869,6 +2008,7 @@ async fn a_cap_of_zero_allows_no_turn() {
         (
             Limits {
                 max_cost_usd: Some(0.0),
+                wait_for_model_minutes: 0,
                 ..limits()
             },
             EndReason::CostCap,
@@ -2423,6 +2563,7 @@ async fn a_session_with_a_cost_cap_does_not_go_on_with_a_model_without_prices() 
         .unwrap();
     let capped = Limits {
         max_cost_usd: Some(100.0),
+        wait_for_model_minutes: 0,
         ..limits()
     };
 

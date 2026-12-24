@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use halter_core::checkpoint_store::changed_files::take_snapshot_of_changes;
+use halter_core::checkpoint_store::changed_files::{ToSnapshot, take_snapshot_of_changes};
 use halter_core::checkpoint_store::snapshot_note::LeftOutReason;
 use halter_core::checkpoint_store::store_folder::{make_store_folder, prepare_store};
 use halter_core::checkpoints::CheckpointFailure;
@@ -34,10 +34,14 @@ impl Project {
         base: &str,
         paths: &[WorkspacePath],
     ) -> Result<Option<String>, CheckpointFailure> {
+        let paths = ToSnapshot {
+            changed: paths.to_vec(),
+            ..ToSnapshot::default()
+        };
         let git = self.on_work();
         let mut quiet = |_| panic!("only a long snapshot tells how far it is");
         let coverage = &self.coverage;
-        take_snapshot_of_changes(&git, session, base, paths, coverage, now, &mut quiet)
+        take_snapshot_of_changes(&git, session, base, &paths, coverage, now, &mut quiet)
     }
 
     fn changes(&self, base: &str, paths: &[&str]) -> String {
@@ -47,8 +51,8 @@ impl Project {
         id.expect("the store has the snapshot before it")
     }
 
-    /// Fails unless the snapshot `id` says of the workspace what one of the whole of it does that
-    /// an empty store takes.
+    /// Fails unless the snapshot `id` says of all that it knows what one of the whole workspace
+    /// does that an empty store takes, and holds nothing else.
     pub(crate) fn assert_is_whole(&self, id: &str, after: &str) {
         let whole = Project {
             root: self.root.join("other"),
@@ -61,9 +65,18 @@ impl Project {
         prepare_store(&whole.store_git()).expect("the store can be made");
         let expected = whole.snapshot();
         let held = self.held(id);
-        assert_eq!(held, whole.held(&expected), "{after}");
-        let (note, expected) = (self.note(id), whole.note(&expected));
-        assert_eq!(note.left_out, expected.left_out, "{after}");
+        let note = self.note(id);
+        let is_known = |path: &WorkspacePath| !note.not_known.holds(path);
+        let mut expected_held = whole.held(&expected);
+        expected_held
+            .retain(|name, _| WorkspacePath::new(name.clone()).is_some_and(|path| is_known(&path)));
+        assert_eq!(held, expected_held, "{after}");
+        let mut expected = whole.note(&expected);
+        expected.left_out.retain(|entry| is_known(&entry.path));
+        // A hidden path is named wherever it lies.
+        let mut left_out = note.left_out.clone();
+        left_out.retain(|entry| is_known(&entry.path));
+        assert_eq!(left_out, expected.left_out, "{after}");
         assert_eq!(note.repository, expected.repository, "{after}");
         for (name, (mode, _)) in held.into_iter().filter(|(_, held)| held.0 != "120000") {
             let path = WorkspacePath::new(name).expect("a stored name is sound");
@@ -92,11 +105,13 @@ pub(crate) struct Changer<'a> {
     pub(crate) project: &'a Project,
     pub(crate) numbers: Numbers,
     pub(crate) changed: BTreeSet<WorkspacePath>,
+    /// Whether it gives files more names too, and writes through one of them.
+    pub(crate) gives_names: bool,
 }
 
 impl Changer<'_> {
     /// A path of up to three parts from a few names, so that most meet one another.
-    fn any_path(&mut self) -> PathBuf {
+    pub(crate) fn any_path(&mut self) -> PathBuf {
         // On a Mac's disk this is git's own folder, and at the top it says what is ignored.
         const OTHER_GIT: &str = if cfg!(target_os = "macos") {
             "GIT"
@@ -146,7 +161,7 @@ impl Changer<'_> {
     pub(crate) fn change(&mut self) -> String {
         let (one, other) = (self.any_path(), self.any_path());
         let work = &self.project.work;
-        match self.numbers.below(12) {
+        match self.numbers.below(if self.gives_names { 16 } else { 12 }) {
             0..=4 => {
                 self.make_room(&one);
                 if work.join(&one).is_dir() {
@@ -198,6 +213,29 @@ impl Changer<'_> {
                 self.note(&one.join(".git/HEAD"));
                 format!("make a repository of {}", one.display())
             }
+            12 | 13 => {
+                if one.starts_with(&other) || other.starts_with(&one) || !work.join(&one).is_file()
+                {
+                    return "nothing".to_owned();
+                }
+                self.make_room(&other);
+                self.remove(&other);
+                // The watch tells only of the new name.
+                if fs::hard_link(work.join(&one), work.join(&other)).is_ok() {
+                    self.note(&other);
+                }
+                format!("name {} {} too", one.display(), other.display())
+            }
+            14 | 15 => {
+                let is_file = work.join(&one).symlink_metadata();
+                if !is_file.is_ok_and(|found| found.is_file()) {
+                    return "nothing".to_owned();
+                }
+                let contents = "y".repeat(self.numbers.below(12));
+                self.project.write(&one, contents);
+                self.note(&one);
+                format!("write through {}", one.display())
+            }
             _ => {
                 let rules = ["build/\n*.log\n!keep.log\n", "z\n", "", "/a/z\n"];
                 let folder = one.parent().unwrap_or(Path::new("")).to_owned();
@@ -225,6 +263,7 @@ fn assert_random_changes_are_whole(seed: u64, ignored_file_bytes: Option<u64>) {
         project: &project,
         numbers: Numbers(seed),
         changed: BTreeSet::new(),
+        gives_names: false,
     };
     let mut done = Vec::new();
     for _ in 0..6 {

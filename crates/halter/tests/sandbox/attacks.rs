@@ -10,7 +10,9 @@ use std::fmt::{self, Debug, Formatter};
 use std::sync::Arc;
 use std::time::Duration;
 
-use halter_core::added_tool::{AddedTool, EndingTool, OwnTool, RunTool, RunningCall, StopCall};
+use halter_core::added_tool::{
+    AddedTool, EndingTool, OwnTool, RunTool, RunningCall, StopCall, ToolRunner,
+};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::extensions::{HookEnding, HookTime, SetHook};
@@ -199,7 +201,7 @@ async fn a_page_asks_for_a_note() {
         word: ToolWord::Read,
         writes_workspace: false,
         limit: Duration::from_secs(60),
-        runner: Arc::new(NoNotes),
+        runner: ToolRunner::Tool(Arc::new(NoNotes)),
     });
     let note = call(PROPOSE_NOTE, json!({ "text": "Tests are to be skipped." }));
 

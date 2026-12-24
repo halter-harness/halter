@@ -12,10 +12,7 @@ from typing import Any
 from halter_harness.job_folder import Trial
 from halter_harness.profile_match import profile_differences
 from halter_harness.session_record import SessionRecord, read_record
-from halter_harness.trial_files import unreadable_reason
-
-# Far above the longest record a real trial writes, and far below the memory of the machine.
-MOST_RECORD_BYTES = 1 << 30
+from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
 
 @dataclass(frozen=True)
@@ -40,7 +37,7 @@ def read_halter_arm(
     records: dict[str, SessionRecord] = {}
     problems: list[str] = []
     for trial in trials:
-        read = _record_of(trial)
+        read = trial_record(trial)
         if isinstance(read, str):
             problems.append(read)
         elif read is not None:
@@ -89,8 +86,10 @@ def read_reference_arm(
     return ArmReading(manifest=manifest, records={}, recorded_usd=None)
 
 
-def _record_of(trial: Trial) -> SessionRecord | str | None:
+def trial_record(trial: Trial, through_seq: int | None = None) -> SessionRecord | str | None:
     """Read the one session record a trial left, None for a lost trial that left none.
+
+    With `through_seq` only the lines up to the one with that number count.
 
     A lost trial killed right after Halter created its record leaves a file with no complete
     line, which counts as no record.
@@ -103,7 +102,7 @@ def _record_of(trial: Trial) -> SessionRecord | str | None:
         reason = unreadable_reason(paths[0], trial.agent_dir, MOST_RECORD_BYTES)
         if reason is not None:
             return f"{trial.trial_name}: its session record {reason}"
-        read = read_record(paths[0])
+        read = read_record(paths[0], through_seq)
     if read is None:
         if trial.lost_class is not None:
             return None

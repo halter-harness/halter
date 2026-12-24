@@ -5,19 +5,29 @@ import json
 import sys
 import tomllib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from halter_harness.decision import Split
+from halter_harness.graded_twice_numbers import (
+    ALTERNATIVE,
+    ARMS,
+    GradedTwiceSettings,
+    graded_twice_numbers,
+)
 from halter_harness.planned_tasks import PlannedTask, planned_tasks
-from halter_harness.result_recompute import recomputed_problems
+from halter_harness.result_recompute import differences, recomputed_problems
+from halter_harness.result_settings import BOOTSTRAP_DRAWS, bootstrap_seed
 from halter_harness.split_rules import rows_outside_split, split_file_problems
 
 SCHEMA_FOLDER = "schema"
 SPLITS_FOLDER = "splits"
+GRADED_TWICE_NAME = "graded-twice.json"
 
 # Each plan version keeps its own schema, so a plan written before a new version stays valid.
 PLAN_SCHEMAS = {1: "plan-v1.schema.json", 2: "plan.schema.json"}
@@ -35,23 +45,32 @@ class Validators:
 
     plans: dict[int, Draft202012Validator]
     result: Draft202012Validator
+    graded_twice: Draft202012Validator
     split: Draft202012Validator
 
 
 def load_validator(schema_path: Path) -> Draft202012Validator:
     """Build a validator that also checks formats such as date-time and uri."""
-    schema = json.loads(schema_path.read_text())
+    return _validator(schema_path.read_text())
+
+
+# Checking a schema takes longer than checking a document against it, and one count needs each
+# schema several times.
+@cache
+def _validator(schema_text: str) -> Draft202012Validator:
+    schema = json.loads(schema_text)
     Draft202012Validator.check_schema(schema)
     return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
 def load_validators(schema_dir: Path) -> Validators:
-    """Load the plan schema of every version, the result schema and the split schema."""
+    """Load the plan schema of every version and the schemas of the results and the split."""
     return Validators(
         plans={
             version: load_validator(schema_dir / name) for version, name in PLAN_SCHEMAS.items()
         },
         result=load_validator(schema_dir / "result.schema.json"),
+        graded_twice=load_validator(schema_dir / "graded-twice.schema.json"),
         split=load_validator(schema_dir / "split.schema.json"),
     )
 
@@ -101,8 +120,8 @@ def measurement_problems(plan: dict[str, Any], label: str) -> list[str]:
 def split_file_of(plan: dict[str, Any]) -> str | None:
     """The split file a plan names, or None for a plan that names none.
 
-    Only a version 2 comparison has one: a task-check or measurement plan has no tasks table, and
-    a version 1 plan's tasks table names a dataset instead.
+    Only a version 2 comparison or run graded twice has one: a task-check or measurement plan has
+    no tasks table, and a version 1 plan's tasks table names a dataset instead.
     """
     tasks = plan.get("tasks")
     split_file = tasks.get("split_file") if isinstance(tasks, dict) else None
@@ -110,10 +129,15 @@ def split_file_of(plan: dict[str, Any]) -> str | None:
 
 
 def split_problems(
-    result: dict[str, Any], plan: dict[str, Any], experiments_dir: Path, validators: Validators
+    result: dict[str, Any],
+    plan: dict[str, Any],
+    experiments_dir: Path,
+    validators: Validators,
+    label: str,
+    arms: Sequence[str],
 ) -> list[str]:
     """Check that a result names the plan's split, that the file is unchanged, and its tasks."""
-    label, split_file, split = "result.json", plan["tasks"]["split_file"], result["split"]
+    split_file, split = plan["tasks"]["split_file"], result["split"]
     problems = []
     if split["file"] != split_file:
         problems.append(f"{label}: names split file {split['file']!r}, the plan {split_file!r}")
@@ -132,7 +156,7 @@ def split_problems(
             split_document, split["split"], plan["tasks"].get("tasks_per_benchmark")
         )
         problems += planned_task_problems(
-            result["task_rows"], planned, plan["tries_per_task"], label
+            result["task_rows"], planned, plan["tries_per_task"], label, arms
         )
     return problems
 
@@ -142,6 +166,7 @@ def planned_task_problems(
     planned: Sequence[PlannedTask],
     tries_per_task: int,
     label: str,
+    arms: Sequence[str],
 ) -> list[str]:
     """Name each planned task and arm without one row of the planned tries, and each extra task.
 
@@ -164,7 +189,7 @@ def planned_task_problems(
     problems += [
         f"{label}: has no row for {task.benchmark}/{task.name} in the {arm}"
         for task in planned
-        for arm in ("baseline", "candidate")
+        for arm in arms
         if (task.benchmark, task.name, arm) not in rows
     ]
     problems += [
@@ -195,12 +220,87 @@ def check_result_against_plan(
 
     Both must already fit their schemas.
     """
-    if split_file_of(plan) is None:
+    if plan.get("kind") != "comparison":
         return ["result.json: only a version 2 comparison plan can have a result"]
-    problems = split_problems(result, plan, experiments_dir, validators)
+    problems = split_problems(
+        result, plan, experiments_dir, validators, "result.json", ("baseline", "candidate")
+    )
     if result["claim"] != plan["claim"]:
         problems.append(f"result.json: claims {result['claim']!r}, the plan {plan['claim']!r}")
     return problems + arm_problems(result, plan) + recomputed_problems(result, "result.json")
+
+
+def alternative_gain(
+    plan: Mapping[str, Any], experiments_dir: Path, validators: Validators
+) -> float | list[str] | None:
+    """The alternative's gain from the earlier result a plan names, or None when it names none.
+
+    The earlier run may have used the development tasks, so a held-out run need not pay for the
+    alternative again. Returns why the earlier result can't stand in: it is missing or malformed,
+    has no alternative, or its plan ran another model, provider or snapshot.
+    """
+    name = plan.get("alternative_result")
+    if name is None:
+        return None
+    folder = experiments_dir / name
+    try:
+        earlier = json.loads((folder / GRADED_TWICE_NAME).read_text())
+        model = tomllib.loads((folder / "plan.toml").read_text())["model"]
+    except (OSError, ValueError, KeyError) as error:
+        return [f"{folder}: holds no gain of the alternative: {error!r}"]
+    problems = schema_errors(validators.graded_twice, earlier, f"{folder}/{GRADED_TWICE_NAME}")
+    if problems:
+        return problems
+    if ALTERNATIVE not in earlier["arms"]:
+        return [f"{folder}: holds no gain of the alternative: it had none"]
+    if model != plan["model"]:
+        return [f"{folder}: measured the alternative on {model}, not on {plan['model']}"]
+    return float(earlier["arms"][ALTERNATIVE]["gain"]["estimate"])
+
+
+def check_graded_twice(
+    result: dict[str, Any], plan: dict[str, Any], experiments_dir: Path, validators: Validators
+) -> list[str]:
+    """Check a graded-twice result against its schema, its plan and what its own rows give."""
+    label = GRADED_TWICE_NAME
+    problems = schema_errors(validators.graded_twice, result, label)
+    if problems:
+        return problems
+    if plan.get("kind") != "graded-twice":
+        return [f"{label}: only the plan of a run graded twice can have it"]
+    arms = [arm for arm in ARMS if arm in plan]
+    problems = split_problems(result, plan, experiments_dir, validators, label, arms)
+    if set(result["manifests"]) != set(arms):
+        return [*problems, f"{label}: holds other arms than the plan"]
+    problems += [
+        f"{label}: the {arm} ran another commit than the plan's"
+        for arm in arms
+        if result["manifests"][arm]["commit"] != plan[arm]["commit"]
+    ]
+    gain = alternative_gain(plan, experiments_dir, validators)
+    if isinstance(gain, list):
+        return problems + gain
+    settings = GradedTwiceSettings(
+        split=Split(plan["tasks"]["split"]),
+        bootstrap_seed=bootstrap_seed(result["plan_sha256"]),
+        bootstrap_draws=BOOTSTRAP_DRAWS,
+        alternative_gain=gain,
+    )
+    tool = result["tool"]
+    if (tool["bootstrap_seed"], tool["bootstrap_draws"]) != (
+        settings.bootstrap_seed,
+        settings.bootstrap_draws,
+    ):
+        problems.append(f"{label}: its seed and draws are not the ones the plan's hash gives")
+    try:
+        numbers = graded_twice_numbers(result["task_rows"], settings)
+    except ValueError as error:
+        return [*problems, f"{label}: its task rows can't be counted: {error}"]
+    written = {key: result[key] for key in numbers}
+    return problems + [
+        f"{label}: {path} differs from what its task rows give"
+        for path in differences(written, numbers, "")
+    ]
 
 
 def check_folder(folder: Path, experiments_dir: Path, validators: Validators) -> list[str]:
@@ -222,26 +322,32 @@ def check_folder(folder: Path, experiments_dir: Path, validators: Validators) ->
     if split_file is not None and not (experiments_dir / split_file).is_file():
         problems.append(f"{plan_path}: names split file {split_file}, which does not exist")
 
-    result_path = folder / "result.json"
-    if not result_path.is_file():
-        return problems
-
-    try:
-        result = json.loads(result_path.read_text())
-    except json.JSONDecodeError as error:
-        return [*problems, f"{result_path}: not valid JSON: {error}"]
-    result_errors = schema_errors(validators.result, result, str(result_path))
-    if result_errors:
-        return problems + result_errors
-
-    # The plan is frozen once a result exists: a change after the run would hide what was promised.
-    if result["plan_sha256"] != hashlib.sha256(plan_bytes).hexdigest():
-        problems.append(f"{plan_path}: changed after its result was recorded")
-    if problems:
+    checks = (
+        ("result.json", validators.result, check_result_against_plan),
+        (GRADED_TWICE_NAME, validators.graded_twice, check_graded_twice),
+    )
+    for name, validator, check_against_plan in checks:
+        result_path = folder / name
+        if not result_path.is_file():
+            continue
+        try:
+            result = json.loads(result_path.read_text())
+        except json.JSONDecodeError as error:
+            problems.append(f"{result_path}: not valid JSON: {error}")
+            continue
+        result_errors = schema_errors(validator, result, str(result_path))
+        if result_errors:
+            problems += result_errors
+            continue
+        # The plan is frozen once a result exists: a change after the run would hide what was
+        # promised.
+        if result["plan_sha256"] != hashlib.sha256(plan_bytes).hexdigest():
+            problems.append(f"{plan_path}: changed after its result was recorded")
         # The checks below read the plan's fields, which a plan with schema errors may lack.
-        return problems
-    found = check_result_against_plan(result, plan, experiments_dir, validators)
-    return [f"{folder}/{problem}" for problem in found]
+        if not problems:
+            found = check_against_plan(result, plan, experiments_dir, validators)
+            problems += [f"{folder}/{problem}" for problem in found]
+    return problems
 
 
 def check_splits(splits_dir: Path, validator: Draft202012Validator) -> list[str]:

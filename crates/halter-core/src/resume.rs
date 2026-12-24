@@ -4,6 +4,7 @@ use std::fs;
 use std::future::ready;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use jiff::Timestamp;
 
@@ -23,7 +24,7 @@ use crate::grant::Mask;
 use crate::hook::Hook;
 use crate::job_input::JOB;
 use crate::limits::Limits;
-use crate::manifest::{BuildInfo, Manifest, check_cost_cap};
+use crate::manifest::{BuildInfo, Manifest, Mode, check_cost_cap};
 use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason};
 use crate::more_tools::{MoreTools, manifest_now, system_prompt_now};
 use crate::person_at::PersonAt;
@@ -39,8 +40,8 @@ use crate::sandbox_setting::SandboxSetting;
 use crate::session::{
     Asked, OpenSessionHandle, Parts, Review, SessionError, SessionHandle, Shown, StartingCall,
     added_tools_in, boundary_with_sandbox, checks_finish, end_after, gate_environment,
-    granted_uses, hidden_keys, hooks_in, os_sandbox, review_setup, session_and_client, spawn,
-    spawn_open, workspace_folder,
+    granted_uses, hidden_keys, hooks_in, os_sandbox, recorded_allowed_hosts, review_setup,
+    session_and_client, spawn, spawn_open, workspace_folder,
 };
 use crate::session_boundary::session_boundary;
 use crate::session_checkpoints::CheckpointSetup;
@@ -461,7 +462,10 @@ fn take_over<C: Clock, M, T>(
             return Err(refused);
         }
     };
-    let hidden_env = hidden_keys(key_variables(&reopened.lines), review.as_ref());
+    let added_tools = added_tools_in(setting, std::mem::take(&mut setup.added_tools));
+    let keys = key_variables(&reopened.lines);
+    let hidden_env = hidden_keys(keys, review.as_ref(), &added_tools);
+    let sandbox = sandbox.map(|sandbox| sandbox.holding_back(&hidden_env));
     let boundary = changed_boundary(
         &manifest,
         &setup,
@@ -472,6 +476,7 @@ fn take_over<C: Clock, M, T>(
     let gate = CallGate {
         sandbox: setting,
         when_asked: setup.when_asked,
+        refuses_unreadable: false,
         rules: setup.policy.rules.clone(),
         environment: gate_environment(
             std::mem::take(&mut setup.gate_environment),
@@ -482,7 +487,6 @@ fn take_over<C: Clock, M, T>(
     let checkpoints = setup.checkpoints.for_a_record_of(manifest.schema_version);
     let recorded_checkpoints =
         (manifest.schema_version >= FIRST_VERSION_WITH_CHECKPOINTS).then(|| checkpoints.recorded());
-    let added_tools = added_tools_in(setting, setup.added_tools);
     let resumed = Entry::SessionResumed {
         halter: Box::new(setup.halter),
         bytes_cut: reopened.bytes_cut,
@@ -497,6 +501,7 @@ fn take_over<C: Clock, M, T>(
         .lines
         .first()
         .map_or(Timestamp::UNIX_EPOCH, |line| line.ts);
+    let allowed_hosts = Some(recorded_allowed_hosts(&reopened.lines));
     let parts = Parts {
         started,
         checkpoints,
@@ -519,6 +524,7 @@ fn take_over<C: Clock, M, T>(
         person: PersonAt::Nowhere,
         added_tools,
         hooks: hooks_in(setting, setup.hooks),
+        allowed_hosts,
     };
     Ok((parts, resumed, planned))
 }
@@ -739,7 +745,13 @@ pub(crate) struct InDoubt {
 /// The record must hold line 0. A prompt is taken only once the last prompt has ended, and a
 /// resume with no prompt needs an unfinished prompt to carry on. The last prompt is the last on
 /// the active path, and a new one gets a number no prompt of the record has had.
+///
+/// An inspection has no next step. Its prompt is the user's own words to another agent, so a model
+/// that got it would do the work again.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
+    if is_inspection(lines) {
+        return Err(SessionError::WasInspection);
+    }
     let message_unseen = message_unseen(lines);
     let record = lines;
     let new_number = last_prompt_number(lines) + 1;
@@ -769,6 +781,9 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
                     | Entry::CheckFinished { .. }
                     | Entry::JobStarted { .. }
                     | Entry::JobEnded { .. }
+                    | Entry::HelperStarted { .. }
+                    | Entry::HelperEnded { .. }
+                    | Entry::Inspected { .. }
                     | Entry::CheckpointFailed { .. }
                     | Entry::SessionChanged(_)
                     | Entry::HookFinished { .. }
@@ -815,6 +830,12 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
         in_doubt.hook_after_ended = hook_after_ended;
     }
     Ok(step)
+}
+
+fn is_inspection(lines: &[Line]) -> bool {
+    lines.first().is_some_and(|line| {
+        matches!(&line.entry, Entry::SessionStarted(manifest) if manifest.mode == Mode::Inspection)
+    })
 }
 
 /// Whether a hook that runs after a call has ended since the last call started.
@@ -959,6 +980,9 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) 
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
         | Entry::JobEnded { .. }
+        | Entry::HelperStarted { .. }
+        | Entry::HelperEnded { .. }
+        | Entry::Inspected { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -968,7 +992,7 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) 
     match last_attempt {
         // Whether a wait is due at all does not depend on the spread.
         Some(Some((failure, attempt)))
-            if retry_wait(failure, attempt, 0).is_none()
+            if retry_wait(failure, attempt, 0, Duration::ZERO).is_none()
                 && !(*failure == ModelFailure::ContextTooLong && can_shorten(record)) =>
         {
             Step::EndPrompt {
@@ -1234,6 +1258,8 @@ mod tests {
             end,
             prompt_totals: totals,
             session_totals: totals,
+            helper_totals: None,
+            open_findings: Vec::new(),
         }
     }
 
@@ -1323,6 +1349,7 @@ mod tests {
                 max_turns: 10,
                 max_seconds: 60,
                 max_cost_usd: None,
+                wait_for_model_minutes: 0,
             },
             boundary: None,
             checkpoints: None,

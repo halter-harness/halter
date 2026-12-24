@@ -532,7 +532,7 @@ fn taken(checked: QuoteChecked) -> (ReviewAnswer, Vec<String>) {
 /// `DENIALS_IN_A_ROW` reviews since its last allow, or `DENIALS_IN_A_SESSION` in all. A review
 /// with no answer neither adds to the row nor ends it. Reviews on a branch a rewind left count
 /// too, so a rewind can't be a way to ask again until the answer changes.
-pub(crate) fn reviewer_retired(lines: &[Line]) -> bool {
+pub fn reviewer_retired(lines: &[Line]) -> bool {
     let mut in_a_row = 0;
     let mut in_all = 0;
     for line in lines {
@@ -924,6 +924,7 @@ mod tests {
                     max_turns: 10,
                     max_seconds: 60,
                     max_cost_usd: None,
+                    wait_for_model_minutes: 0,
                 },
                 boundary: None,
                 checkpoints: None,

@@ -61,7 +61,7 @@ async fn run_checked(
 }
 
 /// The type of each line, as the record names it.
-fn types(lines: &[Line]) -> Vec<String> {
+pub(super) fn types(lines: &[Line]) -> Vec<String> {
     let name = |line| {
         serde_json::to_value(line).unwrap()["type"]
             .as_str()
@@ -227,8 +227,10 @@ async fn a_check_that_a_signal_ends_failed() {
     );
 }
 
-/// A check that fails at once before the work and hangs after it.
-const HANGS_AFTER_THE_WORK: &str = "test -f fixed && sleep 30";
+/// A check that fails at once before the work and hangs after it. bash turns into the `sleep`, since
+/// one that it is just starting can miss the signal that stops the check, and then only a kill after a
+/// wait that no test runs out ends it.
+const HANGS_AFTER_THE_WORK: &str = "test -f fixed && exec sleep 30";
 
 fn makes_it_hang() -> ScriptedModel {
     ScriptedModel::new(vec![runs("call_1", "touch fixed"), done("Fixed.")])

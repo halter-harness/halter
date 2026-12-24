@@ -17,7 +17,7 @@ use halter_core::receipt::{
 use halter_core::resume::{StoppedSession, reopen};
 use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::{FileContents, FileDifference, HeldFile};
-use halter_core::rewind::session_changes::SessionChanges;
+use halter_core::rewind::session_changes::{SessionChanges, recorded_changes};
 use halter_core::rewind_plan::Include;
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, open};
@@ -212,6 +212,30 @@ async fn a_file_that_changed_while_a_command_was_cut_off_is_only_named() {
     let text = fs::read_to_string(&record).expect("the session has a record");
     let cut_off: String = text.split_inclusive('\n').take(last + 1).collect();
     fs::write(&record, cut_off).expect("the record can be cut");
+
+    // Read as it is, the record can't say what the second command did.
+    let lines = scratch.lines();
+    let Entry::SessionStarted(manifest) = &lines[0].entry else {
+        panic!("the record starts with the manifest");
+    };
+    let store = real_store(&scratch, &clock()).await;
+    let setup = CheckpointSetup::On(Box::new(store));
+    let sessions = scratch.sessions();
+    let told = recorded_changes(manifest, &lines, &sessions, &setup, None, &clock()).await;
+    let told = told.expect("the store has the files");
+    let named: Vec<&str> = told
+        .files
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(
+        (named, told.calls_without_checkpoint),
+        (vec!["whole.txt"], 1)
+    );
+    let whole = recorded_changes(manifest, &lines[..last], &sessions, &setup, None, &clock()).await;
+    let whole = whole.expect("the store has the files");
+    assert_eq!(whole.calls_without_checkpoint, 0);
 
     let mut setup = resume_setup(&scratch, Policy::default(), WhenAsked::Refuse);
     let clock = setup.clock.clone();

@@ -10,11 +10,12 @@ mod disk_history;
 pub(crate) mod not_covered;
 pub mod other_calls;
 
+pub(crate) use disk_history::{ends_inside_a_change, latest_snapshot};
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter::successors;
 
 use crate::checkpoint_store::difference::{AtPath, Difference, PathChange, SnapshotPair};
-use crate::checkpoint_store::snapshot_note::lies_at_or_in;
 use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
@@ -219,8 +220,7 @@ pub(crate) async fn changed_by_session(
     jobs: &StoreJobs,
     clock: &impl Clock,
 ) -> Result<ChangedBySession, FilesUntouched> {
-    let latest =
-        disk_history::latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
+    let latest = latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
     let history = DiskHistory::since(lines, target, latest);
     let changes = compare_all(&history, &[], jobs, clock).await?;
     let include = Include {
@@ -281,9 +281,17 @@ fn changed_in<'a>(changes: &'a Changes, pair: &SnapshotPair) -> &'a [PathChange]
     changes.get(pair).map_or(&[], |found| &found.changes)
 }
 
-/// The places that one of a pair of snapshots did not know.
-fn not_known_in<'a>(changes: &'a Changes, pair: &SnapshotPair) -> &'a [WorkspacePath] {
-    changes.get(pair).map_or(&[], |found| &found.not_known)
+/// Whether one of a pair of snapshots did not know the whole workspace.
+fn knows_not_all(changes: &Changes, pair: &SnapshotPair) -> bool {
+    let found = changes.get(pair);
+    found.is_some_and(|found| !found.not_known.is_empty())
+}
+
+/// Whether one of a pair of snapshots did not know `path`.
+fn is_not_known(path: &WorkspacePath, changes: &Changes, pair: &SnapshotPair) -> bool {
+    changes
+        .get(pair)
+        .is_some_and(|found| found.not_known.holds(path))
 }
 
 /// Every pair of snapshots that the rule needs, each once. Two that are the same one count too: a
@@ -435,10 +443,9 @@ fn sort_out(
         }
     }
     // The session changed these where the first snapshot, or the last, did not know them.
-    let not_known = not_known_in(changes, &history.overall);
     let unsure = stories.into_iter().filter(|(path, story)| {
         let is_the_sessions = story.by_session || story.cut_off || story.by_a_job_or_others;
-        is_the_sessions && lies_at_or_in(path, not_known).is_some()
+        is_the_sessions && is_not_known(path, changes, &history.overall)
     });
     plan.left_alone
         .extend(unsure.map(|(path, _)| (path.clone(), LeftAloneReason::CoverageChanged)));
@@ -452,7 +459,7 @@ fn sort_out(
 fn may_be_the_sessions(path: &WorkspacePath, history: &DiskHistory, changes: &Changes) -> bool {
     history.stretches.iter().any(|stretch| match stretch.whose {
         Whose::Session(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => {
-            lies_at_or_in(path, not_known_in(changes, &stretch.between)).is_some()
+            is_not_known(path, changes, &stretch.between)
         }
         Whose::Others => false,
     })
@@ -502,8 +509,8 @@ fn stories<'a>(
             }
             // A new file can be one moved here from where nobody had looked. Nothing could put it
             // back there, so removing it here would lose it.
-            let may_be_moved = change.before == AtPath::Nothing
-                && !not_known_in(changes, &stretch.between).is_empty();
+            let may_be_moved =
+                change.before == AtPath::Nothing && knows_not_all(changes, &stretch.between);
             if may_be_moved || stored(&change.before).is_err() || stored(&change.after).is_err() {
                 story.stays = Some(LeftAloneReason::CoverageChanged);
             }
@@ -512,9 +519,7 @@ fn stories<'a>(
     for (path, story) in &mut stories {
         // Someone else can have changed it at a time when nobody looked.
         let mut unseen = history.stretches.iter();
-        if unseen
-            .any(|stretch| lies_at_or_in(path, not_known_in(changes, &stretch.between)).is_some())
-        {
+        if unseen.any(|stretch| is_not_known(path, changes, &stretch.between)) {
             story.stays = Some(LeftAloneReason::CoverageChanged);
         }
     }
@@ -522,9 +527,8 @@ fn stories<'a>(
         let OtherChanges::Between(pair) = &call.changed else {
             continue;
         };
-        let not_known = not_known_in(changes, pair);
         for (path, story) in &mut stories {
-            if lies_at_or_in(path, not_known).is_some() {
+            if is_not_known(path, changes, pair) {
                 story
                     .stays
                     .get_or_insert_with(|| LeftAloneReason::OtherSession {
@@ -618,6 +622,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::checkpoint_store::not_known::NotKnown;
     use crate::rewind_plan::disk_history::{RunEnd, Stretch};
 
     /// What a made-up snapshot holds: contents by path, with `?` for a path it does not cover.
@@ -635,6 +640,8 @@ mod tests {
         CallThatCannotWrite,
         CallThatNeverEnded(&'static str),
         CheckThatNeverEnded(&'static str),
+        /// These two lines of a helper.
+        Helper([Value; 2]),
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
         RewindWithNoSnapshotAfter(u64, &'static str),
@@ -664,6 +671,59 @@ mod tests {
         Timestamp::UNIX_EPOCH + SignedDuration::from_secs(i64::try_from(seq).unwrap())
     }
 
+    fn helper(role: &str, before: Option<&str>) -> Value {
+        let mut line = json!({"type": "helper_started", "helper": 1, "role": role, "model": "m",
+            "record": "helpers/1/record.jsonl"});
+        if let Some(before) = before {
+            line["workspace_before"] = json!(before);
+        }
+        line
+    }
+
+    fn inspected(after: &str, not_put_back: &[&str]) -> Value {
+        json!({"type": "inspected", "helper": 1, "points": [], "findings": [], "dropped": [],
+            "put_back": [], "not_put_back": not_put_back, "repository_moved": false,
+            "workspace_after": after})
+    }
+
+    fn check_started(before: &str) -> Value {
+        json!({"type": "check_started", "command": "make test", "workspace_before": before})
+    }
+
+    /// A line that changes nothing on the disk.
+    fn prompt() -> Value {
+        json!({"type": "prompt_started", "prompt": 1, "text": "Go"})
+    }
+
+    impl Did {
+        fn inspection(before: &str, after: &str) -> Did {
+            Did::Helper([helper("inspector", Some(before)), inspected(after, &[])])
+        }
+
+        /// One that changed a file that could not be put back.
+        fn inspection_that_left_a_change(before: &str, after: &str) -> Did {
+            Did::Helper([helper("inspector", Some(before)), inspected(after, &["x"])])
+        }
+
+        fn inspection_that_never_ended(before: &str) -> Did {
+            Did::Helper([helper("inspector", Some(before)), prompt()])
+        }
+
+        /// One whose last line comes later.
+        fn inspection_starts(before: &str) -> Did {
+            Did::Helper([prompt(), helper("inspector", Some(before))])
+        }
+
+        fn inspection_ends(after: &str) -> Did {
+            Did::Helper([inspected(after, &[]), prompt()])
+        }
+
+        /// An explorer runs, which has no snapshots.
+        fn explorer() -> Did {
+            Did::Helper([helper("explorer", None), prompt()])
+        }
+    }
+
     /// A record in which each thing the session did has two lines, after a line 0 that stands
     /// for all that came before.
     fn record(did: &[Did]) -> Vec<Line> {
@@ -673,7 +733,8 @@ mod tests {
         };
         let finished = |after: Option<&str>, late: bool| {
             json!({"type": "tool_call_finished", "call_id": "c", "status": "completed",
-                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0, "workspace_after": after, "closed_late": late})
+                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
+                "workspace_after": after, "closed_late": late})
         };
         let rewind = |target: u64, kind: &str, before: Option<&str>, after: Option<&str>, late| {
             let receipt: Value = serde_json::from_str(RECEIPT).unwrap();
@@ -685,7 +746,7 @@ mod tests {
             ]
         };
         let both = "files_and_conversation";
-        let prompt = json!({"type": "prompt_started", "prompt": 1, "text": "Go"});
+        let prompt = prompt();
         let resumed = json!({"type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
             "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
             "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null}});
@@ -712,12 +773,12 @@ mod tests {
             Did::Call(before, after) => [started(Some(before)), finished(Some(after), false)],
             Did::CutOffCall(before, after) => [started(Some(before)), finished(Some(after), true)],
             Did::Check(before, after) => [
-                json!({"type": "check_started", "command": "make test",
-                    "workspace_before": before}),
+                check_started(before),
                 json!({"type": "check_finished", "status": "completed", "output": "",
                     "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
                     "workspace_after": after}),
             ],
+            Did::Helper(ref lines) => lines.clone(),
             Did::CallWithNoSnapshotAfter(before) => [started(Some(before)), finished(None, false)],
             Did::CallWithNoSnapshot => [started(None), finished(None, false)],
             Did::CallThatCannotWrite => {
@@ -726,11 +787,7 @@ mod tests {
                 [started, finished(None, false)]
             }
             Did::CallThatNeverEnded(before) => [started(Some(before)), prompt.clone()],
-            Did::CheckThatNeverEnded(before) => [
-                json!({"type": "check_started", "command": "make test",
-                    "workspace_before": before}),
-                prompt.clone(),
-            ],
+            Did::CheckThatNeverEnded(before) => [check_started(before), prompt.clone()],
             Did::Rewind(target, before, after) => {
                 rewind(target, both, Some(before), Some(after), false)
             }
@@ -778,6 +835,7 @@ mod tests {
             .into_iter()
             .map(|path| WorkspacePath::new(path).unwrap())
             .collect();
+        let not_known = NotKnown::new(&not_known, &[]);
 
         let held = |files: Files| files.iter().copied().collect::<BTreeMap<_, _>>();
         let (before, after) = (held(before), held(after));
@@ -800,9 +858,7 @@ mod tests {
         let changes = paths
             .into_iter()
             .filter(|path| before.get(*path) != after.get(*path))
-            .filter(|path| {
-                lies_at_or_in(&WorkspacePath::new(**path).unwrap(), &not_known).is_none()
-            })
+            .filter(|path| !not_known.holds(&WorkspacePath::new(**path).unwrap()))
             .map(|path| PathChange {
                 path: WorkspacePath::new(*path).unwrap(),
                 before: said(before.get(path)),
@@ -1203,9 +1259,65 @@ mod tests {
         assert_eq!(plan.calls_without_checkpoint, 0);
     }
 
+    #[test]
+    fn what_an_inspection_left_changed_is_someone_elses_and_its_snapshots_split_the_time() {
+        let story = Story::new(
+            &[
+                ("a", &[("x", "1"), ("notes", "1")]),
+                ("b", &[("x", "2"), ("notes", "1")]),
+                ("c", &[("x", "2"), ("notes", "u")]),
+                ("d", &[("x", "3"), ("notes", "u")]),
+            ],
+            vec![
+                Did::Call("a", "b"),
+                Did::inspection("b", "c"),
+                Did::Call("c", "d"),
+            ],
+        );
+        let plan = story.plan("d");
+        assert_eq!(restored(&plan), [put_back("x", "3", "1")]);
+        assert_eq!(plan.calls_without_checkpoint, 0);
+    }
+
+    #[test]
+    fn what_an_inspection_changed_for_good_goes_back_only_with_what_was_interrupted() {
+        let mut story = Story::new(
+            &[("a", &[("x", "1")]), ("b", &[("x", "2")])],
+            vec![Did::inspection_that_left_a_change("a", "b")],
+        );
+        assert_eq!(
+            left_alone(&story.plan("b")),
+            [left("x", LeftAloneReason::CutOff)]
+        );
+        story.include.interrupted = true;
+        assert_eq!(restored(&story.plan("b")), [put_back("x", "2", "1")]);
+    }
+
+    #[test]
+    fn what_a_job_changed_that_ended_during_an_inspection_is_still_beside_the_job() {
+        let story = Story::new(
+            &[("a", &[("x", "1")]), ("b", &[("x", "2")])],
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::inspection_starts("a"),
+                Did::JobEnds(1, Some("b")),
+                Did::inspection_ends("b"),
+            ],
+        );
+        assert_eq!(left_alone(&story.plan("b")), [left("x", beside(&[1]))]);
+    }
+
+    #[test]
+    fn an_explorer_is_no_part_of_what_happened_to_the_disk() {
+        let history = DiskHistory::since(&record(&[Did::explorer()]), 0, "a");
+        assert_eq!((history.unfinished, history.without_both), (None, vec![]));
+        let did = [Did::CallThatNeverEnded("a"), Did::explorer()];
+        assert!(ends_inside_a_change(&record(&did)));
+    }
+
     // Halter died as the check ran, and the next process ran it again or did something else.
     #[test]
-    fn what_a_cut_off_check_changed_ends_with_the_next_first_snapshot() {
+    fn what_a_cut_off_check_or_inspection_changed_ends_with_the_next_first_snapshot() {
         let pair = |before: &str, after: &str| SnapshotPair {
             before: before.to_owned(),
             after: after.to_owned(),
@@ -1215,8 +1327,12 @@ mod tests {
             began_by: at(3),
             ended: at(4),
         });
-        for again in [Did::Check("c", "d"), Did::Call("c", "d")] {
-            let did = vec![Did::Call("a", "b"), Did::CheckThatNeverEnded("b"), again];
+        for (cut_short, again) in [
+            (Did::CheckThatNeverEnded("b"), Did::Check("c", "d")),
+            (Did::CheckThatNeverEnded("b"), Did::Call("c", "d")),
+            (Did::inspection_that_never_ended("b"), Did::Call("c", "d")),
+        ] {
+            let did = vec![Did::Call("a", "b"), cut_short, again];
             let history = DiskHistory::since(&record(&did), 0, "d");
             let changed = |stretch: &&Stretch| stretch.between.before != stretch.between.after;
             let changed: Vec<&Stretch> = history.stretches.iter().filter(changed).collect();
@@ -1237,11 +1353,21 @@ mod tests {
     }
 
     #[test]
+    fn an_inspection_names_the_latest_snapshot() {
+        let lines = record(&[Did::Call("a", "b"), Did::inspection("c", "d")]);
+        assert_eq!(latest_snapshot(&lines, 0), Some("d"));
+        // Killed while it ran.
+        assert_eq!(latest_snapshot(&lines[..4], 0), Some("c"));
+        assert!(ends_inside_a_change(&lines[..4]));
+        assert!(!ends_inside_a_change(&lines));
+    }
+
+    #[test]
     fn a_run_of_the_check_names_the_latest_snapshot() {
         let lines = record(&[Did::Call("a", "b"), Did::Check("c", "d")]);
-        assert_eq!(disk_history::latest_snapshot(&lines, 0), Some("d"));
+        assert_eq!(latest_snapshot(&lines, 0), Some("d"));
         // Killed while the check ran.
-        assert_eq!(disk_history::latest_snapshot(&lines[..4], 0), Some("c"));
+        assert_eq!(latest_snapshot(&lines[..4], 0), Some("c"));
     }
 
     #[test]
@@ -1670,7 +1796,7 @@ mod tests {
             pair,
             Difference {
                 changes: vec![gone],
-                not_known: Vec::new(),
+                not_known: NotKnown::default(),
             },
         )]);
         let plan = sort_out(&history, &[], &changes, Include::default());

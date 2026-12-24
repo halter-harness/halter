@@ -23,6 +23,7 @@ pub(crate) struct OutsideReach {
     /// the line counts as one more.
     pub(crate) calls: u32,
     /// How many of them were commands, the check's runs and the calls that started a job among them.
+    /// A helper counts as one more, however many it ran.
     pub(crate) commands: u32,
     /// The commands that reached a host, held a credential, ran after a question or were cut
     /// off, in the record's order.
@@ -124,15 +125,10 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
                     add_job(&mut reach, job, target, workspace, session);
                 }
             }
-            Entry::CheckStarted { command, .. } if line.seq > target => {
-                reach.calls += 1;
-                add_command(&mut reach, boundary, workspace, session);
-                let action = started(line.seq, command.clone(), Vec::new(), false);
-                begin(&mut reach, &mut running, None, action);
+            entry if line.seq > target => {
+                let place = (boundary, workspace, session);
+                read_check_or_helper(&mut reach, &mut running, line.seq, entry, place);
             }
-            Entry::CheckFinished {
-                status, network, ..
-            } => end(&mut reach, &mut running, None, *status, network.as_deref()),
             _ => {}
         }
     }
@@ -236,13 +232,45 @@ fn add_job(
     // The call that started a later one is counted already.
     reach.calls += u32::from(job.action.call_seq <= target);
     reach.commands += 1;
-    reach.network_known &= goes_through_the_proxy(job.boundary);
-    add_folders(reach, job.boundary, workspace, session);
+    add_reach(reach, job.boundary, workspace, session);
     reach.actions.extend(worth_naming(job.action));
 }
 
-/// The command that runs: its call's id, or none for a run of the user's check, and what is known of
-/// it.
+/// Reads the line `entry` with the number `seq` when it is one of a run of the user's check or of a
+/// helper. `place` is the boundary, the workspace and the session's id.
+fn read_check_or_helper(
+    reach: &mut OutsideReach,
+    running: &mut Running<'_>,
+    seq: u64,
+    entry: &Entry,
+    (boundary, workspace, session): (Option<&Boundary>, &Path, &str),
+) {
+    match entry {
+        Entry::CheckStarted { command, .. } => {
+            reach.calls += 1;
+            add_command(reach, boundary, workspace, session);
+            let action = started(seq, command.clone(), Vec::new(), false);
+            begin(reach, running, None, action);
+        }
+        Entry::CheckFinished {
+            status, network, ..
+        } => end(reach, running, None, *status, network.as_deref()),
+        Entry::HelperStarted { helper, .. } => {
+            // How many commands it ran is not known here, so it counts as one.
+            add_command(reach, boundary, workspace, session);
+            // Its commands stand in its own record, so it is named in their place.
+            let action = started(seq, format!("helper {helper}"), Vec::new(), false);
+            begin(reach, running, None, action);
+        }
+        Entry::HelperEnded {
+            outcome, network, ..
+        } => end(reach, running, None, outcome.status(), network.as_deref()),
+        _ => {}
+    }
+}
+
+/// The command that runs: its call's id, or none for a run of the user's check or a helper, and what
+/// is known of it.
 type Running<'a> = Option<(Option<&'a str>, OutsideAction)>;
 
 /// Makes `action` the command that runs. Commands run one at a time, so one that is still open was
@@ -410,18 +438,18 @@ fn add_command(
     session: &str,
 ) {
     reach.commands += 1;
-    reach.network_known &= goes_through_the_proxy(boundary);
-    add_folders(reach, boundary, workspace, session);
+    add_reach(reach, boundary, workspace, session);
 }
 
 /// Adds the folders outside the workspace that commands of the session with the id `session`
-/// could write to.
-fn add_folders(
+/// could write to, and whether Halter's proxy counted the hosts they reached.
+fn add_reach(
     reach: &mut OutsideReach,
     boundary: Option<&Boundary>,
     workspace: &Path,
     session: &str,
 ) {
+    reach.network_known &= goes_through_the_proxy(boundary);
     let writable = boundary.map_or(&[][..], |boundary| &boundary.writable);
     let halter_home = boundary.and_then(|boundary| boundary.halter_home(session));
     for folder in writable {
@@ -952,6 +980,51 @@ mod tests {
         let workspace = Path::new("/work/project");
         assert!(!outside_reach(&lines, 0, workspace).network_known);
         assert_eq!(outside_reach(&lines, 2, workspace).calls, 0);
+    }
+
+    #[test]
+    fn a_helper_counts_as_one_action_with_every_host_it_reached() {
+        let starts = |helper: u32| {
+            json!({"type": "helper_started", "helper": helper, "role": "explorer",
+                "model": "m", "record": format!("helpers/{helper}/record.jsonl")})
+        };
+        let ends = |helper: u32, end: &str, reached: &[&str]| {
+            json!({"type": "helper_ended", "helper": helper, "outcome": end,
+                "reason": "completed", "network": {"reached": reached, "refused": []},
+                "used": {"turns": 1, "usage": {"input_tokens": 1, "cache_read_tokens": 0,
+                    "cache_write_tokens": 0, "output_tokens": 1}, "cost_usd": null}})
+        };
+        let lines = vec![
+            starts(1),
+            ends(1, "ended", &["pypi.org"]),
+            starts(2),
+            ends(2, "ended", &[]),
+            starts(3),
+            ends(3, "cut_off", &["example.com"]),
+        ];
+        let reach = reach(lines);
+        let first = OutsideAction {
+            hosts: vec!["pypi.org".to_owned()],
+            ..action(1, "helper 1")
+        };
+        let cut_off = OutsideAction {
+            hosts: vec!["example.com".to_owned()],
+            cut_off: true,
+            ..action(5, "helper 3")
+        };
+        assert_eq!(reach.actions, [first, cut_off]);
+        assert_eq!((reach.calls, reach.commands), (0, 3));
+        assert_eq!(reach.folders.len(), 3);
+        assert!(reach.network_known);
+
+        let lines = record(vec![starts(1)]);
+        let workspace = Path::new("/work/project");
+        assert!(outside_reach(&lines, 0, workspace).actions[0].cut_off);
+        assert_eq!(outside_reach(&lines, 1, workspace).actions, []);
+        let mut outside = first_line()["boundary"].clone();
+        outside["sandbox"] = json!("outside");
+        let lines = record(vec![resumed(Some(&outside)), starts(1)]);
+        assert!(!outside_reach(&lines, 1, workspace).network_known);
     }
 
     #[test]

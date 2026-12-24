@@ -357,6 +357,10 @@ impl OnTerminal {
         }
     }
 
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub(crate) fn press(&mut self, keys: &str) {
         self.keyboard.write_all(keys.as_bytes()).unwrap();
     }
@@ -682,6 +686,35 @@ fn a_prompt_that_ends_while_the_window_is_out_of_focus_rings_the_bell() {
         .expect("focus reports stopped");
     assert!(reported < bell && bell < stopped, "{written:?}");
     assert_eq!(written.matches(BELL).count(), 1, "{written:?}");
+}
+
+#[test]
+fn a_check_named_on_the_screen_runs_before_the_work_and_when_it_is_done() {
+    let server = ModelServer::start(vec![
+        tool_call("c1", "shell", &json!({ "command": "touch ready" })),
+        text("The file is there."),
+    ]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+
+    halter.press("/check test -f ready\r");
+    halter.written.wait_for_a_row("│ test -f ready");
+    halter.press("make the file\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.written.wait_for_a_row("check passed");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let codes: Vec<Option<i32>> = scratch
+        .lines()
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::CheckFinished { exit_code, .. } => Some(*exit_code),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(codes, [Some(1), Some(0)]);
 }
 
 #[test]

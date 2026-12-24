@@ -19,6 +19,7 @@ use crate::extensions::HookTime;
 use crate::file_reader::FileReader;
 use crate::grant::{GrantError, GrantedValues, Grants, Mask, mask_for};
 use crate::grant_use::GrantUse;
+use crate::helper_run::{HelperRole, helper_folder};
 use crate::host_rule::{BadHost, HostRule};
 use crate::install_files::{NODE_PACKAGES, PYTHON_ENVIRONMENT};
 use crate::manifest::PromptFacts;
@@ -32,13 +33,14 @@ use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_wi
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
+use crate::sandbox::job_ports::PortFolder;
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
 use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sandbox};
 use crate::sha256::sha256_hex;
 use crate::skills::SKILLS_VARIABLE;
-use crate::tool::output_file::{OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
+use crate::tool::output_file::{OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
 use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
 use crate::workspace_path::WorkspacePath;
 
@@ -91,6 +93,8 @@ pub struct SessionSandbox {
     grants: Grants,
     granted: GrantedValues,
     file_reader: FileReader,
+    /// Where the ports of its jobs are, for a session that has jobs. None on macOS.
+    job_ports: Option<Arc<PortFolder>>,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -105,6 +109,20 @@ pub enum SessionSandboxError {
     /// The proxy could not start.
     #[error("cannot start the proxy: {0}")]
     Proxy(io::Error),
+}
+
+/// Why the shell of a job cannot be made.
+#[derive(Debug, thiserror::Error)]
+pub enum JobShellError {
+    /// Its proxy could not start.
+    #[error("its proxy did not start: {0}")]
+    Proxy(io::Error),
+    /// A port that it names cannot be had.
+    #[error("{0}")]
+    Port(io::Error),
+    /// The session's sandbox leads to no port of a job.
+    #[error("a job in this session can't serve a port")]
+    NoPorts,
 }
 
 /// A server on this machine whose sandbox is to be made.
@@ -243,7 +261,35 @@ impl SessionSandbox {
             grants: Grants::default(),
             granted: GrantedValues::default(),
             file_reader,
+            job_ports: None,
         })
+    }
+
+    /// This sandbox for a session that offers background jobs. On Linux its commands and its jobs
+    /// reach the ports that a job serves, from a command that starts now on.
+    #[must_use]
+    pub(crate) fn with_jobs(mut self) -> SessionSandbox {
+        if let Launcher::Bubblewrap(bubblewrap) = self.launcher {
+            let folder = PortFolder::new(beside(&self.rules.temp, ".ports"));
+            self.launcher = Launcher::Bubblewrap(bubblewrap.reaching_job_ports(folder.answering()));
+            self.job_ports = Some(Arc::new(folder));
+        }
+        self
+    }
+
+    /// Closes the ports that jobs serve to commands and to other jobs, until
+    /// [`SessionSandbox::open_job_ports`].
+    pub(crate) fn close_job_ports(&self) {
+        if let Some(folder) = &self.job_ports {
+            folder.close();
+        }
+    }
+
+    /// Opens the ports that jobs serve again.
+    pub(crate) fn open_job_ports(&self) {
+        if let Some(folder) = &self.job_ports {
+            folder.open();
+        }
     }
 
     /// This sandbox with the credentials named in `names` granted, with their values from
@@ -333,6 +379,16 @@ impl SessionSandbox {
         }
     }
 
+    /// This sandbox with the variables in `names` held back from every command, also those that the
+    /// policy passes on and those that were granted.
+    #[must_use]
+    pub(crate) fn holding_back(mut self, names: &[String]) -> SessionSandbox {
+        let is_hidden = |name: &OsStr| names.iter().any(|hidden| name == hidden.as_str());
+        self.environment.passed.retain(|(name, _)| !is_hidden(name));
+        self.grants = self.grants.without(names);
+        self
+    }
+
     /// The public hosts that commands may reach, to change while the session runs.
     pub fn public_hosts(&self) -> PublicHosts {
         self.proxy.public_hosts()
@@ -419,30 +475,42 @@ impl SessionSandbox {
     ///   ends as [`Ending::ClosedFileOpened`](crate::tool::shell::Ending) when one may be open.
     /// - It has a proxy of its own, so what it reaches is told apart from what commands reach. A
     ///   host that the user allows for the session is open to it at once.
+    /// - Its server on one of `ports` is reached from the computer itself, and from the commands and
+    ///   the other jobs of the session. No other port of it is. Nothing else can listen on them on the
+    ///   computer from now on.
     ///
     /// Use it for this one job. Its proxy runs until the shell is dropped.
     ///
     /// # Errors
     ///
-    /// Fails when the proxy cannot start.
+    /// Fails when the proxy cannot start or one of the ports cannot be had, and says which it was.
     pub fn job_shell(
         &self,
         job: u32,
+        ports: &[u16],
         workspace: PathBuf,
         outputs: OutputFolder,
-    ) -> io::Result<Shell> {
+    ) -> Result<Shell, JobShellError> {
+        let ports = match &self.job_ports {
+            _ if ports.is_empty() => None,
+            Some(folder) => Some(folder.listen(ports).map_err(JobShellError::Port)?),
+            None => return Err(JobShellError::NoPorts),
+        };
         let rules = self.rules.for_job();
         let environment = self.environment.clone();
         let (shell, proxy) = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
                 let socket = job_proxy_socket(&self.rules.temp, job);
-                let proxy = self.proxy.another_at_socket(&socket)?;
+                let proxy = self
+                    .proxy
+                    .another_at_socket(&socket)
+                    .map_err(JobShellError::Proxy)?;
                 let bubblewrap = bubblewrap.for_job(self.home.clone(), socket);
                 let shell = Shell::in_bubblewrap(bubblewrap, environment.passed, outputs);
                 (shell, proxy)
             }
             Launcher::Seatbelt(seatbelt) => {
-                let (proxy, port) = self.proxy.another_on_port()?;
+                let (proxy, port) = self.proxy.another_on_port().map_err(JobShellError::Proxy)?;
                 let network = Network {
                     proxy_port: Some(port),
                     loopback: self.loopback == LoopbackPorts::Open,
@@ -459,7 +527,61 @@ impl SessionSandbox {
             .keeping_open(Arc::new(proxy))
             .masking(self.mask().clone())
             .writing_only_in(rules.all_writable().map(Path::to_path_buf).collect())
-            .watching(&rules))
+            .watching(&rules)
+            .serving(ports))
+    }
+
+    /// The sandbox for the commands of the session's helper number `helper`, when the session's
+    /// folder is `session`. It differs from this one in four ways:
+    ///
+    /// - All of the workspace's `.git` is read-only, so the helper can't move the repository. With a
+    ///   `role` that only reads, so is the whole workspace.
+    /// - No credential is granted. The values of the session's are hidden in what it prints.
+    /// - Its commands can read the outputs that were saved for the helper, and not the session's own.
+    /// - It has a proxy of its own, so what the helper reaches is told apart from what the session's
+    ///   commands reach. A host that the user allows for the session is open to it at once.
+    ///
+    /// The proxy runs until the last clone, and the last shell made from it, is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the proxy cannot start.
+    pub(crate) fn for_helper(
+        &self,
+        helper: u32,
+        role: HelperRole,
+        session: &Path,
+    ) -> io::Result<SessionSandbox> {
+        let session = resolved(session);
+        let own = session.join(helper_folder(helper));
+        let mut sandbox = self.clone();
+        sandbox.grants = Grants::default();
+        sandbox.rules = if role.writes_workspace() {
+            self.rules.for_job()
+        } else {
+            self.rules.read_only()
+        };
+        let readable = &mut sandbox.rules.readable;
+        readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));
+        readable.push(own.join(OUTPUTS_FOLDER));
+        sandbox.launcher = match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                let socket = beside(&self.rules.temp, &format!(".helper-{helper}.proxy"));
+                sandbox.proxy = Arc::new(self.proxy.another_at_socket(&socket)?);
+                Launcher::Bubblewrap(bubblewrap.for_helper(sandbox.rules.clone(), socket))
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                let (proxy, port) = self.proxy.another_on_port()?;
+                sandbox.proxy = Arc::new(proxy);
+                sandbox.environment = self.environment.clone().through_proxy(port);
+                let network = Network {
+                    proxy_port: Some(port),
+                    loopback: self.loopback == LoopbackPorts::Open,
+                };
+                Launcher::Seatbelt(seatbelt.for_job(&sandbox.rules, network))
+            }
+        };
+        Ok(sandbox)
     }
 
     /// The rules on which files a command can reach.
@@ -1297,6 +1419,7 @@ mod tests {
             panic!("the launcher is not bubblewrap");
         };
         let pipes = crate::sandbox::bubblewrap::PassedPipes {
+            serves_ports: false,
             status: 17,
             stop: 18,
             info: 19,

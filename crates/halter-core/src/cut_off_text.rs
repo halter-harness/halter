@@ -171,6 +171,7 @@ fn time_ago(then: Timestamp, now: Timestamp) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkpoint_store::not_known::NotKnown;
     use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut};
     use crate::grant::mask_for;
 
@@ -209,9 +210,10 @@ mod tests {
         SnapshotNote {
             left_out,
             unnamed,
-            not_known: Vec::new(),
+            not_known: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         }
     }
 

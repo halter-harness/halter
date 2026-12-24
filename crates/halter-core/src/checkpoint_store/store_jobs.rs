@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use tokio::process::Command;
 
 use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::changed_files::ToSnapshot;
 use crate::checkpoint_store::difference::{Difference, SnapshotPair};
 use crate::checkpoint_store::serve_job::{
     CopyProgress, JobLine, SNAPSHOT_MODE, StoreJob, StorePaths,
@@ -208,7 +209,7 @@ impl StoreJobs {
     }
 
     /// Takes a snapshot for `session` that holds the copy of the running program `program`, with
-    /// what the workspace holds now at `paths` and below them. Returns its id, or none when the
+    /// what the workspace holds now at the `paths` it looks at. Returns its id, or none when the
     /// copy has to be made first, as after a change of what the whole workspace ignores. It has as
     /// long as [`StoreJobs::snapshot`], and `progress` hears how far it is when thousands of files
     /// changed.
@@ -216,7 +217,7 @@ impl StoreJobs {
         &self,
         session: &str,
         program: &str,
-        paths: &[WorkspacePath],
+        paths: ToSnapshot,
         limits: &SnapshotLimits,
         clock: &impl Clock,
         progress: &mut (impl FnMut(SnapshotProgress) + Send),
@@ -224,7 +225,7 @@ impl StoreJobs {
         let job = StoreJob::SnapshotOnCopy {
             session: session.to_owned(),
             program: program.to_owned(),
-            paths: paths.to_vec(),
+            paths,
             coverage: self.coverage(limits),
         };
         self.snapshot_answer(&job, clock, progress).await

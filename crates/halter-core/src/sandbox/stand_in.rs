@@ -211,6 +211,22 @@ pub(crate) fn make_git_folder(git: &Path) -> io::Result<bool> {
     }
 }
 
+/// Makes a stand-in at the missing `path`, for a sandbox in which it has to be a file that can be
+/// read. One that another session's sandbox made meanwhile does as well.
+///
+/// List `path` first, so that it is removed with the others.
+pub(crate) fn make_stand_in(path: &Path) -> io::Result<()> {
+    let made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o444)
+        .open(path);
+    match made {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Removes `path` when it is a stand-in or a `.git` folder with nothing in it, and leaves anything
 /// else alone. A folder a command locked around it is opened to its owner again.
 pub(crate) fn remove_stand_in(path: &Path) {
@@ -243,7 +259,7 @@ fn may_be_stand_in(path: &Path) -> bool {
 
 /// Whether `path` looks like a file bubblewrap made: a plain empty file nobody may write.
 /// bubblewrap makes it with mode 0444, less whatever the user's umask takes away.
-pub(crate) fn is_stand_in(path: &Path) -> bool {
+pub fn is_stand_in(path: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -283,6 +299,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_stand_in_that_is_there_already_does_as_well_and_other_failures_are_told() {
+        let scratch = Scratch::new("made-meanwhile");
+        let own = scratch.file("config.worktree", "of another session", 0o644);
+        make_stand_in(&own).unwrap();
+        assert_eq!(fs::read_to_string(&own).unwrap(), "of another session");
+        let nowhere = scratch.0.join("no-such-folder/config.worktree");
+        let error = make_stand_in(&nowhere).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

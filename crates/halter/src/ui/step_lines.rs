@@ -341,16 +341,19 @@ fn rail_spans(spans: Vec<Span<'static>>, theme: &Theme) -> Line<'static> {
     Line::from(row)
 }
 
-/// The last few lines of a running command's output. A line still being written counts, and
-/// a carriage return starts its line again, as a progress counter's does on a terminal.
+/// What a terminal shows of a line of output: a carriage return starts the line again, as a progress
+/// counter does.
+pub(crate) fn as_printed_last(line: &str) -> &str {
+    let whole = line.trim_end_matches('\r');
+    whole.rsplit('\r').next().unwrap_or(whole)
+}
+
+/// The last few lines of a running command's output. A line still being written counts.
 fn newest_lines(live: &str) -> Vec<String> {
     let lines: Vec<&str> = live
         .trim_end_matches('\n')
         .split('\n')
-        .map(|written| {
-            let whole = written.trim_end_matches('\r');
-            whole.rsplit('\r').next().unwrap_or(whole)
-        })
+        .map(as_printed_last)
         .collect();
     if lines == [""] {
         return Vec::new();

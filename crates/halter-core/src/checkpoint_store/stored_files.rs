@@ -6,7 +6,7 @@ use crate::checkpoint_store::fast_import::{Contents, FastImport, StoredAs, Store
 use crate::checkpoint_store::file_ledger::{FileLedger, FileLook};
 use crate::checkpoint_store::snapshot_note::{LeftOut, LeftOutReason};
 use crate::checkpoint_store::sorting::ToStore;
-use crate::checkpoint_store::workspace_files::{Found, WorkspaceFiles};
+use crate::checkpoint_store::workspace_files::{Found, Seen, WorkspaceFiles};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::workspace_path::WorkspacePath;
 
@@ -19,6 +19,8 @@ pub(crate) struct StoredFiles {
     pub(crate) left_out: Vec<LeftOut>,
     /// The files among them that were read, by their places in `files`, each with how it looked.
     pub(crate) read: Vec<(usize, FileLook)>,
+    /// What the disk said of each that is no link.
+    pub(crate) seen: Vec<(WorkspacePath, Seen)>,
 }
 
 /// After how many files somebody hears how far the storing is.
@@ -46,9 +48,9 @@ pub(crate) fn store_files(
             stored.leave_out(path, LeftOutReason::GitName);
             continue;
         }
-        if !is_link && let Some((id, mode)) = ledger.and_then(|it| unchanged(it, &workspace, path))
+        if !is_link && let Some((id, seen)) = ledger.and_then(|it| unchanged(it, &workspace, path))
         {
-            stored.add_file(path, mode, Contents::Stored(id));
+            stored.add_file(path, seen, Contents::Stored(id));
             continue;
         }
         let found = if is_link {
@@ -64,9 +66,9 @@ pub(crate) fn store_files(
                 stored_as: StoredAs::Link,
                 contents: import.store(&target)?,
             }),
-            Found::File { bytes, mode, look } => {
-                stored.read.push((stored.files.len(), look));
-                stored.add_file(path, mode, import.store(&bytes)?);
+            Found::File { bytes, seen } => {
+                stored.read.push((stored.files.len(), seen.look));
+                stored.add_file(path, seen, import.store(&bytes)?);
             }
         }
     }
@@ -74,10 +76,11 @@ pub(crate) fn store_files(
 }
 
 impl StoredFiles {
-    fn add_file(&mut self, path: &WorkspacePath, mode: u32, contents: Contents) {
+    fn add_file(&mut self, path: &WorkspacePath, seen: Seen, contents: Contents) {
         // Git takes a file for a program when its owner may execute it.
-        let is_program = mode & 0o100 != 0;
-        self.modes.push((path.clone(), mode));
+        let is_program = seen.mode & 0o100 != 0;
+        self.modes.push((path.clone(), seen.mode));
+        self.seen.push((path.clone(), seen));
         self.files.push(StoredFile {
             path: path.clone(),
             stored_as: if is_program {
@@ -95,17 +98,17 @@ impl StoredFiles {
     }
 }
 
-/// The id of what the file at `path` holds and its permission bits, when the `ledger` knows it as
+/// The id of what the file at `path` holds and what the disk says of it, when the `ledger` knows it as
 /// it looks now.
 fn unchanged(
     ledger: &FileLedger,
     workspace: &WorkspaceFiles,
     path: &WorkspacePath,
-) -> Option<(String, u32)> {
+) -> Option<(String, Seen)> {
     // Most of a first copy's files are not in it, and need no look for that.
     ledger.last_contents_of(path)?;
-    let (look, mode) = workspace.look_at(path)?;
-    Some((ledger.contents_of(path, &look)?, mode))
+    let seen = workspace.look_at(path)?;
+    Some((ledger.contents_of(path, &seen.look)?, seen))
 }
 
 /// Whether git takes no path with a name like this one's: its own folder's in any letter case,

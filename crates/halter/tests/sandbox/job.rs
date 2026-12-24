@@ -8,7 +8,7 @@ use halter_core::clock::ManualClock;
 use halter_core::network_use::HostRefusal;
 use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::shell::{Ending, Shell, ShellRun};
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, oneshot};
 
 use crate::server::{NOT_WRITTEN, Place};
 use crate::support::{LIMIT, clock, exit_code, run, within_3_seconds};
@@ -23,6 +23,10 @@ pub(crate) mod pause;
 /// How long Halter waits between two looks at what a job's sandbox closes.
 const LOOK_PAUSE: Duration = Duration::from_secs(1);
 
+/// Held by each test whose jobs start processes without end, so that one of them runs at a time.
+/// Together they slow each other down until a pause or an end takes longer than it may.
+static ENDLESS_STARTS: Mutex<()> = Mutex::const_new(());
+
 /// The shell of the job with the number 1.
 fn job_shell(place: &Place) -> Shell {
     numbered_job_shell(place, 1)
@@ -32,7 +36,12 @@ fn numbered_job_shell(place: &Place, job: u32) -> Shell {
     let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
     place
         .session(&search_path)
-        .job_shell(job, place.paths.workspace.clone(), place.scratch.outputs())
+        .job_shell(
+            job,
+            &[],
+            place.paths.workspace.clone(),
+            place.scratch.outputs(),
+        )
         .expect("the job's proxy starts")
 }
 
@@ -237,7 +246,7 @@ async fn what_a_job_asks_its_proxy_for_is_counted_for_the_job_alone() {
     let session = place.session(&search_path);
     let shell = |number| {
         session
-            .job_shell(number, place.path("work"), place.scratch.outputs())
+            .job_shell(number, &[], place.path("work"), place.scratch.outputs())
             .unwrap()
     };
     let [mut first, mut second] = [1, 2].map(shell);

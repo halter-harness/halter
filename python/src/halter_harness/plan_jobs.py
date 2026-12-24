@@ -1,7 +1,8 @@
 """Write the Harbor job files of an experiment's plan, and print the commands that run them.
 
-A comparison gets one job per benchmark of its split, with both arms in each. A task-check plan
-gets one job per dataset with Harbor's do-nothing and reference-solution agents. The files go to
+A comparison gets one job per benchmark of its split, with both arms in each, and so does a run
+whose tries are graded twice. A task-check plan gets one job per dataset with Harbor's do-nothing
+and reference-solution agents. The files go to
 a folder git ignores, since they follow from the plan and the split and can be written again.
 """
 
@@ -10,7 +11,7 @@ import json
 import shlex
 import sys
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -18,8 +19,6 @@ from urllib.parse import urlsplit
 
 from harbor.models.agent.name import AgentName
 from harbor.models.task.task import Task
-from harbor.publisher.packager import Packager
-from pydantic import ValidationError
 
 from halter_harness.check_experiments import (
     PLAN_SCHEMAS,
@@ -27,20 +26,23 @@ from halter_harness.check_experiments import (
     load_validator,
     schema_errors,
 )
+from halter_harness.held_tasks import graded_by, held_tasks
 from halter_harness.job_files import (
     BenchmarkTasks,
     HalterArm,
     ReferenceArm,
     RunSettings,
     comparison_job,
+    graded_twice_job,
+    job_name,
     resume_command,
     run_command,
+    second_grades_command,
     task_check_job,
 )
 from halter_harness.split_rules import split_file_problems
 
 PLAN_FILE = "plan.toml"
-TASK_FILE = "task.toml"
 SPLIT_SCHEMA = "split.schema.json"
 
 # Harbor reads a job's task names as glob patterns, so a name holding one of these would pick
@@ -62,6 +64,8 @@ class WrittenJob:
     path: Path
     run: list[str]
     resume: list[str]
+    grade: list[str] | None
+    """Grades the job's tries a second time. Only a run graded twice has one."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -80,6 +84,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     for job in jobs:
         print(f"{job.path}\n  run:    {shlex.join(job.run)}\n  resume: {shlex.join(job.resume)}")
+        if job.grade is not None:
+            print(f"  grade:  {shlex.join(job.grade)}")
     return 0
 
 
@@ -100,11 +106,17 @@ def write_job_files(
     run = RunSettings(
         experiment=experiment.name,
         jobs_dir=repository / "jobs",
-        tries=plan["tries_per_task" if plan["kind"] == "comparison" else "tries_per_check"],
+        tries=plan["tries_per_check" if plan["kind"] == "task-checks" else "tries_per_task"],
         sandbox=plan["sandbox"],
     )
+    grades: dict[str, list[str]] = {}
     if plan["kind"] == "comparison":
         jobs = _comparison_jobs(plan, run, experiments_dir, task_folders, builds)
+    elif plan["kind"] == "graded-twice":
+        jobs = _graded_twice_jobs(plan, run, experiments_dir, task_folders, builds)
+        for benchmark, tasks in task_folders.items():
+            name = job_name(run, benchmark)
+            grades[name] = second_grades_command(run.jobs_dir / name, tasks.resolve())
     else:
         jobs = [task_check_job(run, d["name"], d["version"]) for d in plan["datasets"]]
     names = [job["job_name"] for job in jobs]
@@ -123,6 +135,7 @@ def write_job_files(
                     path=path,
                     run=run_command(path),
                     resume=resume_command(run.jobs_dir / job["job_name"]),
+                    grade=grades.get(job["job_name"]),
                 )
             )
     except OSError as error:
@@ -145,42 +158,18 @@ def planned_tasks(
     return {benchmark: rows[:per_benchmark] for benchmark, rows in tasks.items()}
 
 
-def longest_limit(folder: Path, tasks: list[dict[str, Any]]) -> float | list[str]:
-    """The longest agent time limit among the tasks, or why the folder doesn't hold them.
+def longest_limit(tasks: Mapping[str, Task]) -> float | list[str]:
+    """The longest agent time limit among the tasks, by name, or which of them has none.
 
-    Each task must be in the folder with the digest the split file gives it, so a job never
-    runs a task that changed after the split was drawn. A task with no time limit is refused,
-    since the adapter's cap is set from the limits.
+    A task with no time limit is refused, since the adapter's cap is set from the limits.
     """
-    wanted = {task["name"]: task["digest"] for task in tasks}
-    limits: dict[str, float] = {}
-    seen: set[str] = set()
-    problems = []
-    for task_file in sorted(folder.glob(f"*/{TASK_FILE}")):
-        # Only the planned tasks are loaded, so a broken task the plan doesn't run can't
-        # refuse it. A task.toml that can't be read names no task, and a planned task left
-        # unfound that way is reported as missing.
-        try:
-            name = tomllib.loads(task_file.read_text()).get("task", {}).get("name")
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        if name not in wanted:
-            continue
-        seen.add(name)
-        try:
-            task = Task(task_file.parent, disable_verification=True)
-        except (OSError, ValueError, ValidationError) as error:
-            problems.append(f"{task_file.parent}: Harbor can't load {name}: {error}")
-            continue
-        content_hash, _ = Packager.compute_content_hash(task_file.parent)
-        if f"sha256:{content_hash}" != wanted[name]:
-            problems.append(f"{task_file.parent}: {name} differs from the split file's")
-        elif task.config.agent.timeout_sec is None:
-            problems.append(f"{task_file.parent}: {name} names no agent time limit")
-        else:
-            limits[name] = task.config.agent.timeout_sec
-    problems += [f"{folder}: holds no folder for {name}" for name in wanted if name not in seen]
-    return problems or max(limits.values())
+    limits = {name: task.config.agent.timeout_sec for name, task in tasks.items()}
+    given = [limit for limit in limits.values() if limit is not None]
+    if len(given) < len(limits):
+        return [
+            f"{name} names no agent time limit" for name, limit in limits.items() if limit is None
+        ]
+    return max(given)
 
 
 def model_host(profile: dict[str, Any]) -> str | None:
@@ -254,6 +243,41 @@ def _comparison_jobs(
     ]
 
 
+def _graded_twice_jobs(
+    plan: dict[str, Any],
+    run: RunSettings,
+    experiments_dir: Path,
+    task_folders: dict[str, Path],
+    builds: Path | None,
+) -> list[dict[str, Any]]:
+    """One job per benchmark of the plan's split, whose tries save their work at the first done."""
+    split_path = experiments_dir / plan["tasks"]["split_file"]
+    split = _read_split(split_path, experiments_dir / SCHEMA_FOLDER)
+    problems: list[str] = []
+    arms = {
+        name: _halter_arm(
+            plan[name], name, plan["model"]["id"], experiments_dir.parent, builds, problems
+        )
+        for name in ("addition", "alternative")
+        if name in plan
+    }
+    tasks = _benchmark_tasks(plan, split, split_path, task_folders, problems)
+    problems += [
+        f"{benchmark.benchmark}: its tries can't be graded twice, since not every task is graded "
+        "by its patch, nor every one by its only container"
+        for benchmark in tasks
+        if benchmark.graded_by is None
+    ]
+    addition = arms["addition"]
+    if problems or addition is None:
+        raise Refused("\n".join(problems))
+    cap = plan["trial_cost_cap_usd"]
+    return [
+        graded_twice_job(run, benchmark, addition, arms.get("alternative"), cap)
+        for benchmark in tasks
+    ]
+
+
 def _benchmark_tasks(
     plan: dict[str, Any],
     split: dict[str, Any],
@@ -280,10 +304,16 @@ def _benchmark_tasks(
         if benchmark not in task_folders:
             problems.append(f"no task folder given for {benchmark}: add --tasks {benchmark} DIR")
             continue
-        limit = longest_limit(task_folders[benchmark], tasks)
-        if isinstance(limit, list):
-            problems += limit
+        folder = task_folders[benchmark]
+        held, unusable = held_tasks(folder, {task["name"]: task["digest"] for task in tasks})
+        if unusable:
+            problems += unusable
             continue
+        limit = longest_limit(held)
+        if isinstance(limit, list):
+            problems += [f"{folder}: {reason}" for reason in limit]
+            continue
+        ways = {graded_by(task) for task in held.values()}
         found.append(
             BenchmarkTasks(
                 benchmark=benchmark,
@@ -291,6 +321,7 @@ def _benchmark_tasks(
                 dataset_version=dataset["version"],
                 task_names=tuple(task["name"] for task in tasks),
                 longest_limit_seconds=limit,
+                graded_by=ways.pop() if len(ways) == 1 else None,
             )
         )
     return found
@@ -369,7 +400,7 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar=("BENCHMARK", "TASKS_FOLDER"),
-        help="a comparison's benchmark and its task folders, to check them and read limits",
+        help="a benchmark of the plan's split and its task folders, to check them and read limits",
     )
     parser.add_argument(
         "--builds",

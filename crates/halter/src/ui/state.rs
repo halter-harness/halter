@@ -2,14 +2,17 @@
 //! no terminal code, so tests drive it with events and keys alone.
 
 mod arriving_files;
+mod background_jobs;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use halter_core::active_path::active_path;
 use halter_core::approval::{Decision, Question, ScriptFile};
+use halter_core::approval::{NoAnswerReason, ReviewAnswer};
 use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
@@ -21,12 +24,14 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::compacted_view::read_in_place;
 use halter_core::compaction::due_when_asked;
 use halter_core::event::{
-    CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, SwitchedSkill,
-    ToolStatus, Totals,
+    CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
+    SwitchedSkill, ToolStatus, Totals,
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
+use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
+use halter_core::job_input;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -38,9 +43,11 @@ use halter_core::policy::{Policy, PolicyChange};
 use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
+use halter_core::report::session_report;
 use halter_core::retry::MAX_ATTEMPTS;
+use halter_core::reviewer::reviewer_retired;
 use halter_core::rewind::differences::FileDifferences;
-use halter_core::rewind::{RewindRefused, RewindTo};
+use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
@@ -50,8 +57,10 @@ use halter_core::skills::FoundSkill;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
+use halter_core::user_check::{Verdict, check_now, verdict};
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
+use halter_core::when_asked::WhenAsked;
 use halter_models::KnownProvider;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
@@ -62,15 +71,17 @@ use serde_json::Value;
 
 use self::arriving_files::Arriving;
 pub(crate) use self::arriving_files::Taken;
+use self::background_jobs::{BesideJobs, OpeningAgain};
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
 use crate::held_prompts::HeldPrompts;
 use crate::hub_work::{Came, DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
-use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
+use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model, server_name};
 use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
+use crate::report_text::{report_text, short_form};
 use crate::rewind::cannot_be_undone;
 use crate::server_config::ServerConfig;
 use crate::server_review::ReadServer;
@@ -80,24 +91,28 @@ use crate::stored_keys::{is_key_of, variable_with_key};
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
+use crate::ui::closing_page::{ClosesFor, ClosingPage};
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{plain, token_count};
 use crate::ui::job_words::job_words;
+use crate::ui::jobs_page::JobsPage;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
+use crate::ui::model_wait::ModelWait;
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
+use crate::ui::report_page::{self, ReportPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
-use crate::ui::running_jobs::running_jobs;
 use crate::ui::selection::{ScreenText, Selection, Spot};
-use crate::ui::settings::{Setting, Settings};
+use crate::ui::settings::{Bell, Setting, Settings};
 use crate::ui::settings_page::{
     self, Appearance, ApprovedServer, InForce, PolicyFile, Reviewed, SettingsPage, ToReview,
 };
@@ -247,6 +262,14 @@ impl ReplacedBy {
     }
 }
 
+/// A prompt that ran for longer rings the bell when it ends, since the user may have stopped
+/// watching it.
+const LONG_PROMPT_SECONDS: u64 = 60;
+
+/// A prompt that ran for longer has the short form of the report below it, since the user may have left
+/// it to work.
+const REPORTED_PROMPT_SECONDS: u64 = 10 * 60;
+
 /// How soon a second press at the same spot must follow the first to pick a word, and a
 /// third the row.
 const QUICK_TURN: SignedDuration = SignedDuration::from_millis(500);
@@ -329,6 +352,8 @@ pub(crate) enum Action {
     Change(SessionChange),
     /// Do this rewind.
     Rewind(RewindTo),
+    /// Stop the background job with this number.
+    StopJob(u32),
     /// Compact the older turns before the next turn, and have the model keep this in its notes.
     Compact(Option<String>),
     /// Start a new session, and close this one once that has started.
@@ -353,8 +378,9 @@ pub(crate) enum ScreenAction {
     /// Show the bytes of these script files, as the gate's question showed them, in the
     /// user's pager.
     ReadScripts(Vec<ScriptFile>),
-    /// Show what the model reads in place of the older turns, in the user's pager.
-    ReadDigest(String),
+    /// Show a text that the conversation doesn't hold, in the user's pager: what the model reads in
+    /// place of the older turns, or one of the report's.
+    ReadText(String),
     /// Show what a rewind would change in each file, in the user's pager.
     Differences {
         /// Where the rewind goes back to, as in `before prompt 2`.
@@ -523,6 +549,12 @@ pub(crate) enum Page {
     Settings(Box<SettingsPage>),
     /// What Halter changed in the session.
     Changes(Box<ChangesPage>),
+    /// The session's background jobs, or what one of them printed.
+    Jobs(Box<JobsPage>),
+    /// Whether the session may close, though jobs run.
+    Closing(Box<ClosingPage>),
+    /// What happened in the session.
+    Report(Box<ReportPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -539,6 +571,16 @@ pub(crate) enum Activity {
     /// the user says what to do with it.
     CutOff,
 }
+
+/// What the steps of the check have in place of a tool call's id.
+const CHECK_STEP: &str = "check";
+
+/// When the check runs, for the user who names one.
+pub(crate) const CHECK_RUNS: &str = "Halter runs it before the next turn and each time the model \
+                                     says that it is done, so it has to be safe to repeat.";
+
+/// The result of a run of the check that nobody saw end.
+const CHECK_CUT_OFF: &str = "Halter stopped before the check ended";
 
 /// The note while a picture opens.
 const OPENING_PICTURE: &str = "Opening the picture in your viewer.";
@@ -560,10 +602,16 @@ pub(crate) struct State {
     pub(crate) writing: TextArea<'static>,
     /// What the session is doing.
     pub(crate) activity: Activity,
+    /// When the first try of the latest model call that failed ended.
+    call_failing_since: Option<Timestamp>,
+    /// The wait for a model that can't be reached, while there is one.
+    pub(crate) model_wait: Option<ModelWait>,
     /// The meter's row for the latest model call, if there was one.
     pub(crate) meter: Option<MeterRow>,
     /// The model the session was changed to while it is open, or none.
     changed_model: Option<ModelFacts>,
+    /// What the last run of the check said of the work, until the next prompt or run.
+    pub(crate) check_verdict: Option<Verdict>,
     /// Whether Ctrl+C was pressed once with nothing to stop or clear, so a second press quits.
     pub(crate) quit_armed: bool,
     /// Whether Esc was pressed once while Halter works, so a second press stops it.
@@ -586,6 +634,8 @@ pub(crate) struct State {
     held: Option<HeldPrompts>,
     /// Whether the session is to open again for a key that came since it read its own.
     has_new_key: bool,
+    // Whether opening again may stop the jobs that run, and how long the machine slept beside them.
+    beside_jobs: BesideJobs,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -652,6 +702,8 @@ pub(crate) struct State {
     pub(crate) glyphs: Glyphs,
     /// The spacing the user chose with /spacing, or none to fit it to the window.
     pub(crate) spacing: Option<Spacing>,
+    /// Whether the terminal's bell rings, from /bell.
+    pub(crate) bell: Bell,
     /// The page shown in place of the conversation and the writing area, if any.
     pub(crate) page: Option<Page>,
     /// The first line of the page shown, for a window too short to show all of it. The screen
@@ -687,6 +739,9 @@ pub(crate) struct State {
     picture_rows: Vec<PictureRow>,
     /// Whether a picture can be opened in a viewer here.
     pub(crate) has_viewer: bool,
+    // Each line of the record that the conversation shows, by its `seq`, with the newest item once it
+    // was shown.
+    newest_items: Vec<(u64, usize)>,
     // Where each item started among the lines at the last draw.
     item_starts: Vec<usize>,
     // The screen rows a click copies from at the last draw, each with its text and what it is.
@@ -807,14 +862,21 @@ pub(crate) struct AfterRewind {
 
 impl State {
     /// A state with an empty conversation and an empty writing area.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "it does one thing, with a line for each field"
+    )]
     pub(crate) fn new() -> State {
         State {
             items: Vec::new(),
             skills: Vec::new(),
             writing: TextArea::default(),
             activity: Activity::Idle,
+            call_failing_since: None,
+            model_wait: None,
             meter: None,
             changed_model: None,
+            check_verdict: None,
             quit_armed: false,
             stop_armed: false,
             command_held: false,
@@ -837,6 +899,7 @@ impl State {
             keeps_to_local: None,
             held: None,
             has_new_key: false,
+            beside_jobs: BesideJobs::default(),
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -866,6 +929,7 @@ impl State {
             focus: Focus::default(),
             glyphs: Glyphs::default(),
             spacing: None,
+            bell: Bell::On,
             page: None,
             page_top: 0,
             page_fits: true,
@@ -883,6 +947,7 @@ impl State {
             clicked_picture: None,
             picture_rows: Vec::new(),
             has_viewer: false,
+            newest_items: Vec::new(),
             item_starts: Vec::new(),
             copy_rows: Vec::new(),
             selection: None,
@@ -924,12 +989,7 @@ impl State {
         match event {
             Event::Recorded(line) => self.take_line(line),
             Event::MessageDelta { text, .. } => {
-                self.activity = Activity::Working;
-                match self.items.last_mut() {
-                    Some(Item::Reply { text: so_far }) if self.streaming => so_far.push_str(&text),
-                    _ => self.items.push(Item::Reply { text }),
-                }
-                self.streaming = true;
+                self.text_arrived(text);
             }
             Event::ModelProgress(now) => {
                 if let Activity::Waiting(_, progress) = &mut self.activity {
@@ -966,7 +1026,13 @@ impl State {
                 }
             }
             Event::Changes(changes) => {
-                if let Some(Page::Changes(page)) = &mut self.page {
+                if let Some(Page::Report(_)) = &self.page {
+                    let changes = changes.as_deref().map_err(untouched_text);
+                    let report = report_text(&self.lines, changes);
+                    if let Some(Page::Report(page)) = &mut self.page {
+                        page.told(report);
+                    }
+                } else if let Some(Page::Changes(page)) = &mut self.page {
                     page.told(changes);
                 }
             }
@@ -998,7 +1064,10 @@ impl State {
                 | Page::Notes(_)
                 | Page::Models(_)
                 | Page::Settings(_)
-                | Page::Changes(_),
+                | Page::Changes(_)
+                | Page::Jobs(_)
+                | Page::Closing(_)
+                | Page::Report(_),
             )
             | None
                 if chosen =>
@@ -1017,7 +1086,10 @@ impl State {
                 | Page::Notes(_)
                 | Page::Models(_)
                 | Page::Settings(_)
-                | Page::Changes(_),
+                | Page::Changes(_)
+                | Page::Jobs(_)
+                | Page::Closing(_)
+                | Page::Report(_),
             )
             | None => {}
         }
@@ -1077,6 +1149,8 @@ impl State {
         if !lines.is_empty() {
             self.session_totals = Some(session_totals(lines));
         }
+        // Prompts that ended and questions that were asked before have nothing to ring for.
+        self.screen_action = None;
         // The session asks about hosts again when a command reaches them, so only a question
         // about a command or a call is still open.
         let question = self
@@ -1086,6 +1160,7 @@ impl State {
         if self.activity != Activity::Idle {
             self.cut_off = self.cut_off_prompt(&path, question.as_ref());
             self.activity = Activity::CutOff;
+            self.model_wait = None;
         }
     }
 
@@ -1224,6 +1299,7 @@ impl State {
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
+                | Entry::HelperEnded { .. }
         );
         match line.entry {
             Entry::Compacted { .. } => self.just_sent = false,
@@ -1237,6 +1313,7 @@ impl State {
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
         lines.push(line);
         self.lines = lines;
+        self.job_recorded();
         if changes_model {
             self.changed_model = profile_now(&self.lines).map(ModelFacts::of);
         }
@@ -1251,12 +1328,15 @@ impl State {
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
         self.is_compacted = false;
         self.items.clear();
+        self.newest_items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
         self.add_notices(notices);
         self.activity = Activity::Idle;
+        self.model_wait = None;
         self.cut_off = None;
         self.prompt_started = None;
         self.notes_proposed = 0;
+        self.check_verdict = None;
         // The record holds these, so the ones on the path come back with it.
         self.waiting.retain(|message| !message.recorded);
         // Other text is about to stand where the user selected some.
@@ -1267,8 +1347,6 @@ impl State {
         let boundary = self.boundary.take();
         self.show_path(lines);
         self.boundary = boundary;
-        // A prompt that ended long ago has nothing to ring for.
-        self.screen_action = None;
         if let Some(cut_off) = &mut self.cut_off {
             cut_off.open = true;
         }
@@ -1307,7 +1385,7 @@ impl State {
                 failure,
                 retry_in_ms,
                 ..
-            } => self.call_failed(*attempt, failure, *retry_in_ms),
+            } => self.call_failed(record, line.ts, *attempt, failure, *retry_in_ms),
             Entry::ModelCallStopped { .. } => self.call_stopped(),
             Entry::ToolCallStarted {
                 call_id,
@@ -1323,39 +1401,21 @@ impl State {
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
-            Entry::ToolCallFinished {
-                call_id,
-                status,
-                output,
-                exit_code,
-                duration_ms,
-                pictures,
-                ..
-            } => self.end_call(
-                call_id,
-                StepEnd {
-                    status: *status,
-                    exit_code: *exit_code,
-                    duration_ms: *duration_ms,
-                    output: output.clone(),
-                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
-                    picture: pictures.last().cloned(),
-                },
-            ),
+            Entry::ToolCallFinished { .. } => self.call_ended(&line.entry),
             Entry::PromptEnded {
                 end,
                 prompt_totals,
                 session_totals,
                 ..
-            } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
+            } => self.prompt_ended(record, line, end, *prompt_totals, *session_totals),
             Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
             | Entry::Compacted { .. }
-            | Entry::CheckFinished { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. } => {
+            | Entry::JobEnded { .. }
+            | Entry::Inspected { .. } => {
                 self.is_compacted |= matches!(line.entry, Entry::Compacted { .. });
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
@@ -1367,6 +1427,7 @@ impl State {
             Entry::ApprovalRequested {
                 call_id, question, ..
             } => self.ask(record, call_id, question),
+            Entry::ApprovalReviewed { answer, .. } => self.question_reviewed(*answer),
             // However the question was answered, it is no longer open. The call's result line
             // shows how it ended.
             Entry::ApprovalDecided { .. } => self.question = None,
@@ -1384,12 +1445,18 @@ impl State {
             Entry::HookFinished { .. } => self.hook_ended(&line.entry),
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
-            Entry::SessionChanged(change) => self.profile_changed(record, line.seq, change),
-            Entry::ApprovalReviewed { .. }
-            | Entry::RewindStarted { .. }
+            Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
+            Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
-            | Entry::CheckStarted { .. } => {}
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. } => {}
+            Entry::CheckStarted { command, .. } => {
+                self.start_check(line.seq, line.ts, command);
+            }
+            Entry::CheckFinished { .. } => self.check_ended(&line.entry),
         }
+        let newest = self.items.len().saturating_sub(1);
+        self.newest_items.push((line.seq, newest));
     }
 
     /// Says what a web search sends, before the first call that uses the web.
@@ -1400,9 +1467,33 @@ impl State {
     }
 
     /// Says that a try of a call to the model failed, and drops what it had sent.
-    fn call_failed(&mut self, attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) {
+    fn call_failed(
+        &mut self,
+        record: &[Line],
+        at: Timestamp,
+        attempt: u32,
+        failure: &ModelFailure,
+        retry_in_ms: Option<u64>,
+    ) {
         self.drop_streamed_reply();
-        let variable = profile_now(&self.lines).and_then(|now| variable_with_key(&now.model));
+        if attempt == 1 {
+            self.call_failing_since = Some(at);
+        }
+        let model = profile_now(record).map(|now| &now.model);
+        self.model_wait = retry_in_ms
+            .filter(|_| attempt >= MAX_ATTEMPTS)
+            .map(|wait| ModelWait {
+                server: model.map_or_else(|| "the model".to_owned(), server_name),
+                since: self.call_failing_since.unwrap_or(at),
+                next_try_at: at
+                    .checked_add(Duration::from_millis(wait))
+                    .unwrap_or(Timestamp::MAX),
+            });
+        // The status line tells of each further wait, and an hour of them would fill the screen.
+        if self.model_wait.is_some() && attempt > MAX_ATTEMPTS {
+            return;
+        }
+        let variable = model.and_then(variable_with_key);
         let words = failed_call_words(attempt, failure, retry_in_ms, variable);
         self.notice(words);
     }
@@ -1410,7 +1501,14 @@ impl State {
     /// Says that a call to the model was stopped, and drops what it had sent.
     fn call_stopped(&mut self) {
         self.drop_streamed_reply();
+        self.model_wait = None;
         self.notice("The model call was stopped before the reply finished.".to_owned());
+    }
+
+    /// Says what the user changed in the open session, as far as no page said it already.
+    fn session_changed(&mut self, record: &[Line], seq: u64, change: &SessionChange) {
+        self.profile_changed(record, seq, change);
+        self.check_changed(change);
     }
 
     /// Says that the session goes on with another model, when `change`, from the line `seq` of
@@ -1458,6 +1556,135 @@ impl State {
     /// when it differs from line 0's.
     fn taken_over(&mut self, boundary: Option<&Boundary>) {
         self.boundary = boundary.or(self.first_boundary.as_ref()).cloned();
+        if self.check_runs() {
+            self.end_step(
+                CHECK_STEP,
+                StepEnd {
+                    status: ToolStatus::Unknown,
+                    exit_code: None,
+                    duration_ms: None,
+                    output: CHECK_CUT_OFF.to_owned(),
+                    passed: false,
+                    picture: None,
+                },
+            );
+        }
+    }
+
+    /// Adds a step for a run of the user's check.
+    fn start_check(&mut self, seq: u64, at: Timestamp, command: &str) {
+        self.check_verdict = None;
+        self.items.push(Item::Command {
+            mark: marks::CHECK,
+            call_id: CHECK_STEP.to_owned(),
+            seq,
+            command: format!("check {command}"),
+            started: at,
+            live: String::new(),
+            end: None,
+        });
+    }
+
+    /// Takes in how a tool call ended.
+    fn call_ended(&mut self, entry: &Entry) {
+        if let Entry::ToolCallFinished {
+            call_id,
+            status,
+            output,
+            exit_code,
+            duration_ms,
+            pictures,
+            ..
+        } = entry
+        {
+            self.end_call(
+                call_id,
+                StepEnd {
+                    status: *status,
+                    exit_code: *exit_code,
+                    duration_ms: *duration_ms,
+                    output: output.clone(),
+                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
+                    picture: pictures.last().cloned(),
+                },
+            );
+        }
+    }
+
+    /// Takes in how a run of the user's check ended.
+    fn check_ended(&mut self, entry: &Entry) {
+        let Entry::CheckFinished {
+            status,
+            output,
+            exit_code,
+            duration_ms,
+            ..
+        } = entry
+        else {
+            return;
+        };
+        let said = verdict(*status, *exit_code);
+        self.check_verdict = Some(said);
+        self.end_step(
+            CHECK_STEP,
+            StepEnd {
+                status: *status,
+                exit_code: *exit_code,
+                duration_ms: *duration_ms,
+                output: output.clone(),
+                passed: said == Verdict::Passed,
+                picture: None,
+            },
+        );
+    }
+
+    /// Whether the last run of the check has no end.
+    fn check_runs(&self) -> bool {
+        self.items.iter().rev().any(|item| {
+            matches!(
+                item,
+                Item::Command { mark, end: None, .. } if *mark == marks::CHECK
+            )
+        })
+    }
+
+    /// Says what the user made the check, when `change` holds that.
+    fn check_changed(&mut self, change: &SessionChange) {
+        let words = match &change.check {
+            None => return,
+            Some(CheckSetting::Command(command)) => format!(
+                "The check is {} now. {CHECK_RUNS}",
+                crate::text_log::shown(command)
+            ),
+            Some(CheckSetting::Off) => "The check is off.".to_owned(),
+        };
+        self.check_verdict = None;
+        self.notice(words);
+    }
+
+    /// Asks the session to make `setting` its check, unless it is the check already.
+    fn set_check(&mut self, setting: CheckSetting) -> Option<Action> {
+        let now = check_now(&self.lines);
+        let holds = match &setting {
+            CheckSetting::Command(command) => now == Some(command),
+            CheckSetting::Off => now.is_none(),
+        };
+        if holds {
+            self.show_check();
+            return None;
+        }
+        Some(Action::Change(SessionChange {
+            check: Some(setting),
+            ..SessionChange::default()
+        }))
+    }
+
+    /// Says what the session's check is.
+    fn show_check(&mut self) {
+        self.note = Some(match check_now(&self.lines) {
+            Some(command) => format!("The check is {command}. /check off takes it away."),
+            None => "There is no check. Name one as in /check make test.".to_owned(),
+        });
     }
 
     /// Shows what a rewind to `place` did, and warns when it changed files and there is no
@@ -1478,21 +1705,26 @@ impl State {
         self.items.push(Item::Notice { text });
     }
 
-    /// Closes the prompt that ended at `ts` with its end and totals.
+    /// Closes the prompt that `line` of the session `record` ended, with its end and totals.
     fn prompt_ended(
         &mut self,
-        ts: Timestamp,
+        record: &[Line],
+        line: &Line,
         end: &EndReason,
         prompt_totals: Totals,
         session_totals: Totals,
     ) {
         self.session_totals = Some(session_totals);
-        let end = Item::End {
+        let ts = line.ts;
+        let seconds = seconds_between(self.prompt_started.take().unwrap_or(ts), ts);
+        self.end_prompt(Item::End {
             end: end.clone(),
             totals: prompt_totals,
-            seconds: seconds_between(self.prompt_started.take().unwrap_or(ts), ts),
-        };
-        self.end_prompt(end);
+            seconds,
+        });
+        if seconds > LONG_PROMPT_SECONDS || self.focus == Focus::Out {
+            self.ring();
+        }
         match std::mem::take(&mut self.notes_proposed) {
             0 => {}
             1 => self.notice(ONE_NOTE_PROPOSED.to_owned()),
@@ -1501,11 +1733,25 @@ impl State {
                  No session is sent one before you keep it."
             )),
         }
+        if seconds > REPORTED_PROMPT_SECONDS {
+            self.report_shortly(record, line);
+        }
+    }
+
+    /// Puts the short form of the report in the conversation, below a prompt that ended with `last` in
+    /// the session `record`.
+    fn report_shortly(&mut self, record: &[Line], last: &Line) {
+        // The record of a session opened again goes on after it.
+        let earlier = record.partition_point(|line| line.seq < last.seq);
+        let mut lines = record[..earlier].to_vec();
+        lines.push(last.clone());
+        self.notice(short_form(&session_report(&lines, None)));
     }
 
     /// Puts a whole reply in the place of the one that was streamed.
     fn reply_recorded(&mut self, blocks: &[Block]) {
         self.drop_streamed_reply();
+        self.model_wait = None;
         self.activity = Activity::Working;
         let text = reply_text(blocks);
         if !text.is_empty() {
@@ -1560,6 +1806,9 @@ impl State {
                 seq,
                 command: match name {
                     "shell" => text("command"),
+                    "job" => {
+                        job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
+                    }
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
                     VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
@@ -1597,8 +1846,8 @@ impl State {
                 end: end @ None,
                 ..
             } if id == call_id => {
-                // Only a command has an exit code.
-                if *mark != marks::COMMAND {
+                // Only a command has an exit code, and the check is one.
+                if ![marks::COMMAND, marks::CHECK].contains(mark) {
                     ended.passed = ended.status == ToolStatus::Completed;
                 }
                 if *mark == marks::PICTURE {
@@ -1701,9 +1950,13 @@ impl State {
     /// Whether something on screen tells the time that has passed, so the screen redraws each
     /// second.
     pub(crate) fn counting(&self) -> bool {
+        if let Some(Page::Jobs(page)) = &self.page {
+            return page.counting();
+        }
         match self.activity {
             Activity::Idle => false,
             Activity::Waiting(..) | Activity::CutOff => true,
+            Activity::Working if self.model_wait.is_some() => true,
             // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
                 self.items
@@ -1712,6 +1965,17 @@ impl State {
                 Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
             ),
         }
+    }
+
+    /// Adds `text` to the reply that is streaming, or starts one with it.
+    fn text_arrived(&mut self, text: String) {
+        self.activity = Activity::Working;
+        self.model_wait = None;
+        match self.items.last_mut() {
+            Some(Item::Reply { text: so_far }) if self.streaming => so_far.push_str(&text),
+            _ => self.items.push(Item::Reply { text }),
+        }
+        self.streaming = true;
     }
 
     /// Removes the reply that was streaming, if there is one. The reply line, if any, takes
@@ -1733,12 +1997,23 @@ impl State {
             return self.key_in_question(key);
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Pressed again over the question whether to quit, they say yes to it.
+        if let Some(Page::Closing(page)) = &self.page
+            && *page.closes_for() == ClosesFor::Leaving
+            && control
+            && matches!(key.code, KeyCode::Char('c' | 'd'))
+        {
+            return self.key_in_closing(KeyCode::Char('y'));
+        }
         if let Some(
             Page::Rewind(_)
             | Page::Notes(_)
             | Page::Models(_)
             | Page::Switch(_)
-            | Page::Settings(_),
+            | Page::Settings(_)
+            | Page::Jobs(_)
+            | Page::Closing(_)
+            | Page::Report(_),
         ) = &self.page
             && !control
         {
@@ -1837,7 +2112,61 @@ impl State {
             }
             Some(Page::Switch(_)) => self.key_in_switch(code),
             Some(Page::Settings(_)) => self.key_in_settings(code),
+            Some(Page::Jobs(_)) => self.key_in_jobs(code),
+            Some(Page::Closing(_)) => self.key_in_closing(code),
+            Some(Page::Report(_)) => {
+                self.key_in_report(code);
+                None
+            }
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
+        }
+    }
+
+    /// Shows the report, and asks what the snapshots say when the session can compare them now.
+    fn open_report(&mut self) -> Option<Action> {
+        let busy = self.busy_with().is_some();
+        let why = if busy {
+            "Halter compares the files only between prompts"
+        } else {
+            "Halter is still comparing the files"
+        };
+        let report = report_text(&self.lines, Err(why.to_owned()));
+        self.open_page(Page::Report(Box::new(ReportPage::new(report))));
+        (!busy).then_some(Action::ReadChanges)
+    }
+
+    /// Takes a key while the report is shown.
+    fn key_in_report(&mut self, code: KeyCode) {
+        let Some(Page::Report(page)) = &mut self.page else {
+            return;
+        };
+        self.note = None;
+        match page.take_key(code) {
+            report_page::Asked::Nothing => {}
+            report_page::Asked::Close => self.page = None,
+            report_page::Asked::Open(seq) => self.open_conversation_at(seq),
+            report_page::Asked::Read(text) => {
+                self.screen_action = Some(ScreenAction::ReadText(text));
+            }
+            report_page::Asked::NoOneLine => {
+                self.note =
+                    Some("This row comes from no one place in the conversation.".to_owned());
+            }
+        }
+    }
+
+    /// Shows the conversation with what the line `seq` of the record brought at the top, or what stands
+    /// before that when a rewind took it out.
+    fn open_conversation_at(&mut self, seq: u64) {
+        let after = self.newest_items.partition_point(|(line, _)| *line <= seq);
+        let shown = after.checked_sub(1).map(|index| self.newest_items[index]);
+        self.page = None;
+        self.keep_at_top = shown.map(|(_, item)| item);
+        if shown.is_none_or(|(line, _)| line != seq) {
+            self.note = Some(
+                "A rewind took this out of the conversation. It stood after what is at the top now."
+                    .to_owned(),
+            );
         }
     }
 
@@ -1876,7 +2205,10 @@ impl State {
                 | Page::Models(_)
                 | Page::Switch(_)
                 | Page::Settings(_)
-                | Page::Changes(_),
+                | Page::Changes(_)
+                | Page::Jobs(_)
+                | Page::Closing(_)
+                | Page::Report(_),
             )
             | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
@@ -2086,6 +2418,7 @@ impl State {
             return format!("The key for {name} is saved.");
         }
         self.has_new_key = true;
+        self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
         format!("The key for {name} is saved, and this session uses it from its next prompt on.")
     }
 
@@ -2161,6 +2494,7 @@ impl State {
             theme: self.theme,
             spacing: self.spacing,
             view: self.view,
+            bell: self.bell,
         }
     }
 
@@ -2462,7 +2796,8 @@ impl State {
             }
             KeyCode::Esc => self.escape(stop_armed),
             KeyCode::Char('c') if control => self.control_c(quit_armed),
-            KeyCode::Char('d') if control => self.writing.is_empty().then(|| self.quit()),
+            KeyCode::Char('d') if control && self.writing.is_empty() => self.quit(),
+            KeyCode::Char('d') if control => None,
             KeyCode::Char('t') if control => {
                 self.screen_action = Some(ScreenAction::Pager);
                 None
@@ -2559,6 +2894,28 @@ impl State {
             boundary.as_ref(),
         ));
         self.page = None;
+        if self.waits_for_the_user(record, question) {
+            self.ring();
+        }
+    }
+
+    /// Takes in what the reviewer said about the open question. The user has the question now if
+    /// it gave no answer, unless they answered first or stopped the prompt.
+    fn question_reviewed(&mut self, answer: ReviewAnswer) {
+        match answer {
+            ReviewAnswer::None {
+                reason: NoAnswerReason::Dropped,
+            }
+            | ReviewAnswer::Allow
+            | ReviewAnswer::Deny => {}
+            ReviewAnswer::None {
+                reason:
+                    NoAnswerReason::TimedOut
+                    | NoAnswerReason::ModelFailed
+                    | NoAnswerReason::NotAnAnswer
+                    | NoAnswerReason::QuoteNotFound,
+            } => self.ring(),
+        }
     }
 
     /// Takes a key pressed at `now`. Until the gate's question has been on the screen a moment,
@@ -2597,6 +2954,16 @@ impl State {
             && !page.takes_key_at(key.code, now)
         {
             return None;
+        }
+        if let (None, Some(Page::Closing(page))) = (&self.question, &mut self.page) {
+            let takes = if control {
+                page.takes_control_key_at(now)
+            } else {
+                page.takes_keys_at(now)
+            };
+            if !takes {
+                return None;
+            }
         }
         if let (None, None, None, Some(after)) = (
             &self.question,
@@ -2835,7 +3202,10 @@ impl State {
             return None;
         }
         let held = self.replaced_by.is_some()
-            && matches!(command, SlashCommand::Settings | SlashCommand::Model(_));
+            && matches!(
+                command,
+                SlashCommand::Settings | SlashCommand::Model(_) | SlashCommand::SetCheck(_)
+            );
         let waits = matches!(
             command,
             SlashCommand::New | SlashCommand::Resume | SlashCommand::Rewind | SlashCommand::Diff
@@ -2866,6 +3236,10 @@ impl State {
                 self.spacing = Some(spacing);
                 self.screen_action = Some(ScreenAction::Remember(Setting::Spacing(spacing)));
             }
+            SlashCommand::Bell(bell) => {
+                self.bell = bell;
+                self.screen_action = Some(ScreenAction::Remember(Setting::Bell(bell)));
+            }
             SlashCommand::Theme(theme) => {
                 self.theme = theme;
                 if self.colours() != theme.colours(self.background) {
@@ -2878,12 +3252,14 @@ impl State {
             }
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
+            SlashCommand::Jobs => self.open_jobs(),
             SlashCommand::Rewind => self.open_rewind(),
             SlashCommand::Compact(keep) => self.compact_next(keep),
             SlashCommand::Diff => {
                 self.open_page(Page::Changes(Box::default()));
                 return Some(Action::ReadChanges);
             }
+            SlashCommand::Report => return self.open_report(),
             SlashCommand::Settings => {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
@@ -2892,12 +3268,14 @@ impl State {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             }
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
+            SlashCommand::ShowCheck => self.show_check(),
+            SlashCommand::SetCheck(setting) => return self.set_check(setting),
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
             }
             SlashCommand::New => return self.start_new(),
             SlashCommand::Resume => self.screen_action = Some(ScreenAction::Sessions),
-            SlashCommand::Quit => return Some(self.quit()),
+            SlashCommand::Quit => return self.quit(),
         }
         None
     }
@@ -2934,20 +3312,18 @@ impl State {
             self.note = Some("This session is new already: it has no prompt yet.".to_owned());
             return None;
         }
+        if self.asks_before_it_stops_jobs(ClosesFor::NewSession) {
+            return None;
+        }
         self.wait_for(ReplacedBy::NewSession);
         Some(Action::NewSession)
-    }
-
-    /// Asks for the earlier session that the user picked, in this one's place.
-    pub(crate) fn open_session(&mut self, session_id: String) -> Action {
-        self.wait_for(ReplacedBy::EarlierSession);
-        Action::OpenSession(session_id)
     }
 
     /// Takes in that the session is to get `addition` or no longer, and returns whether that is a
     /// change.
     pub(crate) fn join(&mut self, addition: Addition, on: bool) -> bool {
         if on {
+            self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
             self.joining.insert(addition)
         } else {
             self.joining.remove(&addition)
@@ -2994,6 +3370,7 @@ impl State {
     /// came after it looked.
     pub(crate) fn takes_new_key(&mut self) {
         self.has_new_key = true;
+        self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
     }
 
@@ -3054,9 +3431,13 @@ impl State {
             return None;
         }
         if self.cut_off.is_none() {
-            if !self.joining.is_empty() {
+            if !self.joining.is_empty() && self.jobs_let_it_open_again() {
                 self.wait_for(ReplacedBy::ThisOneWithMore);
                 return Some(Action::GiveMore(self.joining.clone()));
+            }
+            // The user may just have been asked about the jobs.
+            if self.page.is_some() {
+                return None;
             }
             if let Some(picked) = self.picked.take() {
                 let has_notes = std::mem::take(&mut self.has_notes_for_the_next);
@@ -3071,9 +3452,10 @@ impl State {
                 return Some(Action::ChangeModel(picked));
             }
         }
-        if !std::mem::take(&mut self.has_new_key) {
+        if !self.has_new_key || !self.jobs_let_it_open_again() {
             return None;
         }
+        self.has_new_key = false;
         self.wait_for(ReplacedBy::ThisOneWithItsKey);
         Some(Action::UseNewKey)
     }
@@ -3090,16 +3472,11 @@ impl State {
         let next = if self.picked.is_some() && self.cut_off.is_none() {
             Some(ReplacedBy::ThisOneWithAnotherModel)
         } else {
-            self.has_new_key.then_some(ReplacedBy::ThisOneWithItsKey)
+            let opens = self.has_new_key && self.jobs_running() == 0;
+            opens.then_some(ReplacedBy::ThisOneWithItsKey)
         };
         self.replaced_by
             .or_else(|| next.filter(|_| self.can_open_again()))
-    }
-
-    /// Leaves Halter.
-    fn quit(&mut self) -> Action {
-        self.leaving = true;
-        Action::Quit
     }
 
     /// Holds back what would go to this session until `replaced_by` has taken its place.
@@ -3169,6 +3546,7 @@ impl State {
             view: self.view,
             theme: self.theme,
             spacing: self.spacing,
+            bell: self.bell,
             colour_support: self.colour_support,
             background: self.background,
             glyphs: self.glyphs,
@@ -3222,6 +3600,9 @@ impl State {
         if self.page.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
+                    if let Some(Page::Jobs(page)) = &mut self.page {
+                        page.scrolled_up();
+                    }
                     self.page_top = self.page_top.saturating_sub(WHEEL_ROWS);
                 }
                 MouseEventKind::ScrollDown => self.page_top += WHEEL_ROWS,
@@ -3436,7 +3817,7 @@ impl State {
             return None;
         }
         if quit_armed {
-            return Some(self.quit());
+            return self.quit();
         }
         self.quit_armed = true;
         None
@@ -3528,7 +3909,7 @@ impl State {
         if self.writing.is_empty() && self.waits_for_an_arrival().is_none() {
             // The first press may have sent something, and the second meant the same.
             if !self.just_sent {
-                self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadDigest);
+                self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadText);
             }
             return None;
         }
@@ -3675,6 +4056,7 @@ impl State {
         self.message_became_a_prompt(text, attached);
         self.is_compacted = false;
         self.prompt_started = Some(at);
+        self.check_verdict = None;
         self.activity = Activity::Working;
         self.items.push(Item::Prompt {
             text: shown_words(text, attached),
@@ -3714,18 +4096,35 @@ impl State {
         }
     }
 
-    /// Ends the prompt with `end`, and rings the bell when the user is in another window.
+    /// Rings the terminal's bell, unless the user turned it off.
+    fn ring(&mut self) {
+        match self.bell {
+            Bell::On => self.screen_action = Some(ScreenAction::Bell),
+            Bell::Off => {}
+        }
+    }
+
+    /// Whether a `question` just asked in the session `record` waits for the user. A setting can answer it instead, and so can the reviewer.
+    fn waits_for_the_user(&self, record: &[Line], question: &Question) -> bool {
+        let set = self.boundary.as_ref().and_then(|it| it.when_asked);
+        match (question, set) {
+            (Question::Hosts { .. }, _)
+            | (_, None | Some(WhenAsked::Ask))
+            | (Question::ToolCall { .. }, Some(WhenAsked::Review)) => true,
+            (Question::Command { .. }, Some(WhenAsked::Review)) => reviewer_retired(record),
+            (_, Some(WhenAsked::Allow | WhenAsked::Refuse | WhenAsked::Wait)) => false,
+        }
+    }
+
+    /// Ends the prompt with `end`.
     fn end_prompt(&mut self, end: Item) {
         // A prompt that ends early records the messages it did not read just before its last
         // line, so they join the conversation here and not after the next prompt.
         self.place_read_messages();
         self.stop_armed = false;
         self.items.push(end);
+        self.model_wait = None;
         self.activity = Activity::Idle;
-        match self.focus {
-            Focus::In => {}
-            Focus::Out => self.screen_action = Some(ScreenAction::Bell),
-        }
     }
 
     /// Moves the messages the session has recorded into the conversation, since the model call
@@ -3764,6 +4163,7 @@ impl State {
     pub(crate) fn use_settings(&mut self, settings: Settings, problem: Option<String>) {
         self.view = settings.view.unwrap_or_default();
         self.spacing = settings.spacing;
+        self.bell = settings.bell.unwrap_or_default();
         self.theme = settings.theme.unwrap_or_default();
         self.note = problem;
     }
@@ -3848,6 +4248,9 @@ fn guard_words(guard: Guard) -> String {
         Guard::CheckSet => "Told the model of the check and of its first run.".to_owned(),
         Guard::Check => "Sent the output of the check back to the model.".to_owned(),
         Guard::RunningJobs => "Told the model that a job is still running.".to_owned(),
+        Guard::Inspection => {
+            "Sent the faults that the inspection showed back to the model.".to_owned()
+        }
     }
 }
 
@@ -3870,10 +4273,15 @@ fn notice_words(entry: &Entry) -> Option<String> {
             user_messages,
             ..
         } => Some(compacted_words(*calls, digest, *user_messages)),
-        Entry::CheckFinished {
-            status, exit_code, ..
-        } => Some(check_words(*status, *exit_code)),
         Entry::CheckpointFailed { failure, .. } => Some(failed_checkpoint_words(failure)),
+        Entry::Inspected {
+            not_put_back,
+            repository_moved,
+            ..
+        } => {
+            let words = left_changed(not_put_back, *repository_moved)?;
+            Some(crate::text_log::shown(&words))
+        }
         _ => job_words(entry),
     }
 }
@@ -3898,15 +4306,6 @@ fn compacted_words(calls: u32, digest: &str, user_messages: u32) -> String {
     format!(
         "Compacted {calls} into a digest of {tokens} tokens. Your {messages} kept word for word."
     )
-}
-
-/// What the end of the user's check says.
-fn check_words(status: ToolStatus, exit_code: Option<i32>) -> String {
-    match (status, exit_code) {
-        (ToolStatus::Completed, Some(0)) => "The check passed.".to_owned(),
-        (ToolStatus::Completed, Some(code)) => format!("The check failed with exit code {code}."),
-        _ => "The check did not run to its end.".to_owned(),
-    }
 }
 
 /// What a clear of old pictures says.
@@ -3935,6 +4334,10 @@ fn failed_call_words(
 ) -> String {
     let why = failure.to_string();
     match retry_in_ms {
+        Some(_) if attempt >= MAX_ATTEMPTS => format!(
+            "The model call failed {MAX_ATTEMPTS} times: {why}. Halter keeps trying, with longer \
+             waits."
+        ),
         Some(wait) => format!(
             "The model call failed: {why}. Retrying in {}s (attempt {} of {MAX_ATTEMPTS}).",
             wait.div_ceil(1000),
@@ -4069,6 +4472,7 @@ mod tests {
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::extensions::HookTime;
     use halter_core::file_reader::request::FileKind;
+    use halter_core::meter::CallOutcome;
     use halter_core::picked_file::NotPicked;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
@@ -4392,6 +4796,90 @@ mod tests {
                     .to_owned()
             }]
         );
+    }
+
+    fn failed_try(seq: u64, clock: &str, attempt: u32, wait: Option<u64>) -> Event {
+        let failed = serde_json::json!({
+            "turn": 1, "attempt": attempt, "failure": {"kind": "connection_lost"},
+            "retry_in_ms": wait, "usage": null, "cost_usd": null
+        });
+        line(seq, clock, "model_call_failed", failed)
+    }
+
+    /// A prompt whose model can't be reached, after `tries` tries that failed.
+    fn in_an_outage(tries: u32) -> State {
+        let mut state = working();
+        for attempt in 1..=tries {
+            let clock = format!("00:{attempt:02}.000");
+            state.take_event(failed_try(
+                2 + u64::from(attempt),
+                &clock,
+                attempt,
+                Some(16_000),
+            ));
+        }
+        state
+    }
+
+    fn notices(state: &State) -> usize {
+        let is_notice = |item: &&Item| matches!(item, Item::Notice { .. });
+        state.items.iter().filter(is_notice).count()
+    }
+
+    #[test]
+    fn a_wait_for_the_model_is_told_from_the_fifth_failure_on_and_fills_no_screen() {
+        assert_eq!(in_an_outage(4).model_wait, None);
+
+        let state = in_an_outage(5);
+        assert_eq!(
+            state.items.last(),
+            Some(&Item::Notice {
+                text: "The model call failed 5 times: the connection dropped. \
+                       Halter keeps trying, with longer waits."
+                    .to_owned()
+            })
+        );
+        let wait = state.model_wait.as_ref().unwrap();
+        assert_eq!(wait.server, "localhost:8080");
+        assert_eq!(wait.since, at("00:01.000"));
+        assert_eq!(wait.next_try_at, at("00:21.000"));
+
+        let later = in_an_outage(9);
+        assert_eq!(notices(&later), notices(&state));
+        let wait = later.model_wait.as_ref().unwrap();
+        assert_eq!(wait.since, at("00:01.000"));
+        assert_eq!(wait.next_try_at, at("00:25.000"));
+    }
+
+    #[test]
+    fn the_wait_is_over_once_the_model_answers_or_the_prompt_ends() {
+        let mut state = in_an_outage(6);
+        state.take_event(delta("half a repl"));
+        assert_eq!(state.model_wait, None);
+        // A try that breaks off part way leaves the wait counting on the screen.
+        state.take_event(failed_try(20, "01:00.000", 7, Some(64_000)));
+        assert!(state.model_wait.is_some());
+        assert!(state.counting());
+
+        let mut gave_up = in_an_outage(6);
+        gave_up.take_event(failed_try(20, "01:00.000", 7, None));
+        assert_eq!(gave_up.model_wait, None);
+        assert_eq!(notices(&gave_up), 6);
+
+        for event in [
+            reply(20, "01:00.000", "Done.", 0),
+            line(
+                20,
+                "01:00.000",
+                "model_call_stopped",
+                serde_json::json!({"turn": 1, "attempt": 7, "usage": null, "cost_usd": null}),
+            ),
+            prompt_ended(20, "01:00.000"),
+        ] {
+            let mut state = in_an_outage(6);
+            state.take_event(event);
+            assert_eq!(state.model_wait, None);
+        }
     }
 
     #[test]
@@ -4962,8 +5450,10 @@ mod tests {
     fn control_d_quits_only_when_nothing_is_written() {
         let mut state = State::new();
         typed(&mut state, "x");
+        state.take_key(press(KeyCode::Home));
         assert_eq!(state.take_key(control('d')), None);
-        state.take_key(press(KeyCode::Backspace));
+        assert_eq!(written(&state), "x", "the key deletes nothing");
+        state.take_key(press(KeyCode::Delete));
         assert_eq!(state.take_key(control('d')), Some(Action::Quit));
     }
 
@@ -5536,6 +6026,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_inspection_that_left_a_file_changed_shows_as_a_notice() {
+        let inspected = |files: &[&str]| {
+            let fields = serde_json::json!({"helper": 1, "points": [], "findings": [],
+                "dropped": [], "put_back": [], "not_put_back": files, "repository_moved": false});
+            line(3, "00:02.000", "inspected", fields)
+        };
+        let mut state = working();
+        let before = state.items.len();
+        state.take_event(inspected(&[]));
+        assert_eq!(state.items.len(), before);
+        state.take_event(inspected(&["a\u{1b}.db"]));
+        let expected = "The inspection changed these files, and Halter could not put them back: \
+                        a\\u{1b}.db.";
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == expected),
+            "got {:?}",
+            state.items.last()
+        );
+    }
+
     /// The line of a hook that ended, before or after a call.
     fn hook_finished(when: &str, ending: &serde_json::Value) -> Event {
         line(
@@ -5725,7 +6236,7 @@ mod tests {
         let mut state = shown_again(&long_run(40));
         assert!(state.offers_the_digest());
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
-        let Some(ScreenAction::ReadDigest(text)) = state.screen_action.take() else {
+        let Some(ScreenAction::ReadText(text)) = state.screen_action.take() else {
             panic!("the digest is not opened: {:?}", state.screen_action);
         };
         let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
@@ -5747,7 +6258,7 @@ mod tests {
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
         assert!(matches!(
             state.screen_action,
-            Some(ScreenAction::ReadDigest(_))
+            Some(ScreenAction::ReadText(_))
         ));
     }
 
@@ -5882,29 +6393,184 @@ mod tests {
         assert_eq!(state.due(), None);
     }
 
+    /// Has `state` run the check `make test` as its lines 3 and 4, and end this way.
+    fn check(state: &mut State, status: &str, exit_code: Option<i32>) {
+        start_a_check(state);
+        state.take_event(line(
+            4,
+            "00:04.000",
+            "check_finished",
+            serde_json::json!({
+                "status": status, "output": "2 of 9 tests ran", "exit_code": exit_code,
+                "duration_ms": 2000, "bytes_left_out": 0,
+            }),
+        ));
+    }
+
+    fn start_a_check(state: &mut State) {
+        let fields = serde_json::json!({"command": "make test"});
+        state.take_event(line(3, "00:02.000", "check_started", fields));
+    }
+
     #[test]
-    fn the_end_of_a_check_says_whether_it_passed() {
-        for (status, exit_code, text) in [
-            ("completed", Some(0), "The check passed."),
-            ("completed", Some(2), "The check failed with exit code 2."),
-            ("timed_out", None, "The check did not run to its end."),
+    fn a_run_of_the_check_is_a_step_with_its_output_and_its_verdict() {
+        for (status, exit_code, verdict) in [
+            ("completed", Some(0), Verdict::Passed),
+            ("completed", Some(2), Verdict::Failed),
+            ("completed", Some(127), Verdict::NotRun),
+            ("timed_out", None, Verdict::NotRun),
         ] {
             let mut state = working();
-            state.take_event(line(
-                4,
-                "00:02.000",
-                "check_finished",
-                serde_json::json!({
-                    "status": status, "output": "", "exit_code": exit_code, "duration_ms": 5,
-                    "bytes_left_out": 0,
-                }),
-            ));
-            let last = state.items.last();
-            assert!(
-                matches!(last, Some(Item::Notice { text: said }) if said == text),
-                "{last:?}"
+            check(&mut state, status, exit_code);
+
+            assert_eq!(state.check_verdict, Some(verdict));
+            let Some(Item::Command {
+                mark,
+                command,
+                end: Some(end),
+                ..
+            }) = state.items.last()
+            else {
+                panic!("the check is a step: {:?}", state.items);
+            };
+            assert_eq!((*mark, command.as_str()), (marks::CHECK, "check make test"));
+            assert_eq!(end.passed, verdict == Verdict::Passed);
+            assert_eq!(end.output, "2 of 9 tests ran");
+            let shown = conversation_lines(
+                &state.items,
+                state.activity,
+                "2027-01-10T09:00:02Z".parse().unwrap(),
+                80,
+                Layout {
+                    view: View::Folded,
+                    spacing: Spacing::Compact,
+                    picture_hint: None,
+                },
+                &DARK,
+            );
+            let copied = shown.copies.last().unwrap();
+            assert_eq!(
+                (copied.what, copied.text.as_str()),
+                ("the check", "make test")
             );
         }
+    }
+
+    #[test]
+    fn a_check_shows_its_output_as_it_runs() {
+        let mut state = working();
+        start_a_check(&mut state);
+
+        state.take_event(Event::ToolOutput {
+            call_seq: 3,
+            text: "test 1 ok".to_owned(),
+            bytes_skipped: 0,
+        });
+
+        assert!(
+            matches!(state.items.last(), Some(Item::Command { live, .. }) if live == "test 1 ok")
+        );
+    }
+
+    #[test]
+    fn a_verdict_holds_until_the_next_run_prompt_or_check() {
+        for next in [
+            prompt_started(5, "00:05.000", "and the leap years?"),
+            line(
+                5,
+                "00:05.000",
+                "check_started",
+                serde_json::json!({"command": "make test"}),
+            ),
+            line(
+                5,
+                "00:05.000",
+                "session_changed",
+                serde_json::json!({"check": "off"}),
+            ),
+        ] {
+            let mut state = working();
+            check(&mut state, "completed", Some(1));
+            state.take_event(turn_started(5, "00:04.500"));
+            assert_eq!(state.check_verdict, Some(Verdict::Failed));
+
+            state.take_event(next);
+
+            assert_eq!(state.check_verdict, None);
+        }
+    }
+
+    #[test]
+    fn a_check_that_nobody_saw_end_is_closed_when_the_session_goes_on() {
+        let mut live = working();
+        start_a_check(&mut live);
+        let mut state = State::new();
+        state.show_earlier(&live.lines);
+
+        state.take_event(session_resumed(4, "50:00.000", &serde_json::json!({})));
+
+        assert_eq!(state.check_verdict, None);
+        let Some(Item::Command { end: Some(end), .. }) = state.items.last() else {
+            panic!("the check has an end: {:?}", state.items);
+        };
+        assert_eq!(end.status, ToolStatus::Unknown);
+        assert_eq!(end.output, "Halter stopped before the check ended");
+    }
+
+    #[test]
+    fn slash_check_sets_the_check_and_says_what_it_means() {
+        let mut state = working();
+        let send = |state: &mut State, text: &str| {
+            typed(state, text);
+            state.take_key(press(KeyCode::Enter))
+        };
+        let change = |check| {
+            Some(Action::Change(SessionChange {
+                check: Some(check),
+                ..SessionChange::default()
+            }))
+        };
+        // The first return completes the name, as for each command that takes something after it.
+        assert_eq!(send(&mut state, "/check"), None);
+        assert_eq!(state.text(), "/check ");
+        assert_eq!(send(&mut state, ""), None);
+        assert_eq!(
+            state.note.as_deref(),
+            Some("There is no check. Name one as in /check make test.")
+        );
+
+        let make_test = CheckSetting::Command("make test".to_owned());
+        assert_eq!(
+            send(&mut state, "/check make test"),
+            change(make_test.clone())
+        );
+        let fields = serde_json::json!({"check": {"command": "make test"}});
+        state.take_event(line(3, "00:02.000", "session_changed", fields));
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text })
+                if text == "The check is make test now. Halter runs it before the next turn and \
+                            each time the model says that it is done, so it has to be safe to \
+                            repeat."),
+            "{:?}",
+            state.items.last()
+        );
+
+        assert_eq!(send(&mut state, "/check make test"), None, "it is that");
+        assert_eq!(
+            state.note.as_deref(),
+            Some("The check is make test. /check off takes it away.")
+        );
+        assert_eq!(send(&mut state, "/check off"), change(CheckSetting::Off));
+        let fields = serde_json::json!({"check": "off"});
+        state.take_event(line(4, "00:03.000", "session_changed", fields));
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == "The check is off.")
+        );
+        assert_eq!(send(&mut state, "/check off"), None, "there is none");
+    }
+
+    #[test]
+    fn a_guards_message_is_told_in_a_few_words() {
         assert_eq!(
             guard_words(Guard::Check),
             "Sent the output of the check back to the model."
@@ -5912,6 +6578,10 @@ mod tests {
         assert_eq!(
             guard_words(Guard::RunningJobs),
             "Told the model that a job is still running."
+        );
+        assert_eq!(
+            guard_words(Guard::Inspection),
+            "Sent the faults that the inspection showed back to the model."
         );
     }
 
@@ -6008,10 +6678,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 12);
+        assert_eq!(choices.len(), 15);
         assert_eq!(chosen, 0);
 
-        for _ in 0..10 {
+        for _ in 0..13 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -6069,6 +6739,129 @@ mod tests {
         state.take_event(prompt_started(3, "00:06.000", "and the leap years?"));
         state.take_event(prompt_ended(4, "00:09.000"));
         assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn a_prompt_of_more_than_a_minute_rings_the_bell_when_it_ends() {
+        for (ends_at, rings) in [("01:00.900", None), ("01:01.000", Some(ScreenAction::Bell))] {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+
+            state.take_event(prompt_ended(2, ends_at));
+
+            assert_eq!(state.screen_action, rings, "{ends_at}");
+        }
+    }
+
+    #[test]
+    fn a_bell_turned_off_never_rings_and_stays_off_for_the_next_session() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        typed(&mut state, "/bell off");
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Remember(Setting::Bell(Bell::Off)))
+        );
+        assert_eq!(state.appearance().bell, Bell::Off);
+
+        state.focus = Focus::Out;
+        state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+        state.take_event(prompt_ended(2, "05:00.000"));
+
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn a_session_opened_again_does_not_ring_for_what_happened_before() {
+        let mut live = working();
+        live.take_event(prompt_ended(3, "05:00.000"));
+        live.take_event(prompt_started(4, "05:01.000", "and the leap years?"));
+        stop_a_command(&mut live);
+        let mut state = State::new();
+
+        state.show_earlier(&live.lines);
+
+        assert_eq!(state.screen_action, None);
+    }
+
+    /// A state whose session answers questions by the setting `when_asked`.
+    fn answered_by(when_asked: WhenAsked) -> State {
+        let mut state = working();
+        let mut boundary = os_boundary();
+        boundary.when_asked = Some(when_asked);
+        state.boundary = Some(boundary);
+        state
+    }
+
+    #[test]
+    fn a_question_rings_the_bell_only_when_the_user_has_to_answer_it() {
+        for (when_asked, rings) in [
+            (WhenAsked::Ask, Some(ScreenAction::Bell)),
+            (WhenAsked::Review, None),
+            (WhenAsked::Allow, None),
+            (WhenAsked::Refuse, None),
+            (WhenAsked::Wait, None),
+        ] {
+            let mut state = answered_by(when_asked);
+            stop_a_command(&mut state);
+            assert_eq!(state.screen_action, rings, "{when_asked:?}");
+        }
+        // The reviewer is asked about commands only.
+        for question in [
+            serde_json::json!({"kind": "hosts", "hosts": ["metrics.example.org"]}),
+            serde_json::json!({
+                "kind": "tool_call", "name": "web_fetch", "findings": [{"finding": "tool_asks"}]
+            }),
+        ] {
+            let mut state = answered_by(WhenAsked::Review);
+            let fields = serde_json::json!({
+                "call_id": "call_7", "input_sha256": "a".repeat(64), "question": question
+            });
+            state.take_event(line(3, "00:02.000", "approval_requested", fields));
+            assert_eq!(state.screen_action, Some(ScreenAction::Bell), "{question}");
+        }
+    }
+
+    fn reviewed(seq: u64, mut answer: serde_json::Value) -> Event {
+        answer["call_id"] = "call_7".into();
+        answer["profile"] = "reviewer.toml".into();
+        answer["model"] = "example-model-2".into();
+        answer["usage"] = serde_json::json!({
+            "input_tokens": 1, "cache_read_tokens": 0, "cache_write_tokens": 0, "output_tokens": 1
+        });
+        answer["cost_usd"] = serde_json::Value::Null;
+        answer["took_ms"] = 900.into();
+        line(seq, "00:03.000", "approval_reviewed", answer)
+    }
+
+    #[test]
+    fn a_question_the_reviewer_leaves_to_the_user_rings_the_bell() {
+        for (answer, rings) in [
+            (serde_json::json!({"answer": "deny"}), None),
+            (
+                serde_json::json!({"answer": "none", "reason": "dropped"}),
+                None,
+            ),
+            (
+                serde_json::json!({"answer": "none", "reason": "timed_out"}),
+                Some(ScreenAction::Bell),
+            ),
+        ] {
+            let mut state = answered_by(WhenAsked::Review);
+            stop_a_command(&mut state);
+            state.take_event(reviewed(5, answer.clone()));
+            assert_eq!(state.screen_action, rings, "{answer}");
+        }
+
+        // After three denials in a row the reviewer is no longer asked.
+        let mut state = answered_by(WhenAsked::Review);
+        for seq in 3..6 {
+            state.take_event(reviewed(seq, serde_json::json!({"answer": "deny"})));
+        }
+        stop_a_command(&mut state);
+        assert_eq!(state.screen_action, Some(ScreenAction::Bell));
     }
 
     #[test]
@@ -6195,6 +6988,7 @@ mod tests {
                 view: Some(View::Full),
                 spacing: Some(Spacing::Compact),
                 theme: Some(ThemeName::Light),
+                bell: Some(Bell::Off),
             },
             Some("ui.toml is not TOML".to_owned()),
         );
@@ -6204,6 +6998,7 @@ mod tests {
         assert_eq!(state.view, View::Full);
         assert_eq!(state.spacing, Some(Spacing::Compact));
         assert_eq!(state.theme, ThemeName::Light);
+        assert_eq!(state.bell, Bell::Off);
         assert_eq!(state.note.as_deref(), Some("ui.toml is not TOML"));
 
         state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
@@ -6277,10 +7072,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..12 {
+        for _ in 0..15 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 11);
+        assert_eq!(state.command_list().1, 14);
 
         typed(&mut state, "v");
 
@@ -6583,6 +7378,7 @@ mod tests {
                 }
             }),
         ));
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Bell));
         let question = state.question.as_mut().unwrap();
         question.shown_at = Some(at("00:02.000"));
         question.seen_all = true;
@@ -6809,6 +7605,7 @@ mod tests {
     #[test]
     fn v_shows_the_script_files_in_the_pager_and_leaves_the_question_open() {
         let mut state = questioned();
+        assert_eq!(state.screen_action.take(), Some(ScreenAction::Bell));
         assert_eq!(
             state.take_key_at(press(KeyCode::Char('v')), at("00:03.000")),
             None
@@ -7057,6 +7854,27 @@ mod tests {
             fields[name] = value.clone();
         }
         line(seq, at, "session_resumed", fields)
+    }
+
+    #[test]
+    fn the_meter_counts_a_helper_as_soon_as_it_ends() {
+        let record = include_str!("../../../halter-core/tests/fixtures/helper_record.jsonl");
+        let lines: Vec<Line> = record
+            .lines()
+            .map(|text| serde_json::from_str(text).expect("the fixture is valid"))
+            .collect();
+        let mut state = State::new();
+        for line in lines {
+            let ended = matches!(line.entry, Entry::HelperEnded { .. });
+            state.take_event(Event::Recorded(line));
+            if ended {
+                assert_eq!(state.meter, meter_now(&state.lines));
+                assert_eq!(
+                    state.meter.as_ref().map(|row| row.outcome),
+                    Some(CallOutcome::Helper)
+                );
+            }
+        }
     }
 
     #[test]
@@ -8288,7 +9106,7 @@ mod tests {
         assert_eq!(state.screen_action.take(), Some(ScreenAction::Sessions));
 
         let picked = Action::OpenSession("0193f2a1".to_owned());
-        assert_eq!(state.open_session("0193f2a1".to_owned()), picked);
+        assert_eq!(state.open_session("0193f2a1".to_owned()), Some(picked));
         let said = Some("Halter is opening that session.".to_owned());
         assert_eq!(state.note, said);
         typed(&mut state, "go on");
@@ -8307,6 +9125,119 @@ mod tests {
             state.take_key(enter()),
             Some(Action::Send("go on".to_owned()))
         );
+    }
+
+    #[test]
+    fn the_report_reads_the_snapshots_only_between_prompts() {
+        let missing = |state: &State| {
+            let Some(Page::Report(page)) = &state.page else {
+                panic!("the report is shown");
+            };
+            let (lines, _, _) = page.lines(200, &DARK);
+            let lines = lines.iter().map(ToString::to_string);
+            lines
+                .filter_map(|line| Some(line.split_once("are missing, because ")?.1.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let mut busy = working();
+        typed(&mut busy, "/report");
+        assert_eq!(busy.take_key(enter()), None);
+        assert_eq!(
+            missing(&busy),
+            ["Halter compares the files only between prompts."]
+        );
+        assert_eq!(busy.take_key(KeyEvent::from(KeyCode::Esc)), None);
+        assert_eq!(busy.page, None);
+
+        let mut state = working();
+        state.take_event(prompt_ended(3, "00:10.000"));
+        typed(&mut state, "/report");
+        assert_eq!(state.take_key(enter()), Some(Action::ReadChanges));
+        assert_eq!(missing(&state), ["Halter is still comparing the files."]);
+        state.take_event(Event::Changes(Err(FilesUntouched::CheckpointsOff)));
+        assert_eq!(missing(&state), ["the session takes no checkpoints."]);
+        state.take_event(Event::Changes(Ok(Box::default())));
+        assert_eq!(missing(&state), [""; 0]);
+        // The first row says that nothing waits, which stands on no line.
+        assert_eq!(state.take_key(enter()), None);
+        assert!(matches!(state.page, Some(Page::Report(_))));
+        assert_eq!(
+            state.note.as_deref(),
+            Some("This row comes from no one place in the conversation.")
+        );
+    }
+
+    #[test]
+    fn a_row_of_the_report_opens_what_its_line_brought() {
+        let record = include_str!("../../../halter-core/tests/fixtures/rewound_record.jsonl");
+        let lines: Vec<Line> = record
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let mut state = State::new();
+        state.show_earlier(&lines);
+        let mut at = |seq| {
+            state.note = None;
+            state.open_conversation_at(seq);
+            let item = state.keep_at_top.expect("an item is shown");
+            (state.items[item].clone(), state.note.take())
+        };
+        for (seq, text) in [
+            (1, "make the failing test in tests/test_dates.py pass"),
+            (26, "run the tests once more"),
+        ] {
+            let (item, note) = at(seq);
+            assert!(
+                matches!(&item, Item::Prompt { text: shown, .. } if shown == text),
+                "{item:?}"
+            );
+            assert_eq!(note, None);
+        }
+        // A rewind took this prompt back, which stood after the end of the second one.
+        let (item, note) = at(20);
+        assert!(!matches!(item, Item::Prompt { .. }), "{item:?}");
+        let note = note.expect("it says so");
+        assert!(note.starts_with("A rewind took this out"), "{note}");
+    }
+
+    #[test]
+    fn a_prompt_of_more_than_ten_minutes_has_a_short_report_below_it() {
+        let after = |ended: &str| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            state.take_event(prompt_started(1, "00:00.000", "fix the dates"));
+            state.take_event(turn_started(2, "00:00.010"));
+            state.take_event(reply(3, "00:04.000", "Fixed.", 3000));
+            state.take_event(prompt_ended(4, ended));
+            state
+        };
+        let notices = |state: &State| {
+            let texts = state.items.iter().filter_map(|item| match item {
+                Item::Notice { text } => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
+        };
+        assert_eq!(notices(&after("10:00.900")), [""; 0]);
+        let live = after("10:01.000");
+        let [short] = &notices(&live)[..] else {
+            panic!("one short report");
+        };
+        let lines: Vec<&str> = short.lines().collect();
+        assert_eq!(lines.len(), 3, "{short}");
+        assert!(
+            lines[0].starts_with("The session so far: 10m 1s"),
+            "{short}"
+        );
+        assert_eq!(lines[1], "Nothing needs a look.");
+        assert_eq!(
+            lines[2],
+            "Type /report for all of it, with the files that changed."
+        );
+        // A session opened again shows the same.
+        let mut again = State::new();
+        again.show_earlier(&live.lines);
+        assert_eq!(notices(&again), notices(&live));
     }
 
     #[test]
@@ -8358,6 +9289,7 @@ mod tests {
         state.view = View::Outline;
         state.theme = ThemeName::Light;
         state.spacing = Some(Spacing::Compact);
+        state.bell = Bell::Off;
         state.colour_support = ColourSupport::Sixteen;
         state.background = Shade::Light;
         state.glyphs = Glyphs::Plain;
@@ -8381,6 +9313,7 @@ mod tests {
             (next.background, next.glyphs, next.focus, next.clicks),
             (Shade::Light, Glyphs::Plain, Focus::Out, false)
         );
+        assert_eq!(next.bell, Bell::Off);
         assert_eq!((next.items.len(), next.prompt_count()), (0, 0));
         assert!(next.meter.is_none() && next.session_totals.is_none());
         let sent = Some(Action::Send("and the time zones".to_owned()));

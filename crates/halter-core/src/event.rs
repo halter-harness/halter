@@ -15,6 +15,8 @@ use crate::boundary::Boundary;
 use crate::changed_profile::ChangedProfile;
 use crate::checkpoints::{CheckpointFailure, Checkpoints};
 use crate::extensions::{HookEnding, HookTime, OfferedServer, OfferedSkill, SetHook};
+use crate::helper_run::{HelperOutcome, HelperRole};
+use crate::inspection::{DroppedFault, Fault, TaskPoint};
 use crate::job_ending::JobEnding;
 use crate::limits::Limits;
 use crate::manifest::{BuildInfo, Manifest};
@@ -61,6 +63,8 @@ pub enum Guard {
     Check,
     /// Tells the model once in a prompt that it would end while jobs are still running.
     RunningJobs,
+    /// Sends the model the faults that an inspection of its work showed.
+    Inspection,
 }
 
 /// One line of the session record.
@@ -619,6 +623,76 @@ pub enum Entry {
         #[schemars(with = "String")]
         workspace_after: Option<String>,
     },
+    /// A helper is about to start: a second conversation inside the session.
+    HelperStarted {
+        /// The helper's number, counted from 1. No other helper of the session ever has it.
+        helper: u32,
+        /// What it is there for.
+        role: HelperRole,
+        /// The model, by the name in its profile.
+        model: String,
+        /// The id of the tool call it runs for, or none for an inspector, which no call asks for.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        call_id: Option<String>,
+        /// Its own record, as a path inside the session folder.
+        record: String,
+        /// The snapshot of the workspace taken just before it, or none when there is none. Only an
+        /// inspector has one, since no other helper can change a file.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_before: Option<String>,
+    },
+    /// A helper ended. Each one that started gets one of these.
+    HelperEnded {
+        /// The helper's number.
+        helper: u32,
+        /// How it ended.
+        #[serde(flatten)]
+        outcome: HelperOutcome,
+        /// What its model calls used, failed and stopped ones too.
+        used: Totals,
+        /// Whether it read outside text, which anyone may have written. The session then counts as
+        /// having read it too.
+        // Left out of the line when false, as in `tool_call_finished`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        outside_text: bool,
+        /// The hosts that its commands reached and were refused, or none when there was no proxy or
+        /// it was asked for no host.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "NetworkUse")]
+        network: Option<Box<NetworkUse>>,
+    },
+    /// An inspection of the work is over, and what it changed was put back as far as Halter can.
+    /// Each inspector that ended gets one, after its `helper_ended`, however it ended.
+    Inspected {
+        /// The inspector's number.
+        helper: u32,
+        /// What the work must do, as the inspector read it in the task.
+        points: Vec<TaskPoint>,
+        /// The faults it showed.
+        findings: Vec<Fault>,
+        /// The faults it reported that did not count.
+        dropped: Vec<DroppedFault>,
+        /// The files of the workspace that it changed and Halter put back.
+        put_back: Vec<String>,
+        /// The files that it changed and Halter could not put back.
+        // Left out of the line when there are none, as it nearly always is.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        not_put_back: Vec<String>,
+        /// Whether the project's repository stands somewhere else than before it, such as on
+        /// another commit.
+        repository_moved: bool,
+        /// The snapshot of the workspace taken once the files were put back, or none when there is
+        /// none.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        workspace_after: Option<String>,
+    },
     /// A new process took over the record.
     SessionResumed {
         /// The build that took over.
@@ -661,10 +735,21 @@ pub enum Entry {
         /// Why it ended.
         #[serde(flatten)]
         end: EndReason,
-        /// What this prompt used.
+        /// What this prompt used, its helpers included. Their turns are not in it.
         prompt_totals: Totals,
-        /// What the whole session has used so far.
+        /// What the whole session has used so far, counted in the same way.
         session_totals: Totals,
+        /// The part of `prompt_totals` that its helpers used, with their own turns, or none when it
+        /// had no helper.
+        // Left out of the line when absent, so a prompt without one writes the line as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Totals")]
+        helper_totals: Option<Box<Totals>>,
+        /// The faults that the prompt's last inspection showed and that nobody has fixed since.
+        // Left out of the line when there are none, so a prompt without one writes the line as
+        // before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open_findings: Vec<Fault>,
     },
 }
 

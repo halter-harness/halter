@@ -116,10 +116,9 @@ def test_tasks_differ_when_the_arms_passed_a_different_number_of_times(tmp_path:
     assert tasks_that_differ([read(made_up_job(tmp_path, rewards))]) == {"more", "none"}
 
 
-def test_jobs_that_ran_other_than_two_agents_are_refused(tmp_path: Path) -> None:
-    job = read(made_up_job(tmp_path, {("a", "baseline"): [1]}))
-    with pytest.raises(JudgeFailed, match="1 agents"):
-        tasks_that_differ([job])
+def test_a_run_with_one_arm_has_no_task_where_arms_differ(tmp_path: Path) -> None:
+    job = read(made_up_job(tmp_path, {("a", "candidate"): [1, 0]}))
+    assert tasks_that_differ([job]) == set()
 
 
 # The key search

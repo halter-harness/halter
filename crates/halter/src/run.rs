@@ -116,8 +116,9 @@ fn try_run(args: RunArgs) -> Result<Outcome, Outcome> {
         extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, &session_id);
     warn_before_the_start(&about_extensions);
     warn_before_the_start(&added.notices);
+    let caps = &args.common.caps;
     let setup = SessionSetup {
-        limits: args.common.caps.limits(&profile.model),
+        limits: caps.limits(&profile.model, &policy, &PersonAt::Nowhere),
         profile,
         workspace,
         sessions_dir,

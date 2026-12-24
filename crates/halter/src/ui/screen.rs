@@ -8,6 +8,7 @@ use std::sync::Arc;
 use halter_core::meter::{ColdCache, MeterRow};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
 use halter_core::unseen_characters::with_unseen_written_out;
+use halter_core::user_check::{Verdict, check_now};
 use halter_core::web_tools::WebTool;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -46,7 +47,7 @@ use crate::ui::selection::{ScreenText, Spot};
 use crate::ui::session_picker;
 use crate::ui::settings_page::InForce;
 use crate::ui::slash_command::Choice;
-use crate::ui::state::{Activity, ConversationView, CopyRow, Page, PictureRow, State};
+use crate::ui::state::{Activity, CHECK_RUNS, ConversationView, CopyRow, Page, PictureRow, State};
 use crate::ui::status_page::{self, status_page_lines};
 use crate::ui::step_lines::{cut, cut_front};
 use crate::ui::theme::{Theme, marks};
@@ -257,7 +258,7 @@ fn draw_everything(
     state.set_picture_rows(picture_rows.collect());
     note_drawn(state, bar_seen_since, now);
     draw_writing(frame, state, writing_top, writing_rows, spacing, now, look);
-    let status = status_line(state, facts, width, look);
+    let status = status_line(state, facts, now, width, look);
     put(frame.buffer_mut(), area, area.height - 1, &status);
     conversation.top()..conversation.bottom()
 }
@@ -460,8 +461,46 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
         Some(Page::Settings(page)) => page.drawn_at(now, whole),
         Some(Page::Models(page)) => page.drawn_at(now, whole),
         Some(Page::Switch(page)) => page.drawn_at(now),
-        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_)) | None => {}
+        Some(Page::Closing(page)) => page.drawn_at(now),
+        Some(
+            Page::Keys
+            | Page::Status
+            | Page::Rewind(_)
+            | Page::Changes(_)
+            | Page::Jobs(_)
+            | Page::Report(_),
+        )
+        | None => {}
     }
+}
+
+/// Notes that a click on one of the page's `copy_lines`, as they are `shown`, copies the meter's
+/// command, and that no other row takes one.
+fn note_what_a_click_does(state: &mut State, facts: &Facts, copy_lines: Range<usize>, shown: Rect) {
+    let copy_rows = copy_lines
+        .filter_map(|line| {
+            Some(CopyRow {
+                row: shown_row(shown, state.page_top, line)?,
+                column: None,
+                text: facts.meter_command.clone(),
+                what: "the halter meter command",
+            })
+        })
+        .collect();
+    state.set_copy_rows(copy_rows);
+    state.set_picture_rows(Vec::new());
+}
+
+/// Keeps the first line shown of a page at `last_top` or before it, where its end is in sight. The
+/// output of a job stays at its end as more comes, once the user has gone there.
+fn keep_within_the_page(state: &mut State, last_top: usize) {
+    if let Some(Page::Jobs(page)) = &mut state.page {
+        page.drawn(state.page_top >= last_top);
+        if page.follows_the_end() {
+            state.page_top = last_top;
+        }
+    }
+    state.page_top = state.page_top.min(last_top);
 }
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
@@ -525,14 +564,23 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             in_sight = (!page.is_broken()).then_some((page_lines.in_sight, page_lines.first_row));
             (page_lines.lines.into(), foot)
         }
-        Some(Page::Changes(page)) => {
-            let project = Project {
-                in_git: facts.branch.is_some(),
-                keep_days: facts.in_force.keep_days,
-            };
-            let lines = page.lines(project, width, &look.theme);
-            let keys = ChangesPage::keys(&look.keys);
-            (lines, foot_keys(&keys, area, &look.theme))
+        Some(Page::Changes(page)) => changes_page(page, facts, area, look),
+        Some(Page::Jobs(page)) => {
+            let rows = page.lines(now, width, &look.theme);
+            in_sight = rows.chosen;
+            let keys = page.keys(&look.keys);
+            (rows.lines, foot_keys(&keys, area, &look.theme))
+        }
+        Some(Page::Closing(page)) => {
+            page.drawn_at(now);
+            let lines = page.lines(width, &look.theme).into();
+            (lines, foot_keys(&page.keys(&look.keys), area, &look.theme))
+        }
+        Some(Page::Report(page)) => {
+            let (lines, chosen, heading) = page.lines(width, &look.theme);
+            in_sight = Some((chosen, heading));
+            let keys = page.keys(&look.keys);
+            (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Status) => {
             let (lines, command) = status_rows(state, facts, now, width, look);
@@ -548,24 +596,29 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         (state.page_top, whole) = top_with(&chosen, heading, state.page_top, rows);
         note_page_drawn(state, now, whole && fits);
     }
-    state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
+    keep_within_the_page(state, lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
     put_lines(buffer, shown, &lines, state.page_top);
-    let copy_rows = copy_lines
-        .filter_map(|line| {
-            Some(CopyRow {
-                row: shown_row(shown, state.page_top, line)?,
-                column: None,
-                text: facts.meter_command.clone(),
-                what: "the halter meter command",
-            })
-        })
-        .collect();
-    state.set_copy_rows(copy_rows);
-    state.set_picture_rows(Vec::new());
+    note_what_a_click_does(state, facts, copy_lines, shown);
     put_foot(buffer, area, foot);
-    let status = status_line(state, facts, width, look);
+    let status = status_line(state, facts, now, width, look);
     put(buffer, area, status_row, &status);
+}
+
+/// The lines of the page with the session's changes, and the keys at its foot.
+fn changes_page(
+    page: &mut ChangesPage,
+    facts: &Facts,
+    area: Rect,
+    look: &Look,
+) -> (Arc<[Line<'static>]>, Vec<Vec<Span<'static>>>) {
+    let project = Project {
+        in_git: facts.branch.is_some(),
+        keep_days: facts.in_force.keep_days,
+    };
+    let lines = page.lines(project, usize::from(area.width), &look.theme);
+    let keys = ChangesPage::keys(&look.keys);
+    (lines, foot_keys(&keys, area, &look.theme))
 }
 
 /// The keys at the foot of the model page, whose chosen lines and heading are `in_sight`. The keys
@@ -929,6 +982,11 @@ fn start_lines(facts: &Facts, state: &State, width: usize, look: &Look) -> Vec<L
     ));
     lines.push(table.rule('┼', theme));
     lines.extend(table.row("Checkpoints", checkpoints, &checkpoints_words, theme));
+    // The notice about a check stands in the conversation, which this page takes the place of.
+    if let Some(command) = check_now(state.lines()) {
+        lines.push(table.rule('┼', theme));
+        lines.extend(table.row("Check", &shown(command), CHECK_RUNS, theme));
+    }
     lines.push(table.rule('┴', theme));
     if !state.start_says.is_empty() {
         lines.push(Line::default());
@@ -1472,6 +1530,8 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
+        Page::Jobs(page) => ("go back", page.shows_output()),
+        Page::Closing(_) | Page::Report(_) => ("go back", false),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
     if scrolls && !fits {
@@ -1480,8 +1540,14 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
     hints
 }
 
-/// What the left of the status line has at this moment.
-fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
+/// What the left of the status line has at `now`, where all of the line is `width` columns wide.
+fn status_words(
+    state: &State,
+    facts: &Facts,
+    now: Timestamp,
+    width: usize,
+    keys: &KeyNames,
+) -> StatusWords {
     let stop = || KeyHint::new(format!("{} {}", keys.escape, keys.escape), "stop");
     let scroll = || KeyHint::new(keys.page, "scroll");
     let all_keys = || KeyHint::new("?", "all keys");
@@ -1534,6 +1600,8 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
         vec![send("run"), escape("clear")]
     } else if state.scrolled_to.is_some() {
         vec![KeyHint::new(keys.newest, "go to the newest line")]
+    } else if let Some(wait) = &state.model_wait {
+        return StatusWords::Said(wait.words(now, &facts.time_zone, keys, width));
     } else if state.view != View::Folded {
         let view = match state.view {
             View::Full => "show less",
@@ -1570,19 +1638,33 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
 }
 
 /// The status line: what the keys do on the left, and the meter on the right.
-fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<'static> {
+fn status_line(
+    state: &State,
+    facts: &Facts,
+    now: Timestamp,
+    width: usize,
+    look: &Look,
+) -> Line<'static> {
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
     let mut parts = meter_parts(state.meter.as_ref(), state.model(&facts.model), theme);
+    if let Some(jobs) = jobs_part(state.jobs_running(), theme) {
+        parts.insert(0, jobs);
+    }
+    if let Some(verdict) = state.check_verdict {
+        let before_the_cost = parts.partition_point(|part| part.shows != Shows::Cost);
+        parts.insert(before_the_cost, check_part(verdict, theme));
+    }
     // The columns beside the meter and a gap of two.
-    let beside = |parts: &[Vec<Span>]| {
-        let spans = parts.join(&Span::raw(METER_GAP));
+    let beside = |parts: &[MeterPart]| {
+        let spans = joined(parts);
         let meter: usize = spans.iter().map(Span::width).sum();
         let gap = if parts.is_empty() { 0 } else { 2 };
         width.saturating_sub(2 * MARGIN + gap + meter)
     };
     let mut spans = vec![margin()];
-    match status_words(state, &look.keys) {
+    let room = width.saturating_sub(2 * MARGIN);
+    match status_words(state, facts, now, room, &look.keys) {
         StatusWords::Said(said) => {
             // The one sentence that asks for a decision stands out, as the writing area's bar
             // does.
@@ -1602,14 +1684,16 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
         StatusWords::Keys(keys) => {
             // The first key is the way out of what is on the screen, so the meter gives way to
             // it too, a part at a time and the cost last.
-            while !parts.is_empty() && first_that_fit(&keys, beside(&parts), theme).is_empty() {
-                parts.remove(usize::from(parts.len() == 3));
+            while first_that_fit(&keys, beside(&parts), theme).is_empty()
+                && let Some(first_to_go) = parts.iter().map(|part| part.shows).min()
+            {
+                parts.retain(|part| part.shows != first_to_go);
             }
             spans.extend(first_that_fit(&keys, beside(&parts), theme));
         }
     }
     let used: usize = spans.iter().map(Span::width).sum();
-    let meter: Vec<Span> = parts.join(&Span::raw(METER_GAP));
+    let meter = joined(&parts);
     let meter_width: usize = meter.iter().map(Span::width).sum();
     spans.push(Span::raw(" ".repeat(width - MARGIN - used - meter_width)));
     spans.extend(meter);
@@ -1619,17 +1703,65 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
 /// What stands between two parts of the meter.
 const METER_GAP: &str = "   ";
 
+/// What a part of the meter shows. The first of these gives way first where there is no room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shows {
+    Cache,
+    Context,
+    Jobs,
+    Check,
+    Cost,
+}
+
+/// One part of the meter.
+struct MeterPart {
+    shows: Shows,
+    spans: Vec<Span<'static>>,
+}
+
+/// The parts of the meter in a row, each with a gap before the next.
+fn joined(parts: &[MeterPart]) -> Vec<Span<'static>> {
+    let spans: Vec<_> = parts.iter().map(|part| part.spans.clone()).collect();
+    spans.join(&Span::raw(METER_GAP))
+}
+
+/// How many background jobs run, as a part of the status line, or none when none does.
+fn jobs_part(running: usize, theme: &Theme) -> Option<MeterPart> {
+    let words = match running {
+        0 => return None,
+        1 => "1 job".to_owned(),
+        several => format!("{several} jobs"),
+    };
+    Some(MeterPart {
+        shows: Shows::Jobs,
+        spans: vec![Span::styled(words, Style::new().fg(theme.teal))],
+    })
+}
+
+/// What the last run of the user's check said of the work.
+fn check_part(verdict: Verdict, theme: &Theme) -> MeterPart {
+    let (said, colour) = match verdict {
+        Verdict::Passed => ("passed", theme.green),
+        Verdict::Failed => ("failed", theme.red),
+        Verdict::NotRun => ("not run", theme.red),
+    };
+    MeterPart {
+        shows: Shows::Check,
+        spans: vec![
+            Span::styled("check ", Style::new().fg(theme.faint)),
+            Span::styled(said, Style::new().fg(colour)),
+        ],
+    }
+}
+
 /// The parts of the meter: the share of the window in use as a bar and a number, the cache share of the
 /// latest call, and the session's cost. A part that is not known is left out. Before the first
 /// call, the share and the cost show as nothing used yet.
-fn meter_parts(
-    row: Option<&MeterRow>,
-    model: &ModelFacts,
-    theme: &Theme,
-) -> Vec<Vec<Span<'static>>> {
+fn meter_parts(row: Option<&MeterRow>, model: &ModelFacts, theme: &Theme) -> Vec<MeterPart> {
     let faint = Style::new().fg(theme.faint);
     let quiet = Style::new().fg(theme.quiet);
-    let mut parts: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut parts = Vec::new();
+    let mut add = |shows, spans| parts.push(MeterPart { shows, spans });
     let window_share = match row {
         Some(row) => row.window_share,
         None if model.window_known => Some(0.0),
@@ -1640,7 +1772,7 @@ fn meter_parts(
         // what the number says.
         let halves = share_halves(share);
         let (full, half) = (halves / 2, halves % 2);
-        parts.push(vec![
+        let spans = vec![
             Span::styled("context ", faint),
             Span::styled(marks::METER.repeat(full), Style::new().fg(theme.teal)),
             Span::styled(marks::METER_HALF.repeat(half), Style::new().fg(theme.teal)),
@@ -1649,10 +1781,12 @@ fn meter_parts(
                 Style::new().fg(theme.rail),
             ),
             Span::styled(format!(" {}", window_percent(share)), quiet),
-        ]);
+        ];
+        add(Shows::Context, spans);
     }
     if let Some(share) = row.and_then(|row| row.cache_read_share) {
-        parts.push(cache_spans(share, row.and_then(|row| row.cold), theme));
+        let cold = row.and_then(|row| row.cold);
+        add(Shows::Cache, cache_spans(share, cold, theme));
     }
     let cost = match row {
         Some(row) => row.session_cost_usd,
@@ -1660,10 +1794,11 @@ fn meter_parts(
         None => None,
     };
     if let Some(cost) = cost {
-        parts.push(vec![
+        let spans = vec![
             Span::styled("cost ", faint),
             Span::styled(dollars(cost), quiet),
-        ]);
+        ];
+        add(Shows::Cost, spans);
     }
     parts
 }
@@ -1722,11 +1857,12 @@ pub(crate) fn percent(share: f64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use halter_core::model::ModelProgress;
     use std::fmt::Write as _;
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
+    use crate::ui::model_wait::ModelWait;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -1758,9 +1894,9 @@ mod tests {
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started, line,
-        own_call_started, prompt_ended, prompt_started, reply, reply_with_calls, search_started,
-        session_started, session_started_in, turn_started,
+        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started,
+        job_ended, job_exit, job_started, line, own_call_started, prompt_ended, prompt_started,
+        reply, reply_with_calls, search_started, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -1772,6 +1908,7 @@ mod tests {
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
     use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
+    use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
@@ -1786,7 +1923,7 @@ mod tests {
     use halter_models::{KNOWN_PROVIDERS, ModelFileError};
     use serde_json::json;
 
-    fn facts() -> Facts {
+    pub(crate) fn facts() -> Facts {
         Facts {
             version: "0.2.0".to_owned(),
             model: ModelFacts {
@@ -2318,11 +2455,29 @@ mod tests {
     }
 
     #[test]
+    fn the_status_line_tells_of_a_wait_for_the_model_in_every_view() {
+        for view in [View::Folded, View::Full, View::Outline] {
+            let mut state = finished();
+            state.view = view;
+            state.model_wait = Some(ModelWait {
+                server: "DeepSeek".to_owned(),
+                since: at("02:00.000"),
+                next_try_at: at("20:00.000"),
+            });
+            let line = status_line(&state, &facts(), at("17:00.000"), 80, &LOOK).to_string();
+            assert_eq!(
+                line.trim_end(),
+                "   Waiting for DeepSeek since 09:02, next try in 3m. esc esc stops it."
+            );
+        }
+    }
+
+    #[test]
     fn only_the_sentence_that_asks_for_a_second_press_to_stop_stands_out() {
         let style = |change: fn(&mut State)| {
             let mut state = finished();
             change(&mut state);
-            status_line(&state, &facts(), 100, &LOOK).spans[1].style
+            status_line(&state, &facts(), at("00:00.000"), 100, &LOOK).spans[1].style
         };
         let quiet = Style::new().fg(DARK.quiet);
         let amber = Style::new().fg(DARK.amber).add_modifier(Modifier::BOLD);
@@ -2335,7 +2490,8 @@ mod tests {
     fn the_status_line_keeps_the_meter_and_as_many_keys_as_fit_beside_it() {
         let state = finished();
         let meter = "context ━━━━━━━━ 2%   cache 96%   cost $0.0041";
-        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+        let line =
+            |width: usize| status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string();
         let mut hints = vec!["return send", "? all keys", "/ commands", "⌃J new line"];
         while hints.len() > 1 {
             let left = format!("   {}", hints.join("   "));
@@ -2363,15 +2519,65 @@ mod tests {
     fn what_just_happened_takes_the_place_of_a_meter_it_does_not_fit_beside() {
         let mut state = finished();
         state.note = Some("Sent the latest reply to the clipboard.".to_owned());
-        let line = |width: usize| status_line(&state, &facts(), width, &LOOK).to_string();
+        let line =
+            |width: usize| status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string();
 
         assert!(line(100).contains("cost $0.0041"), "{}", line(100));
         assert_eq!(line(60), "   Sent the latest reply to the clipboard.");
     }
 
     #[test]
+    fn the_verdict_of_the_check_stands_before_the_cost_and_outlasts_the_context() {
+        let mut state = finished();
+        for (verdict, said) in [
+            (Verdict::Passed, "check passed   cost $0.0041"),
+            (Verdict::Failed, "check failed   cost $0.0041"),
+            (Verdict::NotRun, "check not run   cost $0.0041"),
+        ] {
+            state.check_verdict = Some(verdict);
+            let line = |width: usize| {
+                status_line(&state, &facts(), at("00:00.000"), width, &LOOK).to_string()
+            };
+
+            assert!(line(100).trim_end().ends_with(said), "{}", line(100));
+            assert!(line(100).contains("context "), "{}", line(100));
+            assert!(line(100).contains("cache "), "{}", line(100));
+            let narrow = line(50);
+            assert!(narrow.trim_end().ends_with(said), "{narrow}");
+            assert!(!narrow.contains("context "), "{narrow}");
+            let narrowest = line(34);
+            assert!(narrowest.contains("cost "), "{narrowest}");
+            assert!(!narrowest.contains("check "), "{narrowest}");
+        }
+    }
+
+    #[test]
+    fn the_start_page_shows_the_check_while_there_is_one() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let page = |state: &State| {
+            let lines = start_lines(&facts(), state, 100, &LOOK);
+            lines.iter().map(Line::to_string).collect::<String>()
+        };
+        for (seq, check, shown) in [
+            (1, serde_json::json!({"command": "make test"}), true),
+            (2, serde_json::json!("off"), false),
+        ] {
+            let fields = serde_json::json!({ "check": check });
+            state.take_event(line(seq, "00:01.000", "session_changed", fields));
+            assert_eq!(
+                page(&state).contains("Check        │ make test"),
+                shown,
+                "{}",
+                page(&state)
+            );
+            assert_eq!(page(&state).contains("Halter runs it before"), shown);
+        }
+    }
+
+    #[test]
     fn the_meter_starts_with_its_first_part() {
-        let spans = meter_parts(None, &facts().model, &DARK).concat();
+        let spans = joined(&meter_parts(None, &facts().model, &DARK));
         assert_eq!(spans[0].content, "context ");
     }
 
@@ -2391,7 +2597,7 @@ mod tests {
                 window_share: Some(share),
                 cold: None,
             };
-            let spans = meter_parts(Some(&row), &facts().model, &DARK).concat();
+            let spans = joined(&meter_parts(Some(&row), &facts().model, &DARK));
             let lit: String = spans[1..3]
                 .iter()
                 .map(|span| span.content.as_ref())
@@ -3385,6 +3591,55 @@ mod tests {
 
         assert_fixture("status-web", &drawn(&mut state, 100, 30, "01:10.000"));
         assert_fixture("status-web-40", &drawn(&mut state, 40, 40, "01:10.000"));
+    }
+
+    fn lines_of(record: &str) -> Vec<halter_core::event::Line> {
+        let lines = record.lines().map(serde_json::from_str);
+        lines
+            .collect::<Result<_, _>>()
+            .expect("the fixture's lines are valid")
+    }
+
+    /// A session opened again whose check failed until the prompt ended.
+    fn after_a_long_run() -> State {
+        let mut state = State::new();
+        state.show_earlier(&lines_of(include_str!(
+            "../../../halter-core/tests/fixtures/long_run_record.jsonl"
+        )));
+        state
+    }
+
+    #[test]
+    fn slash_report_tells_what_happened_and_opens_the_conversation_there() {
+        let mut state = after_a_long_run();
+        typed(&mut state, "/report");
+        let asked = state.take_key(KeyEvent::from(ENTER));
+        assert_eq!(asked, Some(Action::ReadChanges));
+        assert_fixture("report", &drawn(&mut state, 100, 30, "02:00.000"));
+        assert_fixture("report-80", &drawn(&mut state, 80, 24, "02:00.000"));
+        assert_fixture("report-40", &drawn(&mut state, 40, 12, "02:00.000"));
+
+        // The third run of the check, below what waits, the two prompts and the check's first row.
+        press(&mut state, &[DOWN; 6]);
+        let chosen = text(&drawn(&mut state, 40, 12, "02:00.000"));
+        assert!(chosen.contains("❯  #28"), "{chosen}");
+        press(&mut state, &[ENTER]);
+        assert_eq!(state.page, None);
+        let there = text(&drawn(&mut state, 80, 12, "02:00.000"));
+        let first = there.lines().nth(3).expect("the conversation has rows");
+        assert!(first.contains("check make test"), "{there}");
+
+        // The model's notes, the row before its last words, stand nowhere in the conversation.
+        typed(&mut state, "/report");
+        state.take_key(KeyEvent::from(ENTER));
+        press(&mut state, &[DOWN; 40]);
+        press(&mut state, &[KeyCode::Up]);
+        let foot = text(&drawn(&mut state, 80, 24, "02:00.000"));
+        assert!(foot.contains("read all of it"), "{foot}");
+        press(&mut state, &[ENTER]);
+        let notes = "The test wants whole days. Next: run the test.".to_owned();
+        assert_eq!(state.screen_action, Some(ScreenAction::ReadText(notes)));
+        assert!(state.page.is_some(), "the report is there again after it");
     }
 
     #[test]
@@ -4472,6 +4727,187 @@ mod tests {
             )))
         );
         assert_eq!(state.note, None);
+    }
+
+    /// A session with jobs that run and jobs that have ended.
+    fn with_jobs() -> State {
+        let mut state = finished();
+        for event in [
+            job_started(5, "01:00.000", 1, "npm run dev", &[5173]),
+            job_started(6, "02:00.000", 2, "make test", &[]),
+            job_started(7, "03:00.000", 3, "cargo watch -x check", &[]),
+            job_started(
+                8,
+                "04:00.000",
+                4,
+                "cd api\npython -m http.server 8000",
+                &[8000],
+            ),
+            job_ended(9, "05:12.000", 2, &job_exit(1), 192_000, 208_900),
+            job_ended(
+                10,
+                "15:04.000",
+                3,
+                &JobEnding::StoppedByModel,
+                724_000,
+                1_150_000,
+            ),
+        ] {
+            state.take_event(event);
+        }
+        state
+    }
+
+    /// A folder for the outputs of jobs that goes away with this.
+    struct Outputs(PathBuf);
+
+    impl Outputs {
+        fn new(name: &str) -> Outputs {
+            let folder =
+                std::env::temp_dir().join(format!("halter-screen-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&folder).expect("the folder is new");
+            Outputs(folder)
+        }
+
+        fn print(&self, job: u32, lines: std::ops::Range<usize>) {
+            let mut text = String::new();
+            for number in lines {
+                let _ = writeln!(text, "GET /page/{number} 200");
+            }
+            let file = self.0.join(format!("job-{job}.txt"));
+            std::fs::write(file, text).expect("the file is writable");
+        }
+    }
+
+    impl Drop for Outputs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_jobs_page_drops_columns_as_the_window_gets_narrow() {
+        let outputs = Outputs::new("jobs");
+        outputs.print(1, 1..1000);
+        outputs.print(4, 1..3);
+        let mut state = with_jobs();
+        typed(&mut state, "/jobs");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert!(state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000")));
+        for (name, width, height) in [
+            ("jobs", 100, 30),
+            ("jobs-80", 80, 24),
+            ("jobs-60", 60, 24),
+            ("jobs-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+    }
+
+    #[test]
+    fn a_jobs_output_stays_at_its_end_until_the_user_scrolls_up() {
+        let outputs = Outputs::new("output");
+        outputs.print(1, 1..100);
+        let mut state = with_jobs();
+        typed(&mut state, "/jobs");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000"));
+        for (name, width, height) in [
+            ("job-output", 100, 30),
+            ("job-output-80", 80, 24),
+            ("job-output-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+
+        outputs.print(1, 1..120);
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:11.000"));
+        let shown = text(&drawn(&mut state, 80, 24, "43:11.000"));
+        assert!(shown.contains("/page/119 "), "{shown}");
+
+        state.take_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 5,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            },
+            at("43:11.000"),
+        );
+        outputs.print(1, 1..140);
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:12.000"));
+        let shown = text(&drawn(&mut state, 80, 24, "43:12.000"));
+        assert!(!shown.contains("/page/119 "), "{shown}");
+        assert!(shown.contains("/page/110 "), "{shown}");
+
+        state.take_key(KeyEvent::from(KeyCode::End));
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:13.000"));
+        let shown = text(&drawn(&mut state, 80, 24, "43:13.000"));
+        assert!(shown.contains("/page/139 "), "{shown}");
+
+        state.take_key(KeyEvent::from(KeyCode::Esc));
+        let list = text(&drawn(&mut state, 80, 24, "43:13.000"));
+        assert!(list.contains("make test"), "{list}");
+    }
+
+    #[test]
+    fn the_question_before_closing_names_the_jobs_that_stop() {
+        let mut state = with_jobs();
+        typed(&mut state, "/quit");
+        assert_eq!(state.take_key(KeyEvent::from(KeyCode::Enter)), None);
+        for (name, width, height) in [
+            ("closing", 100, 30),
+            ("closing-80", 80, 24),
+            ("closing-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+        let ending = job_exit(0);
+        state.take_event(job_ended(11, "43:11.000", 1, &ending, 1, 1));
+        let shown = text(&drawn(&mut state, 100, 30, "43:11.000"));
+        assert!(shown.contains("1 job is running and will be stopped. Close?"));
+        assert!(shown.contains("stop the job and close"), "{shown}");
+        state.take_event(job_ended(12, "43:11.000", 4, &ending, 1, 1));
+        let shown = text(&drawn(&mut state, 100, 30, "43:11.000"));
+        assert!(
+            shown.contains("No job is running any more. Close?"),
+            "{shown}"
+        );
+        assert!(!shown.contains("stop the job"), "{shown}");
+    }
+
+    #[test]
+    fn the_status_line_counts_the_jobs_and_drops_them_before_the_cost() {
+        let last = |state: &mut State, width: u16| -> String {
+            let shown = text(&drawn(state, width, 24, "43:10.000"));
+            shown.lines().last().unwrap_or_default().to_owned()
+        };
+        let mut state = with_jobs();
+        let whole = last(&mut state, 100);
+        assert!(whole.contains("2 jobs   context "), "{whole}");
+        let mut seen = Vec::new();
+        for width in (SMALLEST.0..100).rev() {
+            let line = last(&mut state, width);
+            let has = ["cache ", "context ", "jobs", "cost "].map(|part| line.contains(part));
+            if seen.last() != Some(&has) {
+                seen.push(has);
+            }
+        }
+        let order = [
+            [true, true, true, true],
+            [false, true, true, true],
+            [false, false, true, true],
+            [false, false, false, true],
+        ];
+        assert!(order.starts_with(&seen), "{seen:?}");
+        assert!(seen.len() >= 2, "{seen:?}");
+
+        let ending = job_exit(0);
+        state.take_event(job_ended(11, "43:11.000", 1, &ending, 1, 1));
+        assert!(last(&mut state, 100).contains("   1 job   "));
+        state.take_event(job_ended(12, "43:11.000", 4, &ending, 1, 1));
+        assert!(!last(&mut state, 100).contains("job"));
     }
 
     #[test]

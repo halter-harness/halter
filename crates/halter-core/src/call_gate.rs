@@ -80,11 +80,11 @@ pub(crate) const REFUSED_SCRIPTS_UNREAD: &str = "Halter did not run this command
 files it runs could not be read to check them ({problem}).";
 
 /// The result of an allowed call that would lose files of the workspace, when the question about
-/// it did not say so because a checkpoint could still be taken then.
+/// it did not say so because they were in a checkpoint then.
 pub(crate) const REFUSED_LOSS_NOT_SHOWN: &str = "Halter did not run this command. It would \
-delete or overwrite files in the workspace, and no checkpoint could be taken just before it \
-to bring them back. The question about it did not say so, and the answer does not cover it. Send \
-the same command again if it is still needed: the user is then asked about that too.";
+delete or overwrite files in the workspace that no checkpoint can bring back. The question about \
+it did not say so, and the answer does not cover it. Send the same command again if it is still \
+needed: the user is then asked about that too.";
 
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
 pub(crate) const FINDING_PHRASES: [&str; 22] = [
@@ -105,8 +105,8 @@ pub(crate) const FINDING_PHRASES: [&str; 22] = [
      already have run",
     "uses {names}, which another command held when it was cut off; that one started at {time} \
      and may already have run (`{words}`)",
-    "would delete or overwrite files in the workspace, and no checkpoint could be taken to bring \
-     them back (`{words}`)",
+    "would delete or overwrite files in the workspace that no checkpoint can bring back \
+     (`{words}`)",
     "goes to a tool that the user's policy marks `ask`",
     "goes to a tool that the user's policy marks `free`, which asks first once the session has \
      read text from a website or an MCP server, as this one has",
@@ -132,6 +132,9 @@ const CUT_OFF_COLUMNS_QUOTED: usize = 60;
 pub(crate) struct CallGate {
     pub(crate) sandbox: SandboxSetting,
     pub(crate) when_asked: WhenAsked,
+    /// Whether an unreadable command is refused under the refuse setting in `outside` too, as for a
+    /// helper of a session that asks about it.
+    pub(crate) refuses_unreadable: bool,
     pub(crate) rules: Vec<SourcedRule>,
     /// The values the gate reads from where commands run.
     pub(crate) environment: GateEnvironment,
@@ -170,14 +173,22 @@ pub(crate) enum GateStep {
 }
 
 impl CallGate {
+    /// Whether an unreadable command needs a decision. It does only in the `outside` setting, since
+    /// in `os` the sandbox holds it. Under the refuse setting it still runs, because a refusal
+    /// would cost a benchmark task for a command nobody can judge, unless the gate
+    /// `refuses_unreadable`.
+    pub(crate) fn asks_about_unreadable(&self) -> bool {
+        self.sandbox == SandboxSetting::Outside
+            && (self.when_asked != WhenAsked::Refuse || self.refuses_unreadable)
+    }
+
     /// What happens to `command`, whose call lists the grants in `listed`, after what the
     /// session did `earlier`.
     ///
     /// A name the session was not granted refuses the call before anything else. A granted
     /// name whose use setting is `ask` needs a decision, and so does one whose setting is `free`
     /// once the session has read outside text. An unreadable command needs a decision
-    /// only in the `outside` setting without the refuse setting: in `os` the sandbox holds it,
-    /// and the refuse setting would cost a benchmark task for a command nobody can judge. A
+    /// only where [`CallGate::asks_about_unreadable`] says so. A
     /// command that repeats one that was cut off needs a decision whatever its grants' use settings.
     pub(crate) fn check(&self, command: &str, listed: &[String], earlier: &Earlier) -> GateStep {
         if let Some(unknown) = listed.iter().find(|name| !self.grants.contains_key(*name)) {
@@ -208,8 +219,7 @@ impl CallGate {
             }
             Verdict::Findings { findings } => findings,
         };
-        let unreadable_asks =
-            self.sandbox == SandboxSetting::Outside && self.when_asked != WhenAsked::Refuse;
+        let unreadable_asks = self.asks_about_unreadable();
         asked.extend(
             findings.into_iter().filter(|finding| {
                 unreadable_asks || !matches!(finding, Finding::Unreadable { .. })
@@ -453,6 +463,7 @@ mod tests {
         CallGate {
             sandbox,
             when_asked,
+            refuses_unreadable: false,
             rules: Vec::new(),
             environment: GateEnvironment::default(),
             grants: BTreeMap::new(),

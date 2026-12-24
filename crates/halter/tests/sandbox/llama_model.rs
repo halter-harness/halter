@@ -7,6 +7,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
@@ -18,7 +19,9 @@ use halter_core::model_list::{LocalFile, LocalModel, ModelList, ModelSpeed, Mode
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::server_url::ServerUrl;
 use halter_core::sha256::sha256_hex;
-use halter_models::{LlamaModel, LlamaSetup, ProgramArchive, ProgramSource};
+use halter_models::{
+    LlamaModel, LlamaSetup, NotTested, ProgramArchive, ProgramSource, while_no_model_runs,
+};
 
 use crate::support::{Scratch, clock, within_3_seconds, write_program};
 
@@ -514,6 +517,20 @@ fn write_later(file: &Path, bytes: &[u8]) {
 /// Runs one prompt with the model of [`set_up`], after `change` to its profile, and returns what
 /// Halter printed and whether the run went well.
 fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) -> (String, bool) {
+    let run = prompt_to_run(scratch, change, tool_calls)
+        .output()
+        .expect("halter starts");
+    let mut printed = String::from_utf8_lossy(&run.stdout).into_owned();
+    printed.push_str(&String::from_utf8_lossy(&run.stderr));
+    (printed, run.status.success())
+}
+
+/// The command that `run_a_prompt` runs, with all that it needs in its place.
+fn prompt_to_run(
+    scratch: &Scratch,
+    change: (&str, &str),
+    tool_calls: ToolCalls,
+) -> std::process::Command {
     let model = scratch.path("outside/model.gguf");
     let known = LocalFile::at(model, sha256_hex(MODEL)).expect("the setup wrote it");
     let mut list = ModelList::default();
@@ -539,8 +556,8 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) 
     fs::write(&profile_file, profile).expect("the scratch folder is writable");
     let policy = "[checkpoints]\nenabled = false\n[rules]\nlocal_only = true\n";
     fs::write(home(scratch).join("policy.toml"), policy).expect("the home folder is writable");
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_halter"))
-        .args(["run", "Say hello.", "--max-cost-usd", "1", "--profile"])
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_halter"));
+    run.args(["run", "Say hello.", "--max-cost-usd", "1", "--profile"])
         .arg(profile_file)
         .arg("--workspace")
         .arg(scratch.path("work"))
@@ -548,12 +565,17 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) 
         .arg(scratch.path("outside/sessions"))
         .env("HOME", scratch.path("home"))
         .env("HALTER_HOME", home(scratch))
-        .env("HALTER_BWRAP", scratch.path("outside/bwrap-with-perl"))
-        .output()
-        .expect("halter starts");
-    let mut printed = String::from_utf8_lossy(&run.stdout).into_owned();
-    printed.push_str(&String::from_utf8_lossy(&run.stderr));
-    (printed, run.status.success())
+        .env("HALTER_BWRAP", scratch.path("outside/bwrap-with-perl"));
+    run
+}
+
+/// Whether the program of this test's model runs.
+fn the_program_runs(scratch: &Scratch) -> bool {
+    let found = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(format!("^/usr/bin/perl .*{}", socket(scratch).display()))
+        .status();
+    found.expect("pgrep starts").success()
 }
 
 #[test]
@@ -567,11 +589,29 @@ fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
         printed.contains("example-8b 65536 of the maker"),
         "{printed}"
     );
-    let left = std::process::Command::new("pgrep")
-        .arg("-f")
-        .arg(format!("^/usr/bin/perl .*{}", socket(&scratch).display()))
-        .status();
-    assert!(!left.expect("pgrep starts").success());
+    assert!(!the_program_runs(&scratch));
+}
+
+#[test]
+fn a_halter_that_is_killed_leaves_no_model_running_and_the_next_one_starts_it_again() {
+    let scratch = Scratch::for_a_socket();
+    set_up(&scratch, "slow");
+    let mut halter = prompt_to_run(&scratch, ("", ""), ToolCalls::Work)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("halter starts");
+    // Each look starts a process, so this many take a few seconds.
+    let within = |done: &dyn Fn() -> bool| (0..1_000).any(|_| done());
+    let started = within(&|| the_program_runs(&scratch) && socket(&scratch).exists());
+    halter.kill().expect("it runs");
+    halter.wait().expect("it was killed");
+    assert!(started);
+    assert!(within(&|| !the_program_runs(&scratch)));
+
+    now_does(&scratch, "serve");
+    let (printed, went_well) = run_a_prompt(&scratch, ("", ""), ToolCalls::Work);
+    assert!(went_well, "{printed}");
 }
 
 #[test]
@@ -624,7 +664,7 @@ async fn test(
     model: &LlamaModel<ManualClock>,
     clock: &ManualClock,
     scratch: &Scratch,
-) -> Result<ModelTest, ModelFailure> {
+) -> Result<ModelTest, NotTested> {
     let time_goes_on = async {
         loop {
             listens(scratch).await;
@@ -713,23 +753,39 @@ async fn a_request_without_tools_needs_no_test() {
 }
 
 #[tokio::test]
-async fn a_call_waits_for_the_test_of_another_model() {
+async fn a_call_waits_for_the_end_of_a_test_and_of_a_removal() {
+    for holder in [LlamaSetup::TESTER, "that removes a model"] {
+        let scratch = Scratch::for_a_socket();
+        let clock = clock();
+        let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
+        let programs = home(&scratch).join("llama.cpp");
+        fs::write(programs.join("run.session"), holder).unwrap();
+        let lock = FileLock::try_take(&programs.join("run.lock")).unwrap();
+        let it_ends = async {
+            clock.advance_through_sleep(Duration::from_secs(1)).await;
+            // Before the start of the model looks again.
+            drop(lock);
+        };
+        let both = async { tokio::join!(Box::pin(ask(&model, &clock, &scratch)), it_ends) };
+        let (reply, ()) = within_3_seconds(both).await;
+        reply.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_removed_and_no_model_tested_while_a_session_runs_one() {
     let scratch = Scratch::for_a_socket();
     let clock = clock();
-    let setup = set_up(&scratch, "serve");
-    let mut for_its_test = setup.clone();
-    for_its_test.session = LlamaSetup::TESTER.to_owned();
-    let tested = LlamaModel::new(for_its_test, clock.clone());
-    ask(&tested, &clock, &scratch).await.unwrap();
-    let model = LlamaModel::new(setup, clock.clone());
-    let test_ends = async {
-        clock.advance_through_sleep(Duration::from_secs(1)).await;
-        // Before the start of the other model looks again.
-        drop(tested);
-    };
-    let both = async { tokio::join!(Box::pin(ask(&model, &clock, &scratch)), test_ends) };
-    let (reply, ()) = within_3_seconds(both).await;
-    reply.unwrap();
+    let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
+    ask(&model, &clock, &scratch).await.unwrap();
+    let untested = LlamaModel::new(set_up_untested(&scratch, "serve").await, clock.clone());
+    let told = "session made-up-session runs a model, and one runs at a time";
+    let tested = untested.test().await;
+    assert_eq!(tested, Err(NotTested::NotNow(told.to_owned())));
+    let removes = || while_no_model_runs(&home(&scratch), || "removed").unwrap();
+    assert_eq!(removes(), Err("made-up-session".to_owned()));
+    drop(model);
+    assert_eq!(removes(), Ok("removed"));
 }
 
 #[tokio::test]
@@ -738,8 +794,8 @@ async fn a_model_that_cannot_run_has_no_test() {
     let clock = clock();
     let setup = set_up_untested(&scratch, "crash").await;
     let model = LlamaModel::new(setup, clock.clone());
-    let told = stopped("it ended twice, the last time with: it is out of memory");
+    let told = "it ended twice, the last time with: it is out of memory";
     let tested = test(&model, &clock, &scratch).await;
-    assert_eq!(tested.map(|_| String::new()), told);
+    assert_eq!(tested, Err(NotTested::DoesNotRun(told.to_owned())));
     assert_eq!(noted_test(&scratch), None);
 }

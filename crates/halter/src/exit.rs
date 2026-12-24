@@ -98,7 +98,9 @@ impl From<SessionError> for Outcome {
             | SessionError::Manifest(_)
             | SessionError::NothingToResume { .. }
             | SessionError::PromptUnfinished { .. }
-            | SessionError::NoPrompt => Outcome::CannotRun(text),
+            | SessionError::NoPrompt
+            | SessionError::WasInspection
+            | SessionError::InspectorNotStarted { .. } => Outcome::CannotRun(text),
             // The call ids in it come from what the model wrote.
             SessionError::DecisionDoesNotFit { .. } => Outcome::CannotRun(shown(&text)),
             SessionError::WaitingForDecision { call_id, finding } => {

@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use halter_core::changed_profile::{ChangedProfile, profile_now};
-use halter_core::event::{CompactionCause, Entry, Line, SessionChange};
+use halter_core::event::{CompactionCause, Entry, Line, SessionChange, Totals};
+use halter_core::helper_run::HelperOutcome;
 use halter_core::meter::{CallOutcome, ColdCache, MeterRow, meter_now, meter_rows};
 use halter_core::model::{ModelFailure, Provider, ProviderContent, StopReason, Usage};
 use halter_core::profile::{Prices, Profile};
@@ -604,6 +605,40 @@ fn a_call_for_notes_gets_its_own_row_and_the_compaction_after_it_explains_a_cold
             after_clear: true,
         })
     );
+}
+
+#[test]
+fn a_helper_gets_one_row_for_all_its_calls_and_no_share_of_the_sessions_window() {
+    let mut record = Record::new(Some(16_000));
+    record.turn(1);
+    record.reply(1, Some(usage(4_000, 4_000, 0, 50)), Some(0.5));
+    record.push(Entry::HelperEnded {
+        helper: 1,
+        outcome: HelperOutcome::CutOff,
+        used: Totals {
+            turns: 7,
+            usage: usage(1_000, 3_000, 0, 90),
+            cost_usd: Some(0.25),
+        },
+        outside_text: false,
+        network: None,
+    });
+    record.turn(2);
+    record.reply(2, Some(usage(100, 8_000, 0, 50)), Some(0.125));
+
+    let rows = record.rows();
+    assert_eq!(rows.len(), 3);
+    let helper = &rows[1];
+    assert_eq!((helper.turn, helper.outcome), (1, CallOutcome::Helper));
+    assert_eq!(helper.request_tokens, Some(4_000));
+    assert_eq!(helper.cache_read_share, Some(0.75));
+    assert_eq!((helper.cost_usd, helper.window_share), (Some(0.25), None));
+    assert_eq!(rows[2].session_cost_usd, Some(0.875));
+    assert_eq!(rows[2].cold, None);
+
+    record.lines.truncate(5);
+    let now = meter_now(&record.lines).unwrap();
+    assert_eq!((now.outcome, now.window_share), (CallOutcome::Helper, None));
 }
 
 const PRICES: Prices = Prices {
