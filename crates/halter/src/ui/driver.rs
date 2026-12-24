@@ -1643,8 +1643,9 @@ fn redraw_everything(screen: &mut Screen) -> io::Result<()> {
 const LOOK: Duration = Duration::from_micros(100);
 
 /// Whether the terminal has sent something that can be read now, such as a key or the window's new
-/// size. When the terminal has hung up, this fails or finds nothing, and never waits for more.
-/// Every page asks here, and not the library, which finds nothing when it is given no time.
+/// size. On a busy machine it can miss something, which the next look finds. When the terminal has
+/// hung up, this fails or finds nothing, and never waits for more. Every page asks here, and not the
+/// library, which finds nothing when it is given no time.
 pub(crate) fn input_came() -> io::Result<bool> {
     event::poll(LOOK)
 }
