@@ -7,6 +7,7 @@ use crate::cut_text::one_line;
 use crate::duration_words::duration;
 use crate::job_ending::JobEnding;
 use crate::jobs::Obstacle;
+use crate::tool::error_lines::shown_between;
 use crate::tool::job_file::{SavedOutput, job_file, older_job_file};
 use crate::tool::job_output::{Incomplete, Unseen};
 
@@ -62,6 +63,12 @@ pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs whil
 /// filled in with the job that moved.
 pub(crate) const MOVED_REASON: &str = "{job} was paused for it and moved all the same, so a file \
     that it uses may have changed";
+
+/// The line in the result of a command or a job for which Halter could not look who listens on the
+/// ports of the other jobs.
+pub(crate) const UNKNOWN_PORTS_LINE: &str = "Halter couldn't find out who listens on port {ports}, \
+    so what started here can't reach it. If it has to, stop it when it still runs and start it once \
+    more.";
 
 /// The line after [`PAUSED_LINE`] when something moved in a paused job too late to stop the command
 /// for it. `{job}` is filled in with that job.
@@ -205,13 +212,22 @@ pub(crate) fn state_text(name: &str, state: &JobState, returned: Option<Returned
     text
 }
 
-/// The line about one port that a running job serves, which `answers` or not yet.
-pub(crate) fn port_line(port: u16, answers: bool) -> String {
-    if answers {
-        format!("Port {port} answers. Reach it at http://localhost:{port} from shell.")
-    } else {
-        format!("Port {port} doesn't answer now.")
+/// The line about one port that a running job serves, which `answers` or not yet, or none when Halter
+/// could not find out.
+pub(crate) fn port_line(port: u16, answers: Option<bool>) -> String {
+    match answers {
+        Some(true) => {
+            format!("Port {port} answers. Reach it at http://localhost:{port} from shell.")
+        }
+        Some(false) => format!("Port {port} doesn't answer now."),
+        None => format!("Halter couldn't find out whether port {port} answers."),
     }
+}
+
+/// [`UNKNOWN_PORTS_LINE`] for `ports`, of which there is one or more.
+pub(crate) fn unknown_ports_line(ports: &[u16]) -> String {
+    let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+    UNKNOWN_PORTS_LINE.replace("{ports}", &ports.join(" and "))
 }
 
 /// Which output of a job a result shows.
@@ -265,7 +281,12 @@ pub(crate) fn output_text(
     text.push_str(&unseen.text);
     if unseen.left_out > 0 {
         on_a_new_line(&mut text);
-        let _ = write!(text, "[{} bytes left out]\n{}", unseen.left_out, unseen.end);
+        let errors = shown_between(&unseen.error_lines);
+        let _ = write!(
+            text,
+            "[{} bytes left out]\n{errors}{}",
+            unseen.left_out, unseen.end
+        );
     }
     if let Some(Incomplete { since, why }) = incomplete {
         on_a_new_line(&mut text);
@@ -290,6 +311,7 @@ mod tests {
         Unseen {
             text: text.to_owned(),
             left_out: 0,
+            error_lines: Vec::new(),
             end: String::new(),
         }
     }
@@ -335,10 +357,22 @@ mod tests {
     #[test]
     fn a_port_is_told_of_with_its_address_only_once_it_answers() {
         assert_eq!(
-            port_line(5173, true),
+            port_line(5173, Some(true)),
             "Port 5173 answers. Reach it at http://localhost:5173 from shell."
         );
-        assert_eq!(port_line(5173, false), "Port 5173 doesn't answer now.");
+        assert_eq!(
+            port_line(5173, Some(false)),
+            "Port 5173 doesn't answer now."
+        );
+        assert_eq!(
+            port_line(5173, None),
+            "Halter couldn't find out whether port 5173 answers."
+        );
+        assert_eq!(
+            unknown_ports_line(&[3000, 5173]),
+            "Halter couldn't find out who listens on port 3000 and 5173, so what started here can't \
+             reach it. If it has to, stop it when it still runs and start it once more."
+        );
     }
 
     #[test]
@@ -393,6 +427,7 @@ mod tests {
         let long = Unseen {
             text: "first".to_owned(),
             left_out: 1200,
+            error_lines: vec!["error: no such port".to_owned()],
             end: "last".to_owned(),
         };
         let incomplete = Incomplete {
@@ -406,7 +441,9 @@ mod tests {
                 "all of it in job-1.txt",
                 Some(&incomplete)
             ),
-            "Output so far, all of it in job-1.txt:\nfirst\n[1200 bytes left out]\nlast\n[Nothing \
+            "Output so far, all of it in job-1.txt:\nfirst\n[1200 bytes left out]\n\
+             [Lines in that part that name an error:]\nerror: no such port\n\
+             [The end of the output:]\nlast\n[Nothing \
              was saved to its file since 09:30:00 UTC: the disk is nearly full]"
         );
         assert_eq!(

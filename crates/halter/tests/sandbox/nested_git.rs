@@ -507,5 +507,7 @@ async fn what_was_planted_before_a_look_that_failed_is_taken_away_after_the_next
     fs::remove_file(&failing).unwrap();
     let ended = run(&mut shell, "true").await;
     assert_eq!(ended.git, undone(&["core.fsmonitor", "hooks/pre-commit"]));
+    // What the user sets up between two commands is there before the second one.
+    fs::write(scratch.path("work/lib/.git/hooks/pre-push"), "mine").unwrap();
     assert!(run(&mut shell, "true").await.git.is_empty());
 }

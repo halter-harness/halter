@@ -20,13 +20,20 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream as StdUnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 
+use crate::clock::Clock;
 use crate::proxy::running_proxy::short_path;
+use crate::sandbox::own_ports::{MemberPipes, OwnPorts};
+use crate::tool::shell::STARTING;
+
+/// How long Halter waits between two looks at who listens on a port on macOS.
+const LOOK_PAUSE: Duration = Duration::from_millis(200);
 
 /// How many ports one job may serve.
 pub const MOST_PORTS: usize = 4;
@@ -59,9 +66,54 @@ fn listen_on(port: u16) -> io::Result<Vec<TcpListener>> {
     Ok(listeners)
 }
 
-/// Fails as [`listen_on`] does when a job could not serve `port` now.
+/// Fails as [`listen_on`] does when a job could not serve `port` now. macOS lets a program take a port
+/// of one address that another has of every address, so there [`ports_in_use`] says the rest.
+///
+/// [`ports_in_use`]: crate::sandbox::own_ports::ports_in_use
 pub(crate) fn check_is_free(port: u16) -> io::Result<()> {
+    // A process that Halter starts holds a copy of every open file until its program runs. With a
+    // copy of this listener the port would be taken when the job wants it, and one from an earlier
+    // job would make it look taken now. The lock guards no data.
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     listen_on(port).map(drop)
+}
+
+/// How Halter learns which ports of a job answer.
+#[derive(Debug, Clone)]
+pub(crate) enum AnsweringPorts {
+    /// Its program in the job's Linux sandbox tells of each change.
+    Told(watch::Receiver<BTreeSet<u16>>),
+    /// It looks who listens on them, on macOS.
+    Looked(Arc<OwnPorts>),
+}
+
+impl AnsweringPorts {
+    /// Those that answer now. It is none when that can't be found out.
+    pub(crate) async fn now(&self, clock: &impl Clock) -> Option<BTreeSet<u16>> {
+        match self {
+            AnsweringPorts::Told(answering) => Some(answering.borrow().clone()),
+            AnsweringPorts::Looked(ports) => ports.answering(clock).await,
+        }
+    }
+
+    /// Waits until all `count` of them answer at the same time. It never resolves once the job has
+    /// ended.
+    pub(crate) async fn all(self, count: usize, clock: &impl Clock) {
+        match self {
+            AnsweringPorts::Told(mut answering) => {
+                let all_do = answering.wait_for(|answering| answering.len() == count);
+                if all_do.await.is_err() {
+                    pending::<()>().await;
+                }
+            }
+            AnsweringPorts::Looked(ports) => {
+                let all_do = |found: BTreeSet<u16>| found.len() == count;
+                while !ports.answering(clock).await.is_some_and(all_do) {
+                    clock.sleep(LOOK_PAUSE).await;
+                }
+            }
+        }
+    }
 }
 
 /// The folder with the sockets of a session's jobs. It is removed when this is dropped.
@@ -191,7 +243,7 @@ impl PortFolder {
     /// # Errors
     ///
     /// Fails, saying which port it is about, when one can't be had. Then none is.
-    pub(crate) fn listen(&self, ports: &[u16]) -> io::Result<JobPorts> {
+    pub(crate) fn listen(&self, ports: &[u16]) -> io::Result<LedPorts> {
         let (outside, inside) = StdUnixStream::pair()?;
         outside.set_nonblocking(true)?;
         let mut served = ServedPorts {
@@ -211,7 +263,7 @@ impl PortFolder {
         }
         // No more are coming, which the program inside reads as the end of the list.
         rustix::net::shutdown(served.told.as_fd(), rustix::net::Shutdown::Write)?;
-        Ok(JobPorts {
+        Ok(LedPorts {
             served,
             inside: inside.into(),
         })
@@ -227,7 +279,26 @@ impl Drop for PortFolder {
 
 /// The ports of one job that is about to start.
 #[derive(Debug)]
-pub(crate) struct JobPorts {
+pub(crate) enum JobPorts {
+    /// In a network of the job's own, on Linux.
+    LedThrough(LedPorts),
+    /// On the computer's own addresses, on macOS.
+    OnTheComputer(Arc<OwnPorts>, MemberPipes),
+}
+
+impl JobPorts {
+    /// How Halter learns which of them answer.
+    pub(crate) fn answering(&self) -> AnsweringPorts {
+        match self {
+            JobPorts::LedThrough(led) => AnsweringPorts::Told(led.served.answers()),
+            JobPorts::OnTheComputer(ports, _) => AnsweringPorts::Looked(Arc::clone(ports)),
+        }
+    }
+}
+
+/// The ports of a job on Linux that is about to start.
+#[derive(Debug)]
+pub(crate) struct LedPorts {
     /// Halter's side.
     pub(crate) served: ServedPorts,
     /// What Halter's program inside the job's sandbox gets as its standard input. The listeners wait
@@ -384,9 +455,11 @@ pub fn take_over(socket: BorrowedFd<'_>) -> io::Result<Option<(u16, Vec<OwnedFd>
 mod tests {
     use std::io::Write;
     use std::net::TcpStream;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     use super::*;
+    use crate::sandbox::free_port::port;
 
     /// A folder for the sockets that no other test uses.
     fn scratch() -> PathBuf {
@@ -397,11 +470,6 @@ mod tests {
             COUNT.fetch_add(1, Ordering::Relaxed)
         );
         std::env::temp_dir().join(name)
-    }
-
-    fn free_port() -> u16 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is free");
-        listener.local_addr().expect("it has an address").port()
     }
 
     fn names(folder: PathBuf) -> Vec<String> {
@@ -417,8 +485,8 @@ mod tests {
     #[tokio::test]
     async fn a_socket_shows_only_while_its_port_answers() {
         let folder = PortFolder::new(scratch());
-        let (first, second) = (free_port(), free_port());
-        let JobPorts { mut served, inside } = folder.listen(&[first, second]).unwrap();
+        let (first, second) = (port(), port());
+        let LedPorts { mut served, inside } = folder.listen(&[first, second]).unwrap();
         let inside = StdUnixStream::from(inside);
         let mut answers = served.answers();
         assert_eq!(names(folder.answering()), [""; 0]);
@@ -459,8 +527,8 @@ mod tests {
     #[tokio::test]
     async fn no_port_shows_while_they_are_closed_and_each_that_answers_does_after_that() {
         let folder = PortFolder::new(scratch());
-        let (first, second) = (free_port(), free_port());
-        let JobPorts { served, inside: _ } = folder.listen(&[first, second]).unwrap();
+        let (first, second) = (port(), port());
+        let LedPorts { served, inside: _ } = folder.listen(&[first, second]).unwrap();
         let answers = |port, answers| served.show(PortChange { port, answers });
         let sorted = |mut ports: Vec<u16>| {
             ports.sort_by_key(u16::to_string);
@@ -490,8 +558,8 @@ mod tests {
     #[tokio::test]
     async fn the_program_inside_takes_over_every_listener() {
         let folder = PortFolder::new(scratch());
-        let ports = [free_port(), free_port()];
-        let JobPorts { served, inside } = folder.listen(&ports).unwrap();
+        let ports = [port(), port()];
+        let LedPorts { served, inside } = folder.listen(&ports).unwrap();
         let mut taken = Vec::new();
         while let Some((port, listeners)) = take_over(inside.as_fd()).unwrap() {
             let mut listeners = listeners.into_iter();
@@ -514,7 +582,7 @@ mod tests {
     async fn no_port_is_kept_when_one_of_them_is_taken() {
         let folder = PortFolder::new(scratch());
         let theirs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let (free, taken) = (free_port(), theirs.local_addr().unwrap().port());
+        let (free, taken) = (port(), theirs.local_addr().unwrap().port());
         let error = folder.listen(&[free, taken]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AddrInUse);
         assert!(
@@ -525,9 +593,25 @@ mod tests {
         assert_eq!(names(folder.0.folder.clone()), ["answering"]);
         check_is_free(free).unwrap();
         assert_eq!(
-            check_is_free(taken).unwrap_err().kind(),
-            ErrorKind::AddrInUse
+            check_is_free(taken).map_err(|error| error.kind()),
+            Err(ErrorKind::AddrInUse)
         );
+    }
+
+    #[test]
+    fn a_port_is_looked_at_only_while_halter_starts_no_program() {
+        let port = port();
+        let started = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let starting = STARTING.lock().unwrap();
+            scope.spawn(|| {
+                check_is_free(port).unwrap();
+                assert!(started.load(Ordering::SeqCst));
+            });
+            Command::new("true").status().unwrap();
+            started.store(true, Ordering::SeqCst);
+            drop(starting);
+        });
     }
 
     #[test]

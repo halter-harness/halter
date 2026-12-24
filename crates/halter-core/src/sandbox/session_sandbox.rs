@@ -33,7 +33,8 @@ use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_wi
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
-use crate::sandbox::job_ports::PortFolder;
+use crate::sandbox::job_ports::{JobPorts, PortFolder};
+use crate::sandbox::own_ports::OwnPorts;
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
 use crate::sandbox::stand_in::StandInLock;
@@ -41,7 +42,7 @@ use crate::sandbox::startup_check::{LoopbackPorts, StartupCheckError, check_sand
 use crate::sha256::sha256_hex;
 use crate::skills::SKILLS_VARIABLE;
 use crate::tool::output_file::{OUTPUTS_FOLDER, OUTPUTS_VARIABLE, OutputFolder, OutputLimits};
-use crate::tool::shell::{GIT_PROMPT_VARIABLE, Shell};
+use crate::tool::shell::{GIT_PROMPT_VARIABLE, SharedLook, Shell};
 use crate::workspace_path::WorkspacePath;
 
 /// The program that builds the sandbox on this system.
@@ -95,6 +96,11 @@ pub struct SessionSandbox {
     file_reader: FileReader,
     /// Where the ports of its jobs are, for a session that has jobs. None on macOS.
     job_ports: Option<Arc<PortFolder>>,
+    /// The look at Git repositories that the shells of this sandbox go by.
+    git_look: SharedLook,
+    /// The one that its helpers share that may not write the workspace, since they can run side by
+    /// side.
+    explorers_git_look: SharedLook,
 }
 
 /// Why a session's sandbox cannot be made.
@@ -109,6 +115,16 @@ pub enum SessionSandboxError {
     /// The proxy could not start.
     #[error("cannot start the proxy: {0}")]
     Proxy(io::Error),
+}
+
+/// The ports that matter to one job.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JobShellPorts<'a> {
+    /// Those that it serves.
+    pub serves: &'a [u16],
+    /// Those of other jobs that it reaches on macOS, for as long as it runs. On Linux it reaches all
+    /// of them, each while it answers.
+    pub reaches: &'a [u16],
 }
 
 /// Why the shell of a job cannot be made.
@@ -262,6 +278,8 @@ impl SessionSandbox {
             granted: GrantedValues::default(),
             file_reader,
             job_ports: None,
+            git_look: SharedLook::default(),
+            explorers_git_look: SharedLook::default(),
         })
     }
 
@@ -427,7 +445,7 @@ impl SessionSandbox {
     pub(crate) fn shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         let shell = self.shell_with(self.environment.passed.clone(), workspace, outputs);
         match self.rules.git_places() {
-            Some(places) => shell.watching_git(places),
+            Some(places) => shell.watching_git_together(places, Arc::clone(&self.git_look)),
             None => shell,
         }
     }
@@ -480,8 +498,8 @@ impl SessionSandbox {
     /// - It has a proxy of its own, so what it reaches is told apart from what commands reach. A
     ///   host that the user allows for the session is open to it at once.
     /// - Its server on one of `ports` is reached from the computer itself, and from the commands and
-    ///   the other jobs of the session. No other port of it is. Nothing else can listen on them on the
-    ///   computer from now on.
+    ///   the other jobs of the session, on macOS from those jobs that `ports` says so of. No other
+    ///   port of it is. On Linux nothing else can listen on them on the computer from now on.
     ///
     /// Use it for this one job. Its proxy runs until the shell is dropped.
     ///
@@ -491,19 +509,23 @@ impl SessionSandbox {
     pub fn job_shell(
         &self,
         job: u32,
-        ports: &[u16],
+        ports: JobShellPorts<'_>,
         workspace: PathBuf,
         outputs: OutputFolder,
     ) -> Result<Shell, JobShellError> {
-        let ports = match &self.job_ports {
-            _ if ports.is_empty() => None,
-            Some(folder) => Some(folder.listen(ports).map_err(JobShellError::Port)?),
-            None => return Err(JobShellError::NoPorts),
-        };
+        let JobShellPorts { serves, reaches } = ports;
         let rules = self.rules.for_job();
         let environment = self.environment.clone();
-        let (shell, proxy) = match &self.launcher {
+        let (shell, proxy, ports) = match &self.launcher {
             Launcher::Bubblewrap(bubblewrap) => {
+                let ports = match &self.job_ports {
+                    _ if serves.is_empty() => None,
+                    Some(folder) => {
+                        let led = folder.listen(serves).map_err(JobShellError::Port)?;
+                        Some(JobPorts::LedThrough(led))
+                    }
+                    None => return Err(JobShellError::NoPorts),
+                };
                 let socket = job_proxy_socket(&self.rules.temp, job);
                 let proxy = self
                     .proxy
@@ -511,7 +533,7 @@ impl SessionSandbox {
                     .map_err(JobShellError::Proxy)?;
                 let bubblewrap = bubblewrap.for_job(self.home.clone(), socket);
                 let shell = Shell::in_bubblewrap(bubblewrap, environment.passed, outputs);
-                (shell, proxy)
+                (shell, proxy, ports)
             }
             Launcher::Seatbelt(seatbelt) => {
                 let (proxy, port) = self.proxy.another_on_port().map_err(JobShellError::Proxy)?;
@@ -519,11 +541,21 @@ impl SessionSandbox {
                     proxy_port: Some(port),
                     loopback: self.loopback == LoopbackPorts::Open,
                 };
-                let seatbelt = seatbelt.for_job(&rules, network);
+                let seatbelt = seatbelt
+                    .for_job(&rules, network)
+                    .reaching(reaches)
+                    .serving(serves);
+                let ports = if serves.is_empty() {
+                    None
+                } else {
+                    let (own, inside) = OwnPorts::new(serves).map_err(JobShellError::Port)?;
+                    Some(JobPorts::OnTheComputer(Arc::new(own), inside))
+                };
                 let environment = environment.through_proxy(port).passed;
                 (
                     Shell::in_seatbelt(workspace, seatbelt, environment, outputs),
                     proxy,
+                    ports,
                 )
             }
         };
@@ -560,10 +592,10 @@ impl SessionSandbox {
         let own = session.join(helper_folder(helper));
         let mut sandbox = self.clone();
         sandbox.grants = Grants::default();
-        sandbox.rules = if role.writes_workspace() {
-            self.rules.for_job()
+        (sandbox.rules, sandbox.git_look) = if role.writes_workspace() {
+            (self.rules.for_job(), SharedLook::default())
         } else {
-            self.rules.read_only()
+            (self.rules.read_only(), Arc::clone(&self.explorers_git_look))
         };
         let readable = &mut sandbox.rules.readable;
         readable.retain(|path| *path != session.join(OUTPUTS_FOLDER));

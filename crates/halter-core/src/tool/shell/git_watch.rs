@@ -1,11 +1,13 @@
 //! The watch over the project's Git repositories around one command, taken in the session's sandbox
 //! through the halter binary's git watch mode.
 
-use std::sync::{Mutex, PoisonError};
+use std::pin::pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 
 use super::entry_process::{NoAnswer, ask_once};
 use super::{Ending, Launch, Shell};
@@ -18,36 +20,19 @@ use crate::sandbox::seatbelt::SANDBOX_EXEC;
 /// How long one look may take. It takes a second or so in the largest projects.
 const LOOK_LIMIT: Duration = Duration::from_secs(60);
 
+/// What the repositories held before the first command that was not looked after yet, for shells
+/// whose commands may run side by side and change the same places.
+///
+/// Each of these commands is undone by it. So what one of them planted never counts as there before
+/// another, and neither does what was planted before a look that failed. It is locked during a look
+/// and an undo, so no command starts in the middle of one and no two undo the same thing.
+pub(crate) type SharedLook = Arc<Mutex<Option<Arc<Repositories>>>>;
+
 /// Where to look for repositories, and what is still to be undone there.
 #[derive(Debug)]
 pub(super) struct GitWatch {
-    places: WatchedPlaces,
-    /// What the repositories held before a command after which nobody could look. The next look
-    /// after a command goes by it, so what was planted meanwhile never counts as there before.
-    not_undone: Mutex<Option<Repositories>>,
-}
-
-impl GitWatch {
-    pub(super) fn over(places: WatchedPlaces) -> GitWatch {
-        GitWatch {
-            places,
-            not_undone: Mutex::new(None),
-        }
-    }
-
-    fn keep(&self, before: Option<Repositories>) {
-        *self
-            .not_undone
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = before;
-    }
-
-    fn kept(&self) -> Option<Repositories> {
-        self.not_undone
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
+    pub(super) places: WatchedPlaces,
+    pub(super) look: SharedLook,
 }
 
 impl Shell {
@@ -55,18 +40,15 @@ impl Shell {
     ///
     /// Fails with how the command counts as ended, since it must not run then: with what `stop`
     /// gave when that came first, or as could not start when nobody can say what is there,
-    /// also after `LOOK_LIMIT`.
+    /// also after `LOOK_LIMIT`. Other shells that share its look have their turn first.
     pub(super) async fn look_at_git(
         &self,
         stop: impl Future<Output = Ending>,
         clock: &impl Clock,
-    ) -> Result<Option<Repositories>, Ending> {
+    ) -> Result<Option<Arc<Repositories>>, Ending> {
         let Some(watch) = &self.git_watch else {
             return Ok(None);
         };
-        if let Some(before) = watch.kept() {
-            return Ok(Some(before));
-        }
         let request = WatchRequest::Look(watch.places.clone());
         let could_not = |why: &str| {
             Ending::CouldNotStart(format!(
@@ -79,8 +61,19 @@ impl Shell {
                 () = clock.sleep(LOOK_LIMIT) => could_not("it took too long"),
             }
         };
+        let mut over = pin!(over);
+        let mut look = tokio::select! {
+            biased;
+            look = watch.look.lock() => look,
+            ending = &mut over => return Err(ending),
+        };
+        if let Some(before) = &*look {
+            return Ok(Some(Arc::clone(before)));
+        }
         let asked = self.ask_git_watch(&request, over).await?;
-        asked.map_err(|why| could_not(&why))
+        let before = Arc::new(asked.map_err(|why| could_not(&why))?);
+        *look = Some(Arc::clone(&before));
+        Ok(Some(before))
     }
 
     /// Takes away what a command added to the repositories since `before` that could start a
@@ -88,7 +81,7 @@ impl Shell {
     /// command takes that away too.
     pub(super) async fn undo_in_git(
         &self,
-        before: Repositories,
+        before: Arc<Repositories>,
         clock: &impl Clock,
     ) -> GitFindings {
         let Some(watch) = &self.git_watch else {
@@ -96,13 +89,27 @@ impl Shell {
         };
         let request = WatchRequest::Undo {
             places: watch.places.clone(),
-            before: before.clone(),
+            before: Repositories::clone(&before),
         };
-        let asked = self
-            .ask_git_watch(&request, clock.sleep(LOOK_LIMIT))
-            .await
-            .unwrap_or_else(|()| Err("it took too long".to_owned()));
-        watch.keep(asked.is_err().then_some(before));
+        let mut over = pin!(clock.sleep(LOOK_LIMIT));
+        let turn = tokio::select! {
+            biased;
+            look = watch.look.lock() => Some(look),
+            () = &mut over => None,
+        };
+        let too_long = || Err("it took too long".to_owned());
+        let asked = match turn {
+            Some(mut look) => {
+                let asked = self.ask_git_watch(&request, over).await;
+                // The other shells whose commands still run hold it too.
+                let is_last = Arc::strong_count(&before) == 2;
+                if is_last && matches!(asked, Ok(Ok(_))) {
+                    *look = None;
+                }
+                asked.unwrap_or_else(|()| too_long())
+            }
+            None => too_long(),
+        };
         let findings = asked.unwrap_or_else(|why| GitFindings {
             not_looked: Some(why),
             ..GitFindings::default()

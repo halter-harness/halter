@@ -1030,7 +1030,7 @@ fn a_workspace_that_is_gone_is_told() {
         failure.starts_with("the workspace cannot be found: "),
         "{failure}"
     );
-    assert!(answer.is_empty());
+    assert_eq!(answer, Vec::<u8>::new());
 }
 
 #[test]

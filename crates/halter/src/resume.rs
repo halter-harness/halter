@@ -30,6 +30,7 @@ use crate::credentials::Credentials;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
+use crate::explorer_setup::explorer_for_a_resume;
 use crate::gate_environment::gate_environment;
 use crate::grant_warning::{grant_warning, unhidden_warning, warn_of_grants, warn_of_unhidden};
 use crate::halter_home::{profile_path, sessions_dir};
@@ -262,7 +263,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         AskingAboutSearch::in_a_session(&person, when_asked, fallback),
         decision.as_ref(),
     );
-    let own = own_tools(&policy, sandbox, &stopped, sessions_dir, &person)?;
+    let own = own_tools(&policy, sandbox, &stopped, &model, sessions_dir, &person)?;
     let added = given(
         additions,
         &policy,
@@ -335,6 +336,7 @@ fn own_tools(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     stopped: &StoppedSession,
+    model: &Adapter,
     sessions_dir: &Path,
     person: &PersonAt,
 ) -> Result<Vec<AddedTool>, Outcome> {
@@ -343,7 +345,8 @@ fn own_tools(
     let folder = sessions_dir.join(session_id);
     let view = view_for_a_resume(policy, sandbox, manifest, &folder)?;
     let proposals = note_proposals_for_a_resume(policy, sandbox, manifest, session_id, person);
-    Ok(view.into_iter().chain(proposals).collect())
+    let explorer = explorer_for_a_resume(policy, manifest, model, sandbox, person)?;
+    Ok(view.into_iter().chain(proposals).chain(explorer).collect())
 }
 
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives

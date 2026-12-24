@@ -736,6 +736,8 @@ pub(crate) struct InDoubt {
     pub(crate) started: Timestamp,
     /// The snapshot taken just before it, if one was.
     pub(crate) workspace_before: Option<String>,
+    /// Whether nothing it ran could change the workspace, from the intent line.
+    pub(crate) cannot_write_workspace: bool,
     /// Whether a hook that runs after it has ended, so the call itself had ended too.
     pub(crate) hook_after_ended: bool,
 }
@@ -1038,6 +1040,7 @@ fn pair_calls(
                     before_sha256,
                     after_sha256,
                     workspace_before,
+                    cannot_write_workspace,
                     ..
                 },
                 started,
@@ -1061,6 +1064,7 @@ fn pair_calls(
                             },
                             started,
                             workspace_before: workspace_before.clone(),
+                            cannot_write_workspace: *cannot_write_workspace,
                             hook_after_ended: false,
                         }));
                     }

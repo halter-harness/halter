@@ -66,6 +66,8 @@ pub struct Unseen {
     pub text: String,
     /// How many bytes are left out after `text`.
     pub left_out: u64,
+    /// The first lines of what is left out that name an error.
+    pub error_lines: Vec<String>,
     /// Its last 8 KB, after what is left out. Empty when nothing is.
     pub end: String,
 }
@@ -105,11 +107,13 @@ impl JobOutput {
         let Shown {
             text,
             left_out,
+            error_lines,
             end,
         } = unseen.shown();
         let unseen = Unseen {
             text,
             left_out,
+            error_lines,
             end,
         };
         (unseen, seen)
@@ -511,7 +515,8 @@ mod tests {
         let folder = OutputFolder::new(&session.0, OutputLimits::DEFAULT);
         let mut shell = Shell::new(session.0.clone(), Vec::new(), folder);
         // More than two reads and less than a pipe holds.
-        let command = "printf '%030000d\\n' 7; echo the error";
+        let command =
+            "printf '%015000d\\n' 7; echo a fatal one; printf '%015000d\\n' 7; echo the error";
 
         let drained = time.advance_through_sleep(Duration::from_millis(250));
         let pause = pause_pipes().map(|(_, inside)| inside);
@@ -521,7 +526,9 @@ mod tests {
 
         let unseen = output.take_unseen();
         assert!(unseen.end.ends_with("7\nthe error\n"), "{unseen:?}");
-        assert_eq!(output.bytes(), 30_001 + 10);
+        assert_eq!(unseen.error_lines, ["a fatal one"]);
+        assert_eq!(output.take_unseen().error_lines, [] as [String; 0]);
+        assert_eq!(output.bytes(), 2 * 15_001 + 12 + 10);
         assert!(output.incomplete().is_some());
     }
 

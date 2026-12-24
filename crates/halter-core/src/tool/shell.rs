@@ -7,7 +7,6 @@ pub mod restoration;
 mod sandboxed_edit;
 mod start_lock;
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
@@ -26,7 +25,6 @@ use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::added_tool::AnsweredFile;
@@ -46,12 +44,14 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
-use crate::sandbox::job_ports::JobPorts;
+use crate::sandbox::job_ports::{AnsweringPorts, JobPorts};
+use crate::sandbox::own_ports::MemberPipes;
 use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
-use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
+use crate::sandbox::seatbelt::{PassedPipes, SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
+use crate::tool::error_lines::shown_between;
 use crate::tool::file_read::{FileRequest, read_file};
 use crate::tool::kept_ends::{KEPT_BYTES, KeptEnds, Shown};
 use crate::tool::live_output::LiveOutput;
@@ -64,6 +64,7 @@ use crate::tool::shell::restoration::Restoration;
 pub(crate) use crate::tool::shell::start_lock::STARTING;
 use crate::tool::shell::start_lock::Starting;
 use git_watch::GitWatch;
+pub(crate) use git_watch::SharedLook;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -257,6 +258,8 @@ pub struct Shell {
     git_watch: Option<GitWatch>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
+    /// The ports of background jobs that the next command, and only that one, reaches on macOS.
+    job_ports_open_next: Vec<u16>,
     /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
     free_space: FreeSpace,
 }
@@ -264,8 +267,11 @@ pub struct Shell {
 /// What the program inside a job's sandbox gets besides what it gets for a command.
 struct ForAJob {
     pause: PausePipes,
-    /// The listeners for the ports that the job serves.
-    ports: Option<OwnedFd>,
+    /// The listeners for the ports that the job serves on Linux.
+    listeners: Option<OwnedFd>,
+    /// The pipes with Halter's questions about who is in the job's sandbox, for one that serves
+    /// ports on macOS.
+    members: Option<MemberPipes>,
 }
 
 /// How a shell learns the free space of a disk.
@@ -289,6 +295,7 @@ impl fmt::Debug for Shell {
             .field("watched", &self.watched)
             .field("git_watch", &self.git_watch)
             .field("ports", &self.ports)
+            .field("job_ports_open_next", &self.job_ports_open_next)
             .finish_non_exhaustive()
     }
 }
@@ -341,6 +348,7 @@ impl Shell {
             watched: None,
             git_watch: None,
             ports: None,
+            job_ports_open_next: Vec::new(),
             free_space: Arc::new(free_space),
         }
     }
@@ -370,6 +378,7 @@ impl Shell {
             watched: None,
             git_watch: None,
             ports: None,
+            job_ports_open_next: Vec::new(),
             free_space: Arc::new(free_space),
         }
     }
@@ -387,6 +396,12 @@ impl Shell {
         self.granted_next = variables;
     }
 
+    /// Lets the next command that `run` starts, and no later one, reach these `ports` that background
+    /// jobs serve on macOS. On Linux a command reaches them without this.
+    pub(crate) fn open_job_ports_next(&mut self, ports: Vec<u16>) {
+        self.job_ports_open_next = ports;
+    }
+
     /// This shell, for a job that serves `ports`.
     #[must_use]
     pub(crate) fn serving(mut self, ports: Option<JobPorts>) -> Shell {
@@ -394,10 +409,10 @@ impl Shell {
         self
     }
 
-    /// Which of the ports that the job in this shell serves answer, now and while it runs, or none
-    /// when it serves none. Call it before [`Shell::run_job`].
-    pub(crate) fn answering_ports(&self) -> Option<watch::Receiver<BTreeSet<u16>>> {
-        self.ports.as_ref().map(|ports| ports.served.answers())
+    /// The way to learn which of the ports that the job in this shell serves answer, or none when it
+    /// serves none. Call it before [`Shell::run_job`].
+    pub(crate) fn answering_ports(&self) -> Option<AnsweringPorts> {
+        self.ports.as_ref().map(JobPorts::answering)
     }
 
     /// This shell, whose commands may write only in `folders`.
@@ -425,8 +440,19 @@ impl Shell {
     /// This shell, which takes away after each command what that command added to Git repositories
     /// in `places` and that could start a program outside the sandbox. A job is not watched.
     #[must_use]
-    pub fn watching_git(mut self, places: WatchedPlaces) -> Shell {
-        self.git_watch = Some(GitWatch::over(places));
+    pub fn watching_git(self, places: WatchedPlaces) -> Shell {
+        self.watching_git_together(places, SharedLook::default())
+    }
+
+    /// As [`Shell::watching_git`], for one of the shells that share `look`. Their commands may run
+    /// side by side, and `places` are the same for all of them.
+    #[must_use]
+    pub(crate) fn watching_git_together(
+        mut self,
+        places: WatchedPlaces,
+        look: SharedLook,
+    ) -> Shell {
+        self.git_watch = Some(GitWatch { places, look });
         self
     }
 
@@ -524,6 +550,7 @@ impl Shell {
             watched: None,
             git_watch: None,
             ports: None,
+            job_ports_open_next: Vec::new(),
             free_space: Arc::new(free_space),
         }
     }
@@ -561,8 +588,8 @@ impl Shell {
     ///   group again, which reaches a process forked as the first kill came, and exits. In a
     ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
     ///   stopped from inside.
-    /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
-    ///   bytes that are not UTF-8 as U+FFFD.
+    /// - The output keeps its first and last `KEPT_BYTES`, and the first lines in between that name
+    ///   an error. It never splits a character, and shows bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
     ///   up to the limits, and the line in its middle names the file through `HALTER_OUTPUTS`.
     ///   `seq` is the record number of the call's `tool_call_started` line. A file that cannot
@@ -681,6 +708,7 @@ impl Shell {
             proxy.start_command();
         }
         let granted = std::mem::take(&mut self.granted_next);
+        let job_ports = std::mem::take(&mut self.job_ports_open_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
@@ -691,7 +719,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted, job.map(|job| job.pause)) {
+                match self.start(command, &granted, &job_ports, job) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -786,11 +814,16 @@ impl Shell {
             stop.await;
             Ending::Cancelled
         };
-        let (mut served, ports) = match self.ports.take() {
-            Some(JobPorts { served, inside }) => (Some(served), Some(inside)),
-            None => (None, None),
+        let (mut served, listeners, members) = match self.ports.take() {
+            Some(JobPorts::LedThrough(led)) => (Some(led.served), Some(led.inside), None),
+            Some(JobPorts::OnTheComputer(_, members)) => (None, None, Some(members)),
+            None => (None, None, None),
         };
-        let job = ForAJob { pause, ports };
+        let job = ForAJob {
+            pause,
+            listeners,
+            members,
+        };
         // On the heap, so the future that holds it stays small.
         let run = Box::pin(self.launch(command, clock, stop, Some(job), output));
         let show_ports = async {
@@ -1037,9 +1070,9 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on. That mode gets `pause` too, and with it a way to ask for the
-    /// system's processes.
-    fn bash(&self, pause: Option<PausePipes>) -> Result<Bash, Ending> {
+    /// writes how bash ended on. That mode gets the pipes of `job` too, and with them a way to ask
+    /// for the system's processes.
+    fn bash(&self, job_ports: &[u16], job: Option<ForAJob>) -> Result<Bash, Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -1052,20 +1085,28 @@ impl Shell {
                 // Each is passed at the number it has here, which the arguments name, so nothing is
                 // moved onto a number in the new process that the standard library may be using
                 // there.
-                let (lister, lists) = match &pause {
+                let (lister, lists) = match &job {
                     Some(_) => list_pipes().map(|(lister, lists)| (Some(lister), Some(lists))),
                     None => Ok((None, None)),
                 }
                 .map_err(could_not_start)?;
-                let arguments = seatbelt.arguments(
-                    GRACE.as_millis(),
-                    writer.as_raw_fd(),
-                    pause.as_ref().map(PausePipes::numbers),
-                    lists.as_ref().map(ListPipes::numbers),
-                );
+                let (pause, members) = match job {
+                    Some(job) => (Some(job.pause), job.members),
+                    None => (None, None),
+                };
+                let numbers = PassedPipes {
+                    status: writer.as_raw_fd(),
+                    pause: pause.as_ref().map(PausePipes::numbers),
+                    lists: lists.as_ref().map(ListPipes::numbers),
+                    members: members.as_ref().map(MemberPipes::numbers),
+                };
+                let arguments = seatbelt
+                    .reaching(job_ports)
+                    .arguments(GRACE.as_millis(), numbers);
                 let mut passed: Vec<OwnedFd> = vec![writer.into()];
                 passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
                 passed.extend(lists.into_iter().flat_map(ListPipes::into_files));
+                passed.extend(members.into_iter().flat_map(MemberPipes::into_files));
                 bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
@@ -1095,7 +1136,8 @@ impl Shell {
         &self,
         command: &str,
         granted: &[(OsString, OsString)],
-        pause: Option<PausePipes>,
+        job_ports: &[u16],
+        job: Option<ForAJob>,
     ) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1108,7 +1150,7 @@ impl Shell {
             command: mut bash,
             status,
             lister,
-        } = self.bash(pause)?;
+        } = self.bash(job_ports, job)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -1459,6 +1501,14 @@ async fn read_into(pipe: &mut Receiver, output: &mut impl OutputSink) -> io::Res
     }
 }
 
+/// Reads what is in the pipe now, and fails when that is nothing.
+///
+/// The pipe's own `try_read` is not enough: it says that there is nothing until the runtime has heard
+/// from the system that there is something, and on a busy computer that comes later.
+fn read_now(pipe: &Receiver, buffer: &mut [u8]) -> io::Result<usize> {
+    Ok(rustix::io::read(pipe, buffer)?)
+}
+
 /// Takes what is in the pipe now, once the wait for its end is over. A process that the command left
 /// may still write, so it takes no more than a pipe holds.
 fn take_last(pipe: &Receiver, output: &mut impl OutputSink) {
@@ -1466,7 +1516,7 @@ fn take_last(pipe: &Receiver, output: &mut impl OutputSink) {
     let mut taken = 0;
     // An error means that the pipe is empty for now or can't be read.
     while taken < MOST_IN_A_PIPE
-        && let Ok(count @ 1..) = pipe.try_read(&mut buffer[taken..])
+        && let Ok(count @ 1..) = read_now(pipe, &mut buffer[taken..])
     {
         taken += count;
     }
@@ -1742,10 +1792,12 @@ impl OutputCap {
         let Shown {
             mut text,
             left_out: bytes_left_out,
+            error_lines,
             end,
         } = self.ends.shown();
         if bytes_left_out > 0 {
-            text = format!("{text}\n{}\n{end}", left_out_line(bytes_left_out, &saved));
+            let line = left_out_line(bytes_left_out, &saved);
+            text = format!("{text}\n{line}\n{}{end}", shown_between(&error_lines));
         }
         if let Some(note) = self.read_error {
             text.push_str(&note);
@@ -2098,6 +2150,16 @@ mod tests {
         }
         assert!(saved.contains("middle [CI_TOKEN]"));
         assert!(watched.contains("middle [CI_TOKEN]"));
+    }
+
+    #[tokio::test]
+    async fn bytes_that_the_runtime_has_not_heard_of_yet_are_still_read() {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let pipe = Receiver::from_owned_fd(OwnedFd::from(reader)).unwrap();
+        writer.write_all(b"late").unwrap();
+        let mut output = unwatched();
+        take_last(&pipe, &mut output);
+        assert_eq!(output.cap.finish().text, "late");
     }
 
     #[test]
