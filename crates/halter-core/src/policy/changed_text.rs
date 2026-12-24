@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize};
 use toml_edit::ser::ValueSerializer;
-use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Key, Table, Value};
 
 use crate::policy::extension_settings::{HookTable, hook_settings};
 use crate::policy::setting_change::PolicyChange;
@@ -80,6 +80,8 @@ fn edited(
             host,
             allowed: false,
         } => without_name(text, project, "public_hosts", host),
+        PolicyChange::HideFiles { files } => with_names(text, project, "hidden", files),
+        PolicyChange::LeaveReadable { files } => with_names(text, project, "left_readable", files),
         PolicyChange::Hook { hook, on } => with_hook(text, project, hook, *on),
         PolicyChange::Tool { server, tool, word } => with_tool_word(text, server, tool, *word),
     })
@@ -119,6 +121,17 @@ fn with_key(text: &str, table: &str, key: &str, value: impl Into<Value>) -> Opti
 /// `text` with `name` added to a list in the project's own table. A missing table is added at the
 /// end.
 fn with_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) -> Option<String> {
+    with_names(text, project, list, &[name.to_owned()])
+}
+
+/// `text` with each of `names` that is not there yet added to a list in the project's own table.
+/// A missing table is added at the end.
+fn with_names(
+    text: &str,
+    project: ProjectFolder<'_>,
+    list: &str,
+    names: &[String],
+) -> Option<String> {
     let mut document = document(text)?;
     // A list of tables on one line takes no table of its own further down.
     if document.get("project").is_some_and(Item::is_value) {
@@ -126,16 +139,21 @@ fn with_name(text: &str, project: ProjectFolder<'_>, list: &str, name: &str) -> 
     }
     let Some(table) = own_tables(&mut document, project).next() else {
         let path = Value::from(project.path()?);
-        let name = Value::from(name);
+        let names: Array = names.iter().collect();
         return Some(with_lines_at_the_end(
             text,
-            &format!("[[project]]\npath = {path}\n{list} = [{name}]\n"),
+            &format!("[[project]]\npath = {path}\n{list} = {names}\n"),
         ));
     };
-    let names = table
+    let listed = table
         .entry(list)
-        .or_insert_with(|| Item::Value(Value::Array(toml_edit::Array::new())));
-    name_list::add(names.as_array_mut()?, name);
+        .or_insert_with(|| Item::Value(Value::Array(Array::new())))
+        .as_array_mut()?;
+    for name in names {
+        if !listed.iter().any(|value| value.as_str() == Some(name)) {
+            name_list::add(listed, name);
+        }
+    }
     Some(document.to_string())
 }
 

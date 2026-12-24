@@ -145,7 +145,7 @@ fn ready_as(
         &person,
     )?;
     let credential_files = find_credential_files(&workspace, MOST_ENTRIES_SEARCHED);
-    let mut notices = credential_warning(&credential_files, &workspace, &policy.hidden, sandbox);
+    let mut notices = credential_warning(&credential_files, &workspace, &policy, sandbox);
     notices.extend(unapplied_settings_warning(sandbox, &policy));
     notices.extend(readable_keys_warning(sandbox));
     notices.extend(reviewer_warnings(reviewer.as_ref(), &profile.model.id));
