@@ -43,6 +43,7 @@ pub mod gate_environment;
 pub mod grant;
 pub mod grant_use;
 pub mod guards;
+mod handover_notes;
 pub mod hook;
 pub mod host_rule;
 mod http_delete;

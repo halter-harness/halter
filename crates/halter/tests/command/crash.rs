@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::hooks;
 use crate::mcp_servers;
-use crate::model_server::{ModelServer, Reply, text, tool_call};
+use crate::model_server::{ModelServer, Reply, text, tool_call, with_tokens};
 use crate::scratch::{Scratch, last_error_line, output};
 
 const TASK: &str = "make days_between count days";
@@ -763,4 +763,83 @@ fn check_extended_end(point: &str, scratch: &Scratch) {
     }
     let new = fs::read_to_string(scratch.workspace().join("new.txt")).unwrap();
     assert_eq!(new, "new\n", "{point}");
+}
+
+/// What the model writes down before the dates session's older turns leave its view.
+const NOTES: &str = "days_between returned a timedelta.";
+
+/// A server for the dates session whose third call takes it over the size it is kept under.
+fn compacting_server(most: usize) -> ModelServer {
+    let replies = by_turn();
+    ModelServer::start_answering(most, move |request| {
+        let body = request.body.to_string();
+        if body.contains("its older turns are about to leave your view") {
+            return text(NOTES);
+        }
+        if body.contains("echo call_3") {
+            return replies[3]();
+        }
+        let messages = request.body["messages"].as_array().unwrap().iter();
+        let turn = messages.filter(|message| message["role"] == "assistant");
+        match turn.count() {
+            2 => with_tokens(replies[2](), 60_000, 11_000),
+            turn => replies[turn](),
+        }
+    })
+}
+
+#[test]
+fn a_session_stopped_at_any_line_of_a_compaction_is_compacted_once_and_ends_the_same() {
+    let server = compacting_server(5);
+    let scratch = Scratch::new(&server.base_url);
+    scratch.compact_early();
+    let clean = output(scratch.run(TASK, &[]));
+    assert_eq!(clean.status.code(), Some(0), "{}", last_error_line(&clean));
+    check_compacted_end("not stopped", &scratch);
+    let last_call = scratch
+        .lines()
+        .iter()
+        .position(|line| matches!(&line.entry, Entry::ToolCallStarted { call_id, .. } if call_id == "call_3"))
+        .unwrap();
+    let last = scratch.lines().last().unwrap().seq;
+
+    for side in ["before", "after"] {
+        for seq in scratch.lines()[last_call].seq..last {
+            let point = format!("{side}:{seq}");
+            let server = compacting_server(10);
+            let scratch = Scratch::new(&server.base_url);
+            scratch.compact_early();
+            let mut run = scratch.run(TASK, &[]);
+            run.env("HALTER_CRASH_AT", &point);
+            assert_eq!(output(run).status.code(), None, "{point}: not stopped");
+
+            let resumed = output(scratch.resume(&[]));
+            let error = last_error_line(&resumed);
+            assert_eq!(resumed.status.code(), Some(0), "{point}: {error}");
+            check_compacted_end(&point, &scratch);
+        }
+    }
+}
+
+/// Checks a compacted session's end: the dates session's own end, one set of notes, and one
+/// compaction, whose digest holds them.
+fn check_compacted_end(point: &str, scratch: &Scratch) {
+    check_session_end(point, scratch);
+    let lines = scratch.lines();
+    let notes = lines
+        .iter()
+        .filter(|line| matches!(line.entry, Entry::NotesWritten { .. }))
+        .count();
+    assert_eq!(notes, 1, "{point}: notes");
+    let digests: Vec<&String> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::Compacted { digest, .. } => Some(digest),
+            _ => None,
+        })
+        .collect();
+    let [digest] = digests[..] else {
+        panic!("{point}: {} compactions", digests.len());
+    };
+    assert!(digest.contains(NOTES), "{point}: {digest}");
 }
