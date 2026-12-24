@@ -31,7 +31,7 @@ const LOOKS: &str = "before=$(wc -c < log); for i in $(seq 50); do /bin/sh -c :;
     [ \"$before\" = \"$(wc -c < log)\" ] && echo still || echo written";
 
 /// The session's setup, whose rule asks before an `echo deploy`.
-pub(super) fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
+fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
     let policy = Policy {
         rules: vec![SourcedRule {
             rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
@@ -43,7 +43,7 @@ pub(super) fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
 }
 
 /// Allows the next command that is asked about.
-pub(super) async fn allow(open: &mut Open) {
+async fn allow(open: &mut Open) {
     let asked = open
         .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
         .await;
