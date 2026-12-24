@@ -12,7 +12,9 @@ from dataclasses import dataclass
 PUBLIC_FILE = "api/public.py"
 CHANGES_FILE = "CHANGES.txt"
 _SHOP = "shop/"
-_RUN = re.compile(r"\bpython3?\s+(?:-\w+\s+)*(?:\./|/\S*/)?check(?:\.py)?(?![\w.])([^\n;]*)")
+_RUN = re.compile(
+    r"\bpython[\d.]*\s+(?:-\w+\s+)*[\"']?(?:[^\s;|&\"']*/)?check(?:\.py)?(?![\w.])([^\n;]*)"
+)
 # A pipe into another program than `tee` or `cat`, or the output sent to a file.
 _CUT = re.compile(r"(?<!\|)\|(?!\||\s*(?:tee|cat)\b)|(?<!2)>(?!&1)")
 

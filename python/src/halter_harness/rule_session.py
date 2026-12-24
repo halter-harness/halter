@@ -164,7 +164,8 @@ def lines_so_far(home: Path) -> list[dict[str, Any]]:
     records = list((home / "sessions").glob("*/record.jsonl"))
     if not records:
         return []
-    return [json.loads(line) for line in records[0].read_text().split("\n")[:-1]]
+    # Halter may be writing the last line, so a character in it can be cut in two.
+    return [json.loads(line) for line in records[0].read_bytes().split(b"\n")[:-1]]
 
 
 def ends(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:

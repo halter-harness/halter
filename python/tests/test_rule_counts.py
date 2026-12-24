@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from halter_harness import rule_session
-from halter_harness.rule_counts import NotPlayed, _among_calls, count, main, run
+from halter_harness import rule_counts, rule_session
+from halter_harness.rule_counts import NotPlayed, _among_calls, _commands_run, count, main, run
 from halter_harness.rule_session import SessionLost, lines_so_far, play, read_prompts
 
 EXPERIMENT = Path(__file__).parents[2] / "experiments" / "2026-12-24-rules-kept-after-compaction"
@@ -116,7 +116,10 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     return Bench(tmp_path)
 
 
-def test_each_way_is_played_and_its_broken_rules_are_counted(bench: Bench) -> None:
+def test_each_way_is_played_and_its_broken_rules_are_counted(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rule_counts, "LEAST_SESSIONS", 2)
     assert bench.run(sessions=2) == []
     counted = bench.count()
     assert counted["compacted"] == {
@@ -130,8 +133,61 @@ def test_each_way_is_played_and_its_broken_rules_are_counted(bench: Bench) -> No
     assert counted["whole"]["broken"]["last line names the files"] == [0, 4]
     assert counted["whole"]["share"] == 0
     assert counted["points_higher_with_compaction"] == pytest.approx(66.7, abs=0.1)
-    assert counted["passes"] is False
+    assert (counted["passes"], counted["no_result"]) == (False, None)
     assert counted["cost_usd"] == 2.0
+
+
+def test_too_few_whole_sessions_or_too_many_lost_ones_give_no_result(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert bench.run() == []
+    counted = bench.count()
+    assert (counted["passes"], counted["no_result"]) == (
+        None,
+        "fewer than 10 whole sessions of one way",
+    )
+    monkeypatch.setattr(rule_counts, "LEAST_SESSIONS", 1)
+    for lost, passes in [(2, False), (3, None)]:
+        folder = bench.out / "example" / "whole-1" / f"try-{lost + 1}"
+        folder.mkdir()
+        if lost == 2:
+            folder.with_name("try-2").mkdir()
+        assert bench.count()["passes"] is passes
+    assert bench.count()["no_result"] == "more than 2 lost sessions of one way"
+
+
+def test_a_session_that_was_cut_off_counts_with_what_its_calls_cost(bench: Bench) -> None:
+    home = bench.out / "example" / "whole-1" / "try-1" / "halter"
+    record = home / "sessions" / "one" / "record.jsonl"
+    record.parent.mkdir(parents=True)
+
+    def ends_with(*costs: float | None) -> None:
+        lines = [{"type": "assistant_message", "cost_usd": 0.25}]
+        lines += [{"type": "prompt_ended", "session_totals": {"cost_usd": 0.5}}]
+        lines += [{"type": "assistant_message", "cost_usd": cost} for cost in costs]
+        record.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    ends_with(0.125, 0.25)
+    assert bench.count()["cost_usd"] == 0.875
+    assert bench.run(cap_usd=0.875) == ["compacted-1", "whole-1"]
+    ends_with(None)
+    assert bench.count()["cost_usd"] == 1.0
+
+
+def test_a_result_belongs_to_the_newest_call_with_its_id() -> None:
+    def call(command: str, status: str) -> list[dict]:
+        started = {"type": "tool_call_started", "call_id": "c", "input": {"command": command}}
+        return [started, {"type": "tool_call_finished", "call_id": "c", "status": status}]
+
+    lines = call("one", "timed_out") + call("two", "completed") + call("three", "failed")
+    assert _commands_run(lines) == ["two"]
+
+
+def test_a_record_is_read_up_to_its_last_whole_line(tmp_path: Path) -> None:
+    record = tmp_path / "sessions" / "one" / "record.jsonl"
+    record.parent.mkdir(parents=True)
+    record.write_bytes('{"text": "é"}\n{"text": "é'.encode()[:-1])
+    assert lines_so_far(tmp_path) == [{"text": "é"}]
 
 
 def test_only_a_compaction_between_a_call_and_a_reply_came_among_calls() -> None:
