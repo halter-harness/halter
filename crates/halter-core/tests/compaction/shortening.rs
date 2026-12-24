@@ -344,6 +344,18 @@ fn a_digest_in_another_form_is_whole_or_one_line() {
 }
 
 #[test]
+fn a_digest_that_no_step_makes_shorter_is_not_written_again() {
+    let mut record = Record::new();
+    record.prompt("Go on.");
+    record.run("ls", 0, "");
+    let through = record.lines.len() as u64 - 1;
+    record.compact(through, "Digest 1. Tiny.\n", "");
+    record.says("Done.");
+    let (_, shortened) = record.compact_all(100, &BTreeMap::new());
+    assert_eq!(shortened, BTreeMap::new());
+}
+
+#[test]
 fn files_that_the_list_only_counted_stay_counted_when_calls_are_grouped() {
     let mut record = Record::new();
     record.prompt("Go on.");
