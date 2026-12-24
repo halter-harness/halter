@@ -47,9 +47,11 @@ pub mod grant;
 pub mod grant_use;
 pub mod guards;
 mod handover_notes;
+pub mod helper_run;
 pub mod hook;
 pub mod host_rule;
 mod http_delete;
+pub mod inspection;
 pub mod install_files;
 pub mod job_ending;
 pub mod job_input;
@@ -142,4 +144,6 @@ pub mod web_tools;
 pub mod when_asked;
 mod workspace_loss;
 pub mod workspace_path;
+#[cfg(target_os = "linux")]
+pub mod workspace_watch;
 mod wrapper_command;
