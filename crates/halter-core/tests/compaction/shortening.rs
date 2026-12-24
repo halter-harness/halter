@@ -365,6 +365,30 @@ fn a_digest_says_nothing_of_calls_it_does_not_list_when_it_lists_them_all() {
 }
 
 #[test]
+fn a_background_job_stays_on_the_list_when_the_calls_about_it_go() {
+    let mut record = Record::new();
+    record.prompt("Build it.");
+    let start = json!({"action": "start", "command": "make all"});
+    record.asks_for("job", &start);
+    record.starts("job", &start);
+    let started = json!({"job": 1, "call_id": "call_1", "command": "make all", "ports": [],
+        "output_file": "outputs/job-1.txt"});
+    let job = record.add("job_started", started);
+    record.ends("completed", None, "Job 1 (make all) is running.");
+    record.notes(&"Next: docs. ".repeat(400));
+    record.compact_all(NO_HURRY, &BTreeMap::new());
+    record.says("Done.");
+    let (_, mut shortened) = record.compact_all(5_000, &BTreeMap::new());
+    let digest = shortened.pop_first().expect("it is over its share").1;
+    assert!(
+        digest.contains(&format!("#{job} job 1 started: make all")),
+        "{digest}"
+    );
+    assert!(digest.contains("Not listed: 1 call"), "{digest}");
+    assert!(!digest.contains("#3 job"), "{digest}");
+}
+
+#[test]
 fn a_digest_in_another_form_is_whole_or_one_line() {
     let mut seen = BTreeSet::new();
     for limit in (100..2_000).step_by(100) {

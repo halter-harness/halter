@@ -9,6 +9,7 @@ use crate::changed_profile::is_same_model;
 use crate::context::{id_and_name, is_complete};
 use crate::cut_text::{both_ends, last_lines, one_line};
 use crate::event::{Entry, Line, ToolStatus};
+use crate::job_input::JOB;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
@@ -290,11 +291,12 @@ pub(super) fn worked(call: &PastCall<'_>) -> bool {
 }
 
 /// Whether a call worked and is of a kind that does nothing outside the workspace that a later turn
-/// has to know of, for all that the call itself says: a command, a look at a file or a web call. A
-/// tool of an MCP server may have made something there.
+/// has to know of, for all that the call itself says: a command, a look at a file, a web call or one
+/// about a background job, whose start and end are items of their own. A tool of an MCP server may
+/// have made something there.
 pub(super) fn is_quiet(call: &PastCall<'_>) -> bool {
     let is_look = id_and_name(call.block).is_some_and(|(_, name)| {
-        name == VIEW || WebTool::ALL.iter().any(|tool| tool.name() == name)
+        name == VIEW || name == JOB || WebTool::ALL.iter().any(|tool| tool.name() == name)
     });
     worked(call) && (call.is_command() || is_look)
 }
