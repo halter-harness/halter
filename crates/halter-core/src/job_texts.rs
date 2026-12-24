@@ -17,6 +17,10 @@ pub(crate) const ENDED_LINE: &str = "Halter: {job} {ended}.";
 /// What follows when nobody asked for that end, so what it printed may matter.
 pub(crate) const ENDED_OUTPUT_TEXT: &str = " Wait for it to get its output.";
 
+/// What follows when Halter was killed while it ran.
+pub(crate) const ENDED_CUT_OFF_TEXT: &str = " It may have done only part of its work, or none of \
+    it, and Halter does not start it again.";
+
 /// The line in place of the output of a job that ran in an earlier process. `{files}` is filled in
 /// with where it was saved.
 pub(crate) const OUTPUT_FROM_BEFORE_LINE: &str = "It ran before this session was opened again. \
@@ -103,6 +107,8 @@ pub(crate) fn ended_line(
         .replace("{job}", &named(job, command));
     if ending.is_by_itself() {
         text.push_str(ENDED_OUTPUT_TEXT);
+    } else if *ending == JobEnding::CutOff {
+        text.push_str(ENDED_CUT_OFF_TEXT);
     }
     text
 }
@@ -295,6 +301,15 @@ mod tests {
         assert_eq!(
             ended_line(3, "echo {ended} {job}", &ending, Some(1000)),
             "Halter: job 3 (echo {ended} {job}) was stopped by the user after 1s."
+        );
+    }
+
+    #[test]
+    fn a_job_that_was_cut_off_may_have_done_half_its_work() {
+        assert_eq!(
+            ended_line(3, "make", &JobEnding::CutOff, None),
+            "Halter: job 3 (make) was cut off when Halter stopped. It may have done only part of \
+             its work, or none of it, and Halter does not start it again."
         );
     }
 
