@@ -139,6 +139,7 @@ async fn rewound(
         skills: None,
         person: PersonAt::Terminal,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     };

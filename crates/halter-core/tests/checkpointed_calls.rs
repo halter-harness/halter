@@ -6,6 +6,8 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "checkpointed_calls/checking.rs"]
+mod checking;
 #[path = "checkpointed_calls/compacting.rs"]
 mod compacting;
 
@@ -193,6 +195,7 @@ impl Scratch {
             hooks: Vec::new(),
             person: PersonAt::Terminal,
             job_tool: false,
+            check: None,
         }
     }
 }
@@ -1058,6 +1061,7 @@ async fn stopped(
         skills: None,
         person: PersonAt::Terminal,
         decision,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     };

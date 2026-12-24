@@ -2918,7 +2918,12 @@
           "const": "finish_check"
         },
         {
-          "description": "Sends the model the output of the user's check when that failed.",
+          "description": "Tells the model once of the user's check, after Halter ran it before the work.",
+          "type": "string",
+          "const": "check_set"
+        },
+        {
+          "description": "Sends the model the output of the user's check when that failed on its work.",
           "type": "string",
           "const": "check"
         },

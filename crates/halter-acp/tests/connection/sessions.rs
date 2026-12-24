@@ -54,6 +54,7 @@ fn opened_again(
         skills: None,
         person: PersonAt::PerhapsEditor(editor.unwrap()),
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     };
