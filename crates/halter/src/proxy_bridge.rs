@@ -5,11 +5,13 @@
 //! reach; the bridge passes bytes and nothing else.
 
 use std::io;
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
+
+use crate::pass_on::pass_on;
 
 /// How long the bridge waits before taking connections again after it could not take one.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
@@ -44,52 +46,11 @@ fn accept_clients(listener: &TcpListener, socket: &Path) {
         // With no thread to spare, dropping the client closes it, which it sees as a refusal.
         let _ = thread::Builder::new()
             .name("proxy-bridge-client".to_owned())
-            .spawn(move || pass_on(client, &socket));
-    }
-}
-
-/// Passes bytes both ways between `client` and a new connection to the proxy, until both
-/// sides have finished. A proxy that cannot be reached closes the client at once.
-fn pass_on(client: TcpStream, socket: &Path) {
-    let Ok(proxy) = UnixStream::connect(socket) else {
-        return;
-    };
-    let (Ok(client_reader), Ok(proxy_writer)) = (client.try_clone(), proxy.try_clone()) else {
-        return;
-    };
-    let upstream = thread::Builder::new()
-        .name("proxy-bridge-upstream".to_owned())
-        .spawn(move || copy_then_end(client_reader, proxy_writer));
-    let Ok(upstream) = upstream else {
-        return;
-    };
-    copy_then_end(proxy, client);
-    // The other half has nothing to report; joining only keeps both ends open until it is done.
-    let _ = upstream.join();
-}
-
-/// Copies everything `from` sends to `to`, then tells `to` that no more is coming.
-fn copy_then_end<R: io::Read, W: io::Write + EndWriting>(mut from: R, mut to: W) {
-    // An error on either side ends this direction the same way the end of the bytes does.
-    let _ = io::copy(&mut from, &mut to);
-    to.end_writing();
-}
-
-/// A connection whose writing half can be closed while reading goes on.
-trait EndWriting {
-    fn end_writing(&self);
-}
-
-impl EndWriting for TcpStream {
-    fn end_writing(&self) {
-        // The other side may have closed already, and then there is nothing left to end.
-        let _ = self.shutdown(Shutdown::Write);
-    }
-}
-
-impl EndWriting for UnixStream {
-    fn end_writing(&self) {
-        // As above.
-        let _ = self.shutdown(Shutdown::Write);
+            .spawn(move || {
+                // A proxy that can't be reached closes the client at once.
+                if let Ok(proxy) = UnixStream::connect(&socket) {
+                    pass_on(client, proxy);
+                }
+            });
     }
 }

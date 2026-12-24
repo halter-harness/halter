@@ -1,0 +1,430 @@
+//! The ports that a background job serves on Linux, and the way from the computer and from other
+//! sandboxes to them.
+//!
+//! A job has a network of its own. So Halter listens on the computer's own address, and on one Unix
+//! socket for each port, and hands all of these to its program inside the job's sandbox. That
+//! passes each connection on to the job's server. Nothing of it is left once the sandbox has ended.
+//!
+//! A command's sandbox shows a folder with the sockets of the ports that answer. Halter's program
+//! inside it listens on the same ports there, and passes each connection on to the socket.
+
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::fs;
+use std::future::pending;
+use std::io::{self, ErrorKind, IoSlice};
+use std::mem::MaybeUninit;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream as StdUnixStream};
+use std::path::PathBuf;
+
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+use tokio::io::AsyncReadExt;
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+
+use crate::proxy::running_proxy::short_path;
+
+/// How many ports one job may serve.
+pub const MOST_PORTS: usize = 4;
+
+/// How many listeners one port has: the Unix socket and the computer's two addresses.
+const MOST_LISTENERS: usize = 3;
+
+/// The addresses that a job's port is served at on the computer. No other machine reaches them.
+const OWN_ADDRESSES: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::LOCALHOST),
+    IpAddr::V6(Ipv6Addr::LOCALHOST),
+];
+
+/// Listens on `port` of the computer's own addresses.
+///
+/// # Errors
+///
+/// Fails with [`ErrorKind::AddrInUse`] when another program listens there on either of them, and
+/// with the system's own error when the port can't be taken for another reason. A computer
+/// without IPv6 is none.
+fn listen_on(port: u16) -> io::Result<Vec<TcpListener>> {
+    let mut listeners = Vec::new();
+    for address in OWN_ADDRESSES {
+        match TcpListener::bind(SocketAddr::new(address, port)) {
+            Ok(listener) => listeners.push(listener),
+            Err(error) if address.is_ipv6() && error.kind() != ErrorKind::AddrInUse => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(listeners)
+}
+
+/// Fails as [`listen_on`] does when a job could not serve `port` now.
+pub(crate) fn check_is_free(port: u16) -> io::Result<()> {
+    listen_on(port).map(drop)
+}
+
+/// The folder with the sockets of a session's jobs. It is removed when this is dropped.
+///
+/// The one that commands see lies in it, and holds the sockets of the ports that answer. A socket
+/// waits beside that one until its port does.
+#[derive(Debug)]
+pub(crate) struct PortFolder(PathBuf);
+
+impl PortFolder {
+    /// Makes the folder at `path` anew, since one that a killed Halter left has sockets that nobody
+    /// serves. When that fails, no job can serve a port, which [`PortFolder::listen`] then says.
+    pub(crate) fn new(path: PathBuf) -> PortFolder {
+        // It fails when none is there, and one that can't be removed shows below.
+        let _ = fs::remove_dir_all(&path);
+        let folder = PortFolder(path);
+        let mut only_this_user = fs::DirBuilder::new();
+        only_this_user.recursive(true).mode(0o700);
+        // As the comment on this function says.
+        let _ = only_this_user.create(folder.answering());
+        folder
+    }
+
+    /// The folder that commands see.
+    pub(crate) fn answering(&self) -> PathBuf {
+        self.0.join("answering")
+    }
+
+    /// Listens on `ports` for one job.
+    ///
+    /// # Errors
+    ///
+    /// Fails, saying which port it is about, when one can't be had. Then none is.
+    pub(crate) fn listen(&self, ports: &[u16]) -> io::Result<JobPorts> {
+        let (outside, inside) = StdUnixStream::pair()?;
+        outside.set_nonblocking(true)?;
+        let mut served = ServedPorts {
+            folder: self.0.clone(),
+            answering: self.answering(),
+            ports: Vec::new(),
+            told: UnixStream::from_std(outside)?,
+            answer: watch::Sender::new(BTreeSet::new()),
+        };
+        for port in ports {
+            let about = |error: io::Error| {
+                io::Error::new(error.kind(), format!("port {port} can't be used: {error}"))
+            };
+            let mut listeners: Vec<OwnedFd> = vec![served.socket(*port).map_err(about)?.into()];
+            let own = listen_on(*port).map_err(about)?;
+            listeners.extend(own.into_iter().map(OwnedFd::from));
+            hand_over(served.told.as_fd(), *port, &listeners).map_err(about)?;
+        }
+        // No more are coming, which the program inside reads as the end of the list.
+        rustix::net::shutdown(served.told.as_fd(), rustix::net::Shutdown::Write)?;
+        Ok(JobPorts {
+            served,
+            inside: inside.into(),
+        })
+    }
+}
+
+impl Drop for PortFolder {
+    fn drop(&mut self) {
+        // Halter's own folder for temporary things holds what is left, and nobody listens there.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The ports of one job that is about to start.
+#[derive(Debug)]
+pub(crate) struct JobPorts {
+    /// Halter's side.
+    pub(crate) served: ServedPorts,
+    /// What Halter's program inside the job's sandbox gets as its standard input. The listeners wait
+    /// in it.
+    pub(crate) inside: OwnedFd,
+}
+
+/// Halter's side of the ports that one job serves. Dropping it closes them to commands. They are
+/// free on the computer once the job's sandbox has ended.
+#[derive(Debug)]
+pub(crate) struct ServedPorts {
+    folder: PathBuf,
+    answering: PathBuf,
+    ports: Vec<u16>,
+    /// Where the program inside tells of each change.
+    told: UnixStream,
+    answer: watch::Sender<BTreeSet<u16>>,
+}
+
+impl ServedPorts {
+    /// Makes the socket for `port`, which waits until the port answers.
+    fn socket(&mut self, port: u16) -> io::Result<UnixListener> {
+        let folder = fs::File::open(&self.folder)?;
+        let path = self.folder.join(port.to_string());
+        let listener = UnixListener::bind(short_path(&path, &folder))?;
+        self.ports.push(port);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    }
+
+    /// The ports that answer, now and from then on.
+    pub(crate) fn answers(&self) -> watch::Receiver<BTreeSet<u16>> {
+        self.answer.subscribe()
+    }
+
+    /// Shows commands each port once the job's server answers there, and takes it back when that
+    /// stops. It never resolves.
+    pub(crate) async fn follow(&mut self) -> Infallible {
+        let mut change = [0; PortChange::BYTES];
+        while self.told.read_exact(&mut change).await.is_ok() {
+            let change = PortChange::read(change);
+            if self.ports.contains(&change.port) {
+                self.show(change);
+            }
+        }
+        // The program inside has ended.
+        self.close();
+        pending().await
+    }
+
+    fn show(&self, change: PortChange) {
+        let PortChange { port, answers } = change;
+        let waiting = self.folder.join(port.to_string());
+        let shown = self.answering.join(port.to_string());
+        let moved = if answers {
+            fs::rename(waiting, shown)
+        } else {
+            fs::rename(shown, waiting)
+        };
+        // When it fails no command can reach the port, or the socket is where it was to go.
+        let is_shown = answers && moved.is_ok();
+        self.answer.send_modify(|answer| {
+            if is_shown {
+                answer.insert(port);
+            } else {
+                answer.remove(&port);
+            }
+        });
+    }
+
+    fn close(&mut self) {
+        for port in std::mem::take(&mut self.ports) {
+            for folder in [&self.answering, &self.folder] {
+                // It is in one of the two.
+                let _ = fs::remove_file(folder.join(port.to_string()));
+            }
+        }
+        self.answer.send_modify(BTreeSet::clear);
+    }
+}
+
+impl Drop for ServedPorts {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// What the program inside a job's sandbox says when a port begins to answer, or no longer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortChange {
+    /// The port.
+    pub port: u16,
+    /// Whether the job's server listens there.
+    pub answers: bool,
+}
+
+impl PortChange {
+    /// How many bytes stand for one change.
+    pub const BYTES: usize = 3;
+
+    /// The bytes that stand for it.
+    pub fn bytes(self) -> [u8; PortChange::BYTES] {
+        let [high, low] = self.port.to_be_bytes();
+        [high, low, u8::from(self.answers)]
+    }
+
+    fn read([high, low, answers]: [u8; PortChange::BYTES]) -> PortChange {
+        PortChange {
+            port: u16::from_be_bytes([high, low]),
+            answers: answers == 1,
+        }
+    }
+}
+
+/// Sends the `listeners` for `port` over `socket`. The system keeps them open while they wait there.
+fn hand_over(socket: BorrowedFd<'_>, port: u16, listeners: &[OwnedFd]) -> io::Result<()> {
+    let files: Vec<BorrowedFd<'_>> = listeners.iter().map(AsFd::as_fd).collect();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_LISTENERS))];
+    let mut attached = SendAncillaryBuffer::new(&mut space);
+    if !attached.push(SendAncillaryMessage::ScmRights(&files)) {
+        return Err(io::Error::other("it has too many listeners to hand over"));
+    }
+    let port = port.to_be_bytes();
+    sendmsg(
+        socket,
+        &[IoSlice::new(&port)],
+        &mut attached,
+        SendFlags::empty(),
+    )?;
+    Ok(())
+}
+
+/// Takes the next port that Halter handed over on `socket`, with its listeners, the Unix socket's
+/// first. Gives none after the last one. No program that this process starts inherits a listener.
+///
+/// # Errors
+///
+/// Fails when the socket can't be read.
+#[cfg(target_os = "linux")]
+pub fn take_over(socket: BorrowedFd<'_>) -> io::Result<Option<(u16, Vec<OwnedFd>)>> {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+
+    let mut port = [0; 2];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MOST_LISTENERS))];
+    let mut attached = RecvAncillaryBuffer::new(&mut space);
+    let received = recvmsg(
+        socket,
+        &mut [io::IoSliceMut::new(&mut port)],
+        &mut attached,
+        RecvFlags::CMSG_CLOEXEC | RecvFlags::WAITALL,
+    )?;
+    if received.bytes == 0 {
+        return Ok(None);
+    }
+    let listeners = attached.drain().filter_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(files) => Some(files),
+        _ => None,
+    });
+    Ok(Some((
+        u16::from_be_bytes(port),
+        listeners.flatten().collect(),
+    )))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::io::Write;
+    use std::net::TcpStream;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// A folder for the sockets, in a new folder of its own.
+    fn scratch() -> PathBuf {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "halter-job-ports-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        std::env::temp_dir().join(name).join("s1.ports")
+    }
+
+    fn free_port() -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn names(folder: PathBuf) -> Vec<String> {
+        let entries = fs::read_dir(folder).unwrap();
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn a_socket_shows_only_while_its_port_answers() {
+        let folder = PortFolder::new(scratch());
+        let (first, second) = (free_port(), free_port());
+        let JobPorts { mut served, inside } = folder.listen(&[first, second]).unwrap();
+        let mut inside = StdUnixStream::from(inside);
+        let mut answers = served.answers();
+        assert_eq!(names(folder.answering()), [""; 0]);
+
+        let mut tell = |port, answers| {
+            let change = PortChange { port, answers };
+            inside.write_all(&change.bytes()).unwrap();
+        };
+        // One that the job did not name changes nothing.
+        tell(1, true);
+        tell(first, true);
+        let shows = async |answers: &mut watch::Receiver<BTreeSet<u16>>, ports: &[u16]| {
+            let ports = BTreeSet::from_iter(ports.iter().copied());
+            answers.wait_for(|now| *now == ports).await.unwrap();
+        };
+        let checks = async {
+            shows(&mut answers, &[first]).await;
+            assert_eq!(names(folder.answering()), [first.to_string()]);
+            tell(first, false);
+            shows(&mut answers, &[]).await;
+            assert_eq!(names(folder.answering()), [""; 0]);
+            tell(first, true);
+            tell(second, true);
+            shows(&mut answers, &[first, second]).await;
+            // The program inside ends.
+            drop(inside);
+            shows(&mut answers, &[]).await;
+            assert_eq!(names(folder.0.clone()), ["answering"]);
+            assert_eq!(names(folder.answering()), [""; 0]);
+        };
+        tokio::select! {
+            biased;
+            never = served.follow() => match never {},
+            () = checks => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn the_program_inside_takes_over_every_listener() {
+        let folder = PortFolder::new(scratch());
+        let ports = [free_port(), free_port()];
+        let JobPorts { served, inside } = folder.listen(&ports).unwrap();
+        let mut taken = Vec::new();
+        while let Some((port, listeners)) = take_over(inside.as_fd()).unwrap() {
+            let mut listeners = listeners.into_iter();
+            let socket = UnixListener::from(listeners.next().unwrap());
+            let own = TcpListener::from(listeners.next().unwrap());
+            StdUnixStream::connect(folder.0.join(port.to_string())).unwrap();
+            socket.accept().unwrap();
+            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            own.accept().unwrap();
+            let flags = rustix::io::fcntl_getfd(&own).unwrap();
+            assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+            taken.push(port);
+        }
+        assert_eq!(taken, ports);
+        drop(served);
+        assert_eq!(names(folder.0.clone()), ["answering"]);
+    }
+
+    #[tokio::test]
+    async fn no_port_is_kept_when_one_of_them_is_taken() {
+        let folder = PortFolder::new(scratch());
+        let theirs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (free, taken) = (free_port(), theirs.local_addr().unwrap().port());
+        let error = folder.listen(&[free, taken]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AddrInUse);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("port {taken} can't be used"))
+        );
+        assert_eq!(names(folder.0.clone()), ["answering"]);
+        check_is_free(free).unwrap();
+        assert_eq!(
+            check_is_free(taken).unwrap_err().kind(),
+            ErrorKind::AddrInUse
+        );
+    }
+
+    #[test]
+    fn a_folder_that_a_killed_halter_left_is_emptied_and_only_this_user_gets_in() {
+        let path = scratch();
+        fs::create_dir_all(path.join("answering")).unwrap();
+        drop(UnixListener::bind(path.join("answering/5173")).unwrap());
+        let folder = PortFolder::new(path.clone());
+        assert_eq!(names(folder.answering()), [""; 0]);
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        drop(folder);
+        assert!(!path.exists());
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+}

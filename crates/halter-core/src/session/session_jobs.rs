@@ -1,9 +1,12 @@
 //! The background jobs of an open session: which run, what the model was told of each, and the
 //! record's line for each end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::pending;
+use std::io::ErrorKind;
 use std::path::PathBuf;
+
+use tokio::sync::watch;
 
 use super::masked_line::masked_line;
 use super::millis;
@@ -14,6 +17,7 @@ use crate::job_ending::JobEnding;
 use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
+use crate::sandbox::job_ports::check_is_free;
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
@@ -39,6 +43,10 @@ struct Told {
     hosts: Vec<String>,
     /// What it asked of its proxy, once it has ended.
     network: Option<NetworkUse>,
+    /// The ports that it serves.
+    ports: Vec<u16>,
+    /// Those that answer, or none when it serves none.
+    answering: Option<watch::Receiver<BTreeSet<u16>>>,
 }
 
 /// The output for the next result about a job.
@@ -82,24 +90,91 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.sandbox.is_some()
     }
 
-    /// Starts `command` as the job with the number `job`, whose `job_started` line is in the
-    /// record. Fails with why it can't start, and then no line about its end follows by itself.
-    pub(super) fn start(&mut self, job: u32, command: String) -> Result<(), String> {
+    /// Whether a job that serves `ports` could have them now. Fails, in words for the model, when a
+    /// job or another program has one.
+    pub(super) fn check_ports(&self, ports: &[u16]) -> Result<(), String> {
+        for port in ports {
+            let serves = |job: &u32| {
+                self.told
+                    .get(job)
+                    .is_some_and(|told| told.ports.contains(port))
+            };
+            if let Some(job) = self.running().find(serves) {
+                return Err(format!("job {job} serves port {port} already"));
+            }
+            check_is_free(*port).map_err(|error| match error.kind() {
+                ErrorKind::AddrInUse => {
+                    format!("another program on this computer uses port {port} already")
+                }
+                _ => format!("port {port} can't be used: {error}"),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
+    /// line is in the record. Fails with why it can't start, and then no line about its end follows
+    /// by itself.
+    pub(super) fn start(
+        &mut self,
+        job: u32,
+        command: String,
+        ports: Vec<u16>,
+    ) -> Result<(), String> {
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
         };
         let shell = sandbox
-            .job_shell(job, self.workspace.clone(), self.outputs.clone())
-            .map_err(|error| format!("its proxy did not start: {error}"))?;
+            .job_shell(job, &ports, self.workspace.clone(), self.outputs.clone())
+            .map_err(|error| error.to_string())?;
+        let answering = shell.answering_ports();
         let started = self.jobs.start(job, command, shell);
         let told = Told {
             output: started.map_err(|full| full.to_string())?,
             last_shown: None,
             hosts: Vec::new(),
             network: None,
+            ports,
+            answering,
         };
         self.told.insert(job, told);
         Ok(())
+    }
+
+    /// The ports that the job with the number `job` serves, each with whether it answers now. There
+    /// are none when it doesn't run.
+    pub(super) fn ports(&self, job: u32) -> Vec<(u16, bool)> {
+        let told = self.told.get(&job).filter(|_| self.runs(job));
+        let Some((told, answering)) = told.and_then(|told| Some((told, told.answering.as_ref()?)))
+        else {
+            return Vec::new();
+        };
+        let answering = answering.borrow();
+        let ports = told.ports.iter();
+        ports
+            .map(|port| (*port, answering.contains(port)))
+            .collect()
+    }
+
+    /// Waits until each port that the job with the number `job` serves answers at the same time. It
+    /// never resolves for a job that serves none or that ends before.
+    pub(super) fn all_ports_answer(&self, job: u32) -> impl Future<Output = ()> + Send + use<C> {
+        let told = self.told.get(&job);
+        let answering = told.and_then(|told| Some((told.ports.len(), told.answering.clone()?)));
+        async move {
+            if let Some((ports, mut answering)) = answering {
+                let all_do = answering.wait_for(|answering| answering.len() == ports);
+                if all_do.await.is_ok() {
+                    return;
+                }
+            }
+            pending().await
+        }
+    }
+
+    /// Whether a job is paused.
+    pub(super) fn has_paused(&self) -> bool {
+        self.jobs.paused().next().is_some()
     }
 
     /// Whether the job with the number `job` runs.

@@ -12,6 +12,7 @@ pub mod file_rules;
 pub(crate) mod first_process;
 pub mod hidden_paths;
 mod home_folder;
+pub mod job_ports;
 pub(crate) mod kept_output;
 pub mod pause_pipes;
 mod process_filter;

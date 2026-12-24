@@ -7,9 +7,14 @@
 //! own first process inside closes both, and this process cannot be looked into, so no
 //! command can read, write or hold either of them.
 //!
+//! For a job that serves ports, its standard input is a socket. The listeners for them wait in it, and
+//! this mode says there which of the ports answer. The command never gets it.
+//!
 //! When the session has a proxy, this mode also listens on a loopback port inside and passes
-//! each connection to the proxy's socket, before bash starts.
+//! each connection to the proxy's socket, before bash starts. It does the same for the ports that
+//! the session's background jobs serve.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -21,6 +26,8 @@ use std::time::Duration;
 use crate::inherited_files::{close_inherited, take_pipe, take_status_pipe};
 use crate::proxy_bridge::start_bridge;
 use crate::sandbox_pause::{PauseNumbers, PausePipes};
+use crate::served_ports::ServedPorts;
+use crate::shown_ports::ShownPorts;
 use halter_core::sandbox::bubblewrap::PROXY_SOCKET_INSIDE;
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
@@ -42,6 +49,17 @@ pub(crate) struct PipeNumbers {
     pub(crate) pause: PauseNumbers,
 }
 
+/// What this mode leads in and out of the sandbox.
+#[derive(Clone, Copy)]
+pub(crate) struct WaysThrough {
+    /// The loopback port that leads to the proxy, when there is one.
+    pub(crate) bridge_port: Option<u16>,
+    /// Whether standard input holds the listeners for the ports that the command serves.
+    pub(crate) serves_ports: bool,
+    /// Whether the command reaches the ports of background jobs.
+    pub(crate) job_ports: bool,
+}
+
 /// The same pipes, open in this process alone.
 struct OpenPipes {
     status: File,
@@ -52,11 +70,11 @@ struct OpenPipes {
 /// Runs `command` with bash and writes how it ended on the status pipe. A stop asked for
 /// through the stop pipe sends SIGTERM and SIGCONT to every other process in the sandbox, and
 /// SIGKILL `grace` later. A problem before bash starts goes to standard error, which is
-/// bubblewrap's. With a `bridge_port`, connections to that loopback port go on to the proxy.
+/// bubblewrap's.
 pub(crate) fn sandbox_entry(
     command: &str,
     grace: Duration,
-    bridge_port: Option<u16>,
+    ways: WaysThrough,
     pipes: PipeNumbers,
 ) -> ExitCode {
     let OpenPipes {
@@ -71,7 +89,7 @@ pub(crate) fn sandbox_entry(
             return ExitCode::FAILURE;
         }
     };
-    let line = match run(command, grace, bridge_port, &mut status, stop, pause) {
+    let line = match run(command, grace, ways, &mut status, stop, pause) {
         Ok(ended) => ended.line(),
         Err(problem) => EntryReport::failed_line(&problem),
     };
@@ -108,15 +126,12 @@ fn prepare(pipes: PipeNumbers) -> Result<OpenPipes, String> {
 fn run(
     command: &str,
     grace: Duration,
-    bridge_port: Option<u16>,
+    ways: WaysThrough,
     status: &mut File,
     stop: File,
     pause: Option<PausePipes>,
 ) -> Result<EntryStatus, String> {
-    if let Some(port) = bridge_port {
-        start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE))
-            .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
-    }
+    ways.open()?;
     // Written before bash starts, so a command that kills this process cannot make the
     // sandbox look as though it never ran.
     status
@@ -139,6 +154,29 @@ fn run(
         line.close_since_bash_ended();
     }
     ended
+}
+
+impl WaysThrough {
+    /// Opens them on threads that end with this process. The ports are taken before this returns, so
+    /// a command started after it can connect at once and can't take the proxy's port first.
+    fn open(self) -> Result<(), String> {
+        if let Some(port) = self.bridge_port {
+            start_bridge(port, PathBuf::from(PROXY_SOCKET_INSIDE))
+                .map_err(|error| format!("cannot listen on port {port} for the proxy: {error}"))?;
+        }
+        let mut own = BTreeSet::new();
+        if self.serves_ports {
+            let served = ServedPorts::take()
+                .map_err(|error| format!("cannot take over the job's ports: {error}"))?;
+            own = served.numbers();
+            thread::spawn(move || served.serve());
+        }
+        if self.job_ports {
+            let shown = ShownPorts::new(own);
+            thread::spawn(move || shown.serve());
+        }
+        Ok(())
+    }
 }
 
 /// Waits until `bash` has ended, and until then for every other child that ends, since a process

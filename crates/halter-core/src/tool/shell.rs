@@ -5,6 +5,7 @@ pub(crate) mod entry_process;
 pub mod restoration;
 mod sandboxed_edit;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
@@ -23,6 +24,7 @@ use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::added_tool::AnsweredFile;
@@ -40,6 +42,7 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::job_ports::JobPorts;
 use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
@@ -244,6 +247,17 @@ pub struct Shell {
     /// The paths that are looked at once a second while a command runs, since it can run for
     /// hours. None for a shell whose commands are over too soon for that to matter.
     watched: Option<Vec<PathBuf>>,
+    /// The ports that a job in this shell serves, until it starts.
+    ports: Option<JobPorts>,
+    /// Whether the next command, and only that one, doesn't reach the ports of background jobs.
+    job_ports_closed_next: bool,
+}
+
+/// What the program inside a job's sandbox gets besides what it gets for a command.
+struct ForAJob {
+    pause: PausePipes,
+    /// The listeners for the ports that the job serves.
+    ports: Option<OwnedFd>,
 }
 
 // The granted values are secrets, so `Debug` names the variables and leaves the values out.
@@ -262,6 +276,8 @@ impl fmt::Debug for Shell {
             .field("granted_next", &granted_next)
             .field("writable", &self.writable)
             .field("watched", &self.watched)
+            .field("ports", &self.ports)
+            .field("job_ports_closed_next", &self.job_ports_closed_next)
             .finish()
     }
 }
@@ -303,6 +319,8 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            ports: None,
+            job_ports_closed_next: false,
         }
     }
 
@@ -329,6 +347,8 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            ports: None,
+            job_ports_closed_next: false,
         }
     }
 
@@ -343,6 +363,25 @@ impl Shell {
     /// starts and to no later one.
     pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
         self.granted_next = variables;
+    }
+
+    /// Keeps the next command that `run` starts, and no later one, from the ports that background
+    /// jobs serve.
+    pub(crate) fn close_job_ports_next(&mut self) {
+        self.job_ports_closed_next = true;
+    }
+
+    /// This shell, for a job that serves `ports`.
+    #[must_use]
+    pub(crate) fn serving(mut self, ports: Option<JobPorts>) -> Shell {
+        self.ports = ports;
+        self
+    }
+
+    /// Which of the ports that the job in this shell serves answer, now and while it runs, or none
+    /// when it serves none. Call it before [`Shell::run_job`].
+    pub(crate) fn answering_ports(&self) -> Option<watch::Receiver<BTreeSet<u16>>> {
+        self.ports.as_ref().map(|ports| ports.served.answers())
     }
 
     /// This shell, whose commands may write only in `folders`.
@@ -444,6 +483,8 @@ impl Shell {
             granted_next: Vec::new(),
             writable: None,
             watched: None,
+            ports: None,
+            job_ports_closed_next: false,
         }
     }
 
@@ -556,7 +597,7 @@ impl Shell {
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        pause: Option<PausePipes>,
+        job: Option<ForAJob>,
         output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
@@ -566,6 +607,7 @@ impl Shell {
             proxy.start_command();
         }
         let granted = std::mem::take(&mut self.granted_next);
+        let job_ports_closed = std::mem::take(&mut self.job_ports_closed_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
             Launch::Seatbelt { .. }
@@ -576,7 +618,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted, pause) {
+                match self.start(command, &granted, job.map(|job| job.pause)) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -600,6 +642,13 @@ impl Shell {
             } => {
                 let environment: Vec<(OsString, OsString)> =
                     environment.iter().chain(&granted).cloned().collect();
+                let closed;
+                let bubblewrap: &Bubblewrap = if job_ports_closed {
+                    closed = bubblewrap.closed_to_job_ports();
+                    &closed
+                } else {
+                    bubblewrap
+                };
                 let sandboxed = bubblewrap_run::Sandboxed {
                     bubblewrap,
                     environment: &environment,
@@ -609,7 +658,7 @@ impl Shell {
                     // The lock guards no data, so one a panicking thread left poisoned is still
                     // sound.
                     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-                    bubblewrap_run::Pipes::new(pause).and_then(|pipes| {
+                    bubblewrap_run::Pipes::new(job).and_then(|pipes| {
                         bubblewrap
                             .start(GRACE.as_millis(), pipes.passed())
                             .map_err(Ending::CouldNotStart)
@@ -649,6 +698,7 @@ impl Shell {
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
     ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
     /// - Its output goes to `output`, with the granted credentials masked.
+    /// - Commands reach each port that it serves for as long as it answers there.
     /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
     ///   those pipes could not be made, nothing runs.
     pub(crate) async fn run_job(
@@ -673,8 +723,23 @@ impl Shell {
             stop.await;
             Ending::Cancelled
         };
+        let (mut served, ports) = match self.ports.take() {
+            Some(JobPorts { served, inside }) => (Some(served), Some(inside)),
+            None => (None, None),
+        };
+        let job = ForAJob { pause, ports };
         // On the heap, so the future that holds it stays small.
-        let (ending, ran) = Box::pin(self.launch(command, clock, stop, Some(pause), output)).await;
+        let run = Box::pin(self.launch(command, clock, stop, Some(job), output));
+        let show_ports = async {
+            match &mut served {
+                Some(served) => served.follow().await,
+                None => pending().await,
+            }
+        };
+        let (ending, ran) = tokio::select! {
+            ended = run => ended,
+            never = show_ports => match never {},
+        };
         JobRun {
             ending,
             ran,

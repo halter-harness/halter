@@ -188,6 +188,15 @@ pub(crate) fn state_text(name: &str, state: &JobState, returned: Option<Returned
     text
 }
 
+/// The line about one port that a running job serves, which `answers` or not yet.
+pub(crate) fn port_line(port: u16, answers: bool) -> String {
+    if answers {
+        format!("Port {port} answers. Reach it at http://localhost:{port} from shell.")
+    } else {
+        format!("Port {port} doesn't answer now.")
+    }
+}
+
 /// Which output of a job a result shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {

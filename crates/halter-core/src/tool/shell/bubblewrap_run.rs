@@ -18,7 +18,7 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
 use super::{
-    DRAIN, Ending, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
+    DRAIN, Ending, ForAJob, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
     take_last,
 };
 use crate::clock::Clock;
@@ -72,11 +72,13 @@ pub(super) struct Pipes {
     info_writer: PipeWriter,
     /// Those over which Halter has everything inside paused, for a sandbox that may be.
     pause: Option<PausePipes>,
+    /// The listeners for the ports that the command is to serve.
+    ports: Option<OwnedFd>,
 }
 
 impl Pipes {
-    /// Makes the pipes besides `pause`, or says why the command could not start.
-    pub(super) fn new(pause: Option<PausePipes>) -> Result<Pipes, Ending> {
+    /// Makes the pipes besides those `for_a_job`, or says why the command could not start.
+    pub(super) fn new(for_a_job: Option<ForAJob>) -> Result<Pipes, Ending> {
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let receiver = |reader: io::PipeReader| {
             Receiver::from_owned_fd(reader.into()).map_err(could_not_start)
@@ -86,6 +88,10 @@ impl Pipes {
         let (status, status_writer) = io::pipe().map_err(could_not_start)?;
         let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
         let (info, info_writer) = io::pipe().map_err(could_not_start)?;
+        let (pause, ports) = match for_a_job {
+            Some(ForAJob { pause, ports }) => (Some(pause), ports),
+            None => (None, None),
+        };
         Ok(Pipes {
             output: receiver(output)?,
             output_writer,
@@ -98,6 +104,7 @@ impl Pipes {
             info: receiver(info)?,
             info_writer,
             pause,
+            ports,
         })
     }
 
@@ -108,6 +115,7 @@ impl Pipes {
             stop: self.stop_reader.as_raw_fd(),
             info: self.info_writer.as_raw_fd(),
             pause: self.pause.as_ref().map(PausePipes::numbers),
+            serves_ports: self.ports.is_some(),
         }
     }
 }
@@ -140,6 +148,7 @@ pub(super) fn start(
         info,
         info_writer,
         pause,
+        ports,
     } = pipes;
     // Passed at the numbers they have here, which `start` names, so nothing is moved onto a
     // number in the new process that the standard library may be using there.
@@ -159,7 +168,7 @@ pub(super) fn start(
         )
         .env(super::GIT_PROMPT_VARIABLE, "0")
         .env(OUTPUTS_VARIABLE, sandboxed.outputs)
-        .stdin(Stdio::null())
+        .stdin(ports.map_or_else(Stdio::null, Stdio::from))
         .stdout(output_writer)
         .stderr(messages_writer)
         .preserved_fds(passed)
