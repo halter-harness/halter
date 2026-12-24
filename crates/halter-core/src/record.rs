@@ -402,23 +402,10 @@ pub fn read_lines(sessions_dir: &Path, session_id: &str) -> Result<Vec<Line>, Re
         }
         Err(error) => return Err(io_error("read", &path)(error)),
     };
-    let lines = lines_in(&bytes, &path)?;
+    check_format_version(&bytes, &path)?;
+    let (lines, _) = parse_lines(&bytes, &path)?;
     check_session_id(&lines, session_id, &path)?;
     Ok(lines)
-}
-
-/// Reads the lines of a record that lies in a file by itself, such as a copy of one.
-///
-/// It takes and refuses the lines that `read_lines` does. A file with no complete line is damaged.
-pub fn read_file(path: &Path) -> Result<Vec<Line>, RecordError> {
-    let bytes = std::fs::read(path).map_err(io_error("read", path))?;
-    lines_in(&bytes, path)
-}
-
-/// The lines of the record in `bytes`, which are those of the file at `path`.
-fn lines_in(bytes: &[u8], path: &Path) -> Result<Vec<Line>, RecordError> {
-    check_format_version(bytes, path)?;
-    Ok(parse_lines(bytes, path)?.0)
 }
 
 /// Where the session's record is, whether or not there is one.

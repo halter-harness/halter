@@ -2,6 +2,7 @@
    ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
 
 
+      MCP servers     None
       Skills          None
       Hooks           None
       Allowed hosts   None
@@ -15,7 +16,6 @@
       Appearance      Auto theme, spacing by window height
       Model outages   Wait 1h
       Local only      Off
-      Explorers       Off
 
 
       Gives the model web_search and web_fetch. Searches and page addresses go to Parallel, which
@@ -39,8 +39,8 @@
 
 
 
-hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
 
 
 

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{EndReason, Line, ToolStatus};
-use crate::record::{RECORD_FILE, RecordError, read_lines};
+use crate::event::{EndReason, ToolStatus};
+use crate::record::RECORD_FILE;
 
 /// What a helper is there for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -62,17 +62,6 @@ pub(crate) const HELPERS_FOLDER: &str = "helpers";
 /// session's own is, so whatever reads a session reads a helper too.
 pub(crate) fn helper_folder(helper: u32) -> PathBuf {
     Path::new(HELPERS_FOLDER).join(helper.to_string())
-}
-
-/// Reads the lines of the helper number `helper` of a session, as [`read_lines`] reads a session's
-/// own, also while the helper runs.
-pub fn read_helper_lines(
-    sessions_dir: &Path,
-    session_id: &str,
-    helper: u32,
-) -> Result<Vec<Line>, RecordError> {
-    let helpers = sessions_dir.join(session_id).join(HELPERS_FOLDER);
-    read_lines(&helpers, &helper.to_string())
 }
 
 /// The record of the helper number `helper`, as a path inside its session's folder.

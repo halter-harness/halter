@@ -19,7 +19,7 @@
       Appearance      Auto theme, spacing by window height
       Model outages   Wait 1h
       Local only      Off
-      Explorers       Off
+
 
       Scripts of yours that Halter runs before or after a call. One before a call can block it.
 

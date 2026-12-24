@@ -7,7 +7,6 @@ use std::path::Path;
 
 use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
-use halter_core::explorer::EXPLORE;
 use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{CheckpointSettings, OnlyLocal, Policy, PolicyChange, PolicyError};
@@ -46,7 +45,6 @@ use crate::web_search_setup::SearchProblem;
 
 mod add_server;
 mod allowed_hosts;
-mod explorers;
 mod hooks;
 mod joining;
 mod local_models;
@@ -58,17 +56,15 @@ mod servers;
 mod shown_config;
 mod skills;
 mod tool_permission;
-mod tool_switch;
 mod web_search;
 
 use add_server::{AddServer, Stepped};
 pub(crate) use allowed_hosts::taken_back;
-use explorers::explorers;
 use hooks::HookOff;
 #[cfg(test)]
 pub(crate) use hooks::tests as hook_examples;
 pub(crate) use hooks::{NEW_ONES_RUN_IT, hook_stays_off, hook_switched_here};
-use note_proposals::note_proposals;
+pub(crate) use note_proposals::{proposals_switched_here, words_for_proposals};
 pub(crate) use reviewed::{Reviewed, ToReview};
 pub(crate) use server_steps::ApprovedServer;
 #[cfg(test)]
@@ -84,7 +80,6 @@ pub(crate) use skills::{
 };
 use tool_permission::SetTool;
 pub(crate) use tool_permission::set_here;
-pub(crate) use tool_switch::words_for_a_tool;
 pub(crate) use web_search::{search_switched_here, words_for_the_search};
 
 /// The empty columns between two columns of a table.
@@ -136,10 +131,7 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
         }
         PolicyChange::Search(on) => return web_search::saved_search(*on, in_force),
         PolicyChange::OnlyLocal(on) => return local_models::saved_only_local(*on, in_force),
-        PolicyChange::NoteProposals(on) => {
-            return note_proposals(*on, in_force).saved(*on, in_force);
-        }
-        PolicyChange::Explorers(on) => return explorers(*on, in_force).saved(*on, in_force),
+        PolicyChange::NoteProposals(on) => return note_proposals::saved_proposals(*on, in_force),
     };
     match flag {
         None => "Saved to policy.toml. This session stays as it is, and /new starts one that \
@@ -149,32 +141,6 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             "Saved to policy.toml. Halter was started with {flag}, so this session and those \
              /new starts keep to that. Start Halter without it to use the change."
         ),
-    }
-}
-
-/// What the page says once `change` is made in the open session alone, which goes by `in_force`.
-/// Only the switches of Halter's own tools are asked for like that.
-pub(crate) fn own_tool_switched_here(change: &PolicyChange, in_force: &InForce) -> Option<String> {
-    match change {
-        PolicyChange::NoteProposals(on) => {
-            Some(note_proposals(*on, in_force).switched_here(*on, in_force))
-        }
-        PolicyChange::Explorers(on) => Some(explorers(*on, in_force).switched_here(*on, in_force)),
-        PolicyChange::WhenAsked(_)
-        | PolicyChange::Checkpoints(_)
-        | PolicyChange::CheckpointDays(_)
-        | PolicyChange::WaitForModel(_)
-        | PolicyChange::Search(_)
-        | PolicyChange::OnlyLocal(_)
-        | PolicyChange::NewServer { .. }
-        | PolicyChange::ToolsOff { .. }
-        | PolicyChange::Server { .. }
-        | PolicyChange::Skill { .. }
-        | PolicyChange::Tool { .. }
-        | PolicyChange::Hook { .. }
-        | PolicyChange::Host { .. }
-        | PolicyChange::HideFiles { .. }
-        | PolicyChange::LeaveReadable { .. } => None,
     }
 }
 
@@ -294,12 +260,6 @@ impl InForce {
         self.tools.contains_key(PROPOSE_NOTE)
     }
 
-    /// Whether the session was set up to let the model ask explorers, also while the user has that
-    /// off.
-    pub(crate) fn can_ask_explorers(&self) -> bool {
-        self.tools.contains_key(EXPLORE)
-    }
-
     /// Whether the session was set up with the web search, also while the user has it off.
     pub(crate) fn has_the_search(&self) -> bool {
         self.tools.contains_key(WebTool::Search.name())
@@ -388,8 +348,8 @@ pub(crate) enum Asked {
     /// To turn the web search on or off in the open session alone, since the policy file has it
     /// that way already.
     SwitchSearch(bool),
-    /// To make this change in the open session alone, since the policy file has it that way already.
-    SwitchHere(PolicyChange),
+    /// To let the model propose notes or not in the open session alone.
+    SwitchProposals(bool),
     /// To change how the screen looks.
     Look(SlashCommand),
     /// To open the user's policy file in their editor, at this line where one is wrong.
@@ -577,8 +537,8 @@ enum OnReturn {
     SetToolHere(String, ToolWord),
     /// To turn the web search on or off in the open session alone.
     SwitchSearch(bool),
-    /// To make this change in the open session alone, since the policy file has it that way already.
-    SwitchHere(PolicyChange),
+    /// To let the model propose notes or not in the open session alone.
+    SwitchProposals(bool),
     Look(SlashCommand),
     /// Nothing, since the row is the choice that holds already.
     Stay,
@@ -1139,7 +1099,7 @@ impl SettingsPage {
             Some(OnReturn::SwitchHook(hook, on)) => Asked::SwitchHook(hook, on),
             Some(OnReturn::SetToolHere(name, word)) => Asked::SetToolHere(name, word),
             Some(OnReturn::SwitchSearch(on)) => Asked::SwitchSearch(on),
-            Some(OnReturn::SwitchHere(change)) => Asked::SwitchHere(change),
+            Some(OnReturn::SwitchProposals(on)) => Asked::SwitchProposals(on),
             Some(OnReturn::Look(command)) => Asked::Look(command),
             Some(OnReturn::Stay | OnReturn::Nothing) | None => Asked::Nothing,
         }
@@ -1377,7 +1337,7 @@ pub(crate) struct PageLines {
 
 impl PageLines {
     /// The lines of a sheet that has no table.
-    pub(crate) fn all_in_sight(lines: Vec<Line<'static>>, in_sight: Range<usize>) -> PageLines {
+    fn all_in_sight(lines: Vec<Line<'static>>, in_sight: Range<usize>) -> PageLines {
         PageLines {
             lines,
             yes_covers_from: in_sight.start,
@@ -1385,22 +1345,6 @@ impl PageLines {
             in_sight,
             first_row: 0,
             words_from: 0,
-        }
-    }
-
-    /// The lines of a page without a question, with a table whose first row is at `first_row` and the
-    /// chosen one at `chosen`, and from `words_from` on the words about it, under two empty rows.
-    pub(crate) fn with_words_about_a_row(
-        lines: Vec<Line<'static>>,
-        first_row: usize,
-        chosen: usize,
-        words_from: usize,
-    ) -> PageLines {
-        let end = lines.len();
-        PageLines {
-            first_row,
-            words_from,
-            ..PageLines::all_in_sight(lines, chosen..end)
         }
     }
 
@@ -1721,7 +1665,7 @@ fn settings_rows(
         });
     vec![
         web_search::settings_row(policy, file.search_problem.as_ref(), in_force),
-        note_proposals(policy.extensions.notes.propose, in_force).settings_row(policy, in_force),
+        note_proposals::settings_row(policy, in_force),
         Row {
             name: "Checkpoints".to_owned(),
             value: checkpoints_now(policy.checkpoints, in_force),
@@ -1759,7 +1703,6 @@ fn settings_rows(
         },
         model_outages::settings_row(policy, in_force),
         local_models::settings_row(policy, in_force),
-        explorers(policy.explore, in_force).settings_row(policy, in_force),
     ]
 }
 

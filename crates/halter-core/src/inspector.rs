@@ -7,7 +7,6 @@ use std::time::Duration;
 use crate::active_path::active_path;
 use crate::attached_files::tag_not_closed_in;
 use crate::context::last_words;
-use crate::cut_text::both_ends;
 use crate::event::{Entry, Line};
 use crate::helper::{Helper, SharedModel};
 use crate::helper_run::HelperRole;
@@ -53,9 +52,6 @@ pub fn inspector(profile: Profile, model: SharedModel) -> Helper {
     }
 }
 
-/// The most characters of the changes that an inspector is shown, about 40,000 tokens.
-const MOST_CHANGED: usize = 160_000;
-
 /// What an inspection is about.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToInspect {
@@ -76,10 +72,9 @@ pub struct ToInspect {
 }
 
 impl ToInspect {
-    /// The work of the session of `lines`, which left `changed` where `files_before` were. The middle
-    /// of a very long change is left out.
+    /// The work of the session of `lines`, which left `changed` where `files_before` were.
     #[must_use]
-    pub fn of_session(lines: &[Line], changed: &str, files_before: BTreeSet<String>) -> Self {
+    pub fn of_session(lines: &[Line], changed: String, files_before: BTreeSet<String>) -> Self {
         let path = active_path(lines);
         let messages = path.iter().filter_map(|line| match &line.entry {
             Entry::PromptStarted { text, attached, .. }
@@ -101,7 +96,7 @@ impl ToInspect {
             messages: messages.collect(),
             project_instructions: instructions,
             ran: what_ran::what_ran(&path),
-            changed: both_ends(changed, MOST_CHANGED, ". The project's folder holds it all"),
+            changed,
             claim: last_words(&path),
             files_before,
         }

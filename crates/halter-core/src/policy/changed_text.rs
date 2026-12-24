@@ -64,7 +64,6 @@ fn edited(
         ),
         PolicyChange::Search(on) => with_key(text, "search", "enabled", *on),
         PolicyChange::NoteProposals(on) => with_key(text, "notes", "propose", *on),
-        PolicyChange::Explorers(on) => with_key(text, "explore", "enabled", *on),
         PolicyChange::OnlyLocal(on) => with_key(text, "rules", "local_only", *on),
         PolicyChange::NewServer { name, place } => with_server(text, name, place),
         PolicyChange::ToolsOff { server, tools } => with_tools_off(text, server, tools),

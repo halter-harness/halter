@@ -254,27 +254,6 @@ async fn a_rewind_of_the_conversation_alone_stops_the_jobs_and_tells_the_model()
 }
 
 #[tokio::test]
-async fn a_rewind_of_the_conversation_alone_names_the_files_that_stay_changed() {
-    let scratch = Scratch::new();
-    let replies = vec![shell("echo pears > list.txt"), done(), done(), done()];
-    let mut open = opened(&scratch, replies).await;
-    assert_eq!(open.prompt(0).await, EndReason::Completed);
-    let to = RewindTo {
-        kind: RewindKind::Conversation,
-        ..ALL
-    };
-    rewound(&mut open, to).await;
-    let before = open.model.requests().len();
-    assert_eq!(open.prompt(0).await, EndReason::Completed);
-    let requests = open.model.requests();
-    open.close().await;
-
-    let message = told(&requests[before]).join("\n");
-    assert!(message.contains("\"list.txt\""), "{message}");
-    assert_eq!(read(&scratch, "list.txt").as_deref(), Some("pears\n"));
-}
-
-#[tokio::test]
 async fn a_rewind_of_the_files_alone_lets_the_line_about_the_end_tell_the_model() {
     let scratch = Scratch::new();
     let replies = vec![start_job(CHANGES_A_FILE), done(), done(), done()];
