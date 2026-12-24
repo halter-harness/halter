@@ -51,8 +51,9 @@ easier to believe than a slip in a model's own notes would be.
 stop_rule = """
 A step stops for a model once that model has cost its cap: $1 and $0.30 in the first step, $1 and
 $0.30 in the second, for deepseek-flash and Qwen4-35B-A3B. The calls under way by then, at most
-eight, can go a few cents past it. It also stops after 5 failed calls of a model. Nothing is counted while a reply is missing. The second step waits for the first one's
-counts, and starts only when a layout passed.
+eight, can go a few cents past it. It also stops after 5 failed calls of a model. Nothing is
+counted while a reply is missing. The second step waits for the first one's counts, and starts only
+when a layout passed.
 """
 cost_cap_usd = 2.6
 
