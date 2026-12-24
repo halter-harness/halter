@@ -9,6 +9,7 @@ const LIMITS: Limits = Limits {
     max_turns: 10,
     max_seconds: 60,
     max_cost_usd: Some(1.5),
+    wait_for_model_minutes: 0,
 };
 
 fn used(prompt_turns: u32, seconds: u64, session_cost_usd: Option<f64>) -> Used {
@@ -41,6 +42,20 @@ fn each_cap_ends_the_prompt_once_it_is_reached() {
 }
 
 #[test]
+fn a_wait_for_the_model_is_in_the_record_only_where_there_is_one() {
+    let waits = Limits {
+        wait_for_model_minutes: 5,
+        ..LIMITS
+    };
+    assert_eq!(waits.wait_for_model(), Duration::from_mins(5));
+    for (limits, is_there) in [(waits, true), (LIMITS, false)] {
+        let line = serde_json::to_value(limits).unwrap();
+        assert_eq!(line.get("wait_for_model_minutes").is_some(), is_there);
+        assert_eq!(serde_json::from_value::<Limits>(line).unwrap(), limits);
+    }
+}
+
+#[test]
 fn turns_are_checked_before_time_and_time_before_cost() {
     assert_eq!(
         LIMITS.reached(&used(10, 60, Some(2.0))),
@@ -56,6 +71,7 @@ fn turns_are_checked_before_time_and_time_before_cost() {
 fn without_a_cost_cap_cost_never_ends_a_prompt() {
     let no_cap = Limits {
         max_cost_usd: None,
+        wait_for_model_minutes: 0,
         ..LIMITS
     };
 
