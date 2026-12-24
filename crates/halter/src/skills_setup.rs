@@ -4,14 +4,14 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use halter_core::extensions::{OfferedSkill, SkillPlace};
+use halter_core::extensions::{Extensions, OfferedSkill, SkillPlace};
 use halter_core::grant::GrantedValues;
 use halter_core::pins::{ApprovedPin, PinChange, Pins};
 use halter_core::policy::Policy;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::skills::{
-    FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, copy_skills,
-    find_skills, fitting_in_the_list, waiting_copy,
+    BROWSER_CHECK, FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill,
+    copy_skills, find_skills, fitting_in_the_list, waiting_copy,
 };
 
 use crate::halter_home::{home_folder, pins_path};
@@ -39,7 +39,7 @@ impl FoundAndApproved {
             |path| Pins::read(&path).map_err(|error| error.to_string()),
         );
         FoundAndApproved {
-            found: find_skills(workspace, home_folder().as_deref()),
+            found: find_skills(workspace, home_folder().as_deref()).with_built_in(),
             off: policy.extensions.skills_off.clone(),
             pins,
         }
@@ -71,7 +71,6 @@ pub(crate) fn skills_setup(
 ) -> (Vec<OfferedSkill>, Vec<String>) {
     let pins = match &skills.pins {
         Ok(pins) => pins,
-        Err(_) if skills.found.skills.is_empty() => return (Vec::new(), Vec::new()),
         Err(error) => {
             let why = format!("Halter leaves out every skill: {error}.");
             return (Vec::new(), vec![why]);
@@ -90,6 +89,28 @@ pub(crate) fn skills_setup(
     // A folder or a file can be named after a credential, and a CI log keeps what is printed.
     let masked = notices.iter().map(|notice| granted.masked(notice));
     (offered, masked.collect())
+}
+
+/// The `sandbox` for the commands of a session that has `skills`: with Halter's own skill for a
+/// browser among them, they may start one. No other skill opens that, whatever its name.
+pub(crate) fn sandbox_with(
+    skills: &[OfferedSkill],
+    sandbox: Option<SessionSandbox>,
+) -> Option<SessionSandbox> {
+    if skills.iter().any(starts_a_browser) {
+        sandbox.map(SessionSandbox::with_test_browsers)
+    } else {
+        sandbox
+    }
+}
+
+/// The skills among `extensions`.
+pub(crate) fn skills_in(extensions: Option<&Extensions>) -> &[OfferedSkill] {
+    extensions.map_or(&[], |extensions| &extensions.skills)
+}
+
+fn starts_a_browser(skill: &OfferedSkill) -> bool {
+    skill.from == SkillPlace::Halter && skill.name == BROWSER_CHECK
 }
 
 /// Writes the `copy` of the `chosen` skills. Returns them as line 0 has them, or none and a
@@ -149,8 +170,9 @@ pub(crate) enum Standing {
     Changed(Vec<PinChange>),
     /// The user approved it, and it can't be used for this reason.
     Unusable(String),
-    /// It is the user's own, and a project's skill of the same name is on.
-    BehindTheProjects,
+    /// A skill of the same name is on that goes before it: the project's before the user's own,
+    /// and either before the one that comes with Halter.
+    BehindAnother,
     /// The skills before it fill the list the model gets.
     PastTheLimit,
     /// The user turned it off in the policy file. This is what else there is to say of it.
@@ -187,11 +209,12 @@ pub(crate) fn standings(
 ) -> Vec<Standing> {
     let mut standings: Vec<Standing> = Vec::new();
     for skill in &found.skills {
-        // The project's comes first. One that can't be used leaves the user's own in place.
-        let before = standings.last().map(Standing::unless_off);
-        let is_taken = matches!(before, Some(Standing::On(on)) if on.name == skill.name);
+        // One that can't be used leaves the next of its name in place.
+        let is_taken = standings
+            .iter()
+            .any(|before| matches!(before.unless_off(), Standing::On(on) if on.name == skill.name));
         let standing = match pins.skills.get(&skill.approval_name()) {
-            _ if is_taken => Standing::BehindTheProjects,
+            _ if is_taken => Standing::BehindAnother,
             // What nobody approved is not even read.
             None => Standing::NotApproved,
             Some(yes) => as_approved(skill, yes, &refusal),
@@ -232,6 +255,8 @@ fn choose(
         let name = name_among(skill, found);
         match standing {
             Standing::On(skill) => chosen.push(skill),
+            // Every Halter has it, so a user who never added it hears nothing of it.
+            Standing::NotApproved if comes_with_halter(skill) => {}
             Standing::NotApproved => waiting.push(name),
             Standing::Changed(changes) => {
                 let why = format!("it changed since you approved it: {}", changed(&changes));
@@ -240,10 +265,10 @@ fn choose(
             }
             Standing::Unusable(why) => notices.push(left_out(&[name], &why)),
             // Without a yes it would not be on either way.
-            Standing::BehindTheProjects if pins.skills.contains_key(&skill.approval_name()) => {
-                notices.push(behind_the_projects(&skill.name));
+            Standing::BehindAnother if pins.skills.contains_key(&skill.approval_name()) => {
+                notices.push(behind_another(skill));
             }
-            Standing::BehindTheProjects | Standing::Off(_) => {}
+            Standing::BehindAnother | Standing::Off(_) => {}
             Standing::PastTheLimit => past.push(skill.name.clone()),
         }
     }
@@ -267,12 +292,24 @@ pub(crate) fn unreadable_places(found: &FoundSkills) -> Vec<String> {
     found.unreadable.iter().map(sentence).collect()
 }
 
-/// The sentence for the user's own skill `name` when the project's of that name is on.
-pub(crate) fn behind_the_projects(name: &str) -> String {
-    format!(
-        "Halter leaves out your own skill {0}, because this project has one named {0}.",
-        with_unseen_written_out(name)
-    )
+/// The sentence for a `skill` when another of its name is on that goes before it.
+pub(crate) fn behind_another(skill: &FoundSkill) -> String {
+    let name = with_unseen_written_out(&skill.name);
+    if comes_with_halter(skill) {
+        format!(
+            "Halter leaves out the skill {name} that comes with it, because another one named \
+             {name} is on."
+        )
+    } else {
+        format!(
+            "Halter leaves out your own skill {name}, because this project has one named {name}."
+        )
+    }
+}
+
+/// Whether the skill is one that comes inside the Halter binary.
+pub(crate) fn comes_with_halter(skill: &FoundSkill) -> bool {
+    skill.from == SkillPlace::Halter
 }
 
 /// Why the skills past the end of the list are left out.
@@ -305,13 +342,14 @@ fn as_approved(
     refusal(&read).map_or(Standing::On(read), Standing::Unusable)
 }
 
-/// The skill's name, with whose it is when both places have one of that name.
+/// The skill's name, with whose it is when more than one place has one of that name.
 pub(crate) fn name_among(skill: &FoundSkill, found: &FoundSkills) -> String {
     let same_name = |other: &&FoundSkill| other.name == skill.name;
     match skill.from {
         _ if found.skills.iter().filter(same_name).count() < 2 => skill.name.clone(),
         SkillPlace::Workspace => format!("{} (this project's)", skill.name),
         SkillPlace::Home => format!("{} (your own)", skill.name),
+        SkillPlace::Halter => format!("{} (comes with Halter)", skill.name),
     }
 }
 
@@ -510,7 +548,7 @@ mod tests {
             otherwise,
             [
                 Standing::On(_),
-                Standing::BehindTheProjects,
+                Standing::BehindAnother,
                 Standing::NotApproved
             ]
         ));
@@ -601,15 +639,11 @@ mod tests {
     }
 
     #[test]
-    fn approvals_that_can_not_be_read_are_told_only_when_there_are_skills() {
+    fn approvals_that_can_not_be_read_are_told_also_when_the_only_skill_is_halters_own() {
         let scratch = Scratch::new("unreadable");
-        let problem = || Err("cannot read pins.json".to_owned());
-        let none = without_a_sandbox(scratch.found(), problem());
-        assert_eq!(none, Vec::<String>::new());
-
-        scratch.skill("project", "pdf", "Fills in forms.");
+        let problem = Err("cannot read pins.json".to_owned());
         assert_eq!(
-            without_a_sandbox(scratch.found(), problem()),
+            without_a_sandbox(scratch.found().with_built_in(), problem),
             ["Halter leaves out every skill: cannot read pins.json."]
         );
     }
@@ -620,5 +654,55 @@ mod tests {
         assert_eq!(names_in_words(&names[..1]), "a");
         assert_eq!(names_in_words(&names[..5]), "a, b, c, d and e");
         assert_eq!(names_in_words(&names), "a, b, c, d, e and 1 more");
+    }
+
+    #[test]
+    fn the_skill_that_comes_with_halter_waits_in_silence_and_goes_last_of_its_name() {
+        let scratch = Scratch::new("built-in");
+        let nothing_off = BTreeSet::new();
+        let found = scratch.found().with_built_in();
+
+        let (chosen, notices) = choose(&found, &Pins::default(), &nothing_off, |_| None);
+        assert_eq!((chosen.len(), notices), (0, Vec::new()));
+
+        scratch.skill("project", BROWSER_CHECK, "The project's.");
+        scratch.skill("home", BROWSER_CHECK, "The user's own.");
+        let found = scratch.found().with_built_in();
+        let (chosen, notices) = choose(&found, &yes_to_all(&found), &nothing_off, |_| None);
+
+        let chosen: Vec<_> = chosen.iter().map(|skill| &*skill.description).collect();
+        assert_eq!(chosen, ["The project's."]);
+        assert_eq!(
+            notices,
+            [
+                "Halter leaves out your own skill browser-check, because this project has one \
+                 named browser-check.",
+                "Halter leaves out the skill browser-check that comes with it, because another \
+                 one named browser-check is on.",
+            ]
+        );
+        let (_, notices) = choose(&found, &yes_to_all(&found), &nothing_off, |_| {
+            Some("it is refused".to_owned())
+        });
+        let last = notices.last().unwrap();
+        assert!(last.contains("browser-check (comes with Halter)"), "{last}");
+    }
+
+    #[test]
+    fn only_halters_own_skill_for_it_lets_commands_start_a_browser() {
+        let found = FoundSkills::default().with_built_in();
+        let halters = Skill::read(&found.skills[0]).unwrap().offered();
+        let from_the_user = OfferedSkill {
+            from: SkillPlace::Home,
+            ..halters.clone()
+        };
+        let another = OfferedSkill {
+            name: "another".to_owned(),
+            ..halters.clone()
+        };
+
+        assert!(starts_a_browser(&halters));
+        assert!(!starts_a_browser(&from_the_user));
+        assert!(!starts_a_browser(&another));
     }
 }

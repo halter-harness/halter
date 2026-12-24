@@ -86,7 +86,7 @@ pub(crate) struct Facts {
     pub(crate) folder: String,
     /// The workspace, where the path of a script file the gate's question names starts.
     pub(crate) workspace: PathBuf,
-    /// The workspace's git branch, if it is in a repository.
+    /// The workspace's git branch as last read, if it is in a repository.
     pub(crate) branch: Option<String>,
     /// The session's id.
     pub(crate) session_id: String,
@@ -1251,8 +1251,8 @@ fn draw_writing(
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
         Activity::CutOff => theme.red,
-        Activity::Waiting(_) | Activity::Working if state.stop_armed => theme.red,
-        Activity::Waiting(_) | Activity::Working => theme.amber,
+        Activity::Waiting(..) | Activity::Working if state.stop_armed => theme.red,
+        Activity::Waiting(..) | Activity::Working => theme.amber,
     };
     let panel = Rect::new(
         u16::try_from(MARGIN).unwrap_or(0),
@@ -1348,10 +1348,10 @@ fn placeholder(state: &State, width: usize) -> &'static str {
         (Activity::Idle | Activity::CutOff, false) => "Type what you want done",
         (Activity::Idle | Activity::CutOff, true) if fits(NEXT_PROMPT) => NEXT_PROMPT,
         (Activity::Idle | Activity::CutOff, true) => "Type what you want done next",
-        (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
+        (Activity::Waiting(..) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
         }
-        (Activity::Waiting(_) | Activity::Working, _) => {
+        (Activity::Waiting(..) | Activity::Working, _) => {
             "Add a message. Halter reads it after this step."
         }
     }
@@ -1475,7 +1475,7 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
         };
         let then = match state.activity {
             Activity::Idle | Activity::CutOff => scroll(),
-            Activity::Waiting(_) | Activity::Working => stop(),
+            Activity::Waiting(..) | Activity::Working => stop(),
         };
         vec![KeyHint::new(keys.view, view), then, all_keys()]
     } else if let Some(progress) = state.storing {
@@ -1493,7 +1493,7 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
                 KeyHint::new("/", "commands"),
                 KeyHint::new(keys.new_line, "new line"),
             ],
-            Activity::Waiting(_) | Activity::Working => {
+            Activity::Waiting(..) | Activity::Working => {
                 vec![stop(), send("add a message"), all_keys()]
             }
         }
@@ -1654,6 +1654,7 @@ pub(crate) fn percent(share: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::model::ModelProgress;
     use std::fmt::Write as _;
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
@@ -1876,6 +1877,32 @@ mod tests {
         assert!(text(&buffer).contains("waiting for the model, 3s"));
         let row = writing_rows(&buffer)[0];
         assert_eq!(colour_at(&buffer, 3, row).0, DARK.amber);
+    }
+
+    #[test]
+    fn a_model_on_this_machine_says_what_it_does_until_its_reply_begins() {
+        let mut state = waiting();
+        let mut row_after = |progress| {
+            state.take_event(Event::ModelProgress(progress));
+            text(&drawn(&mut state, 100, 38, "00:03.900"))
+        };
+        let reading = |read| ModelProgress::Reading {
+            read,
+            tokens: 48_000,
+        };
+        for (progress, words) in [
+            (ModelProgress::Loading, "loading the model, 3s"),
+            (reading(0), "processing the prompt, 0%, 3s"),
+            (reading(47_999), "processing the prompt, 99%, 3s"),
+            (reading(48_000), "waiting for the model, 3s"),
+        ] {
+            let screen = row_after(progress);
+            assert!(screen.contains(words), "{screen}");
+        }
+        state.take_event(delta("Done"));
+        state.take_event(Event::ModelProgress(ModelProgress::Loading));
+        let screen = text(&drawn(&mut state, 100, 38, "00:04.000"));
+        assert!(!screen.contains("loading the model"), "{screen}");
     }
 
     #[test]
