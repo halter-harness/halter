@@ -202,7 +202,7 @@ fn stopped(message: &str) -> Result<String, ModelFailure> {
 
 #[tokio::test]
 async fn the_first_call_starts_the_model_and_the_next_ones_use_it() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let mut setup = set_up(&scratch, "serve");
     setup.model.template = Some("a template".to_owned());
@@ -220,7 +220,7 @@ async fn the_first_call_starts_the_model_and_the_next_ones_use_it() {
 
 #[tokio::test]
 async fn a_call_says_how_much_of_the_conversation_the_model_has_read() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
     let (deltas, _text) = DeltaSink::channel();
@@ -241,7 +241,7 @@ async fn a_call_says_how_much_of_the_conversation_the_model_has_read() {
 
 #[tokio::test]
 async fn a_model_that_crashes_is_started_again_once() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let model = LlamaModel::new(set_up(&scratch, "crash"), clock.clone());
     let twice = stopped("it ended twice, the last time with: it is out of memory");
@@ -263,7 +263,7 @@ async fn a_model_that_crashes_is_started_again_once() {
 
 #[tokio::test]
 async fn a_whole_reply_makes_the_next_crash_the_first_again() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let model = LlamaModel::new(set_up(&scratch, "broken"), clock.clone());
     assert_eq!(
@@ -294,19 +294,20 @@ fn end_the_program(scratch: &Scratch) {
 
 #[tokio::test]
 async fn a_reply_that_is_cut_off_does_not_end_the_model() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let model = LlamaModel::new(set_up(&scratch, "cut"), clock.clone());
     for _ in 0..3 {
         let given_time_to_end = clock.advance_through_sleep(Duration::from_secs(1));
-        let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), given_time_to_end);
+        let both = async { tokio::join!(ask(&model, &clock, &scratch), given_time_to_end) };
+        let (reply, ()) = within_3_seconds(both).await;
         assert_eq!(reply, Err(ModelFailure::ConnectionLost));
     }
 }
 
 #[tokio::test]
 async fn one_session_at_a_time_runs_a_model() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up(&scratch, "serve");
     let model = LlamaModel::new(setup.clone(), clock.clone());
@@ -322,7 +323,7 @@ async fn one_session_at_a_time_runs_a_model() {
 
 #[tokio::test]
 async fn a_start_goes_on_when_its_call_is_dropped() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up(&scratch, "serve");
     // Without the program its start waits for this lock, as while another session downloads it.
@@ -348,13 +349,14 @@ async fn a_start_goes_on_when_its_call_is_dropped() {
     fs::rename(&elsewhere, &program).unwrap();
     drop(download);
     let looks_again = clock.advance_through_sleep(Duration::from_secs(1));
-    let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), looks_again);
+    let both = async { tokio::join!(ask(&model, &clock, &scratch), looks_again) };
+    let (reply, ()) = within_3_seconds(both).await;
     assert_eq!(reply.unwrap(), "example-8b 65536 none");
 }
 
 #[tokio::test]
 async fn a_model_that_does_not_load_is_given_up() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let model = LlamaModel::new(set_up(&scratch, "slow"), clock.clone());
     let too_long = stopped("it did not load within 10 minutes");
@@ -376,7 +378,7 @@ async fn a_model_that_does_not_load_is_given_up() {
 
 #[tokio::test]
 async fn a_call_that_is_dropped_while_the_model_loads_leaves_it_to_the_next() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let model = LlamaModel::new(set_up(&scratch, "serve"), clock.clone());
     let (deltas, _text) = DeltaSink::channel();
@@ -400,7 +402,7 @@ async fn a_call_that_is_dropped_while_the_model_loads_leaves_it_to_the_next() {
 
 #[tokio::test]
 async fn a_file_that_changed_is_not_used() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up(&scratch, "serve");
     let file = setup.model.files[0].path.clone();
@@ -422,7 +424,7 @@ async fn a_file_that_changed_is_not_used() {
 
 #[tokio::test]
 async fn a_file_with_only_another_date_is_used_and_its_date_is_noted() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     let clock = clock();
     let setup = set_up(&scratch, "serve");
     let known = setup.model.clone();
@@ -490,7 +492,7 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str)) -> (String, bool) {
 
 #[test]
 fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     set_up(&scratch, "serve");
     // It costs nothing and runs here, so neither the cost cap nor the policy file stops it.
     let (printed, went_well) = run_a_prompt(&scratch, ("", ""));
@@ -508,7 +510,7 @@ fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
 
 #[test]
 fn a_run_says_which_part_of_a_local_model_is_missing() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::for_a_socket();
     set_up(&scratch, "serve");
     let unknown = "has no model example-9b with the file that the profile names";
     let (printed, went_well) = run_a_prompt(&scratch, ("example-8b", "example-9b"));

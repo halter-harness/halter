@@ -1591,6 +1591,7 @@ mod tests {
             usage: None,
             cost_usd: None,
             failure: None,
+            asked_to_keep: None,
         };
         let compacted = Entry::Compacted {
             because: CompactionCause::Limit,
