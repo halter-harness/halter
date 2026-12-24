@@ -460,6 +460,11 @@ impl Snapshots {
         Some(taken)
     }
 
+    /// The setup of another session that takes its snapshots into the same store.
+    pub(crate) fn setup(&self) -> CheckpointSetup {
+        CheckpointSetup::On(Box::new(self.store.clone()))
+    }
+
     /// The id of the last snapshot that [`Snapshots::take`] took, or none when it took none.
     pub(crate) fn newest(&self) -> Option<String> {
         self.known().newest.clone()
