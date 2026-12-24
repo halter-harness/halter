@@ -31,7 +31,7 @@ use crate::host_question::{SESSION, Scratch, decide_hosts, done, port, prompt_en
 use crate::server::NOT_WRITTEN;
 use crate::support::within_3_seconds;
 
-type Reply = Result<ModelReply, ModelFailure>;
+pub(crate) type Reply = Result<ModelReply, ModelFailure>;
 
 fn calls(id: &str, tool: &str, input: Value) -> Reply {
     let call = Block::ToolCall {
@@ -372,8 +372,23 @@ impl RunHook for Refusing {
     }
 }
 
+/// A hook that lets every call go on.
+#[derive(Debug)]
+pub(crate) struct Allowing;
+
+impl RunHook for Allowing {
+    fn run<'a>(&'a self, _: &'a str, _: Duration, _: StopCall<'a>) -> RunningHook<'a> {
+        let run = HookRun::silent(HookEnding::Exited { code: 0 });
+        Box::pin(std::future::ready(run))
+    }
+
+    fn check(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// A hook that runs at this time of each shell call and refuses it.
-fn hook(when: HookTime, is_on: bool) -> Hook {
+pub(crate) fn hook(when: HookTime, is_on: bool) -> Hook {
     Hook {
         set: SetHook {
             when,

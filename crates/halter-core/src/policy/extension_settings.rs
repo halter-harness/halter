@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::{Host, Url};
 
+use crate::explorer::EXPLORE;
 use crate::extensions::{HookTime, SearchService};
 use crate::policy::project_extensions::ProjectExtensions;
 use crate::policy::{BadValue, check_hosts, ends_like_a_credential, expand};
@@ -35,13 +36,14 @@ const LONGEST_TOOL_NAME: usize = 64;
 const NAME_SEPARATOR: &str = "__";
 
 /// Halter's own tools, which a hook may name whether or not the session offers them.
-const OWN_TOOLS: [&str; 6] = [
+const OWN_TOOLS: [&str; 7] = [
     "shell",
     "edit",
     "view",
     "web_search",
     "web_fetch",
     "propose_note",
+    EXPLORE,
 ];
 
 /// Programs that look up or download the code they run each time they start.

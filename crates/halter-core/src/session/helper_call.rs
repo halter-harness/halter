@@ -1,6 +1,7 @@
 //! Runs a helper: starts a session of its own inside this one, waits for it and writes its lines.
 
-use std::future::Future;
+use std::future::{Future, pending};
+use std::panic::resume_unwind;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
 
 use super::{
     Command, Event, Parts, Session, SessionError, SessionHandle, Watched, granted_uses,
@@ -36,6 +38,57 @@ use crate::tool::{ToolSpec, shell_alone};
 use crate::tool_findings::has_outside_text;
 use crate::totals::session_totals;
 use crate::when_asked::WhenAsked;
+
+/// The helpers that run now. Dropping it stops them.
+#[derive(Default)]
+pub(super) struct RunningHelpers {
+    runs: JoinSet<(u32, Result<HelperRun, SessionError>)>,
+    /// How to tell each one to stop, until they were told.
+    stops: Vec<oneshot::Sender<()>>,
+}
+
+impl RunningHelpers {
+    /// Follows the helper number `number` on `handle` until it ends. It gets each change to the
+    /// user's hooks that comes from `hooks_changed`.
+    fn add(
+        &mut self,
+        number: u32,
+        handle: SessionHandle,
+        hooks_changed: UnboundedReceiver<Vec<SwitchedHook>>,
+    ) {
+        let (stop, stopped) = oneshot::channel();
+        self.stops.push(stop);
+        self.runs.spawn(async move {
+            let run = followed(handle, only_when_sent(stopped), hooks_changed).await;
+            (number, run)
+        });
+    }
+
+    /// The number of the next helper to end, and what came of it. Once `stop` resolves, every one is
+    /// told to end. It never resolves when none runs.
+    async fn next_end(
+        &mut self,
+        stop: impl Future<Output = ()>,
+    ) -> (u32, Result<HelperRun, SessionError>) {
+        let mut stop = pin!(stop);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut stop, if !self.stops.is_empty() => {
+                    for stop in self.stops.drain(..) {
+                        // It fails only once that helper has ended by itself.
+                        let _ = stop.send(());
+                    }
+                }
+                Some(ended) = self.runs.join_next() => match ended {
+                    Ok(ended) => return ended,
+                    Err(error) => resume_unwind(error.into_panic()),
+                },
+                else => return pending().await,
+            }
+        }
+    }
+}
 
 /// What came of a helper.
 pub(super) struct HelperRun {
@@ -80,8 +133,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         input: &serde_json::Value,
         limit: Duration,
     ) -> Result<(ToolAnswer, bool), SessionError> {
-        let start = question_in(input)
-            .and_then(|question| self.prepared(helper, Said::Question(question.to_owned()), limit));
+        let start = question_in(input).and_then(|question| {
+            self.prepared(helper, Said::Question(question.to_owned()), limit, 1)
+        });
         let start = match start {
             Ok(start) => start,
             Err(why) => return Ok((answer(CallEnding::NotSent { why }), false)),
@@ -92,14 +146,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// What `helper` needs to start on what is `said` to it with `limit`, or why it can't, as a
-    /// sentence. Nothing is written yet.
+    /// sentence. It is one of `at_once` helpers that run side by side. Nothing is written yet.
     pub(super) fn prepared(
         &self,
         helper: &Helper,
         said: Said,
         limit: Duration,
+        at_once: u32,
     ) -> Result<Start, String> {
-        let limits = self.limits_for(helper, limit);
+        let limits = self.limits_for(helper, limit, at_once);
         check_cost_cap(&helper.profile, &limits)
             .map_err(|error| format!("No helper was started: {error}."))?;
         let number = next_number(&self.log.lines);
@@ -119,9 +174,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
     }
 
-    /// The caps on `helper` for one question. The cost is what the session has left, so the two
-    /// together stay under its cap.
-    fn limits_for(&self, helper: &Helper, limit: Duration) -> Limits {
+    /// The caps on `helper` for one question. The cost is an equal share of what the session has
+    /// left for each of the `at_once` helpers, so all of them together stay under its cap.
+    fn limits_for(&self, helper: &Helper, limit: Duration, at_once: u32) -> Limits {
         let spent = self.used().session_cost_usd;
         Limits {
             max_turns: helper.max_turns,
@@ -129,20 +184,33 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             max_cost_usd: self
                 .limits
                 .max_cost_usd
-                .map(|cap| (cap - spent.unwrap_or(cap)).max(0.0)),
+                .map(|cap| (cap - spent.unwrap_or(cap)).max(0.0) / f64::from(at_once)),
             wait_for_model_minutes: self.limits.wait_for_model_minutes,
         }
     }
 
-    /// Runs `helper` until it ends. A cancel stops it, and it still ends its record
-    /// as any session does. A message that comes meanwhile is written at once. Returns what came of
-    /// it, and whether it was asked to stop.
+    /// Runs `helper` until it ends. Returns what came of it, and whether it was asked to stop.
     pub(super) async fn run_helper(
         &mut self,
         helper: &Helper,
         call_id: Option<&str>,
         start: Start,
     ) -> Result<(HelperRun, bool), SessionError> {
+        let mut running = RunningHelpers::default();
+        self.begin_helper(helper, call_id, start, &mut running)
+            .await?;
+        let (_, run, asked_to_stop) = self.next_helper_end(&mut running).await?;
+        Ok((run, asked_to_stop))
+    }
+
+    /// Starts `helper` for the call `call_id` and adds it to the ones that are `running`.
+    pub(super) async fn begin_helper(
+        &mut self,
+        helper: &Helper,
+        call_id: Option<&str>,
+        start: Start,
+        running: &mut RunningHelpers,
+    ) -> Result<(), SessionError> {
         let number = start.number;
         // Before the helper has a folder, so no later process gives another one its number.
         self.write(Entry::HelperStarted {
@@ -155,11 +223,23 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         })
         .await?;
         let handle = self.start_helper(helper, start)?;
-        let (stop, stopped) = oneshot::channel::<()>();
         let (hook_changes, hooks_changed) = mpsc::unbounded_channel();
-        self.log.hook_changes = Some(hook_changes);
-        let (run, asked_to_stop) = until_done(
-            followed(handle, only_when_sent(stopped), hooks_changed),
+        self.log.hook_changes.push(hook_changes);
+        running.add(number, handle, hooks_changed);
+        Ok(())
+    }
+
+    /// Waits for the first of the `running` helpers to end and writes its line. A cancel stops all
+    /// of them, and each still ends its record as any session does. A message that comes meanwhile
+    /// is written at once. Returns the helper's number, what came of it, and whether they were asked
+    /// to stop.
+    pub(super) async fn next_helper_end(
+        &mut self,
+        running: &mut RunningHelpers,
+    ) -> Result<(u32, HelperRun, bool), SessionError> {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let ((number, run), asked_to_stop) = until_done(
+            running.next_end(only_when_sent(stopped)),
             stop,
             Watched::nothing(),
             &mut self.inbox,
@@ -168,14 +248,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.prompt,
         )
         .await?;
-        self.log.hook_changes = None;
+        self.log.hook_changes.retain(|helper| !helper.is_closed());
         let run = run?;
         let outcome = HelperOutcome::Ended {
             end: run.end.clone(),
         };
         self.write_helper_ended(number, outcome, reckoning(&run.lines))
             .await?;
-        Ok((run, asked_to_stop))
+        Ok((number, run, asked_to_stop))
     }
 
     /// Starts the helper's session, in a task of its own.
@@ -350,7 +430,7 @@ async fn followed(
 }
 
 /// What the call that asked a helper answers with, once the helper has ended as `run` says.
-fn ending_of(run: &HelperRun) -> CallEnding {
+pub(super) fn ending_of(run: &HelperRun) -> CallEnding {
     let said = last_words(&run.lines.iter().collect::<Vec<_>>());
     let stopped = |why: &str| {
         let mut text = format!("The helper stopped before it was done: {why}.");
@@ -374,7 +454,7 @@ fn ending_of(run: &HelperRun) -> CallEnding {
         },
         EndReason::TurnCap => stopped("it used all its turns"),
         EndReason::TimeCap => stopped("it ran out of time"),
-        EndReason::CostCap => stopped("the session has spent all it may"),
+        EndReason::CostCap => stopped("it has spent all it may"),
         EndReason::CostUnknown => stopped("its server did not say what a call cost"),
         EndReason::Refused => stopped("its model declined to answer"),
         EndReason::OutputLimit => stopped("its reply was cut off at the output limit"),
@@ -385,7 +465,7 @@ fn ending_of(run: &HelperRun) -> CallEnding {
 }
 
 /// An answer that ended as `ending`, and says nothing more.
-fn answer(ending: CallEnding) -> ToolAnswer {
+pub(super) fn answer(ending: CallEnding) -> ToolAnswer {
     ToolAnswer {
         ending,
         files: Vec::new(),
