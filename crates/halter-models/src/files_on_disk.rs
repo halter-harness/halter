@@ -101,6 +101,24 @@ pub fn models_on_disk(folders: &[PathBuf]) -> Vec<ModelOnDisk> {
     models.into_iter().map(ModelOnDisk::read).collect()
 }
 
+/// The model that the file at `path` belongs to: the file alone, or all the parts that its name counts,
+/// which have to lie beside it.
+///
+/// It reads the first part of each file, so it can take a moment.
+pub fn model_at(path: &Path) -> ModelOnDisk {
+    let part = path.to_str().and_then(part_of);
+    ModelOnDisk::read(match part {
+        Some((name, _, count)) => {
+            let parts = 1..=count;
+            let ending = path.extension().unwrap_or_default().to_string_lossy();
+            parts
+                .map(|part| format!("{name}-{part:05}-of-{count:05}.{ending}").into())
+                .collect()
+        }
+        None => vec![path.to_owned()],
+    })
+}
+
 /// The paths of all model files in the folder `root`.
 fn model_files(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

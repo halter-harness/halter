@@ -1,10 +1,11 @@
 //! Downloads the files of an open model, and goes on where an earlier download stopped.
 
+use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::panic::resume_unwind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -100,6 +101,9 @@ pub enum ModelDownloadError {
         /// Its path in the repository.
         path: String,
     },
+    /// Another session downloads them.
+    #[error("another window of Halter downloads it")]
+    InAnotherSession,
     /// A file or folder of the download could not be read or written.
     #[error("the files of the download can't be written: {0}")]
     Disk(String),
@@ -123,6 +127,74 @@ impl ModelFolder {
     /// its disk.
     pub fn new(path: PathBuf, free_space: fn(&Path) -> io::Result<u64>) -> ModelFolder {
         ModelFolder { path, free_space }
+    }
+
+    /// Whether every one of `files` is one that Halter downloaded to this folder. A file that the user
+    /// put here lies in no folder of a repository's version.
+    pub fn holds(&self, files: &[PathBuf]) -> bool {
+        files.iter().all(|file| self.is_downloaded(file))
+    }
+
+    fn is_downloaded(&self, file: &Path) -> bool {
+        let Ok(inside) = file.strip_prefix(&self.path) else {
+            return false;
+        };
+        let mut steps = inside.components();
+        let commit = steps.clone().nth(2).map(Component::as_os_str);
+        let is_commit = commit.and_then(OsStr::to_str).is_some_and(|commit| {
+            commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        is_commit
+            && steps.clone().count() > 3
+            && steps.all(|step| matches!(step, Component::Normal(_)))
+    }
+
+    /// Deletes `files`, finished or not, with the folders that are empty after it, and gives how many
+    /// bytes they took. A file that isn't there is no failure, so a call after a kill deletes the rest.
+    ///
+    /// Fails when one of them isn't [held](ModelFolder::holds) here, before anything is deleted, or while
+    /// another session downloads them.
+    pub fn delete(&self, files: &[PathBuf]) -> Result<u64, ModelDownloadError> {
+        if !self.holds(files) {
+            return Err(ModelDownloadError::Disk(
+                "one of them is not in Halter's folder".to_owned(),
+            ));
+        }
+        let first = files
+            .first()
+            .filter(|file| file.parent().is_some_and(Path::is_dir));
+        let lock = first.map(|file| file.with_added_extension("lock"));
+        let taken = match &lock {
+            Some(lock) => Some(
+                FileLock::try_take(lock)
+                    .map_err(|error| disk(&error))?
+                    .ok_or(ModelDownloadError::InAnotherSession)?,
+            ),
+            None => None,
+        };
+        let mut bytes = 0;
+        for file in files {
+            for file in [file, &unfinished(file)] {
+                let size = size_of(file).map_err(|error| disk(&error))?;
+                if let Some(size) = size {
+                    fs::remove_file(file).map_err(|error| disk(&error))?;
+                    bytes += size;
+                }
+            }
+        }
+        if let Some(lock) = &lock {
+            fs::remove_file(lock).map_err(|error| disk(&error))?;
+        }
+        drop(taken);
+        for file in files {
+            for folder in file.ancestors().skip(1) {
+                // One that holds something else stays, and so does the folder of all the models.
+                if folder == self.path || fs::remove_dir(folder).is_err() {
+                    break;
+                }
+            }
+        }
+        Ok(bytes)
     }
 
     /// Where the finished file `file` of `model` is.
@@ -461,7 +533,7 @@ fn make_folder(path: &Path) -> io::Result<()> {
 
 /// The SHA-256 checksum of the file at `path`. It is read piece by piece, so that dropping the future
 /// stops the work.
-pub(crate) async fn checksum(path: &Path) -> io::Result<String> {
+pub async fn checksum(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     loop {

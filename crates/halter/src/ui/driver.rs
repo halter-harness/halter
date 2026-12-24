@@ -488,9 +488,13 @@ fn take_hub_news(state: &mut State, facts: &Facts, handover: &Handover, now: Tim
     };
     state.set_loading(None);
     look_at_downloads_again(state);
-    if let Some(note) = state.download_ended(ended) {
+    if let Some(came) = state.download_ended(ended) {
+        let place = state.models_page().map(|page| page.place());
         find_models(state, facts, handover, now, None);
-        state.note.get_or_insert(note);
+        if let Some((page, place)) = state.models_page().zip(place) {
+            page.go_back_to(&place);
+        }
+        state.note.get_or_insert(came.in_short());
     }
     true
 }
