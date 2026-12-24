@@ -1,6 +1,6 @@
 //! A made-up record, built line by line, and what a digest makes of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use halter_core::active_path::active_path;
 use halter_core::digest::{DigestNotes, SavedResult, ToDigest, digest};
@@ -13,6 +13,8 @@ pub(crate) const LONG_RUN_RECORD: &str = include_str!("../fixtures/long_run_reco
 /// A record in a workspace at `/work/shop`, built line by line.
 pub(crate) struct Record {
     pub(crate) lines: Vec<Line>,
+    /// The calls whose results can't be saved, by their numbers.
+    pub(crate) unsaved: BTreeSet<u64>,
 }
 
 impl Record {
@@ -25,6 +27,7 @@ impl Record {
         first["workspace"] = json!("/work/shop");
         Record {
             lines: vec![serde_json::from_value(first).expect("it is a record line")],
+            unsaved: BTreeSet::new(),
         }
     }
 
@@ -217,6 +220,7 @@ impl Record {
     pub(crate) fn all_saved(&self) -> BTreeMap<u64, SavedResult> {
         self.lines
             .iter()
+            .filter(|line| !self.unsaved.contains(&line.seq))
             .map(|line| (line.seq, SavedResult::Whole))
             .collect()
     }

@@ -43,6 +43,7 @@ cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it wa
 - [Other machines over SSH](docs/other-machines.md)
 - [Notebooks](docs/notebooks.md)
 - [Open models on your machine](docs/open-models.md)
+- [Checking your own web pages in a browser](docs/browser-check.md)
 
 ## Run it
 
@@ -241,6 +242,8 @@ A skill tells the model what to do, and one can come with any repository you clo
 halter skills          # every skill, and whether it is on
 halter skills review   # read each new or changed skill, then approve it or leave it out
 ```
+
+One skill comes with Halter, switched off. With `browser-check` the model opens a page of your project in a real browser, clicks through it and looks at a screenshot. `halter skills add browser-check` shows it and asks for your yes, and [its page](docs/browser-check.md) has the two commands that install the browser.
 
 A long skill is shown one screen at a time. Your approval covers the exact files you were shown. When any of them changes, the skill is off until you review it again. `halter skills review NAME` shows one you approved before, and lets you take the approval back.
 

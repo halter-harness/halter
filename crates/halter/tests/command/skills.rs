@@ -9,7 +9,7 @@ use std::process::Stdio;
 use halter_core::event::Entry;
 use halter_core::extensions::{OfferedSkill, SkillPlace};
 use halter_core::pins::{ApprovedPin, Pins};
-use halter_core::skills::{Skill, find_skills};
+use halter_core::skills::{FoundSkills, Skill, find_skills};
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::pty::openpty;
 use serde_json::json;
@@ -546,9 +546,12 @@ fn the_list_says_which_skills_are_on_and_what_to_do_about_the_others() {
     assert_eq!(
         listed(&scratch),
         (
-            String::new(),
+            "Skill           Status           Source\n\
+             browser-check   Not added        Comes with Halter\n"
+                .to_owned(),
             "halter: there are no skills yet. Put one in .agents/skills in the project, or in \
-             ~/.agents/skills for all your projects."
+             ~/.agents/skills for all your projects. To read and add browser-check, run halter \
+             skills add browser-check."
                 .to_owned()
         )
     );
@@ -570,12 +573,13 @@ fn the_list_says_which_skills_are_on_and_what_to_do_about_the_others() {
     assert_eq!(
         listed(&scratch),
         (
-            "Skill    Status           Source\n\
-             deploy   Needs review     .agents/skills in this project\n\
-             empty    Can't be used    .agents/skills in this project\n\
-             pdf      On               .agents/skills in this project\n\
-             pdf      Left out         ~/.agents/skills\n\
-             sql      Needs review     .agents/skills in this project\n\
+            "Skill           Status           Source\n\
+             deploy          Needs review     .agents/skills in this project\n\
+             empty           Can't be used    .agents/skills in this project\n\
+             pdf             On               .agents/skills in this project\n\
+             pdf             Left out         ~/.agents/skills\n\
+             sql             Needs review     .agents/skills in this project\n\
+             browser-check   Not added        Comes with Halter\n\
              \n\
              Halter leaves out the skill deploy, because it changed since you approved it: the \
              file SKILL.md has changed.\n\
@@ -584,7 +588,8 @@ fn the_list_says_which_skills_are_on_and_what_to_do_about_the_others() {
              \n\
              Halter leaves out your own skill pdf, because this project has one named pdf.\n"
                 .to_owned(),
-            "halter: 1 on, 2 need review. To read and approve them, run halter skills review."
+            "halter: 1 on, 2 need review. To read and approve them, run halter skills review. \
+             To read and add browser-check, run halter skills add browser-check."
                 .to_owned()
         )
     );
@@ -613,9 +618,97 @@ fn a_review_without_a_terminal_approves_nothing() {
         assert_eq!(ended.status.code(), Some(2));
         assert_eq!(
             last_error_line(&ended),
-            "halter: halter skills review needs a terminal, because a person has to read a \
+            "halter: a review of a skill needs a terminal, because a person has to read a \
              skill before Halter uses it. Nothing was approved."
         );
         assert!(!pins_file(&scratch).exists());
     }
+}
+
+/// Says yes to the skill for a browser that comes with Halter, and to nothing else.
+fn approve_the_browser_skill(scratch: &Scratch) {
+    let found = FoundSkills::default().with_built_in();
+    let skill = &found.skills[0];
+    let yes = ApprovedPin {
+        approved_at: "2027-01-10T09:00:00Z".parse().unwrap(),
+        pin: Skill::read(skill).unwrap().pin(),
+    };
+    let mut pins = Pins::default();
+    pins.skills.insert(skill.approval_name(), yes);
+    pins.write(&pins_file(scratch)).unwrap();
+}
+
+/// What the tool calls printed, in their order.
+fn printed_by_calls(scratch: &Scratch) -> Vec<String> {
+    let ends = scratch.lines().into_iter();
+    ends.filter_map(|line| match line.entry {
+        Entry::ToolCallFinished { output, .. } => Some(output),
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn a_session_reads_the_skill_that_comes_with_halter_from_its_copy() {
+    let read = json!({"command": "cat $HALTER_SKILLS/browser-check/SKILL.md"});
+    let server = ModelServer::start(vec![tool_call("call_1", "shell", &read), text("Read.")]);
+    let scratch = Scratch::new(&server.base_url);
+    approve_the_browser_skill(&scratch);
+
+    let run = output(scratch.run("Check the page.", &["--sandbox", "os"]));
+
+    assert_eq!(run.status.code(), Some(0), "{}", last_error_line(&run));
+    assert_eq!(offered(&scratch)[0].from, SkillPlace::Halter);
+    let printed = printed_by_calls(&scratch).concat();
+    assert!(
+        printed.contains("# Check a web page in a browser"),
+        "{printed}"
+    );
+}
+
+/// Commands may take the names that Chromium's processes find each other by, and no others, and
+/// read the system value it asks for, in a session that started with the skill for a browser. A
+/// resumed session has neither once the user has taken the approval back.
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_session_with_the_browser_skill_gives_chromium_what_it_asks_for() {
+    // What a refused name answers, from the system's `servers/bootstrap.h`.
+    const NOT_PRIVILEGED: &str = "1100";
+    let take = json!({"command": "/usr/bin/python3 - <<'END'\n\
+        import ctypes, os\n\
+        system = ctypes.CDLL(None)\n\
+        services = ctypes.c_uint.in_dll(system, 'bootstrap_port')\n\
+        for name in ('org.chromium.Chromium.MachPortRendezvousServer', 'org.example.Another'):\n\
+        \x20   name = f'{name}.{os.getpid()}'.encode()\n\
+        \x20   port = ctypes.c_uint()\n\
+        \x20   print(system.bootstrap_check_in(services, name, ctypes.byref(port)))\n\
+        value, size = ctypes.c_int(), ctypes.c_size_t(4)\n\
+        answer = ctypes.byref(value), ctypes.byref(size)\n\
+        print(system.sysctlbyname(b'kern.hv_vmm_present', *answer, None, 0))\n\
+        END"});
+    let turns = ["call_1", "call_2", "call_3"].map(|call| tool_call(call, "shell", &take));
+    let turns = turns.into_iter().flat_map(|call| [call, text("Tried.")]);
+    let server = ModelServer::start(turns.collect());
+    let scratch = Scratch::new(&server.base_url);
+    approve_the_browser_skill(&scratch);
+
+    let run = output(scratch.run("Try.", &["--sandbox", "os"]));
+    let again = output(scratch.resume(&["Try again."]));
+    Pins::default().write(&pins_file(&scratch)).unwrap();
+    let after_no = output(scratch.resume(&["Try once more."]));
+
+    for ended in [run, again, after_no] {
+        assert_eq!(ended.status.code(), Some(0), "{}", last_error_line(&ended));
+    }
+    let printed = printed_by_calls(&scratch);
+    // The three answers come last. Apple's python3 can print warnings of its own before them.
+    let answers = |text: &str| -> Vec<String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let last = words.len().saturating_sub(3);
+        words[last..].iter().map(ToString::to_string).collect()
+    };
+    let taken: Vec<Vec<String>> = printed.iter().map(|text| answers(text)).collect();
+    let with_the_skill = vec!["0", NOT_PRIVILEGED, "0"];
+    let without = vec![NOT_PRIVILEGED, NOT_PRIVILEGED, "-1"];
+    assert_eq!(taken, [with_the_skill.clone(), with_the_skill, without]);
 }
