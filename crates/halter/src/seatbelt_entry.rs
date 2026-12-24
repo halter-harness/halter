@@ -182,7 +182,7 @@ fn check_signals_stay_inside() -> Result<(), String> {
 }
 
 /// Waits for SIGTERM, then stops every process in the sandbox. Those that are paused end without
-/// running again, unless Halter had asked over `line` for the end of the pause.
+/// running again, unless Halter had asked for the end of the pause.
 ///
 /// This process exits as soon as bash has ended, which ends this thread with it.
 fn stop_when_asked(stop: StopSignal, grace: Duration, job: Option<Job>) {
