@@ -30,6 +30,16 @@ use crate::ui::background::{self, Shade};
 /// is still there to wipe.
 static ON_ALTERNATE_SCREEN: AtomicBool = AtomicBool::new(false);
 
+/// Notes where the cursor is, and says there what the terminal waits for until the first screen is
+/// ready. It ends no line, since that would scroll a terminal whose last line this is, and the
+/// noted place would then lie below the words.
+const GETTING_READY: &str = "\u{1b}7Getting the session ready";
+
+/// Goes back to the noted place and wipes all from there on, which is the words and what the user
+/// typed meanwhile. After an Enter on the terminal's last line the words stay, and nothing older
+/// is wiped.
+const WIPE_FROM_THERE: &str = "\u{1b}8\u{1b}[J";
+
 /// The terminal, drawn on through standard output.
 pub(crate) type Screen = Terminal<CrosstermBackend<Stdout>>;
 
@@ -42,6 +52,22 @@ pub(crate) enum Mouse {
     /// The terminal keeps it, so dragging selects text and the wheel does what the terminal
     /// makes of it.
     LeftToTerminal,
+}
+
+/// Says on the normal screen that the session is being made ready.
+pub(crate) fn say_getting_ready() {
+    write_at_once(GETTING_READY);
+}
+
+/// Takes that away again, with all that was written since.
+pub(crate) fn wipe_getting_ready() {
+    write_at_once(WIPE_FROM_THERE);
+}
+
+fn write_at_once(text: &str) {
+    let mut out = io::stdout();
+    // A terminal that takes no text fails again as the screen is taken, which reports it.
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 
 /// Switches to the alternate screen in raw mode with pasted text marked, focus changes reported

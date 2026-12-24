@@ -91,6 +91,7 @@ mod raw_text;
 pub mod receipt;
 pub mod record;
 mod refused_hosts;
+pub mod report;
 pub mod request_estimate;
 pub mod request_target;
 pub mod restore_files;
