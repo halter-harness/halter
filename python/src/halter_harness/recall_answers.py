@@ -156,11 +156,16 @@ class Answers:
                 self._failures.append(line["failure"])
             elif (line["session"], line["step"]) not in self._replies:
                 return False
-            self._unanswered = 0 if answers(line) else self._unanswered + 1
+            self._unanswered = 0 if is_answer(line) else self._unanswered + 1
             if self._unanswered == MOST_UNANSWERED and self._stopped is None:
                 got = _told(self._failures)
                 self._stopped = f"{MOST_UNANSWERED} questions in a row got no answer, {got}"
             return True
+
+    def so_far(self) -> str:
+        """What this run and the ones before it asked and spent."""
+        with self._lock:
+            return f"{len(self._lines)} replies in all, ${self._spent:.2f} spent"
 
     def outcome(self, complete: bool) -> dict[str, Any]:
         """How a run ended: whether it is complete, why not, and what all runs so far cost."""
@@ -169,7 +174,7 @@ class Answers:
             return {"complete": complete, "stopped": stopped, "cost_usd": self._spent}
 
 
-def answers(line: dict[str, Any]) -> bool:
+def is_answer(line: dict[str, Any]) -> bool:
     """Whether a reply is of the kind that its step asks for, right or wrong."""
     text = (line["text"] or "").strip()
     if line["failure"]:
@@ -191,7 +196,7 @@ def settled(lines: Sequence[dict[str, Any]]) -> dict[tuple[str, str], dict[str, 
             continue
         step = (line["session"], line["step"])
         tries[step] += 1
-        if step not in stands and (answers(line) or tries[step] == MOST_TRIES):
+        if step not in stands and (is_answer(line) or tries[step] == MOST_TRIES):
             stands[step] = line
     return stands
 
@@ -235,7 +240,9 @@ def run(
     def one(place: int) -> bool:
         asker = Asker(halter, profile, folder / "sessions")
         try:
-            return _ask_session(held, asker, sessions[place], place, texts)
+            whole = _ask_session(held, asker, sessions[place], place, texts)
+            print(f"asked session {place + 1} of {len(sessions)}, {held.so_far()}", file=sys.stderr)
+            return whole
         except Stopped:
             return False
         finally:
@@ -357,7 +364,7 @@ def count(folder: Path, answers: Path) -> dict[str, Any]:
         "conflicts": dict(conflicts),
         "files": dict(files),
         "empty_notes_or_summaries": sum(
-            step in ("notes", "summary") and not reply["text"]
+            step in ("notes", "summary") and not is_answer(reply)
             for (_, step), reply in replies.items()
         ),
         "missing_replies": missing,

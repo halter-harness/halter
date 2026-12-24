@@ -19,6 +19,7 @@ from halter_harness.recall_answers import (
     groups,
     main,
     opened,
+    settled,
 )
 
 # Stands in for `halter recall-answers`. It answers every question with option B at $1, and does
@@ -164,6 +165,72 @@ def test_a_run_names_how_its_last_call_failed(
 
 
 FAILED = {"failure": {"kind": "timed_out"}, "text": None}
+CALLS = {"text": "Let me look.", "calls": [{"command": "true"}]}
+
+
+def test_a_reply_that_answers_nothing_is_asked_for_three_times_and_then_stands(
+    setup: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup.script({"s0 passed": CALLS, "goes on 4?": {**CALLS, "text": None}})
+    assert setup.main("run") == 0
+    assert "asked session 2 of 2, 36 replies in all, $36.00 spent" in capsys.readouterr().err
+    asked = [json.dumps(one) for one in setup.asked()]
+    assert sum("s0 passed" in one for one in asked) == 3
+    assert sum("goes on 4?" in one for one in asked) == 2, "a call is an answer with files at hand"
+    assert count(setup.folder, setup.answers)["conflicts"] == {"no_answer": 1, "the notes": 1}
+    assert setup.main("run") == 0
+    assert len(setup.asked()) == len(asked)
+
+
+def test_five_questions_in_a_row_without_an_answer_stop_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = Setup(tmp_path, sessions=9)
+    setup.script({"Answer these questions": CALLS})
+    assert setup.main("run", "--workers", "1") == 1
+    stopped = json.loads(capsys.readouterr().out)["stopped"]
+    assert stopped == "5 questions in a row got no answer, failed calls: 0"
+    assert len(setup.asked()) == 2 + 5 * 3
+    assert count(setup.folder, setup.answers)["missing_replies"] == 9 * 12 + 9 + 10 - 5
+
+
+def test_failed_calls_in_a_row_stop_the_run_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = Setup(tmp_path, sessions=9)
+    setup.script({'"notes"': FAILED})
+    assert setup.main("run", "--workers", "1") == 1
+    stopped = json.loads(capsys.readouterr().out)["stopped"]
+    assert stopped == (
+        "5 questions in a row got no answer, failed calls: 5, "
+        'the last one with {"kind": "timed_out"}'
+    )
+    assert len(setup.asked()) == 5
+
+
+def test_a_model_that_writes_no_notes_is_counted(setup: Setup) -> None:
+    setup.script({'"asked": "notes"': {"text": " "}, "made up prompt.md": {"text": "sum"}})
+    assert setup.main("run") == 0
+    assert count(setup.folder, setup.answers)["empty_notes_or_summaries"] == 2
+
+
+def test_the_first_answer_stands_and_a_reply_that_may_come_again_does_not() -> None:
+    def line(step: str, text: str | None, failure: Any = None) -> dict[str, Any]:
+        return {"session": "s0", "step": step, "text": text, "calls": [], "failure": failure}
+
+    lines = [
+        line("whole:0", "hm"),
+        line("whole:0", "1: A"),
+        line("whole:0", "1: B"),
+        line("whole:1", "hm"),
+        line("whole:1", "hm"),
+        line("whole:1", None, {"kind": "timed_out"}),
+        line("summary", None),
+        line("summary", ""),
+        line("summary", None),
+        line("files:0", None),
+    ]
+    assert settled(lines) == {("s0", "whole:0"): lines[1], ("s0", "summary"): lines[8]}
 
 
 @pytest.mark.parametrize(("call", "asked_before"), [("notes", 1), ("made up prompt.md", 2)])
