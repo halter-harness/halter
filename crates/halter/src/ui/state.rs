@@ -39,8 +39,8 @@ use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
-use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
@@ -965,45 +965,49 @@ impl State {
                     self.picked = Some(picked);
                 }
             }
-            Event::RewindRefused { to, why } => {
-                let chosen = self
-                    .rewinding
-                    .take_if(|rewinding| *rewinding == to)
-                    .is_some();
-                let keeps_model = chosen && self.after_the_rewind.take().is_some();
-                match &mut self.page {
-                    Some(Page::Rewind(page)) => page.cannot(to, why),
-                    Some(Page::Switch(page)) => page.cannot(to, why),
-                    Some(
-                        Page::Keys
-                        | Page::Status
-                        | Page::Notes(_)
-                        | Page::Models(_)
-                        | Page::Settings(_)
-                        | Page::Changes(_),
-                    )
-                    | None
-                        if chosen =>
-                    {
-                        let model = if keeps_model {
-                            " This session keeps its model."
-                        } else {
-                            ""
-                        };
-                        self.note = Some(format!("Halter didn't rewind, because {why}.{model}"));
-                    }
-                    // What it would do was asked, and the user has left the page since.
-                    Some(
-                        Page::Keys
-                        | Page::Status
-                        | Page::Notes(_)
-                        | Page::Models(_)
-                        | Page::Settings(_)
-                        | Page::Changes(_),
-                    )
-                    | None => {}
-                }
+            Event::RewindRefused { to, why } => self.rewind_was_refused(to, why),
+        }
+    }
+
+    /// Says that the session did not go back to `to`: on the page that asked, or in a note when the
+    /// user chose the rewind and has left that page.
+    fn rewind_was_refused(&mut self, to: RewindTo, why: RewindRefused) {
+        let chosen = self
+            .rewinding
+            .take_if(|rewinding| *rewinding == to)
+            .is_some();
+        let keeps_model = chosen && self.after_the_rewind.take().is_some();
+        match &mut self.page {
+            Some(Page::Rewind(page)) => page.cannot(to, why),
+            Some(Page::Switch(page)) => page.cannot(to, why),
+            Some(
+                Page::Keys
+                | Page::Status
+                | Page::Notes(_)
+                | Page::Models(_)
+                | Page::Settings(_)
+                | Page::Changes(_),
+            )
+            | None
+                if chosen =>
+            {
+                let model = if keeps_model {
+                    " This session keeps its model."
+                } else {
+                    ""
+                };
+                self.note = Some(format!("Halter didn't rewind, because {why}.{model}"));
             }
+            // What it would do was asked, and the user has left the page since.
+            Some(
+                Page::Keys
+                | Page::Status
+                | Page::Notes(_)
+                | Page::Models(_)
+                | Page::Settings(_)
+                | Page::Changes(_),
+            )
+            | None => {}
         }
     }
 
@@ -3976,7 +3980,6 @@ mod tests {
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
-    use halter_core::rewind::RewindRefused;
     use ratatui::crossterm::event::KeyEventState;
     use serde_json::json;
 
