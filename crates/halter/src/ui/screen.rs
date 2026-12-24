@@ -532,7 +532,7 @@ fn top_with(chosen: &Range<usize>, heading: usize, top: usize, rows: usize) -> (
 
 /// Writes a page's keys above the last row of the screen.
 fn put_foot(buffer: &mut Buffer, area: Rect, foot: Vec<Vec<Span<'static>>>) {
-    for (row, mut spans) in (foot_top(area, foot.len())..area.height - 1).zip(foot) {
+    for (row, mut spans) in (foot_top(area, foot.len())..).zip(foot) {
         spans.insert(0, Span::raw(" ".repeat(TEXT_START)));
         put(buffer, area, row, &Line::from(spans));
     }
