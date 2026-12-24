@@ -467,7 +467,8 @@ fn find_models(
     let in_force = in_force_now(state, facts, handover);
     if key_came(&in_force, state) {
         state.takes_new_key();
-    } else if state.holds_prompts() {
+    } else {
+        // What held it back can have been that its first line was not here yet.
         state.still_held(why_this_one_waits(in_force.only_local, &in_force, state));
     }
     let (choices, problem) = models_here(

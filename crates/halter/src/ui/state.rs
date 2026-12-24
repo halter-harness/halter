@@ -2803,11 +2803,6 @@ impl State {
         self.held = held;
     }
 
-    /// Whether the session takes no prompt.
-    pub(crate) fn holds_prompts(&self) -> bool {
-        self.held.is_some()
-    }
-
     /// Has the session open again once nothing runs, since a key for its model came after it read
     /// its own.
     pub(crate) fn takes_new_key(&mut self) {
