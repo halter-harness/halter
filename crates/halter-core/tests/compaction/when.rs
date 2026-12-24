@@ -523,8 +523,8 @@ fn the_oldest_turn_leaves_alone_when_only_reasoning_that_goes_with_it_takes_the_
     // Here the room is taken by what no compaction takes out.
     let mut full = Record::with_profile(Some(200_000), &table);
     full.prompt(&"p".repeat(200_000));
-    full.turn(50_000, 100, 40);
-    full.turn(50_200, 100, 40);
+    full.turn(50_000, 100, 4_000);
+    full.turn(52_000, 100, 4_000);
     assert_eq!(due_before_turn(&full.lines), None);
 }
 
