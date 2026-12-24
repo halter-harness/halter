@@ -114,6 +114,16 @@ impl Scratch {
     /// A sandbox that starts no command in these tests, for a session that was granted a
     /// credential.
     fn sandbox(&self) -> SessionSandbox {
+        self.sandbox_with(WorkspaceAccess::Writable)
+    }
+
+    /// The same for a session whose server writes, which Git repositories are looked at around where
+    /// commands may write too. That needs a sandbox that starts.
+    fn sandbox_that_looks_at_nothing(&self) -> SessionSandbox {
+        self.sandbox_with(WorkspaceAccess::ReadOnly)
+    }
+
+    fn sandbox_with(&self, access: WorkspaceAccess) -> SessionSandbox {
         let paths = SessionPaths {
             workspace: self.path("workspace"),
             temp: self.path("halter/temp"),
@@ -133,7 +143,7 @@ impl Scratch {
             &Policy::default(),
             &[],
             [],
-            WorkspaceAccess::Writable,
+            access,
         )
         .unwrap()
         .hiding(
@@ -914,6 +924,7 @@ async fn changed_during_the_snapshot(
     let setup = SessionSetup {
         when_asked,
         checkpoints: scratch.checkpoints().await,
+        os_sandbox: Some(scratch.sandbox_that_looks_at_nothing()),
         ..scratch.setup(vec![writer])
     };
     let script = model(vec![vec![issue("call_1")]]);
@@ -1029,6 +1040,7 @@ async fn only_a_tool_that_can_write_gets_a_snapshot_before_and_after() {
     };
     let setup = SessionSetup {
         checkpoints: scratch.checkpoints().await,
+        os_sandbox: Some(scratch.sandbox_that_looks_at_nothing()),
         ..scratch.setup(vec![issue_tool(&runner), writer])
     };
     let calls = vec![issue("call_1"), call("call_2", "files__write", json!({}))];

@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 use super::hooks_before::HookVerdict;
 use super::{
     Answer, AskedAbout, Before, Session, SessionError, Shown, Watched, finished, millis,
-    only_when_sent, recorded_servers_off, recorded_tool_words, until_done,
+    only_when_sent, recorded_servers_off, recorded_tool_words, until_done, writes_by_a_server,
 };
 use crate::added_tool::{
     ANSWERED_WITH_NO_TEXT, AddedTool, CallEnding, MAY_HAVE_BEEN_DONE, OwnTool,
@@ -22,6 +22,7 @@ use crate::clock::Clock;
 use crate::event::{EndReason, Entry, ToolStatus};
 use crate::model::ModelClient;
 use crate::more_tools::offered_tools;
+use crate::nested_git::GitFindings;
 use crate::network_use::NetworkUse;
 use crate::notes::proposal;
 use crate::person_at::PersonAt;
@@ -29,6 +30,7 @@ use crate::picture::SavedPicture;
 use crate::reviewer::Fallback;
 use crate::sha256::sha256_hex;
 use crate::tool::ToolSpec;
+use crate::tool::shell::Ending;
 use crate::tool::shell::KeptAnswer;
 use crate::tool_findings::tool_findings;
 use crate::tool_word::ToolWord;
@@ -440,6 +442,9 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Makes one call and waits for its answer. A cancel asks it to stop, and a message that
     /// comes meanwhile is written at once. Returns the answer, and whether it was asked to stop.
+    ///
+    /// The tool of a server that may write the workspace is watched over as a command is: what it
+    /// adds to Git repositories that could start a program is taken away and told.
     async fn answer_of(
         &mut self,
         tool: &AddedTool,
@@ -457,13 +462,32 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
         };
         let (stop, stopped) = oneshot::channel::<()>();
-        let running = runner.run(
-            &tool.spec.name,
-            input,
-            limit,
-            Box::pin(only_when_sent(stopped)),
-        );
-        until_done(
+        let shell = writes_by_a_server(tool).then_some(&self.shell);
+        let clock = &self.clock;
+        let running = async {
+            let mut stopped = Box::pin(only_when_sent(stopped));
+            let before = match shell {
+                Some(shell) => {
+                    let stop = async {
+                        stopped.as_mut().await;
+                        Ending::Cancelled
+                    };
+                    shell.look_at_git(stop, clock).await
+                }
+                None => Ok(None),
+            };
+            let before = match before {
+                Ok(before) => before,
+                Err(ending) => return (not_called(&ending), GitFindings::default()),
+            };
+            let answer = runner.run(&tool.spec.name, input, limit, stopped).await;
+            let findings = match (shell, before) {
+                (Some(shell), Some(before)) => shell.undo_in_git(before, clock).await,
+                (None, _) | (_, None) => GitFindings::default(),
+            };
+            (answer, findings)
+        };
+        let ((mut answer, findings), asked_to_stop) = until_done(
             running,
             stop,
             Watched::nothing(),
@@ -472,6 +496,47 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             &self.clock,
             self.prompt,
         )
-        .await
+        .await?;
+        if !findings.is_empty() {
+            add_line(&mut answer.ending, &findings.for_the_model());
+            self.write(Entry::GitChecked {
+                call_id: Some(call_id.to_owned()),
+                findings,
+            })
+            .await?;
+        }
+        Ok((answer, asked_to_stop))
+    }
+}
+
+/// Adds `line` to what the model reads of a call that ended so.
+fn add_line(ending: &mut CallEnding, line: &str) {
+    let text = match ending {
+        CallEnding::Answered { text, .. } => text,
+        CallEnding::NotSent { why } | CallEnding::NoAnswer { why } => why,
+        // Only Halter's own tool opens a file for the model.
+        CallEnding::Viewed(_) => return,
+    };
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(line);
+}
+
+/// The answer for a call that was not made, since the look at the Git repositories before it ended
+/// so.
+fn not_called(ending: &Ending) -> ToolAnswer {
+    let why = match ending {
+        Ending::CouldNotStart(problem) => problem.as_str(),
+        _ => "the prompt was stopped first",
+    };
+    ToolAnswer {
+        ending: CallEnding::NotSent {
+            why: format!("The tool was not called: {why}"),
+        },
+        files: Vec::new(),
+        outside_text: false,
+        addresses: Vec::new(),
+        network: None,
     }
 }

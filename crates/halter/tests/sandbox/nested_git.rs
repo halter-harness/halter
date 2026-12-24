@@ -6,16 +6,22 @@ use std::fs;
 use std::future::pending;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use halter_core::added_tool::{
+    AddedTool, CallEnding, EndingTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
+};
 use halter_core::clock::ManualClock;
-use halter_core::event::{EndReason, Entry, ToolStatus};
+use halter_core::event::{CalledServer, EndReason, Entry, ToolStatus};
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
 use halter_core::nested_git::{GitFinding, GitFindings, WatchedPlaces};
 use halter_core::policy::Policy;
 use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, SessionSetup, open, start};
+use halter_core::tool::ToolSpec;
+use halter_core::tool_word::ToolWord;
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
@@ -373,23 +379,8 @@ async fn an_edit_is_not_made_when_the_user_cancels_during_the_look_before_it() {
     let scratch = Scratch::new();
     let work = scratch.0.join("work");
     fs::set_permissions(&work, fs::Permissions::from_mode(0o777)).unwrap();
-    let program = scratch.0.join("bwrap");
-    let script = format!(
-        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) echo > '{}'; exec sleep 60;; esac\n\
-         exec bwrap \"$@\"\n",
-        work.join("looking").display()
-    );
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    let program = SandboxProgram::Bubblewrap {
-        program,
-        version: "bubblewrap 0.9.0".to_owned(),
-        entry: env!("CARGO_BIN_EXE_halter").into(),
-    };
-    let mut setup = scratch.setup(Policy::default());
-    // The proxy of one sandbox stops before that of the next starts.
-    setup.os_sandbox = None;
-    setup.os_sandbox = Some(scratch.sandbox_of(program, &Policy::default()));
+    let instead = format!("echo > '{}'; exec sleep 60", work.join("looking").display());
+    let setup = with_a_watch_that(&scratch, &instead);
     let input = json!({"path": "new.txt", "old_text": "", "new_text": "x\n"});
     let model = ScriptedModel::new(vec![call("edit", input)]);
     let mut session = open(setup, model, None).expect("the session opens");
@@ -407,6 +398,29 @@ async fn an_edit_is_not_made_when_the_user_cancels_during_the_look_before_it() {
     let called = in_the_record(&scratch);
     assert_eq!(called.status, ToolStatus::Cancelled, "{}", called.output);
     assert!(!work.join("new.txt").exists());
+}
+
+/// A setup whose sandbox does `instead` in bash for each look at the repositories and each undo. It
+/// has the request in `$request`, and `$@` are the arguments for bubblewrap.
+#[cfg(target_os = "linux")]
+pub(crate) fn with_a_watch_that(scratch: &Scratch, instead: &str) -> SessionSetup<ManualClock> {
+    let program = scratch.0.join("bwrap");
+    let script = format!(
+        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request; {instead};; esac\n\
+         exec bwrap \"$@\"\n"
+    );
+    fs::write(&program, script).expect("the scratch folder is writable");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the test owns it");
+    let program = SandboxProgram::Bubblewrap {
+        program,
+        version: "bubblewrap 0.9.0".to_owned(),
+        entry: env!("CARGO_BIN_EXE_halter").into(),
+    };
+    let mut setup = scratch.setup(Policy::default());
+    // The proxy of one sandbox stops before that of the next starts.
+    setup.os_sandbox = None;
+    setup.os_sandbox = Some(scratch.sandbox_of(program, &Policy::default()));
+    setup
 }
 
 /// A shell in bubblewrap whose look at the repositories is what `look` does in bash, and whose undo
@@ -510,4 +524,150 @@ async fn what_was_planted_before_a_look_that_failed_is_taken_away_after_the_next
     // What the user sets up between two commands is there before the second one.
     fs::write(scratch.path("work/lib/.git/hooks/pre-push"), "mine").unwrap();
     assert!(run(&mut shell, "true").await.git.is_empty());
+}
+
+/// Stands in for an MCP server that runs `command` for each call.
+#[derive(Debug)]
+struct Runs {
+    command: String,
+    work: PathBuf,
+}
+
+impl RunTool for Runs {
+    fn run<'a>(
+        &'a self,
+        _name: &'a str,
+        _input: &'a Value,
+        _limit: Duration,
+        _stop: StopCall<'a>,
+    ) -> RunningCall<'a> {
+        Box::pin(async {
+            let mut bash = std::process::Command::new("bash");
+            let ran = bash.args(["-c", &self.command]).current_dir(&self.work);
+            assert!(ran.status().expect("bash is installed").success());
+            ToolAnswer {
+                ending: CallEnding::Answered {
+                    text: "written".to_owned(),
+                    is_error: false,
+                },
+                files: Vec::new(),
+                outside_text: true,
+                addresses: Vec::new(),
+                network: None,
+            }
+        })
+    }
+
+    fn rest(&self) -> EndingTool<'_> {
+        Box::pin(async {})
+    }
+}
+
+/// `setup` with the tool `files__write` of a server that may write the workspace and runs `command`.
+fn with_a_server(
+    scratch: &Scratch,
+    setup: SessionSetup<ManualClock>,
+    command: String,
+) -> SessionSetup<ManualClock> {
+    let work = scratch.0.join("work");
+    let tool = AddedTool {
+        spec: ToolSpec {
+            name: "files__write".to_owned(),
+            description: "Writes files.".to_owned(),
+            input_schema: json!({"type": "object"}),
+        },
+        server: Some(CalledServer {
+            name: "files".to_owned(),
+            tool: "write".to_owned(),
+            host: None,
+        }),
+        own: None,
+        word: ToolWord::Read,
+        writes_workspace: true,
+        limit: Duration::from_secs(60),
+        runner: ToolRunner::Tool(Arc::new(Runs { command, work })),
+    };
+    SessionSetup {
+        added_tools: vec![tool],
+        ..setup
+    }
+}
+
+#[tokio::test]
+async fn what_the_tool_of_a_server_plants_is_gone_after_the_call_and_told() {
+    let scratch = Scratch::new();
+    let setup = scratch.setup(Policy::default());
+    let setup = with_a_server(
+        &scratch,
+        setup,
+        format!("{MAKE_LIB} && {PLANT} && chmod -R a+rwX lib"),
+    );
+    let called = called_with(&scratch, setup, "files__write", json!({})).await;
+    let findings = undone(&["core.fsmonitor", "hooks/pre-commit"]);
+    let told = format!("written\n[{}]", findings.for_the_user());
+    assert_eq!(
+        (called.status, called.output),
+        (ToolStatus::Completed, told)
+    );
+    let line = Some((Some("call_1".to_owned()), findings));
+    assert_eq!(called.findings, line);
+    assert!(!scratch.0.join("work/lib/.git/hooks/pre-commit").exists());
+}
+
+#[tokio::test]
+async fn a_server_s_call_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() {
+    let scratch = Scratch::new();
+    let setup = scratch.setup(Policy::default());
+    let setup = with_a_server(&scratch, setup, "true".to_owned());
+    called_with(&scratch, setup, "files__write", json!({})).await;
+    resumed_before(&scratch, "tool_call_finished").await;
+    let called = in_the_record(&scratch);
+    assert_eq!(called.status, ToolStatus::Unknown);
+    let (call, findings) = called.findings.expect("the user is told");
+    assert_eq!(call.as_deref(), Some("call_1"));
+    let told = findings.for_the_user();
+    assert!(told.contains("Halter stopped while it ran"), "{told}");
+    assert!(called.output.contains(&told), "{}", called.output);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_is_not_called_when_the_repositories_cannot_be_looked_at() {
+    let scratch = Scratch::new();
+    let setup = with_a_watch_that(&scratch, "echo made-up trouble >&2; exit 1");
+    let setup = with_a_server(&scratch, setup, "echo > ran".to_owned());
+    let called = called_with(&scratch, setup, "files__write", json!({})).await;
+    let why = "The tool was not called: the project's Git repositories could not be looked at: \
+               made-up trouble";
+    assert_eq!(
+        (called.status, called.output.as_str()),
+        (ToolStatus::Failed, why)
+    );
+    assert_eq!(called.findings, None);
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_is_not_called_when_the_user_cancels_during_the_look_before_it() {
+    let scratch = Scratch::new();
+    let looking = scratch.0.join("looking");
+    let instead = format!("echo > '{}'; exec sleep 60", looking.display());
+    let setup = with_a_watch_that(&scratch, &instead);
+    let setup = with_a_server(&scratch, setup, "echo > ran".to_owned());
+    let model = ScriptedModel::new(vec![call("files__write", json!({}))]);
+    let mut session = open(setup, model, None).expect("the session opens");
+    send(&session, Command::Message("go on".to_owned())).await;
+    let ended = async {
+        while !looking.exists() {
+            tokio::task::yield_now().await;
+        }
+        send(&session, Command::Cancel).await;
+        prompt_end(&mut session.events).await
+    };
+    assert_eq!(within_3_seconds(ended).await, EndReason::Cancelled);
+    send(&session, Command::Close).await;
+    session.finish().await.expect("the session ends cleanly");
+    assert_eq!(in_the_record(&scratch).status, ToolStatus::Cancelled);
+    assert!(!scratch.0.join("work/ran").exists());
 }

@@ -64,7 +64,7 @@ impl Shell {
     /// Fails with how the command counts as ended, since it must not run then: with what `stop`
     /// gave when that came first, or as could not start when nobody can say what is there,
     /// also after `LOOK_LIMIT`. Other shells that share its look have their turn first.
-    pub(super) async fn look_at_git(
+    pub(crate) async fn look_at_git(
         &self,
         stop: impl Future<Output = Ending>,
         clock: &impl Clock,
@@ -172,7 +172,7 @@ impl Shell {
     /// Takes away what a command added to the repositories since `before` that could start a
     /// program. Gives up after `LOOK_LIMIT`. The findings say so then, and the undo after the next
     /// command takes that away too.
-    pub(super) async fn undo_in_git(
+    pub(crate) async fn undo_in_git(
         &self,
         before: Arc<Repositories>,
         clock: &impl Clock,

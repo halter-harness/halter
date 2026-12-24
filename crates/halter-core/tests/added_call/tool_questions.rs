@@ -256,6 +256,7 @@ async fn a_call_that_was_allowed_is_not_asked_about_again_after_its_snapshot() {
     let setup = SessionSetup {
         when_asked: WhenAsked::Allow,
         checkpoints: scratch.checkpoints().await,
+        os_sandbox: Some(scratch.sandbox_that_looks_at_nothing()),
         ..scratch.setup(vec![writer])
     };
 

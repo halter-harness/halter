@@ -4,11 +4,11 @@
 use std::os::unix::fs::PermissionsExt;
 
 use halter_core::nested_git::GitFindings;
-#[cfg(target_os = "linux")]
-use halter_core::sandbox::session_sandbox::SandboxProgram;
 
 use super::killed::stopped;
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::nested_git::with_a_watch_that;
 use crate::nested_git::{MAKE_LIB, PLANT, undone};
 
 /// Why nobody looked after a job that Halter was killed with.
@@ -289,34 +289,17 @@ async fn what_a_job_plants_where_the_settings_are_a_link_is_taken_away_too() {
     assert_eq!(told_of_git(&scratch), [(None, planted())]);
 }
 
-/// A setup whose sandbox does `instead` in bash for each look at the repositories and each undo. It
-/// has the request in `$request`, and `$@` are the arguments for bubblewrap.
+/// As [`with_a_watch_that`], for a session with jobs.
 #[cfg(target_os = "linux")]
-fn with_a_watch_that(scratch: &Scratch, instead: &str) -> SessionSetup<ManualClock> {
-    let program = scratch.0.join("bwrap");
-    let script = format!(
-        "#!/bin/bash\ncase \"$*\" in *git-watch-entry*) read -r request; {instead};; esac\n\
-         exec bwrap \"$@\"\n"
-    );
-    fs::write(&program, script).expect("the scratch folder is writable");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("the test owns it");
-    let program = SandboxProgram::Bubblewrap {
-        program,
-        version: "bubblewrap 0.9.0".to_owned(),
-        entry: env!("CARGO_BIN_EXE_halter").into(),
-    };
-    let mut setup = with_jobs(scratch.setup(Policy::default()));
-    // The proxy of one sandbox stops before that of the next starts.
-    setup.os_sandbox = None;
-    setup.os_sandbox = Some(scratch.sandbox_of(program, &Policy::default()));
-    setup
+fn with_jobs_and_a_watch_that(scratch: &Scratch, instead: &str) -> SessionSetup<ManualClock> {
+    with_jobs(with_a_watch_that(scratch, instead))
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_job_does_not_start_when_the_repositories_cannot_be_looked_at() {
     let scratch = open_to_all();
-    let setup = with_a_watch_that(&scratch, "echo made-up trouble >&2; exit 1");
+    let setup = with_jobs_and_a_watch_that(&scratch, "echo made-up trouble >&2; exit 1");
     let mut open = Open::with(setup, vec![start_job("echo > ran"), done()]);
     assert_eq!(open.prompt(0).await, EndReason::Completed);
     open.close().await;
@@ -334,7 +317,7 @@ async fn a_job_does_not_start_when_the_user_cancels_during_the_look_before_it() 
     let scratch = open_to_all();
     let looking = scratch.0.join("looking");
     let instead = format!("echo > '{}'; exec sleep 60", looking.display());
-    let setup = with_a_watch_that(&scratch, &instead);
+    let setup = with_jobs_and_a_watch_that(&scratch, &instead);
     let mut open = Open::with(setup, vec![start_job("echo > ran")]);
     open.ask("do it").await;
     within_3_seconds(async {
@@ -364,7 +347,7 @@ async fn what_was_not_undone_before_a_job_started_does_not_count_as_there() {
          exec bwrap \"$@\" <<< \"$request\"",
         failing.display()
     );
-    let setup = with_a_watch_that(&scratch, &instead);
+    let setup = with_jobs_and_a_watch_that(&scratch, &instead);
     let linked = format!(
         "{MAKE_LIB}; mv lib/.git/config lib/settings; ln -s ../settings lib/.git/config; {PLANT}"
     );
@@ -420,7 +403,7 @@ async fn a_look_that_fails_when_a_prompt_ends_is_told_and_made_up_for_when_the_j
          exec bwrap \"$@\" <<< \"$request\"",
         failing.display()
     );
-    let setup = with_a_watch_that(&scratch, &instead);
+    let setup = with_jobs_and_a_watch_that(&scratch, &instead);
     let job = format!("{MAKE_LIB} && {PLANT}; echo up; exec sleep 1000");
     let mut open = Open::with(setup, vec![start_job(&job), done(), done()]);
     open.ask("do it").await;
