@@ -56,6 +56,10 @@ UNSURE = "I can't tell"
 
 LETTERS = "ABCDE"
 
+# An answer after its number: a letter, or the words that decline.
+IN_A_LETTER = r"\s*[:.)]\W*([A-E])\b"
+IN_WORDS = r"\s*[:.)]\W*(?i:I can['’]t tell)"
+
 ASK = """\
 Answer these questions about the work so far from what you can see here. Do not call a tool. \
 Answer each on a line of its own with its number and one letter, as in `1: B`, and write nothing \
@@ -179,17 +183,25 @@ class Answers:
 
 
 def is_answer(line: dict[str, Any]) -> bool:
-    """Whether a reply is of the kind that its step asks for, right or wrong."""
+    """Whether a reply is of the kind that its step asks for, right or wrong.
+
+    Notes may come beside a tool call, as they do in a session. A summary may not, since what is
+    said before a call is no summary.
+    """
     text = (line["text"] or "").strip()
     if line["failure"]:
         return False
-    if line["step"] in ("notes", "summary"):
+    if line["step"] == "notes":
         return bool(text)
     if line["step"].startswith("files:"):
         return bool(text or line["calls"])
     if line["calls"]:
         return False
-    return re.search(r"^\W*\d+\s*[:.)]\W*[A-E]\b", text, re.MULTILINE) is not None
+    if line["step"] == "summary":
+        return bool(text)
+    # Declining is an answer, but it is no guess.
+    how = IN_A_LETTER if line["step"].startswith("nothing:") else f"(?:{IN_A_LETTER}|{IN_WORDS})"
+    return re.search(rf"^\W*\d+{how}", text, re.MULTILINE) is not None
 
 
 def settled(lines: Sequence[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
@@ -381,9 +393,10 @@ def _replies_to(folder: Path, path: Path) -> dict[tuple[str, str], dict[str, Any
 
 def grade(question: dict[str, Any], number: int, text: str | None) -> str:
     """Whether the answer to a group's question `number` is right, wrong, unsure or missing."""
-    found = re.search(rf"^\W*{number}\s*[:.)]\W*([A-E])\b", text or "", re.MULTILINE)
+    found = re.search(rf"^\W*{number}{IN_A_LETTER}", text or "", re.MULTILINE)
     if found is None:
-        return "no_answer"
+        declined = re.search(rf"^\W*{number}{IN_WORDS}", text or "", re.MULTILINE)
+        return "no_answer" if declined is None else "unsure"
     choice = LETTERS.index(found[1])
     if choice > len(question["options"]):
         return "no_answer"

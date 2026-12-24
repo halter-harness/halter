@@ -19,6 +19,7 @@ class MadeUpModel(ThreadingHTTPServer):
         self.says = says
         self.asked: list[str] = []
         self.keys: set[str] = set()
+        self.limits: set[int] = set()
         self.status = 200
         self.sends_to: str | None = None
         self.instead: dict[str, Any] = {}
@@ -41,12 +42,16 @@ class _Answering(BaseHTTPRequestHandler):
         """Print nothing."""
 
     def do_POST(self) -> None:
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         text = body["messages"][0]["content"]
         self.server.asked.append(text)
         self.server.keys.add(self.headers["authorization"])
+        self.server.limits.add(body["max_tokens"])
         reply = {
-            "choices": [{"message": {"content": self.server.says(text)}}],
+            "choices": [{"message": {"content": self.server.says(text)}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 100},
             **self.server.instead,
         }

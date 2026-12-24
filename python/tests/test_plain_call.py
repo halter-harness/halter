@@ -21,12 +21,22 @@ def test_a_reply_comes_with_its_cost(plain: PlainModel, model: MadeUpModel) -> N
     assert model.keys == {f"Bearer {KEY}"}
 
 
-@pytest.mark.parametrize("choices", [[], [{"message": {"content": None}}]])
-def test_a_reply_without_text_is_paid_for(
-    plain: PlainModel, model: MadeUpModel, choices: Any
-) -> None:
-    model.instead = {"choices": choices}
+def test_a_reply_without_text_is_paid_for(plain: PlainModel, model: MadeUpModel) -> None:
+    model.says = lambda _: None
     assert plain_call(plain, "hello") == ("", pytest.approx(0.01))
+
+
+def test_a_model_may_write_as_much_as_in_a_session(tmp_path: Path, model: MadeUpModel) -> None:
+    profile = model.profile(tmp_path / "profile.toml")
+    plain_call(model_in(profile), "hello")
+    assert model.limits == {64_000}
+    profile.write_text(profile.read_text().replace("[model]\n", "[model]\nmax_output_tokens = 7\n"))
+    plain_call(model_in(profile), "hello")
+    assert model.limits == {64_000, 7}
+
+
+def test_an_address_may_end_in_a_slash(plain: PlainModel) -> None:
+    assert plain_call(replace(plain, base_url=f"{plain.base_url}/"), "hello")[0] == "you said hello"
 
 
 @pytest.mark.parametrize("usage", [None, {}, {"prompt_tokens": 5}])
@@ -45,6 +55,7 @@ def test_a_refused_call_names_its_status_and_not_the_key(
     with pytest.raises(CallFailed) as failed:
         plain_call(plain, "hello")
     assert str(failed.value) == "made-up: status 401"
+    assert failed.value.cost_usd == 0
     assert failed.value.__cause__ is None
 
 
@@ -74,12 +85,21 @@ def test_no_key_sends_nothing(
     assert model.asked == []
 
 
-@pytest.mark.parametrize("why", ["length", "content_filter"])
+@pytest.mark.parametrize("why", ["length", "content_filter", "insufficient_system_resource", None])
 def test_a_reply_that_is_not_whole_is_a_failed_call_with_its_cost(
-    plain: PlainModel, model: MadeUpModel, why: str
+    plain: PlainModel, model: MadeUpModel, why: str | None
 ) -> None:
     model.instead = {"choices": [{"message": {"content": "1: It"}, "finish_reason": why}]}
     with pytest.raises(CallFailed, match=f"the reply ended with {why}") as failed:
+        plain_call(plain, "hello")
+    assert failed.value.cost_usd == pytest.approx(0.01)
+
+
+def test_a_reply_with_nothing_in_it_is_a_failed_call_with_its_cost(
+    plain: PlainModel, model: MadeUpModel
+) -> None:
+    model.instead = {"choices": []}
+    with pytest.raises(CallFailed, match="a reply with nothing in it") as failed:
         plain_call(plain, "hello")
     assert failed.value.cost_usd == pytest.approx(0.01)
 

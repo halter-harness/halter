@@ -153,11 +153,14 @@ def test_a_run_stops_at_its_cap_names_it_and_goes_on_with_a_higher_one(
     assert ended == {"complete": True, "stopped": None, "cost_usd": pytest.approx(26.04)}
 
 
+FAILED = {"failure": {"kind": "timed_out"}, "text": None}
+
+
 def test_a_run_names_how_its_last_call_failed(
     setup: Setup, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    setup.script({'"notes"': {"failure": {"kind": "refused"}, "text": None}})
-    assert setup.main("run") == 1
+    setup.script({'"s0"': FAILED, '"s1"': {"failure": {"kind": "refused"}, "text": None}})
+    assert setup.main("run", "--workers", "1") == 1
     stopped = json.loads(capsys.readouterr().out)["stopped"]
     assert stopped == 'failed calls: 2, the last one with {"kind": "refused"}'
 
@@ -317,6 +320,9 @@ def test_a_question_is_put_with_its_options_and_one_for_not_knowing() -> None:
         ("2) (B)", "right"),
         ("2: A", "wrong"),
         ("2: E", "unsure"),
+        ("1: A\n2: I can't tell.", "unsure"),
+        ("**2.** i can’t tell", "unsure"),
+        ("1: I can't tell", "no_answer"),
         ("12: B", "no_answer"),
         ("2: Because", "no_answer"),
         ("B", "no_answer"),
@@ -443,12 +449,23 @@ def test_a_guess_without_a_cost_ends_the_run(
     assert "a reply without its token counts" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("step", ["whole:0", "conflict"])
+@pytest.mark.parametrize("step", ["whole:0", "conflict", "summary"])
 def test_a_tool_call_is_no_answer_whatever_is_said_beside_it(step: str) -> None:
     text = "Let me look first:\n1. Read src/a.py\n2. B"
     line = {"step": step, "text": text, "calls": [{"command": "true"}], "failure": None}
     assert not is_answer(line)
     assert is_answer({**line, "calls": []})
+
+
+def test_notes_may_come_beside_a_tool_call() -> None:
+    line = {"step": "notes", "text": "The date is fixed.", "calls": [{"command": "true"}]}
+    assert is_answer({**line, "failure": None})
+
+
+def test_declining_in_words_is_an_answer_but_no_guess() -> None:
+    line = {"text": "1: I can't tell", "calls": [], "failure": None}
+    assert is_answer({**line, "step": "whole:0"})
+    assert not is_answer({**line, "step": "nothing:0"})
 
 
 def test_a_profile_that_cannot_be_asked_without_a_session_costs_nothing(

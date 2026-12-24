@@ -12,6 +12,9 @@ from typing import Any
 
 TIMEOUT_SECONDS = 600
 
+# What Halter allows a reply when its profile doesn't say.
+MOST_OUTPUT_TOKENS = 64_000
+
 
 class CallFailed(Exception):
     """A model gave no whole reply. The message names no key.
@@ -42,11 +45,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 @dataclass(frozen=True)
 class PlainModel:
-    """A model behind the chat completions API, with its prices for a million tokens."""
+    """A model behind the chat completions API, with the most tokens it may write in one reply and
+    its prices for a million tokens."""
 
     id: str
     base_url: str
     key_name: str
+    most_output_tokens: int
     input_usd: float
     output_usd: float
 
@@ -68,7 +73,8 @@ def model_in(profile: Path) -> PlainModel:
                 "output": int() | float() as output_usd,
             },
         } if "effort" not in held["model"]:
-            return PlainModel(name, base_url, key_name, input_usd, output_usd)
+            most = held["model"].get("max_output_tokens", MOST_OUTPUT_TOKENS)
+            return PlainModel(name, base_url, key_name, most, input_usd, output_usd)
         case _:
             raise NotPlain(
                 f"{profile}: a plain call needs an openai-compatible model with its base_url, "
@@ -85,9 +91,13 @@ def plain_call(model: PlainModel, text: str) -> tuple[str, float]:
     key = os.environ.get(model.key_name)
     if not key:
         raise CallFailed(f"{model.key_name} is not set")
-    body = {"model": model.id, "messages": [{"role": "user", "content": text}]}
+    body = {
+        "model": model.id,
+        "messages": [{"role": "user", "content": text}],
+        "max_tokens": model.most_output_tokens,
+    }
     request = urllib.request.Request(
-        f"{model.base_url}/chat/completions",
+        f"{model.base_url.rstrip('/')}/chat/completions",
         json.dumps(body).encode(),
         {"authorization": f"Bearer {key}", "content-type": "application/json"},
     )
@@ -105,9 +115,9 @@ def plain_call(model: PlainModel, text: str) -> tuple[str, float]:
         case _:
             raise NoCost(f"{model.id}: a reply without its token counts")
     match answer:
-        case {"choices": [{"finish_reason": "content_filter" | "length" as why}, *_]}:
+        case {"choices": [{"finish_reason": "stop", "message": {"content": said}}, *_]}:
+            return said or "", cost
+        case {"choices": [{"finish_reason": why}, *_]}:
             raise CallFailed(f"{model.id}: the reply ended with {why}", cost)
-        case {"choices": [{"message": {"content": str(said)}}, *_]}:
-            return said, cost
         case _:
-            return "", cost
+            raise CallFailed(f"{model.id}: a reply with nothing in it", cost)
