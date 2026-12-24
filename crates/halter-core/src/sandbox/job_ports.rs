@@ -78,6 +78,11 @@ pub(crate) fn check_is_free(port: u16) -> io::Result<()> {
     Ok(())
 }
 
+/// The `error` of taking `port`, which then names the port.
+pub(crate) fn about_port(port: u16, error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("port {port} can't be used: {error}"))
+}
+
 /// Whether a program answers at `port` of the computer's own addresses.
 fn something_answers(port: u16) -> bool {
     OWN_ADDRESSES.iter().any(|address| {
@@ -265,9 +270,7 @@ impl PortFolder {
             answer: watch::Sender::new(BTreeSet::new()),
         };
         for port in ports {
-            let about = |error: io::Error| {
-                io::Error::new(error.kind(), format!("port {port} can't be used: {error}"))
-            };
+            let about = |error: io::Error| about_port(*port, &error);
             let mut listeners: Vec<OwnedFd> = vec![served.socket(*port).map_err(about)?.into()];
             let own = listen_on(*port).map_err(about)?;
             listeners.extend(own.into_iter().map(OwnedFd::from));

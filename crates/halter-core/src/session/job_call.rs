@@ -162,6 +162,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             ControlFlow::Continue(before) => before,
             ControlFlow::Break(ends) => return Ok(ends),
         };
+        let look = self.inbox.jobs.ports_for_a_job();
+        let Some(reaches) = self.unless_stopped(look).await? else {
+            self.inbox.jobs.go_on();
+            return self.end_before(call_id, EndReason::Cancelled).await;
+        };
         self.write(job_call_started(&call_id, &input)).await?;
         let began = self.clock.now();
         let job = next_job_number(&self.log.lines);
@@ -179,7 +184,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             (WaitsFor::Ports, PORTS_LOOK)
         };
-        if let Err(reason) = self.inbox.jobs.start(job, command, ports).await {
+        if let Err(reason) = self.inbox.jobs.start(job, command, ports, &reaches) {
             self.write(Entry::JobEnded {
                 job,
                 ending: JobEnding::FailedToStart { reason },

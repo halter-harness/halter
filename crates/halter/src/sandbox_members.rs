@@ -4,7 +4,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 
-use halter_core::sandbox::own_ports::{QUESTION_BYTES, answer};
+use halter_core::sandbox::own_ports::{Place, QUESTION_BYTES, answer};
+use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
 
@@ -49,7 +50,7 @@ impl MemberPipes {
         while self.questions.read_exact(&mut question).is_ok() {
             if self
                 .answers
-                .write_all(&answer(question, is_inside(question)))
+                .write_all(&answer(question, place_of(question)))
                 .is_err()
             {
                 return;
@@ -58,10 +59,35 @@ impl MemberPipes {
     }
 }
 
-/// Whether the process of `question` is in this process's sandbox: the profile lets it signal no
-/// other.
-fn is_inside(question: [u8; QUESTION_BYTES]) -> bool {
-    // A negative number and 0 stand for a group of processes.
-    i32::try_from(u32::from_ne_bytes(question))
-        .is_ok_and(|process| process > 0 && kill(Pid::from_raw(process), None).is_ok())
+/// Where the process of `question` is. The profile lets this process signal none outside its sandbox.
+fn place_of(question: [u8; QUESTION_BYTES]) -> Place {
+    match i32::try_from(u32::from_ne_bytes(question)) {
+        // A negative number and 0 stand for a group of processes.
+        Ok(process) if process > 0 => match kill(Pid::from_raw(process), None) {
+            Ok(()) => Place::Inside,
+            Err(Errno::ESRCH) => Place::Gone,
+            Err(_) => Place::Outside,
+        },
+        _ => Place::Outside,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, id};
+
+    use super::*;
+
+    #[test]
+    fn a_process_that_has_ended_counts_as_nobody_else_s() {
+        let place = |process: u32| place_of(process.to_ne_bytes());
+        assert_eq!(place(id()), Place::Inside);
+        // The first process belongs to the system, so this one may not signal it.
+        assert_eq!(place(1), Place::Outside);
+        // It would be every process of the group.
+        assert_eq!(place(0), Place::Outside);
+        let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
+        ended.wait().unwrap();
+        assert_eq!(place(ended.id()), Place::Gone);
+    }
 }

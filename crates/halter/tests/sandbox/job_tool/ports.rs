@@ -7,6 +7,8 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// A server that sends back all it got, with `page ` before it. It takes its address and its port,
 /// and how many clients it serves before it ends, if not all.
@@ -383,73 +385,31 @@ async fn a_command_that_pauses_the_jobs_does_not_reach_their_ports() {
     assert_eq!(results[2], "exit code 0\npage hi\n");
 }
 
-#[cfg(target_os = "macos")]
 #[tokio::test]
-async fn a_job_that_starts_later_reaches_the_port_and_a_command_can_not_take_it() {
-    let scratch = scratch();
-    let (first, second) = (port(), port());
-    let replies = vec![
-        start_serving(&serve("127.0.0.1", first), &[first]),
-        start_serving(
-            &format!("{} > got; {}", ask(first), serve("127.0.0.1", second)),
-            &[second],
-        ),
-        shell(&format!(
-            "cat got; python3 serve.py 127.0.0.1 {first} 2>&1 | tail -n 1"
-        )),
-        done(),
-    ];
-    let mut open = Open::new(&scratch, replies);
-    assert_eq!(open.serving().await, EndReason::Completed);
-    open.close().await;
-    assert_eq!(
-        completed(&scratch)[2],
-        "exit code 0\npage hi\nPermissionError: [Errno 1] Operation not permitted\n"
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn no_command_is_led_to_another_program_that_listens_on_the_port_too() {
+async fn a_port_that_is_taken_while_the_user_is_asked_starts_nothing() {
     let scratch = scratch();
     let port = port();
-    let replies = vec![
-        start_serving(&serve("127.0.0.1", port), &[port]),
-        done(),
-        shell(&ask(port)),
-        done(),
-        shell(&ask(port)),
-        done(),
-    ];
-    let mut open = Open::new(&scratch, replies);
-    assert_eq!(open.serving().await, EndReason::Completed);
-    let theirs = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).expect("nobody has it");
-    assert_eq!(open.serving().await, EndReason::Completed);
-    drop(theirs);
-    assert_eq!(open.serving().await, EndReason::Completed);
-    open.close().await;
-    let results = completed(&scratch);
-    assert_eq!(results[1], "exit code 1\n(no output)");
-    assert_eq!(results[2], "exit code 0\npage hi\n");
-}
-
-#[tokio::test]
-async fn a_job_whose_start_pauses_the_others_reaches_their_ports_only_after_that() {
-    let scratch = scratch();
-    let port = port();
-    let asks = format!("echo deploy; {} || echo refused", ask(port));
-    let replies = vec![
-        start_serving(&serve("127.0.0.1", port), &[port]),
-        start_job(&asks),
-        shell(&ask(port)),
-        done(),
-    ];
+    let command = format!("echo deploy; touch ran; {}", serve("127.0.0.1", port));
+    let replies = vec![start_serving(&command, &[port]), done()];
     let mut open = Open::with(super::pause::setup(&scratch), replies);
     open.ask("do it").await;
-    open.allow().await;
+    let asked = open
+        .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    let Entry::ApprovalRequested { call_id, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    let _theirs = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("nobody has it");
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
     assert_eq!(open.served().await, EndReason::Completed);
     open.close().await;
-    let results = completed(&scratch);
-    assert!(results[1].contains("\ndeploy\nrefused\n"), "{}", results[1]);
-    assert_eq!(results[2], "exit code 0\npage hi\n");
+
+    let ended = endings(&scratch);
+    let [(1, JobEnding::FailedToStart { reason })] = ended.as_slice() else {
+        panic!("{ended:?}");
+    };
+    let says = format!("port {port} can't be used: ");
+    assert!(reason.starts_with(&says), "{reason}");
+    assert!(!scratch.0.join("work/ran").exists());
 }

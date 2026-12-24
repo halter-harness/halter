@@ -255,7 +255,7 @@ impl Seatbelt {
     }
 
     /// The same profile, under which a job also serves these `ports` of the computer and reaches
-    /// them itself. A server usually listens on every address. Connections still come only from this
+    /// them itself, over TCP alone. A server usually listens on every address. Connections still come only from this
     /// computer, since the inbound rule names its own address.
     #[must_use]
     pub(crate) fn serving(&self, ports: &[u16]) -> Seatbelt {
@@ -607,7 +607,9 @@ impl Profile {
     /// Names cannot be looked up, since no lookup service is allowed: a client that uses the
     /// proxy leaves that to the proxy.
     fn allow_proxy(&mut self, port: u16) {
-        self.add(outbound_rule(port).trim_end());
+        self.add(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))"
+        ));
     }
 
     fn allow_network(&mut self, network: Network) {
@@ -630,14 +632,14 @@ impl Profile {
 /// The rules that let a job serve `port`.
 fn inbound_rules(port: u16) -> String {
     format!(
-        "(allow network-bind (local ip \"*:{port}\"))\n\
-         (allow network-inbound (local ip \"localhost:{port}\"))\n"
+        "(allow network-bind (local tcp \"*:{port}\"))\n\
+         (allow network-inbound (local tcp \"localhost:{port}\"))\n"
     )
 }
 
 /// The rule that lets a command connect to `port` of the computer's own addresses.
 fn outbound_rule(port: u16) -> String {
-    format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n")
+    format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n")
 }
 
 /// How a path is open to the commands.
@@ -803,7 +805,8 @@ mod tests {
     fn a_job_serves_its_ports_and_a_command_only_connects_to_those_it_is_given() {
         let closed = Seatbelt::new(&rules(), Path::new(ENTRY), Network::NONE);
         assert!(!closed.profile().contains("localhost"));
-        let connect = |port| format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n");
+        let connect =
+            |port| format!("(allow network-outbound (remote tcp \"localhost:{port}\"))\n");
         let command = closed.reaching(&[3000, 5173]);
         assert_eq!(
             command.profile(),
@@ -813,8 +816,8 @@ mod tests {
         assert_eq!(
             job.profile(),
             format!(
-                "{}{}(allow network-bind (local ip \"*:3000\"))\n\
-                 (allow network-inbound (local ip \"localhost:3000\"))\n",
+                "{}{}(allow network-bind (local tcp \"*:3000\"))\n\
+                 (allow network-inbound (local tcp \"localhost:3000\"))\n",
                 closed.profile(),
                 connect(3000)
             )

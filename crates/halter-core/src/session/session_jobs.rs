@@ -46,7 +46,7 @@ struct Told {
     network: Option<NetworkUse>,
     /// The ports that it serves.
     ports: Vec<u16>,
-    /// Those that answer, or none when it serves none.
+    /// Those that answer, or none when it serves none or has ended.
     answering: Option<AnsweringPorts>,
 }
 
@@ -116,21 +116,22 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     }
 
     /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
-    /// line is in the record. Fails with why it can't start, and then no line about its end follows
-    /// by itself.
-    pub(super) async fn start(
+    /// line is in the record. It also reaches the ports in `reaches`, which
+    /// [`SessionJobs::ports_for_a_job`] gave. Fails with why it can't start, and then no line about its
+    /// end follows by itself.
+    pub(super) fn start(
         &mut self,
         job: u32,
         command: String,
         ports: Vec<u16>,
+        reaches: &[u16],
     ) -> Result<(), String> {
-        let reaches = self.ports_to_open().await;
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
         };
         let wanted = JobShellPorts {
             serves: &ports,
-            reaches: &reaches,
+            reaches,
         };
         let shell = sandbox
             .job_shell(job, wanted, self.workspace.clone(), self.outputs.clone())
@@ -178,22 +179,31 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         }
     }
 
-    /// The ports of running jobs that a command which starts now is to reach. It has to be told of
-    /// them only on macOS, so there are none on Linux. There are none either while a job is paused,
-    /// since it can't answer.
-    pub(super) async fn ports_to_open(&self) -> Vec<u16> {
-        let mut open = Vec::new();
-        if self.jobs.paused().next().is_some() {
-            return open;
-        }
-        for job in self.running() {
-            if let Some(answering @ AnsweringPorts::Looked(_)) =
-                self.told.get(&job).and_then(|told| told.answering.as_ref())
-            {
-                open.extend(answering.now(&self.clock).await);
+    /// Looks for the ports of running jobs that a command which starts now is to reach. It has to be
+    /// told of them only on macOS, so there are none on Linux. There are none either while a job is
+    /// paused, since it can't answer.
+    pub(super) fn ports_for_a_command(&self) -> impl Future<Output = Vec<u16>> + Send + use<C> {
+        let look = self.ports_for_a_job();
+        let is_paused = self.jobs.paused().next().is_some();
+        async move { if is_paused { Vec::new() } else { look.await } }
+    }
+
+    /// As [`SessionJobs::ports_for_a_command`], for a job that starts now. It gets those of a paused
+    /// job too, since it runs on after the pause and gains no port later.
+    pub(super) fn ports_for_a_job(&self) -> impl Future<Output = Vec<u16>> + Send + use<C> {
+        let looks = self.running().filter_map(|job| {
+            let answering = self.told.get(&job)?.answering.clone()?;
+            matches!(answering, AnsweringPorts::Looked(_)).then_some(answering)
+        });
+        let looks: Vec<AnsweringPorts> = looks.collect();
+        let clock = self.clock.clone();
+        async move {
+            let mut open = Vec::new();
+            for look in looks {
+                open.extend(look.now(&clock).await);
             }
+            open
         }
-        open
     }
 
     /// Whether the job with the number `job` runs.
@@ -341,6 +351,8 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     fn line_of(&mut self, ended: EndedJob) -> Entry {
         if let Some(told) = self.told.get_mut(&ended.job) {
             told.network.clone_from(&ended.network);
+            // It may hold files open.
+            told.answering = None;
         }
         let line = Entry::JobEnded {
             job: ended.job,
@@ -441,11 +453,14 @@ pub(super) fn was_told_of_running_jobs(lines: &[Line], prompt: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
     use jiff::Timestamp;
 
     use super::*;
     use crate::clock::ManualClock;
+    use crate::sandbox::own_ports::OwnPorts;
+    use crate::tool::job_output::JobPrinter;
     use crate::tool::output_file::OutputLimits;
 
     fn lines(entries: Vec<Entry>) -> Vec<Line> {
@@ -500,6 +515,36 @@ mod tests {
         exit_code: Some(0),
         signal: None,
     };
+
+    #[tokio::test]
+    async fn a_job_that_has_ended_holds_no_files_open_for_its_ports() {
+        let outputs = OutputFolder::new(Path::new("/session"), OutputLimits::DEFAULT);
+        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
+        let printer = JobPrinter::new(1, outputs.clone(), Mask::default(), clock.clone());
+        let mut jobs = SessionJobs::new(None, PathBuf::from("/work"), outputs, clock);
+        let (ports, _inside) = OwnPorts::new(&[5173]).unwrap();
+        let ports = Arc::new(ports);
+        let told = Told {
+            output: printer.output(),
+            last_shown: None,
+            hosts: Vec::new(),
+            network: None,
+            ports: vec![5173],
+            answering: Some(AnsweringPorts::Looked(Arc::clone(&ports))),
+        };
+        jobs.told.insert(1, told);
+
+        jobs.line_of(EndedJob {
+            job: 1,
+            command: "npm run dev".to_owned(),
+            ending: EXITED,
+            ran: None,
+            output: printer.output(),
+            network: None,
+        });
+
+        assert_eq!(Arc::strong_count(&ports), 1);
+    }
 
     #[test]
     fn each_job_has_its_own_command_and_its_own_end() {

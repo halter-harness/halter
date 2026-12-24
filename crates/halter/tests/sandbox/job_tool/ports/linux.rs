@@ -1,4 +1,4 @@
-//! What the program inside a Linux sandbox does with the connections it leads to jobs.
+//! What is so of the ports of jobs on Linux alone, where Halter leads each connection to them.
 
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -72,4 +72,25 @@ async fn a_command_may_open_as_many_connections_as_the_system_allows() {
     assert_eq!(open.prompt(0).await, EndReason::Completed);
     open.close().await;
     assert_eq!(completed(&scratch)[0], "exit code 0\n(no output)");
+}
+
+#[tokio::test]
+async fn a_job_whose_start_pauses_the_others_reaches_their_ports_only_after_that() {
+    let scratch = scratch();
+    let port = port();
+    let asks = format!("echo deploy; {} || echo refused", ask(port));
+    let replies = vec![
+        start_serving(&serve("127.0.0.1", port), &[port]),
+        start_job(&asks),
+        shell(&ask(port)),
+        done(),
+    ];
+    let mut open = Open::with(super::pause::setup(&scratch), replies);
+    open.ask("do it").await;
+    open.allow().await;
+    assert_eq!(open.served().await, EndReason::Completed);
+    open.close().await;
+    let results = completed(&scratch);
+    assert!(results[1].contains("\ndeploy\nrefused\n"), "{}", results[1]);
+    assert_eq!(results[2], "exit code 0\npage hi\n");
 }
