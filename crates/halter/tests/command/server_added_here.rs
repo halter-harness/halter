@@ -160,7 +160,7 @@ fn a_package_is_added_from_its_config_and_its_key_goes_into_the_key_file() {
     let config = json!({"mcpServers": {"Tracker": {
         "command": "npx",
         "args": ["-y", "@acme/tracker-mcp@1.2.0"],
-        "env": { TOKEN_NAME: TOKEN },
+        "env": { TOKEN_NAME: TOKEN, "EXAMPLE_SPACE_KEY": "<your key>" },
     }}});
     paste(&mut halter, &serde_json::to_string_pretty(&config).unwrap());
     halter.press("\r");
@@ -178,22 +178,28 @@ fn a_package_is_added_from_its_config_and_its_key_goes_into_the_key_file() {
     write_script(&program, &looks_around());
     let about = json!({"version": "1.2.0", "bin": {"tracker-mcp": "./bin/serve"}});
     fs::write(package.join("package.json"), about.to_string()).unwrap();
+    // To ask for the other key, the session looked into the key file before it had either.
+    halter.press_until_a_row("\r", "tracker gets EXAMPLE_SPACE_KEY");
+    halter.press("made-up-space");
     halter.press_until_a_row("\r", "Enter the hosts that tracker needs");
-    // The review comes at once, since the session has the key that was just stored.
+    // The review comes at once, since the session has the keys that were just stored.
     halter.press_until("\r", || !policy(&scratch).is_empty());
     halter.written.wait_for_a_row(FIRST_STEP);
     halter.written.wait_for_a_row(TOKEN_NAME);
     let shown = leave(halter, &scratch);
 
     let table = format!(
-        "[mcp.tracker]\ncommand = [\"{}\"]\ncredentials = [{TOKEN_NAME:?}]\n",
+        "[mcp.tracker]\ncommand = [\"{}\"]\ncredentials = [\"EXAMPLE_SPACE_KEY\", {TOKEN_NAME:?}]\n",
         program.canonicalize().unwrap().display()
     );
     assert_eq!(policy(&scratch), table);
     let kept = fs::read_to_string(scratch.path().join("home/.halter/keys.json")).unwrap();
     let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
     assert_eq!(kept["names"][TOKEN_NAME], TOKEN);
-    assert!(!shown.contains(TOKEN), "{shown}");
+    assert_eq!(kept["names"]["EXAMPLE_SPACE_KEY"], "made-up-space");
+    for key in [TOKEN, "made-up-space"] {
+        assert!(!shown.contains(key), "{shown}");
+    }
 }
 
 // On a Mac the key would come from the Keychain of whoever runs the tests.
