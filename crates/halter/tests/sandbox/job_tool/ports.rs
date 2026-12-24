@@ -10,8 +10,9 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
-/// A server that sends back all it got, with `page ` before it. It takes its address and its port,
-/// and how many clients it serves before it ends, if not all.
+/// A server that sends back all it got, with `page ` before it, once a client has sent a line `hi`
+/// or its last byte. It takes its address and its port, and how many clients it serves before it
+/// ends, if not all.
 const SERVER: &str = "\
 import os, socket, sys, threading
 address, port = sys.argv[1], int(sys.argv[2])
@@ -22,7 +23,9 @@ server.bind((address, port))
 server.listen(64)
 def answer(client):
     with client:
-        got = b''.join(iter(lambda: client.recv(65536), b''))
+        got = b''
+        while got != b'hi\\n' and (more := client.recv(65536)):
+            got += more
         client.sendall(b'page ' + got)
 if len(sys.argv) > 3:
     for _ in range(int(sys.argv[3])):
@@ -51,12 +54,10 @@ fn start_serving(command: &str, ports: &[u16]) -> Reply {
 }
 
 /// A command that sends `hi` to `port` of `localhost` and prints what comes back. It ends with exit
-/// code 1 when nobody listens there.
+/// code 1 when nobody listens there. bash does it by itself, since a program that takes long to
+/// start would use up the time of a test on a busy machine.
 fn ask(port: u16) -> String {
-    format!(
-        "python3 -c \"import socket, sys; c = socket.create_connection(('localhost', {port})); \
-         c.sendall(b'hi'); c.shutdown(1); print(c.makefile().read())\" 2>/dev/null"
-    )
+    format!("(exec 3<>/dev/tcp/localhost/{port}; echo hi >&3; cat <&3) 2>/dev/null")
 }
 
 /// What the computer itself gets for `text` on `port` of `localhost`.
