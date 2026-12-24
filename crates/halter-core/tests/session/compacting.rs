@@ -135,7 +135,13 @@ async fn a_request_refused_as_too_long_is_compacted_and_tried_once_more() {
     script.extend([too_long(), too_long()]);
     let (ended, model, _scratch) = run_with_window(None, "fix the dates", script).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
+    let EndReason::ContextFull {
+        largest: Some(largest),
+    } = ended.end
+    else {
+        panic!("the prompt ended with {:?}", ended.end);
+    };
+    assert_eq!(largest.part, RequestPart::Reply);
     assert_eq!(
         ended.failures(),
         [

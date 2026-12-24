@@ -12,7 +12,7 @@ use crate::event::{CompactionCause, Entry, LargestPart, Line};
 use crate::model::ModelFailure;
 use crate::profile::Profile;
 use crate::request_estimate::{
-    BYTES_PER_TOKEN, LineSizes, bytes_between, estimated_tokens, largest_part,
+    BYTES_PER_TOKEN, LineSizes, bytes_between, estimated_tokens, largest_part, tokens_before_newest,
 };
 
 /// The lowest limit. Under it the digests and the turns that stay would leave too little room to
@@ -85,16 +85,18 @@ impl Compaction {
 ///
 /// No two compactions follow each other without a reply of the model's in between. After one, a
 /// request over the limit still goes when only the newest turns put it there, since they leave next.
-/// It is too large when the rest of it reaches the limit by itself, or all of it the window.
+/// It is too large when the rest of it reaches the limit by itself, or all of it reaches the window
+/// or the size of one that was refused.
 pub fn due_before_turn(lines: &[Line]) -> Option<Due> {
     let path = active_path(lines);
     let profile = profile_now(lines)?;
-    let limit = limit(profile, smallest_refused(lines, &path))?;
+    let refused = smallest_refused(lines, &path);
+    let limit = limit(profile, refused)?;
     let tokens_before = estimated_tokens(lines, &path);
     if compacted_since_reply(&path) {
-        let rest = tokens_before.saturating_sub(newest_tokens(lines, &path));
-        let window = profile.model.window_tokens;
-        let is_too_large = rest >= limit || window.is_some_and(|window| tokens_before >= window);
+        let most = profile.model.window_tokens.into_iter().chain(refused).min();
+        let is_too_large = tokens_before_newest(lines, &path) >= limit
+            || most.is_some_and(|most| tokens_before >= most);
         return is_too_large.then(|| Due::TooLarge(largest_part(lines, &path)));
     }
     let because = if retry_promised(&path) {
@@ -192,12 +194,13 @@ fn smallest_refused(lines: &[Line], path: &[&Line]) -> Option<u64> {
         .min()
 }
 
-/// How many tokens of the next request are lines that came after those the last compaction took out.
-fn newest_tokens(lines: &[Line], path: &[&Line]) -> u64 {
-    let through_seq = compacted_view(path).map_or(0, |view| view.through_seq);
-    let sizes = LineSizes::on(lines, path);
-    let newest = path.iter().filter(|line| line.seq > through_seq);
-    newest.map(|line| sizes.with_reasoning(line)).sum::<u64>() / BYTES_PER_TOKEN
+/// The part that takes the most room in a request that was refused as too long although a compaction
+/// had just been made, or none when none had.
+pub(crate) fn largest_after_compaction(lines: &[Line]) -> Option<LargestPart> {
+    let path = active_path(lines);
+    compacted_since_reply(&path)
+        .then(|| largest_part(lines, &path))
+        .flatten()
 }
 
 /// Whether the model has not replied since the last compaction.
@@ -210,11 +213,12 @@ fn compacted_since_reply(path: &[&Line]) -> bool {
 
 /// The newest line that leaves, or none when no turn after the line `after_seq` can.
 ///
-/// It is the last line of a turn or of a prompt. What was written to the model between that line and
-/// the first turn that stays has not been answered in a turn that leaves, so it stays in its place.
+/// The newest turns stay as far as they fit. A compaction also drops the reasoning that Anthropic takes
+/// back only below unchanged messages. So where all turns fit without it but not with it, the oldest
+/// one leaves alone.
 fn through_seq(lines: &[Line], path: &[&Line], after_seq: u64, limit: u64) -> Option<u64> {
     let most = (limit / NEWEST_TURNS_PART).min(MOST_NEWEST_TOKENS);
-    let mut first_kept = path.len();
+    let mut kept_from = Vec::new();
     let mut kept_bytes = 0_u64;
     let sizes = LineSizes::on(lines, path);
     // A reply that isn't sent again is no turn that the model could go on from.
@@ -226,17 +230,32 @@ fn through_seq(lines: &[Line], path: &[&Line], after_seq: u64, limit: u64) -> Op
         let start = path[..reply_at]
             .iter()
             .rposition(|line| matches!(line.entry, Entry::TurnStarted { .. }))?;
-        let bytes = path[start..first_kept]
-            .iter()
-            .map(|line| sizes.with_reasoning(line))
-            .sum::<u64>();
-        let is_newest = first_kept == path.len();
-        if !is_newest && (kept_bytes + bytes) / BYTES_PER_TOKEN > most {
+        let end = kept_from.last().copied().unwrap_or(path.len());
+        let turn = path[start..end].iter();
+        let bytes = turn.map(|line| sizes.once_compacted(line)).sum::<u64>();
+        if !kept_from.is_empty() && (kept_bytes + bytes) / BYTES_PER_TOKEN > most {
             break;
         }
         kept_bytes += bytes;
-        first_kept = start;
+        kept_from.push(start);
     }
+    let first_kept = kept_from.pop()?;
+    newest_leaving(path, after_seq, first_kept).or_else(|| {
+        let kept = path[first_kept..].iter();
+        let sent_now = kept.map(|line| sizes.of_next_request(line)).sum::<u64>();
+        let second = kept_from.pop()?;
+        (sent_now / BYTES_PER_TOKEN > most)
+            .then(|| newest_leaving(path, after_seq, second))
+            .flatten()
+    })
+}
+
+/// The last line of a turn or of a prompt before the place `first_kept` on `path`, or none when no turn
+/// between the line `after_seq` and that place is there to leave.
+///
+/// What was written to the model between that line and the first turn that stays has not been answered
+/// in a turn that leaves, so it stays in its place.
+fn newest_leaving(path: &[&Line], after_seq: u64, first_kept: usize) -> Option<u64> {
     let last_leaving = path[..first_kept].iter().rfind(|line| {
         matches!(
             line.entry,

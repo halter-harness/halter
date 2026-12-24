@@ -42,7 +42,7 @@ use crate::checkpoint_store::store_summary::StoreSummary;
 use crate::checkpoints::CheckpointFailure;
 use crate::clearing::batch_before_turn;
 use crate::clock::Clock;
-use crate::compaction::can_shorten;
+use crate::compaction::{can_shorten, largest_after_compaction};
 use crate::context::{ContextError, build_request, request_sha256};
 use crate::credential_files::CredentialFiles;
 use crate::cut_off_text;
@@ -2930,7 +2930,7 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
                     Some(cap) => (None, Some(cap)),
                     None => (Some(Duration::ZERO), None),
                 },
-                None => (None, Some(end_after(&failure))),
+                None => (None, Some(end_after(&failure, &self.log.lines))),
             };
             self.write(Entry::ModelCallFailed {
                 turn,
@@ -3638,10 +3638,12 @@ fn changed(change: SessionChange) -> Entry {
     Entry::SessionChanged(Box::new(change))
 }
 
-/// How a prompt ends when a model call fails and is not tried again.
-pub(crate) fn end_after(failure: &ModelFailure) -> EndReason {
+/// How the prompt at the end of `lines` ends when a model call fails and is not tried again.
+pub(crate) fn end_after(failure: &ModelFailure, lines: &[Line]) -> EndReason {
     match failure {
-        ModelFailure::ContextTooLong => EndReason::ContextFull { largest: None },
+        ModelFailure::ContextTooLong => EndReason::ContextFull {
+            largest: largest_after_compaction(lines),
+        },
         ModelFailure::RateLimited { .. }
         | ModelFailure::Overloaded
         | ModelFailure::ServerError

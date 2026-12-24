@@ -730,7 +730,7 @@ pub(crate) struct InDoubt {
 /// the active path, and a new one gets a number no prompt of the record has had.
 pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, SessionError> {
     let message_unseen = message_unseen(lines);
-    let can_shorten = can_shorten(lines);
+    let record = lines;
     let new_number = last_prompt_number(lines) + 1;
     let hook_after_ended = hook_ended_after_last_call(lines);
     // A process that took over and stopped again leaves only its `session_resumed` line, which
@@ -795,7 +795,7 @@ pub(crate) fn next_step(lines: &[Line], prompt: Option<String>) -> Result<Step, 
     if prompt.is_some() {
         return Err(SessionError::PromptUnfinished { prompt: number });
     }
-    let mut step = step_in_prompt(number, &lines[start..], message_unseen, can_shorten)?;
+    let mut step = step_in_prompt(number, &lines[start..], record, message_unseen)?;
     if let Step::CloseCalls {
         in_doubt: Some(in_doubt),
         ..
@@ -855,12 +855,12 @@ fn message_unseen(lines: &[Line]) -> bool {
 }
 
 /// The next step inside an unfinished prompt, from its lines, `prompt_started` first.
-/// `can_shorten` says whether something is left to clear or to compact.
+/// `record` holds every line, those that say nothing of the step included.
 fn step_in_prompt(
     prompt: u32,
     lines: &[Line],
+    record: &[Line],
     message_unseen: bool,
-    can_shorten: bool,
 ) -> Result<Step, SessionError> {
     let last_turn = lines.iter().enumerate().rev().find_map(|(at, line)| {
         let Entry::TurnStarted { turn, .. } = line.entry else {
@@ -879,7 +879,7 @@ fn step_in_prompt(
         Some((at, *stop, blocks))
     });
     let Some((reply_at, stop, blocks)) = reply else {
-        return Ok(after_failures(prompt, turn, turn_lines, can_shorten));
+        return Ok(after_failures(prompt, turn, turn_lines, record));
     };
     let cut_short = match stop {
         StopReason::EndTurn | StopReason::ToolUse => None,
@@ -913,8 +913,8 @@ fn step_in_prompt(
 /// An attempt stopped by a cancel or the prompt's time, or a failure that ran into a cap, is
 /// carried on: a resume is the request to carry on, the prompt's time starts again in each
 /// process, and the caps are checked again before the call. A request refused as too long
-/// counts as worth another try when `can_shorten` says that something can go from it.
-fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_shorten: bool) -> Step {
+/// counts as worth another try when something can go from the `record` that it is built from.
+fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], record: &[Line]) -> Step {
     let last_attempt = turn_lines.iter().rev().find_map(|line| match &line.entry {
         // A failure the loop said it would try again, such as a request too long for the
         // window that a clear makes shorter, is tried again whatever its kind.
@@ -958,11 +958,11 @@ fn after_failures(prompt: u32, turn: u32, turn_lines: &[Line], can_shorten: bool
         // Whether a wait is due at all does not depend on the spread.
         Some(Some((failure, attempt)))
             if retry_wait(failure, attempt, 0).is_none()
-                && !(can_shorten && *failure == ModelFailure::ContextTooLong) =>
+                && !(*failure == ModelFailure::ContextTooLong && can_shorten(record)) =>
         {
             Step::EndPrompt {
                 prompt,
-                end: end_after(failure),
+                end: end_after(failure, record),
             }
         }
         Some(_) | None => Step::CallModel { prompt, turn },

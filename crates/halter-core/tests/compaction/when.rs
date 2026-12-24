@@ -34,6 +34,15 @@ fn three_turns(window: Option<u64>, table: &Value, tokens: u64) -> (Record, [u64
     (record, ends)
 }
 
+/// Runs a turn whose reply is almost all reasoning, as Anthropic sends it.
+fn think(record: &mut Record, request: u64) -> u64 {
+    let end = record.turn(request, 36_000, 40);
+    record.change(end - 2, |line| {
+        line["provider_content"]["provider"] = json!("anthropic");
+    });
+    end
+}
+
 /// Has the session go on with `model`, at another effort than before and not known to read pictures.
 fn change_model(record: &mut Record, model: &str) {
     let first = serde_json::to_value(&record.lines[0]).expect("a line converts to JSON");
@@ -258,6 +267,37 @@ fn a_request_over_the_limit_still_goes_when_only_the_newest_turns_put_it_there()
 }
 
 #[test]
+fn newest_turns_that_are_larger_than_their_text_says_do_not_end_the_prompt() {
+    let table = json!({"on": true, "limit_tokens": 60_000});
+    let mut record = Record::with_profile(Some(200_000), &table);
+    record.prompt("Fix the dates.");
+    let through = record.turn(5_000, 100, 40);
+    record.turn(6_000, 100, 260_000);
+    record.compact(through, "Digest 1.", "");
+    record.starts_turn();
+    let usage = json!({"input_tokens": 130_000, "cache_read_tokens": 0, "cache_write_tokens": 0,
+        "output_tokens": 0});
+    record.add(
+        "model_call_stopped",
+        json!({"turn": 1, "attempt": 1, "usage": usage, "cost_usd": 0.0}),
+    );
+    assert_eq!(due_before_turn(&record.lines), None);
+}
+
+#[test]
+fn a_request_as_large_as_one_that_was_refused_does_not_go_after_a_compaction() {
+    let after_a_refusal_of = |tokens: u64| {
+        let (mut record, ends) = three_turns(Some(128_000), &NO_TABLE, tokens);
+        record.refused_as_too_long(true);
+        record.compact(ends[1], "Digest 1.", "");
+        record.prompt(&"p".repeat(320_000));
+        due_before_turn(&record.lines)
+    };
+    assert_eq!(after_a_refusal_of(90_000), None);
+    assert!(matches!(after_a_refusal_of(80_000), Some(Due::TooLarge(_))));
+}
+
+#[test]
 fn a_request_that_stays_too_large_names_its_largest_part() {
     let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
     record.prompt("Fix the dates.");
@@ -400,6 +440,72 @@ fn a_call_that_another_model_did_not_answer_says_nothing_about_it_either() {
         change_model(&mut record, "example-model-2");
         assert_eq!(due_before_turn(&record.lines), None, "{kind}");
     }
+}
+
+#[test]
+fn reasoning_counts_again_once_the_session_is_back_on_the_model_that_gave_it() {
+    let thinks_and_leaves = |record: &mut Record| {
+        for request in [5_000, 41_000, 77_000] {
+            think(record, request);
+        }
+        change_model(record, "example-model-2");
+        record.turn(6_000, 100, 40);
+        change_model(record, "example-model-1");
+    };
+    let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
+    record.prompt("Fix the dates.");
+    thinks_and_leaves(&mut record);
+    // 108,000 tokens of the three replies, and a few of the rest.
+    let due = compaction(&record);
+    assert!((108_000..108_400).contains(&due.tokens_before), "{due:?}");
+
+    let mut compacted = Record::with_profile(Some(128_000), &NO_TABLE);
+    compacted.prompt("Fix the dates.");
+    let through = think(&mut compacted, 5_000);
+    compacted.compact(through, "Digest 1.", "");
+    thinks_and_leaves(&mut compacted);
+    let due = compaction(&compacted);
+    assert!((108_000..108_400).contains(&due.tokens_before), "{due:?}");
+}
+
+#[test]
+fn the_oldest_turn_leaves_alone_when_only_reasoning_that_goes_with_it_takes_the_room() {
+    let table = json!({"on": true, "limit_tokens": 40_000});
+    let after = |turns: u64| {
+        let mut record = Record::with_profile(Some(200_000), &table);
+        record.prompt("Fix the dates.");
+        let ends: Vec<u64> = (0..turns)
+            .map(|turn| think(&mut record, 5_000 + turn * 36_000))
+            .collect();
+        (record, ends)
+    };
+    let (three, ends) = after(3);
+    assert_eq!(compaction(&three).through_seq, ends[0]);
+    let (one, _) = after(1);
+    assert_eq!(due_before_turn(&one.lines), None);
+
+    // Here the room is taken by what no compaction takes out.
+    let mut full = Record::with_profile(Some(200_000), &table);
+    full.prompt(&"p".repeat(200_000));
+    full.turn(50_000, 100, 40);
+    full.turn(50_200, 100, 40);
+    assert_eq!(due_before_turn(&full.lines), None);
+}
+
+#[test]
+fn a_reply_from_before_older_pictures_were_cleared_goes_back_with_no_reasoning() {
+    let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
+    record.prompt("Fix the dates.");
+    let mut through = 0;
+    for request in [5_000, 41_000, 77_000] {
+        through = think(&mut record, request);
+    }
+    let cleared = json!({"through_seq": through, "pictures": 1});
+    record.add("pictures_cleared", cleared);
+    change_model(&mut record, "example-model-2");
+    record.turn(6_000, 100, 40);
+    change_model(&mut record, "example-model-1");
+    assert_eq!(due_before_turn(&record.lines), None);
 }
 
 #[test]
