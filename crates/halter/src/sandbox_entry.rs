@@ -132,7 +132,8 @@ fn run(
     thread::spawn(move || stop_when_asked(stop, grace));
     let line = pause.as_ref().map(PausePipes::line);
     if let Some(pause) = pause {
-        thread::spawn(move || pause.serve());
+        let bash = bash.id();
+        thread::spawn(move || pause.serve(bash));
     }
     let ended = wait_for(&bash).map_err(|error| format!("waiting for bash failed: {error}"));
     if let Some(line) = line {

@@ -12,6 +12,8 @@ use halter_core::grant_use::GrantUse;
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
 use halter_core::session::{Command, SessionSetup};
 use halter_core::when_asked::WhenAsked;
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::json;
 
 use super::{Open, call, completed, results, shell, start_job, with_jobs};
@@ -195,12 +197,30 @@ async fn jobs_go_on_when_an_allowed_command_does_not_run_after_all() {
     assert_eq!(results[2], looked);
 }
 
-/// Sends `signal` from outside the sandbox to every process whose command line holds `word`.
-fn signal_all(signal: &str, word: &str) {
+/// Stops from outside the sandbox every process whose command line holds `word`.
+fn stop_all(word: &str) {
     let sent = std::process::Command::new("pkill")
-        .args([signal, "-f", word])
+        .args(["-STOP", "-f", word])
         .status();
     assert!(sent.expect("pkill is installed").success());
+}
+
+/// Lets them go on, the newest first. So all else in a job runs before Halter's program inside,
+/// which would leave a process that it finds stopped as it is.
+fn wake_all(word: &str) {
+    let listed = std::process::Command::new("pgrep")
+        .args(["-f", word])
+        .output();
+    let listed = listed.expect("pgrep is installed").stdout;
+    let mut all: Vec<i32> = String::from_utf8_lossy(&listed)
+        .lines()
+        .map(|line| line.parse().expect("each line is a number"))
+        .collect();
+    all.sort_unstable();
+    assert!(!all.is_empty());
+    for process in all.into_iter().rev() {
+        kill(Pid::from_raw(process), Signal::SIGCONT).expect("it is still there");
+    }
 }
 
 #[tokio::test]
@@ -216,13 +236,13 @@ async fn a_cancel_during_the_pause_keeps_the_command_from_running() {
     open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
         .await;
     // Nothing in the job can answer until it is woken.
-    signal_all("-STOP", &word);
+    stop_all(&word);
     let call_id = "call_1".to_owned();
     let decision = Decision::Allowed;
     send(&open.session, Command::Decide { call_id, decision }).await;
     within_3_seconds(open.clock.sleep_begins(Duration::from_secs(3))).await;
     send(&open.session, Command::Cancel).await;
-    signal_all("-CONT", &word);
+    wake_all(&word);
     assert_eq!(open.end().await, EndReason::Cancelled);
     writes_on(&scratch).await;
     open.close().await;
@@ -249,14 +269,14 @@ async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
     open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
         .await;
     // Nothing in the job can answer now.
-    signal_all("-STOP", &word);
+    stop_all(&word);
     let call_id = "call_1".to_owned();
     let decision = Decision::Allowed;
     send(&open.session, Command::Decide { call_id, decision }).await;
     let time = open.clock.advance_through_sleep(Duration::from_secs(3));
     within_3_seconds(time).await;
     assert_eq!(open.end().await, EndReason::Completed);
-    signal_all("-CONT", &word);
+    wake_all(&word);
     writes_on(&scratch).await;
     open.close().await;
 

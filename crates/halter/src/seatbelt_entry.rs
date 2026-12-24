@@ -146,7 +146,8 @@ fn run(
     let line = pause.as_ref().map(PausePipes::line);
     thread::spawn(move || stop_when_asked(stop, grace, line.as_deref()));
     if let Some(pause) = pause {
-        thread::spawn(move || pause.serve());
+        let bash = bash.id();
+        thread::spawn(move || pause.serve(bash));
     }
     let ended = bash
         .wait()
