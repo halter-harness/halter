@@ -686,8 +686,10 @@ async fn a_credential_is_on_no_command_line_of_the_machine() {
     assert_eq!(server.does("true").await, "0");
     let listed = Command::new("ps").args(["axww", "-o", "args="]).output();
     let listed = String::from_utf8_lossy(&listed.unwrap().stdout).into_owned();
-    assert!(listed.contains("program-entry"), "{listed}");
-    assert!(!listed.contains(TOKEN), "{listed}");
+    assert!(listed.contains("program-entry"));
+    // Only these lines, since the rest names what else runs on the machine.
+    let told: Vec<_> = listed.lines().filter(|line| line.contains(TOKEN)).collect();
+    assert!(told.is_empty(), "{told:?}");
     server.end().await;
 }
 
