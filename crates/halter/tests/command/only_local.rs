@@ -51,7 +51,9 @@ fn a_session_at_the_terminal_opens_on_a_hosted_model_and_sends_it_nothing() {
     let mut halter = OnTerminal::start(&scratch);
     let why = "Only local models are allowed, and example-model-1 runs elsewhere.";
     halter.written.wait_for_a_row("Choose a model");
-    halter.written.wait_for_a_row(why);
+    halter
+        .written
+        .wait_for_a_row("Nothing can be sent yet: example-model-1 runs elsewhere.");
     halter.press("\u{1b}");
     halter.written.wait_for_a_row("Type what you want done");
     halter.press("fix the dates");

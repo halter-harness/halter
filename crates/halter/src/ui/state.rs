@@ -63,6 +63,7 @@ pub(crate) use self::arriving_files::Taken;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
+use crate::held_prompts::HeldPrompts;
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
@@ -72,7 +73,7 @@ use crate::server_config::ServerConfig;
 use crate::server_review::ReadServer;
 use crate::server_setup::NewServer;
 use crate::skill_commands::SkillCommand;
-use crate::stored_keys::is_key_of;
+use crate::stored_keys::{is_key_of, variable_with_key};
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
@@ -218,6 +219,8 @@ enum ReplacedBy {
     EarlierSession,
     /// This one, opened again with what the user turned on.
     ThisOneWithMore,
+    /// This one, opened again to read its model's key.
+    ThisOneWithItsKey,
     /// This one, opened again with the model the user picked.
     ThisOneWithAnotherModel,
 }
@@ -229,6 +232,7 @@ impl ReplacedBy {
             ReplacedBy::NewSession => "Halter is starting a new session.",
             ReplacedBy::EarlierSession => "Halter is opening that session.",
             ReplacedBy::ThisOneWithMore => "Halter is giving this session what you turned on.",
+            ReplacedBy::ThisOneWithItsKey => "Halter is opening this session with its new key.",
             ReplacedBy::ThisOneWithAnotherModel => "Halter is changing the model.",
         }
     }
@@ -322,6 +326,8 @@ pub(crate) enum Action {
     OpenSession(String),
     /// Close this session and open it again with these, which it runs without so far.
     GiveMore(BTreeSet<Addition>),
+    /// Close this session and open it again, so that it reads its model's key.
+    UseNewKey,
     /// Close this session and open it again with the model of this profile.
     ChangeModel(Box<Picked>),
 }
@@ -380,7 +386,7 @@ pub(crate) enum ModelsAsk {
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
     /// Look again where the session's model runs, since the user wants to send it something that
-    /// `not_local` keeps back, and give the answer to `looked_again`.
+    /// `held` keeps back, and give the answer to `looked_again`.
     LookAgain,
 }
 
@@ -556,8 +562,10 @@ pub(crate) struct State {
     pub(crate) settings_changed: bool,
     /// Whether the user allowed only local models in this session or no longer, once they did.
     keeps_to_local: Option<bool>,
-    /// Why the model in use may not be sent a prompt, as the end of a sentence.
-    not_local: Option<String>,
+    /// Why the session takes no prompt, when it takes none.
+    held: Option<HeldPrompts>,
+    /// Whether the session is to open again for a key that came since it read its own.
+    has_new_key: bool,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -782,7 +790,8 @@ impl State {
             start_says: Vec::new(),
             settings_changed: false,
             keeps_to_local: None,
-            not_local: None,
+            held: None,
+            has_new_key: false,
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -1318,7 +1327,9 @@ impl State {
     /// Says that a try of a call to the model failed, and drops what it had sent.
     fn call_failed(&mut self, attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) {
         self.drop_streamed_reply();
-        self.notice(failed_call_words(attempt, failure, retry_in_ms));
+        let variable = profile_now(&self.lines).and_then(|now| variable_with_key(&now.model));
+        let words = failed_call_words(attempt, failure, retry_in_ms, variable);
+        self.notice(words);
     }
 
     /// Says that a call to the model was stopped, and drops what it had sent.
@@ -1833,6 +1844,8 @@ impl State {
             return;
         };
         let mut page = ModelPage::new(now.clone(), choices);
+        let held = self.held.as_ref().filter(|_| !self.has_new_key);
+        page.held = held.map(HeldPrompts::on_the_page);
         if matches!(&self.page, Some(Page::Models(before)) if before.shows_looked()) {
             page = page.with_looked();
         }
@@ -1909,20 +1922,12 @@ impl State {
     /// session that would get this key opens again with it, since it read the old one when it began.
     fn key_saved(&mut self, provider: &KnownProvider) -> String {
         let name = provider.name;
-        let now = profile_now(&self.lines)
-            .filter(|now| owner_of(provider).is_some_and(|owner| is_key_of(&owner, &now.model)));
-        let Some(now) = now else {
+        let owner = owner_of(provider);
+        let is_ours = |now: &Profile| owner.is_some_and(|owner| is_key_of(&owner, &now.model));
+        if !profile_now(&self.lines).is_some_and(is_ours) {
             return format!("The key for {name} is saved.");
-        };
-        if self.picked.is_none() {
-            self.picked = Some(Box::new(Picked {
-                profile: now.clone(),
-                agreed: None,
-                counts: PickedFor::ThisSession,
-                prices: None,
-                window_tokens: None,
-            }));
         }
+        self.has_new_key = true;
         format!("The key for {name} is saved, and this session uses it from its next prompt on.")
     }
 
@@ -1937,9 +1942,11 @@ impl State {
     fn go_on_with(&mut self, picked: Box<Picked>) {
         if self.busy_with().is_some() || self.cut_off.is_some() {
             let id = plain(&picked.profile.model.id);
-            self.note = Some(format!(
-                "{id} takes over when Halter is done with this prompt."
-            ));
+            self.note = Some(if self.cut_off.is_some() {
+                format!("{id} takes over once the prompt that was cut off has ended.")
+            } else {
+                format!("{id} takes over when Halter is done with this prompt.")
+            });
         }
         self.picked = Some(picked);
     }
@@ -2487,6 +2494,10 @@ impl State {
         control: bool,
         ends_armed: bool,
     ) -> Option<Action> {
+        if let Some(replaced_by) = self.gives_way_to() {
+            self.note = Some(replaced_by.under_way().to_owned());
+            return None;
+        }
         if code == KeyCode::Enter && self.may_not_be_sent() {
             return None;
         }
@@ -2758,41 +2769,51 @@ impl State {
         }
     }
 
-    /// Allows only local models from now on, or no longer. `not_local` is why the one in use is none
-    /// while only those are allowed, and with it the session takes no prompt.
-    pub(crate) fn keep_to_local_models(&mut self, on: bool, not_local: Option<String>) {
+    /// Allows only local models from now on, or no longer. `held` is why the session takes no prompt
+    /// then, if it takes none.
+    pub(crate) fn keep_to_local_models(&mut self, on: bool, held: Option<HeldPrompts>) {
         self.keeps_to_local = Some(on);
-        self.not_local = not_local;
+        self.held = held;
     }
 
-    /// Lets the session take no prompt while `not_local` says why its model is none that a policy file
-    /// allows. The page of models opens for it, unless the user picked another already.
-    pub(crate) fn hold_prompts(&mut self, not_local: Option<String>) {
-        self.not_local = not_local;
-        if self.picked.is_none()
-            && let Some(says) = self.says_not_local()
-        {
-            self.note = Some(says);
+    /// Lets the session take no prompt while `held` says why. The page of models opens for it, unless
+    /// the user picked another already.
+    pub(crate) fn hold_prompts(&mut self, held: Option<HeldPrompts>) {
+        self.held = held;
+        if self.picked.is_none() && self.held.is_some() {
             self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
         }
     }
 
-    /// Takes in what came of looking again where the model runs. When nothing keeps it from being
+    /// Takes in what came of looking again at the session's model. When nothing keeps it from being
     /// used, what the user wanted to send goes to it.
-    pub(crate) fn looked_again(&mut self, not_local: Option<String>) -> Option<Action> {
-        self.not_local = not_local;
-        self.note = self.says_not_local();
-        if self.not_local.is_some() {
+    pub(crate) fn looked_again(&mut self, held: Option<HeldPrompts>) -> Option<Action> {
+        self.still_held(held);
+        self.note = self.says_held();
+        if self.held.is_some() {
+            if self.cut_off.is_some() {
+                // The bar takes the place of the writing area, where /model would be typed.
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+            }
             return None;
         }
         self.take_key(KeyEvent::from(KeyCode::Enter))
     }
 
-    fn says_not_local(&self) -> Option<String> {
-        let why = plain(self.not_local.as_ref()?);
-        Some(format!(
-            "Only local models are allowed, and {why}. /model picks another."
-        ))
+    /// Takes in why the session takes no prompt as things are now, if it takes none.
+    pub(crate) fn still_held(&mut self, held: Option<HeldPrompts>) {
+        self.held = held;
+    }
+
+    /// Has the session open again once nothing runs, since a key for its model came after it read
+    /// its own.
+    pub(crate) fn takes_new_key(&mut self) {
+        self.has_new_key = true;
+        self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
+    }
+
+    fn says_held(&self) -> Option<String> {
+        self.held.as_ref().map(HeldPrompts::note)
     }
 
     /// Whether the user's file allows only local models in this session, which `began` so.
@@ -2800,13 +2821,13 @@ impl State {
         self.keeps_to_local.unwrap_or(began)
     }
 
-    /// Says why nothing can be sent to the model in use, where only local ones are allowed and it
-    /// is none, and has that looked at again, since its server may have started meanwhile.
+    /// Says why nothing can be sent to the session's model, when nothing can, and has that looked at
+    /// again, since a local model's server may have started meanwhile.
     fn may_not_be_sent(&mut self) -> bool {
-        if self.not_local.is_none() {
+        if self.held.is_none() {
             return false;
         }
-        self.note = self.says_not_local();
+        self.note = self.says_held();
         self.screen_action = Some(ScreenAction::Models(ModelsAsk::LookAgain));
         true
     }
@@ -2837,29 +2858,42 @@ impl State {
         if let Some(action) = self.due_for_files() {
             return Some(action);
         }
-        if !self.is_at_rest() || self.leaving {
+        if self.leaving || !self.can_open_again() {
             return None;
         }
-        if !self.joining.is_empty() {
-            self.wait_for(ReplacedBy::ThisOneWithMore);
-            return Some(Action::GiveMore(self.joining.clone()));
+        if self.cut_off.is_none() {
+            if !self.joining.is_empty() {
+                self.wait_for(ReplacedBy::ThisOneWithMore);
+                return Some(Action::GiveMore(self.joining.clone()));
+            }
+            if let Some(picked) = self.picked.take() {
+                self.wait_for(ReplacedBy::ThisOneWithAnotherModel);
+                return Some(Action::ChangeModel(picked));
+            }
         }
-        let picked = self.picked.take()?;
-        self.wait_for(ReplacedBy::ThisOneWithAnotherModel);
-        Some(Action::ChangeModel(picked))
+        if !std::mem::take(&mut self.has_new_key) {
+            return None;
+        }
+        self.wait_for(ReplacedBy::ThisOneWithItsKey);
+        Some(Action::UseNewKey)
     }
 
-    /// Whether the user is on the conversation and nothing runs or waits for an answer.
-    fn is_at_rest(&self) -> bool {
-        self.page.is_none() && self.cut_off.is_none() && self.busy_with().is_none()
+    /// Whether the user is on the conversation and nothing runs. A prompt that was cut off may
+    /// still wait for their answer, and that one keeps its model but can get its key.
+    fn can_open_again(&self) -> bool {
+        self.page.is_none() && self.busy_with().is_none()
     }
 
     /// What is about to take this session's place, also when it was picked a moment ago and not
     /// asked for yet.
     fn gives_way_to(&self) -> Option<ReplacedBy> {
-        let picked = self.picked.is_some() && self.is_at_rest();
+        let next = if self.picked.is_some() && self.cut_off.is_none() {
+            Some(ReplacedBy::ThisOneWithAnotherModel)
+        } else {
+            self.has_new_key.then_some(ReplacedBy::ThisOneWithItsKey)
+        };
         self.replaced_by
-            .or(picked.then_some(ReplacedBy::ThisOneWithAnotherModel))
+            .or_else(|| next.filter(|_| self.can_open_again()))
     }
 
     /// Leaves Halter.
@@ -2889,6 +2923,7 @@ impl State {
                 self.joining.clear();
                 "This session goes on without what you turned on in /settings"
             }
+            Some(ReplacedBy::ThisOneWithItsKey) => "This session could not get its new key",
             Some(ReplacedBy::ThisOneWithAnotherModel) => "This session keeps its model",
         };
         self.note = None;
@@ -2905,8 +2940,11 @@ impl State {
     /// The state for the session that takes this one's place: the look of the screen, the text
     /// being written and the texts sent before stay, and the conversation begins empty.
     pub(crate) fn for_the_next_session(self) -> State {
-        // The model is for this session alone, which stays when it is only given more.
-        let same_session = self.replaced_by == Some(ReplacedBy::ThisOneWithMore);
+        // The model is for this session alone, which stays when it is only given more or its key.
+        let same_session = matches!(
+            self.replaced_by,
+            Some(ReplacedBy::ThisOneWithMore | ReplacedBy::ThisOneWithItsKey)
+        );
         let mut next = State {
             writing: self.writing,
             sent: self.sent,
@@ -3665,8 +3703,14 @@ fn missing_pictures_words(count: usize) -> String {
     format!("The saved {copies} changed. The model gets a line that says so instead.")
 }
 
-/// What a failed model call notice says: why, and what happens next.
-fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u64>) -> String {
+/// What a failed model call notice says: why, and what happens next. `variable` is where the
+/// model's key comes from, when that is the environment.
+fn failed_call_words(
+    attempt: u32,
+    failure: &ModelFailure,
+    retry_in_ms: Option<u64>,
+    variable: Option<&str>,
+) -> String {
     let why = failure.to_string();
     match retry_in_ms {
         Some(wait) => format!(
@@ -3674,8 +3718,41 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
             wait.div_ceil(1000),
             attempt + 1
         ),
-        None => format!("The model call failed: {why}."),
+        None => format!(
+            "The model call failed: {why}. {}",
+            what_helps(failure, variable)
+        ),
     }
+}
+
+/// What the user can do about a call that is not tried again. A key in the environment `variable`
+/// comes before one that is saved, so saving another would change nothing.
+fn what_helps(failure: &ModelFailure, variable: Option<&str>) -> String {
+    let helps = match failure {
+        ModelFailure::AuthFailed => {
+            return match variable {
+                Some(name) => format!(
+                    "The key comes from {}. Change it there and start Halter again, or pick \
+                     another model with /model.",
+                    plain(name)
+                ),
+                None => "/model takes another key or picks another model.".to_owned(),
+            };
+        }
+        ModelFailure::RateLimited { .. }
+        | ModelFailure::Overloaded
+        | ModelFailure::ServerError
+        | ModelFailure::ConnectionLost
+        | ModelFailure::Stalled
+        | ModelFailure::QuotaExhausted
+        | ModelFailure::ModelNotFound { .. }
+        | ModelFailure::CertificateRejected { .. }
+        | ModelFailure::BadRequest { .. }
+        | ModelFailure::UnexpectedStatus { .. }
+        | ModelFailure::BadReply { .. } => "/model picks another model.",
+        ModelFailure::ContextTooLong => "/model can pick one with a larger context window.",
+    };
+    helps.to_owned()
 }
 
 /// How much of the time between `before` and `line`, which follows it, was no time of the
@@ -3778,6 +3855,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::stored_keys::MissingKey;
     use crate::ui::item_lines::conversation_lines;
     use crate::ui::layout::Layout;
     use crate::ui::note_words::made_up_notes;
@@ -7196,21 +7274,91 @@ mod tests {
         assert_eq!(state.take_key_answer(known("DeepSeek"), Ok(())), None);
         let note = state.note.clone().unwrap();
         assert!(note.contains("this session uses it"), "{note}");
-        let Some(Action::ChangeModel(again)) = state.due() else {
-            panic!("the session opens again");
-        };
-        assert_eq!(again.profile, made_up_choices().used[0].profile);
-        assert_eq!(again.counts, PickedFor::ThisSession);
+        // Picking the model it has already changes nothing of that.
+        let same = made_up_choices().used[0].profile.clone();
+        state.pick(Box::new(Picked {
+            profile: same,
+            agreed: None,
+            counts: PickedFor::ThisSession,
+            prices: None,
+            window_tokens: None,
+        }));
+        typed(&mut state, "go");
+        assert_eq!(state.take_key(enter()), None, "it would go to the old one");
+        assert_eq!(state.due(), Some(Action::UseNewKey));
+        assert_eq!(state.due(), None);
+        let next = state.for_the_next_session();
+        assert_eq!(written(&next), "go");
 
         // A model that waits for the end of the prompt gets the new key too.
         let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
         state.show_models(made_up_choices(), Some("claude"));
         state.take_key_answer(known("DeepSeek"), Ok(()));
+        assert_eq!(state.due(), None);
         state.take_event(prompt_ended(3, "00:01.000"));
         let Some(Action::ChangeModel(picked)) = state.due() else {
             panic!("the picked model is still asked for");
         };
         assert_eq!(picked.profile.model.id, "claude-example-5");
+        // The key is still new when the model could not be changed.
+        state.not_replaced("made up");
+        assert_eq!(state.due(), Some(Action::UseNewKey));
+        state.not_replaced("made up");
+        assert_eq!(state.replaced_by, None);
+    }
+
+    #[test]
+    fn a_prompt_that_was_cut_off_gets_the_key_and_keeps_its_model() {
+        let mut state = opened_again(vec![
+            session_started(),
+            changed_to(1, "00:00.000", &made_up_choices().used[0].profile),
+            prompt_started(2, "00:00.000", "go"),
+        ]);
+        let missing = MissingKey {
+            model: "deepseek-flash".to_owned(),
+            variable: "MADE_UP".to_owned(),
+            why: "MADE_UP is not set".to_owned(),
+            can_be_added: true,
+        };
+        let held = Some(HeldPrompts::NoKey(missing));
+        state.hold_prompts(held.clone());
+        state.screen_action = None;
+
+        // The page where a key is added is one key away from the bar.
+        assert_eq!(state.take_key(enter()), None);
+        let asked = state.screen_action.take();
+        assert_eq!(asked, Some(ScreenAction::Models(ModelsAsk::LookAgain)));
+        assert_eq!(state.looked_again(held), None);
+        let asked = state.screen_action.take();
+        assert_eq!(asked, Some(ScreenAction::Models(ModelsAsk::Show(None))));
+        state.show_models(made_up_choices(), None);
+        let says_held = |state: &State| match &state.page {
+            Some(Page::Models(page)) => page.held.is_some(),
+            _ => panic!("the page of models is there"),
+        };
+        assert!(says_held(&state));
+
+        state.page = None;
+        state.go_on_with(Box::new(Picked {
+            profile: made_up_choices().used[1].profile.clone(),
+            agreed: None,
+            counts: PickedFor::ThisSession,
+            prices: None,
+            window_tokens: None,
+        }));
+        assert_eq!(state.due(), None, "the prompt keeps its model");
+        state.show_models(made_up_choices(), None);
+        state.takes_new_key();
+        state.show_models(made_up_choices(), None);
+        assert!(!says_held(&state));
+        assert_eq!(state.due(), None, "the page is open");
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.take_key(enter()).is_none());
+        assert_eq!(state.screen_action, None);
+        assert_eq!(state.due(), Some(Action::UseNewKey));
+        assert!(state.take_key(enter()).is_none(), "it is closing");
+        let next = state.for_the_next_session();
+        assert!(next.picked.is_some(), "the picked model comes after it");
     }
 
     #[test]
@@ -8122,7 +8270,9 @@ mod tests {
     fn a_cut_off_prompt_is_not_carried_on_with_a_model_that_may_not_be_used() {
         let mut state = State::new();
         state.show_earlier(&rewound_lines(13));
-        state.hold_prompts(Some("example-1 runs elsewhere".to_owned()));
+        state.hold_prompts(Some(HeldPrompts::NotLocal {
+            why: "example-1 runs elsewhere".to_owned(),
+        }));
         state.screen_action = None;
         state.note = None;
         assert_eq!(state.take_key(enter()), None);
@@ -8974,5 +9124,23 @@ mod tests {
 
         assert_eq!(state.file_list(), None);
         assert_eq!(state.named_files(), Vec::<&NamedFile>::new());
+    }
+
+    #[test]
+    fn a_call_that_is_given_up_says_what_helps() {
+        let words = |failure| failed_call_words(5, &failure, None, None);
+        let refused = words(ModelFailure::AuthFailed);
+        assert!(
+            refused.ends_with("/model takes another key or picks another model."),
+            "{refused}"
+        );
+        let busy = words(ModelFailure::Overloaded);
+        assert!(busy.ends_with("/model picks another model."), "{busy}");
+        let retried = failed_call_words(1, &ModelFailure::Overloaded, Some(1000), None);
+        assert!(!retried.contains("/model"), "{retried}");
+        let in_shell = failed_call_words(5, &ModelFailure::AuthFailed, None, Some("MADE_UP"));
+        let says = "The key comes from MADE_UP. Change it there and start Halter again, or pick \
+                    another model with /model.";
+        assert!(in_shell.ends_with(says), "{in_shell}");
     }
 }

@@ -1668,11 +1668,13 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::held_prompts::HeldPrompts;
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
     use crate::skill_commands::SkillCommand;
+    use crate::stored_keys::MissingKey;
     use crate::ui::changes_page::tests::some_changes;
     use crate::ui::glyphs::Glyphs;
     use crate::ui::key_names::MAC;
@@ -3979,6 +3981,22 @@ mod tests {
         press(&mut state, KeyCode::Enter);
         for (size, columns, rows) in sizes {
             let name = format!("model-replace-key{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
+    fn a_session_without_its_key_shows_the_models_and_why() {
+        let mut state = on_the_page_of(made_up_choices(), "/model");
+        state.hold_prompts(Some(HeldPrompts::NoKey(MissingKey {
+            model: "deepseek-flash".to_owned(),
+            variable: "EXAMPLE_API_KEY".to_owned(),
+            why: "the profile's key variable EXAMPLE_API_KEY is not set".to_owned(),
+            can_be_added: true,
+        })));
+        state.show_models(made_up_choices(), None);
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-no-key{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }

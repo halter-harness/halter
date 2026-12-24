@@ -30,6 +30,7 @@ use crate::listed_skills::ListedSkill;
 use crate::server_config::ServerConfig;
 use crate::server_review::{OfferingServer, ReadServer, Started};
 use crate::server_setup::{Found, NewServer};
+use crate::stored_keys::MissingKey;
 use crate::ui::checkpoint_words::{WHAT_THEY_DO, why_off};
 use crate::ui::gate_question::{SETTLE, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, plain, wrap};
@@ -219,6 +220,8 @@ pub(crate) struct InForce {
     pub(crate) when_asked_is_a_flag: bool,
     /// The model that answers for the user, when one does.
     pub(crate) reviewer: Option<ModelSettings>,
+    /// The key of its model, when that was nowhere as the session opened.
+    pub(crate) no_key: Option<MissingKey>,
     /// Why the session takes no checkpoints, when it doesn't.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
@@ -2153,6 +2156,7 @@ pub(crate) mod tests {
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,
             reviewer: None,
+            no_key: None,
             checkpoints_off: None,
             keep_days: 30,
             only_local: OnlyLocal::default(),
@@ -2413,6 +2417,7 @@ pub(crate) mod tests {
         let flags = InForce {
             when_asked_is_a_flag: true,
             reviewer: None,
+            no_key: None,
             checkpoints_off: Some(CheckpointsOff::Flag),
             ..in_force()
         };

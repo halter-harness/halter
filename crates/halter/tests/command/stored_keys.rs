@@ -7,9 +7,9 @@ use crate::model_server::{ModelServer, text};
 use crate::scratch::{Scratch, last_error_line, output};
 
 const TASK: &str = "Say done.";
-const STORED: &str = "stored-key-not-real";
+pub(crate) const STORED: &str = "stored-key-not-real";
 
-fn store_a_key_for(url: &str, scratch: &Scratch) {
+pub(crate) fn store_a_key_for(url: &str, scratch: &Scratch) {
     let owner = KeyOwner::Address(KeyAddress::of(url).unwrap());
     KeyStore::in_a_file(&scratch.path().join("home/.halter"))
         .add(&owner, STORED)
