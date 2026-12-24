@@ -169,6 +169,8 @@ pub(crate) enum News {
     },
     /// A picture was opened in the user's viewer, or the user is told this.
     PictureOpened(Result<(), String>),
+    /// The project is on this branch now, or on none.
+    BranchSwitched(Option<String>),
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -184,9 +186,9 @@ const BELL: &[u8] = b"\x07";
 /// Runs the screen until the session has ended, which is when `events` closes, and leaves in
 /// `state` what the screen showed last.
 ///
-/// Keys go to the state, and what they ask of the session goes to `actions`. The screen never
-/// waits on the session, and the session never waits on the screen. Returns the error of a
-/// terminal that failed, as one that was closed does.
+/// Keys go to the state, and what they ask of the session goes to `actions`. The branch in
+/// `facts` follows the news of it. The screen never waits on the session, and the session never
+/// waits on the screen. Returns the error of a terminal that failed, as one that was closed does.
 #[expect(
     clippy::too_many_arguments,
     reason = "the screen's own thread gets everything it uses here, once"
@@ -194,7 +196,7 @@ const BELL: &[u8] = b"\x07";
 pub(crate) fn run_screen(
     screen: &mut Screen,
     state: &mut State,
-    facts: &Facts,
+    facts: &mut Facts,
     keys: &KeyNames,
     handover: &Handover,
     clock: &impl Clock,
@@ -222,6 +224,7 @@ pub(crate) fn run_screen(
                         }
                         News::PictureOpened(Ok(())) => {}
                         News::PictureOpened(Err(why)) => state.picture_not_opened(why),
+                        News::BranchSwitched(branch) => facts.branch = branch,
                     }
                     changed = true;
                     do_screen_action(screen, state, facts, handover, clock, actions)?;
