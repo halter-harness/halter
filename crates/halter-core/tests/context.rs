@@ -835,28 +835,84 @@ fn last_prompt_sent(lines: &[Line]) -> String {
     }
 }
 
-#[test]
-fn a_prompt_says_which_skills_were_switched_since_the_one_before_it_on_its_branch() {
-    let skill = |name: &str, pin: &str| OfferedSkill {
+/// A made-up skill of the user, in the version whose hash repeats `pin`.
+fn skill(name: &str, pin: &str) -> OfferedSkill {
+    OfferedSkill {
         name: name.to_owned(),
         description: format!("Does {name}."),
         from: SkillPlace::Home,
         pin_sha256: pin.repeat(64),
-    };
-    let (changelog, pdf, release) = (
-        skill("changelog", "a"),
-        skill("pdf", "b"),
-        skill("release", "c"),
-    );
+    }
+}
+
+/// The start of a session that has `skills`.
+fn started_with(skills: Vec<OfferedSkill>) -> Vec<Line> {
     let mut lines = fixture();
     lines.truncate(1);
     let Entry::SessionStarted(manifest) = &mut lines[0].entry else {
         panic!("line 0 is the manifest");
     };
     manifest.extensions = Some(Extensions {
-        skills: vec![changelog.clone(), pdf.clone()],
+        skills,
         ..Extensions::default()
     });
+    lines
+}
+
+#[test]
+fn the_manifest_of_now_holds_each_skill_in_the_version_the_session_got_last() {
+    let mut lines = started_with(vec![skill("changelog", "a"), skill("pdf", "b")]);
+    let skills = |lines: &[Line]| manifest_now(lines).unwrap().extensions.unwrap().skills;
+    assert_eq!(skills(&lines), [skill("changelog", "a"), skill("pdf", "b")]);
+
+    let (pdf, release) = (skill("pdf", "d"), skill("release", "c"));
+    push(&mut lines, switched(&[(&release, true), (&pdf, true)]));
+    let now = [skill("changelog", "a"), pdf, release.clone()];
+    assert_eq!(skills(&lines), now);
+
+    // One that is off is still one the session was given.
+    push(&mut lines, switched(&[(&release, false)]));
+    assert_eq!(skills(&lines), now);
+}
+
+#[test]
+fn a_resume_that_can_not_use_every_skill_tells_the_model_which_are_gone() {
+    let (changelog, pdf) = (skill("changelog", "a"), skill("pdf", "b"));
+    let mut lines = started_with(vec![changelog, pdf.clone()]);
+    let resumed = fixture()
+        .into_iter()
+        .map(|line| line.entry)
+        .find(|entry| matches!(entry, Entry::SessionResumed { .. }));
+    let mut resumed = resumed.expect("the made-up session was resumed");
+    let Entry::SessionResumed { skills, .. } = &mut resumed else {
+        panic!("it is a resume");
+    };
+    *skills = Some(vec![pdf]);
+    push(&mut lines, prompt(1, "one"));
+    push(
+        &mut lines,
+        reply(
+            StopReason::EndTurn,
+            vec![Block::Text {
+                text: "1".to_owned(),
+            }],
+        ),
+    );
+    push(&mut lines, resumed);
+    push(&mut lines, prompt(2, "two"));
+
+    let sent = last_prompt_sent(&lines);
+    assert!(sent.contains("can't use them: changelog.\n"), "{sent}");
+}
+
+#[test]
+fn a_prompt_says_which_skills_were_switched_since_the_one_before_it_on_its_branch() {
+    let (changelog, pdf, release) = (
+        skill("changelog", "a"),
+        skill("pdf", "b"),
+        skill("release", "c"),
+    );
+    let mut lines = started_with(vec![changelog.clone(), pdf.clone()]);
     let said = |text: &str| {
         reply(
             StopReason::EndTurn,
