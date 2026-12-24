@@ -86,7 +86,7 @@ pub(crate) struct Facts {
     pub(crate) folder: String,
     /// The workspace, where the path of a script file the gate's question names starts.
     pub(crate) workspace: PathBuf,
-    /// The workspace's git branch, if it is in a repository.
+    /// The workspace's git branch as last read, if it is in a repository.
     pub(crate) branch: Option<String>,
     /// The session's id.
     pub(crate) session_id: String,
