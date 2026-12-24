@@ -56,8 +56,8 @@ fn beside(workspace: &Path, writable: &[PathBuf], changed_since: (i64, i64)) -> 
 /// A folder with the script `run.sh` and the file `util.sh`.
 fn with_a_script() -> Folder {
     let workspace = folder();
-    fs::write(workspace.join("run.sh"), ". ./util.sh\n").unwrap();
-    fs::write(workspace.join("util.sh"), "true\n").unwrap();
+    fs::write(workspace.join("run.sh"), ". ./util.sh\n").expect("the folder is writable");
+    fs::write(workspace.join("util.sh"), "true\n").expect("the folder is writable");
     workspace
 }
 
@@ -70,17 +70,17 @@ fn make_pipe(path: &Path) {
 /// get their times from moves in steps of some milliseconds.
 fn next_time_of_change(before: &Path) {
     let changed = |path: &Path| {
-        let details = fs::symlink_metadata(path).unwrap();
+        let details = fs::symlink_metadata(path).expect("the file is there");
         (details.ctime(), details.ctime_nsec())
     };
     let elsewhere = folder();
     let probe = elsewhere.join("probe");
     loop {
-        fs::write(&probe, "").unwrap();
+        fs::write(&probe, "").expect("the folder is writable");
         if changed(&probe) > changed(before) {
             break;
         }
-        fs::remove_file(&probe).unwrap();
+        fs::remove_file(&probe).expect("the probe is there");
     }
 }
 
