@@ -15,7 +15,7 @@ use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
 use crate::models_here::Looked;
-use crate::only_local::port_here;
+use crate::only_local::is_reached_here;
 
 /// Where the key of a provider comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,7 +167,7 @@ impl ModelChoices {
         self.keys_to_add = KeysToAdd::default();
         self.providers.retain(|it| it.key == KeyPlace::NotNeeded);
         self.used
-            .retain(|choice| port_here(&choice.profile.model).is_some());
+            .retain(|choice| is_reached_here(&choice.profile.model));
         let listed = self.providers.iter_mut().flat_map(|it| &mut it.models);
         for choice in self.used.iter_mut().chain(listed) {
             if let Some(here) = &mut choice.on_this_machine

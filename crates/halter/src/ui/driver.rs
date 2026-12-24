@@ -18,7 +18,9 @@ use halter_core::event::SessionChange;
 use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
 use halter_core::notes::NoteAnswer;
-use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
+use halter_core::policy::{
+    ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
+};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::saved_model::Saved;
@@ -26,6 +28,7 @@ use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
 use halter_core::skills::Skill;
 use halter_core::tool_word::ToolWord;
+use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -47,7 +50,7 @@ use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
 use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
-use crate::only_local::why_not_local;
+use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -292,7 +295,8 @@ fn do_screen_action(
             },
         },
         ScreenAction::Models(ask) => {
-            do_with_models(screen, state, facts, handover, clock.now(), ask)?;
+            let asked = do_with_models(screen, state, facts, handover, clock.now(), ask)?;
+            ask_the_session(actions, asked);
         }
         ScreenAction::KeepAnswer(choice) => {
             state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
@@ -300,10 +304,7 @@ fn do_screen_action(
         ScreenAction::Settings(ask) => match &handover.policy {
             Some(policy) => {
                 let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
-                if let Some(action) = changed {
-                    // The send fails only once the session has ended, as in `run_screen`.
-                    let _ = actions.blocking_send(action);
-                }
+                ask_the_session(actions, changed);
             }
             None => {
                 state.note = Some(
@@ -327,7 +328,32 @@ fn do_screen_action(
     Ok(())
 }
 
-/// Does what a key asked of the models that Halter can work with.
+/// Makes `change` in the user's policy file, as [`PolicySettings::change`] does. It doesn't ask for
+/// local models only while a hosted reviewer answers in the open session, where `answers` does, or
+/// in new ones.
+fn change_setting(
+    settings: &PolicySettings,
+    shown: &Policy,
+    change: &PolicyChange,
+    answers: WhenAsked,
+    clock: &impl Clock,
+) -> Result<ChangeOutcome, String> {
+    if *change == PolicyChange::OnlyLocal(true) {
+        settings.check_reviewer_is_local(shown, answers, clock)?;
+    }
+    settings.change(shown, change, clock)
+}
+
+/// Asks `action` of the session, if there is one to ask.
+fn ask_the_session(actions: &Sender<Action>, action: Option<Action>) {
+    if let Some(action) = action {
+        // The send fails only once the session has ended, as in `run_screen`.
+        let _ = actions.blocking_send(action);
+    }
+}
+
+/// Does what a key asked of the models that Halter can work with, and returns what the session is
+/// asked for it, if anything.
 fn do_with_models(
     screen: &mut Screen,
     state: &mut State,
@@ -335,7 +361,7 @@ fn do_with_models(
     handover: &Handover,
     now: Timestamp,
     ask: ModelsAsk,
-) -> io::Result<()> {
+) -> io::Result<Option<Action>> {
     match ask {
         ModelsAsk::Show(name) => find_models(state, facts, handover, now, name.as_deref()),
         ModelsAsk::Keep => state.note = Some(kept_for_new_sessions(state, handover)),
@@ -351,8 +377,13 @@ fn do_with_models(
         ModelsAsk::TestKey(of, key) => {
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
+        ModelsAsk::LookAgain => {
+            let only_local = in_force_now(state, facts, handover).only_local;
+            let why = why_this_one_waits(only_local, state);
+            return Ok(state.looked_again(why));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Stores the key that its provider has answered about, when it takes it, and shows that
@@ -560,7 +591,7 @@ fn do_with_settings(
             said = show_from_the_page(screen, state, handover, ask)?;
         }
         SettingsAsk::Change(shown, change) => {
-            let answer = settings.change(&shown, &change, clock);
+            let answer = change_setting(settings, &shown, &change, in_force.when_asked, clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
             (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
             in_force = in_force_now(state, facts, handover);
@@ -1187,15 +1218,20 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
     join(Addition::WebSearch, on, state, in_force)
 }
 
+/// Why the session's own model may take no prompt while `only_local` holds, as the end of a sentence.
+fn why_this_one_waits(only_local: OnlyLocal, state: &State) -> Option<String> {
+    let now = profile_now(state.lines())?;
+    why_prompts_wait(only_local, &now.model)
+}
+
 /// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
 /// with it, and on a hosted model it takes no prompt until another is picked.
 fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
-    let not_local = if on || in_force.only_local.by_project {
-        profile_now(state.lines()).and_then(|now| why_not_local(&now.model))
-    } else {
-        None
+    let only_local = OnlyLocal {
+        by_user: on,
+        ..in_force.only_local
     };
-    state.keep_to_local_models(on, not_local);
+    state.keep_to_local_models(on, why_this_one_waits(only_local, state));
     if on {
         switch_search_here(false, state, in_force)
     } else {
@@ -1709,5 +1745,32 @@ mod tests {
         assert_eq!(nothing, SwitchedHere::Not);
         let sent = press(&mut state, KeyCode::Enter);
         assert_eq!(sent, Some(Action::Send("a".to_owned())));
+    }
+
+    #[test]
+    fn a_prompt_that_was_held_back_goes_once_the_model_is_known_to_run_here() {
+        let press = |state: &mut State, code| {
+            state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
+        };
+        let ask = Some(ScreenAction::Models(ModelsAsk::LookAgain));
+        let why = |why: &str| Some(why.to_owned());
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.hold_prompts(why("no server answers on port 8000"));
+        press(&mut state, KeyCode::Char('a'));
+
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        assert_eq!(state.screen_action.take(), ask);
+        assert_eq!(state.looked_again(why("example runs elsewhere")), None);
+        let note =
+            "Only local models are allowed, and example runs elsewhere. /model picks another.";
+        assert_eq!(state.note.as_deref(), Some(note));
+        assert_eq!(state.screen_action.take(), None);
+
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        assert_eq!(state.screen_action.take(), ask);
+        let sent = state.looked_again(None);
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+        assert_eq!(state.note, None);
     }
 }

@@ -34,7 +34,7 @@ use crate::grant_warning::{grant_warning, unhidden_warning, warn_of_grants, warn
 use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals_for_a_resume;
-use crate::only_local::check_is_local;
+use crate::only_local::check_unless_at_the_terminal;
 use crate::os_sandbox::{
     SandboxPlaces, checked_sandbox, clear_left_stand_ins, hidden_values, make_session_temp,
     remove_session_temp, workspace_access,
@@ -205,7 +205,8 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         no_checkpoints,
         caps,
     } = asked;
-    let prepared = prepare_before_opening(sessions_dir, session_id, granted, prepare_to_run)?;
+    let prepare_to_run = prepare_where(person.clone());
+    let prepared = prepare_before_opening(sessions_dir, session_id, granted, &prepare_to_run)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         who_answers(when_asked, policy, setting_of(sandbox), &person, now)
@@ -242,15 +243,12 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(no_checkpoints, &policy, workspace, os_sandbox.as_ref());
     let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
+    let fallback = reviewer.as_ref().map(|reviewer| reviewer.fallback);
     let web = web_tools_for_a_resume(
         &policy,
         os_sandbox.as_ref(),
         &stopped,
-        AskingAboutSearch::in_a_session(
-            &person,
-            when_asked,
-            reviewer.as_ref().map(|reviewer| reviewer.fallback),
-        ),
+        AskingAboutSearch::in_a_session(&person, when_asked, fallback),
         decision.as_ref(),
     );
     let own = own_tools(
@@ -300,19 +298,18 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
     })
 }
 
-/// Does what [`prepare`] does for a session that goes on, and fails when the policy allows only models
-/// that run on this machine and the session of `lines` is on another.
-fn prepare_to_run(
-    manifest: &Manifest,
-    lines: &[Line],
-    sessions_dir: &Path,
-    granted: &[String],
-) -> Result<Prepared, Outcome> {
-    let prepared = prepare(manifest, lines, sessions_dir, granted)?;
-    if let Some(profile) = profile_now(lines) {
-        check_is_local(prepared.0.only_local, &profile.model)?;
+/// What does as [`prepare`] does for a session that goes on. It fails when the policy allows only
+/// models that run on this machine, the session is on another and `person` can't pick one.
+fn prepare_where(
+    person: PersonAt,
+) -> impl Fn(&Manifest, &[Line], &Path, &[String]) -> Result<Prepared, Outcome> {
+    move |manifest, lines, sessions_dir, granted| {
+        let prepared = prepare(manifest, lines, sessions_dir, granted)?;
+        if let Some(profile) = profile_now(lines) {
+            check_unless_at_the_terminal(prepared.0.only_local, &profile.model, &person)?;
+        }
+        Ok(prepared)
     }
-    Ok(prepared)
 }
 
 /// The model that line 0 names, at the endpoint it names, so the session carries on as it began.

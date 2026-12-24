@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
+use halter_core::person_at::PersonAt;
 use halter_core::policy::OnlyLocal;
 use halter_core::profile::ModelSettings;
 use halter_core::server_url::ServerUrl;
-use halter_models::{LocalServer, LocalServerKind, local_servers};
+use halter_models::{LocalServer, LocalServerKind, local_server_at};
 
 use crate::exit::Outcome;
 
@@ -29,6 +30,28 @@ pub(crate) fn check_is_local(only_local: OnlyLocal, model: &ModelSettings) -> Re
     }
 }
 
+/// Fails as [`check_is_local`] does for a session where nobody can pick another model. At Halter's
+/// own terminal somebody can, so there the session opens and takes no prompt for the same reason,
+/// which [`why_prompts_wait`] gives.
+pub(crate) fn check_unless_at_the_terminal(
+    only_local: OnlyLocal,
+    model: &ModelSettings,
+    person: &PersonAt,
+) -> Result<(), Outcome> {
+    match person {
+        PersonAt::Terminal => Ok(()),
+        PersonAt::Nowhere | PersonAt::Editor(_) | PersonAt::PerhapsEditor(_) => {
+            check_is_local(only_local, model)
+        }
+    }
+}
+
+/// Why a session on `model` may take no prompt while a policy file asks for `only_local`, as the end
+/// of a sentence, or none when it may. Asks the server as [`check_is_local`] does.
+pub(crate) fn why_prompts_wait(only_local: OnlyLocal, model: &ModelSettings) -> Option<String> {
+    only_local.is_on().then(|| why_not_local(model)).flatten()
+}
+
 /// The policy file that asks for it, as a sentence names it. The project's comes first, since the
 /// user's own file can't lift that one.
 pub(crate) fn whose_file(only_local: OnlyLocal) -> &'static str {
@@ -42,11 +65,11 @@ pub(crate) fn whose_file(only_local: OnlyLocal) -> &'static str {
 /// Why `model` is not known to run on this machine, as the end of a sentence, or none when it is. A
 /// server that Halter can't see through counts as local, since the user chose it. Asks the server
 /// as [`check_is_local`] does.
-pub(crate) fn why_not_local(model: &ModelSettings) -> Option<String> {
-    let Some(port) = port_here(model) else {
+fn why_not_local(model: &ModelSettings) -> Option<String> {
+    let Some((address, port)) = address_here(model) else {
         return Some(format!("{} runs elsewhere", model.id));
     };
-    match server_on(port) {
+    match server_at(&address) {
         Ok(server) => why_not_on(server.as_ref(), port, &model.id),
         Err(why) => Some(format!(
             "Halter can't ask the server of {}: {why}",
@@ -55,20 +78,27 @@ pub(crate) fn why_not_local(model: &ModelSettings) -> Option<String> {
     }
 }
 
-/// The port of this machine that `model` is reached on, or none for one that runs elsewhere.
-pub(crate) fn port_here(model: &ModelSettings) -> Option<u16> {
-    let address = ServerUrl::parse(model.base_url.as_deref()?).ok()?;
-    address.loopback_port()
+/// Whether `model` is reached on this machine. Its server may still send it on.
+pub(crate) fn is_reached_here(model: &ModelSettings) -> bool {
+    address_here(model).is_some()
 }
 
-/// The server on `port`, or none when nothing there lists its models.
-fn server_on(port: u16) -> Result<Option<LocalServer>, String> {
+/// The address and the port on this machine that `model` is reached on, or none for one that runs
+/// elsewhere.
+fn address_here(model: &ModelSettings) -> Option<(ServerUrl, u16)> {
+    let address = ServerUrl::parse(model.base_url.as_deref()?).ok()?;
+    let port = address.loopback_port()?;
+    Some((address, port))
+}
+
+/// The server at `address`, or none when nothing answers there.
+fn server_at(address: &ServerUrl) -> Result<Option<LocalServer>, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
-    let servers = runtime.block_on(local_servers(&[port], WAIT));
-    Ok(servers.map_err(|error| error.to_string())?.pop())
+    let server = runtime.block_on(local_server_at(address, WAIT));
+    server.map_err(|error| error.to_string())
 }
 
 /// Why the model `id` of `server`, which was asked on `port`, is not known to run on this machine.
@@ -77,7 +107,7 @@ fn server_on(port: u16) -> Result<Option<LocalServer>, String> {
 fn why_not_on(server: Option<&LocalServer>, port: u16, id: &str) -> Option<String> {
     let Some(server) = server else {
         return Some(format!(
-            "no server on port {port} says where {id} runs. Start the server first"
+            "no server answers on port {port}. Start the one that runs {id} first"
         ));
     };
     // Ollama takes a name without a tag for its latest version.
@@ -150,7 +180,10 @@ mod tests {
             assert_eq!(why_not_on(Some(&server), 8000, id).as_deref(), why, "{id}");
         }
         let silent = why_not_on(None, 8000, "example-coder").unwrap();
-        assert!(silent.contains("no server on port 8000"), "{silent}");
+        assert!(
+            silent.contains("no server answers on port 8000"),
+            "{silent}"
+        );
     }
 
     #[test]

@@ -45,7 +45,7 @@ fn is_on_this_machine(url: &Url) -> bool {
         || host
             .trim_matches(['[', ']'])
             .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .is_ok_and(|address| address.is_loopback() || address.is_unspecified())
 }
 
 fn builder() -> reqwest::ClientBuilder {
@@ -213,6 +213,7 @@ mod tests {
             "http://127.0.0.1:8000",
             "http://127.1",
             "https://[::1]:8443/v1",
+            "http://0.0.0.0:8000",
         ] {
             assert!(is_here(here), "{here}");
         }

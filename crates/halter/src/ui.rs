@@ -109,6 +109,7 @@ use crate::model_choices::{Picked, PickedFor};
 use crate::models_here::models_here;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
+use crate::only_local::why_prompts_wait;
 use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
@@ -359,6 +360,8 @@ struct Begins {
     in_place_of: Vec<String>,
     /// Warnings found before the session started, which the screen shows first.
     start_notices: Vec<String>,
+    /// Why its model may not be sent a prompt, as the end of a sentence.
+    not_local: Option<String>,
     /// What there is to show of it already.
     before: Before,
     /// The user's notes about the project, or why there is nowhere to keep them.
@@ -682,6 +685,7 @@ fn ready_again(
     );
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
+    let not_local = why_prompts_wait(setup.policy.only_local, &settings);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -696,6 +700,7 @@ fn ready_again(
         begins: Begins {
             in_place_of: Vec::new(),
             start_notices,
+            not_local,
             before: Before::Earlier(earlier),
             notes,
             public_hosts,
@@ -843,6 +848,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
     let hooks = setup.hooks.clone();
     let settings = setup.profile.model.clone();
+    let not_local = why_prompts_wait(setup.policy.only_local, &settings);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -858,6 +864,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             // Printed before the screen is taken over, they would be hidden at once, so the
             // session shows them as its first notices.
             start_notices: notices,
+            not_local,
             before: Before::Nothing,
             notes,
             public_hosts,
@@ -1519,6 +1526,7 @@ fn show_session(
         drawn.state.start_says = begins.in_place_of;
     }
     drawn.state.add_notices(begins.start_notices);
+    drawn.state.hold_prompts(begins.not_local);
     let thread = thread::spawn(move || {
         driver::run_screen(
             &mut drawn.screen,

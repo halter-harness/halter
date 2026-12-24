@@ -6,6 +6,7 @@ use serde_json::json;
 
 use crate::model_server::{ModelServer, Reply, text};
 use crate::scratch::{Scratch, last_error_line, output};
+use crate::screen::{Last, OnTerminal};
 
 const ONLY_LOCAL: &str = "[rules]\nlocal_only = true\n";
 
@@ -41,6 +42,26 @@ fn a_project_that_allows_only_local_models_runs_one_and_refuses_the_rest() {
     let says = "the project's policy file allows only models that run on this machine, and \
                 example-model-1 runs elsewhere";
     assert!(why.contains(says), "{why}");
+}
+
+#[test]
+fn a_session_at_the_terminal_opens_on_a_hosted_model_and_sends_it_nothing() {
+    let scratch = Scratch::new("https://models.example/v1");
+    only_local_in_the_project(&scratch);
+    let mut halter = OnTerminal::start(&scratch);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates");
+    let why = "Only local models are allowed, and example-model-1 runs elsewhere.";
+    halter.press_until_a_row("\r", why);
+    let (ended, written) = halter.end_with(Last::Keys("\u{3}\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let record = scratch
+        .sessions()
+        .join(scratch.session_id())
+        .join("record.jsonl");
+    let record = fs::read_to_string(record).unwrap();
+    assert!(!record.contains("fix the dates"), "{record}");
 }
 
 #[test]

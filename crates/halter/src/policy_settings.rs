@@ -8,6 +8,7 @@ use halter_core::policy::{
 };
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox_setting::SandboxSetting;
+use halter_core::when_asked::WhenAsked;
 
 use crate::halter_home::{home_folder, policy_path};
 use crate::model_catalog::built_in;
@@ -56,15 +57,43 @@ impl PolicySettings {
         clock: &impl Clock,
     ) -> Result<ChangeOutcome, String> {
         if let PolicyChange::WhenAsked(who) = change {
-            let today = utc_day(clock.now());
-            let stored = stored_keys(self.sandbox);
-            let stored = stored.as_ref();
-            reviewer(*who, shown, Fallback::Person, &today, stored, built_in)
-                .map_err(|outcome| outcome.status_and_last_line().1)?;
+            self.check_reviewer(*who, shown, clock)?;
         }
         let home = self.home.as_deref();
         let changing = change_policy(&self.file, &self.workspace, home, shown, change, clock);
         wait_here(changing)?.map_err(|error| error.to_string())
+    }
+
+    /// Fails with the reason when a reviewer that answers now, by `session` or by the policy `shown`,
+    /// is none that a policy which allows only local models lets answer.
+    pub(crate) fn check_reviewer_is_local(
+        &self,
+        shown: &Policy,
+        session: WhenAsked,
+        clock: &impl Clock,
+    ) -> Result<(), String> {
+        let mut only_local = shown.clone();
+        only_local.only_local.by_user = true;
+        [Some(session), shown.when_asked]
+            .into_iter()
+            .flatten()
+            .find(|who| *who == WhenAsked::Review)
+            .map_or(Ok(()), |who| self.check_reviewer(who, &only_local, clock))
+    }
+
+    /// Fails with the reason when `who` can't answer in a session that goes by `policy`.
+    fn check_reviewer(
+        &self,
+        who: WhenAsked,
+        policy: &Policy,
+        clock: &impl Clock,
+    ) -> Result<(), String> {
+        let today = utc_day(clock.now());
+        let stored = stored_keys(self.sandbox);
+        let stored = stored.as_ref();
+        reviewer(who, policy, Fallback::Person, &today, stored, built_in)
+            .map(|_| ())
+            .map_err(|outcome| outcome.status_and_last_line().1)
     }
 
     /// The file that the policy file leads to, when it is a link, with the home folder written
@@ -104,9 +133,50 @@ mod tests {
     use std::fs;
 
     use halter_core::clock::SystemClock;
-    use halter_core::when_asked::WhenAsked;
 
     use super::*;
+
+    #[test]
+    fn a_hosted_reviewer_that_answers_keeps_only_local_models_from_being_asked_for() {
+        let folder =
+            std::env::temp_dir().join(format!("halter-local-reviewer-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let settings = PolicySettings {
+            file: folder.join("policy.toml"),
+            workspace: folder.join("project"),
+            home: Some(folder.clone()),
+            sandbox: SandboxSetting::Os,
+        };
+        fs::write(&settings.file, "[review]\nprofile = \"~/reviewer.toml\"\n").unwrap();
+        let mut hosted = crate::model_choices::new_profile();
+        hosted.model.id = "example-hosted".to_owned();
+        fs::write(
+            folder.join("reviewer.toml"),
+            toml::to_string(&hosted).unwrap(),
+        )
+        .unwrap();
+        let shown = settings.read().unwrap();
+        let mut by_file = shown.clone();
+        by_file.when_asked = Some(WhenAsked::Review);
+
+        let check = |shown, session| settings.check_reviewer_is_local(shown, session, &SystemClock);
+        let answers = [
+            check(&shown, WhenAsked::Review),
+            check(&by_file, WhenAsked::Refuse),
+        ];
+        let nobody = check(&shown, WhenAsked::Ask);
+
+        fs::remove_dir_all(&folder).unwrap();
+        for answer in answers {
+            let why = answer.unwrap_err();
+            assert!(
+                why.starts_with("the reviewer: your policy file allows only"),
+                "{why}"
+            );
+            assert!(why.contains("example-hosted runs elsewhere"), "{why}");
+        }
+        assert_eq!(nobody, Ok(()));
+    }
 
     #[test]
     fn a_reviewer_that_would_stop_new_sessions_is_not_put_in_charge() {

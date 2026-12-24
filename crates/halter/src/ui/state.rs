@@ -332,6 +332,9 @@ pub(crate) enum ModelsAsk {
     Edit,
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
+    /// Look again where the session's model runs, since the user wants to send it something that
+    /// `not_local` keeps back, and give the answer to `looked_again`.
+    LookAgain,
 }
 
 /// What a key asks of the user's notes about the project.
@@ -2325,6 +2328,9 @@ impl State {
         control: bool,
         ends_armed: bool,
     ) -> Option<Action> {
+        if code == KeyCode::Enter && self.may_not_be_sent() {
+            return None;
+        }
         let cut_off = self.cut_off.as_mut()?;
         let action = match code {
             KeyCode::Enter => Action::CarryOn,
@@ -2496,6 +2502,9 @@ impl State {
             self.note = Some(replaced_by.under_way().to_owned());
             return None;
         }
+        if matches!(command, SlashCommand::Skill { .. }) && self.may_not_be_sent() {
+            return None;
+        }
         let held = self.replaced_by.is_some()
             && matches!(command, SlashCommand::Settings | SlashCommand::Model(_));
         let waits = matches!(
@@ -2549,7 +2558,6 @@ impl State {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             }
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
-            SlashCommand::Skill { .. } if self.may_not_be_sent() => {}
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
             }
@@ -2594,21 +2602,48 @@ impl State {
         self.not_local = not_local;
     }
 
+    /// Lets the session take no prompt while `not_local` says why its model is none that a policy file
+    /// allows, and tells the user, unless they picked another already.
+    pub(crate) fn hold_prompts(&mut self, not_local: Option<String>) {
+        self.not_local = not_local;
+        if self.picked.is_none()
+            && let Some(says) = self.says_not_local()
+        {
+            self.notice(says);
+        }
+    }
+
+    /// Takes in what came of looking again where the model runs. When nothing keeps it from being
+    /// used, what the user wanted to send goes to it.
+    pub(crate) fn looked_again(&mut self, not_local: Option<String>) -> Option<Action> {
+        self.not_local = not_local;
+        self.note = self.says_not_local();
+        if self.not_local.is_some() {
+            return None;
+        }
+        self.take_key(KeyEvent::from(KeyCode::Enter))
+    }
+
+    fn says_not_local(&self) -> Option<String> {
+        let why = plain(self.not_local.as_ref()?);
+        Some(format!(
+            "Only local models are allowed, and {why}. /model picks another."
+        ))
+    }
+
     /// Whether the user's file allows only local models in this session, which `began` so.
     pub(crate) fn keeps_to_local(&self, began: bool) -> bool {
         self.keeps_to_local.unwrap_or(began)
     }
 
     /// Says why nothing can be sent to the model in use, where only local ones are allowed and it
-    /// is none.
+    /// is none, and has that looked at again, since its server may have started meanwhile.
     fn may_not_be_sent(&mut self) -> bool {
-        self.note = match &self.not_local {
-            Some(why) => Some(format!(
-                "Only local models are allowed, and {}. /model picks another.",
-                plain(why)
-            )),
-            None => return false,
-        };
+        if self.not_local.is_none() {
+            return false;
+        }
+        self.note = self.says_not_local();
+        self.screen_action = Some(ScreenAction::Models(ModelsAsk::LookAgain));
         true
     }
 
