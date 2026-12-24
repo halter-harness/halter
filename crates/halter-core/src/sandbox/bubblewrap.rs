@@ -385,6 +385,7 @@ impl Bubblewrap {
             .map(Path::to_owned);
         let mut folders: Vec<PathBuf> = writable
             .chain([rules.workspace.clone()])
+            .chain(rules.readable.iter().cloned())
             .chain(protected)
             .chain(above_hidden)
             .collect();

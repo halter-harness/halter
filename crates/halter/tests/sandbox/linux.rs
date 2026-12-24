@@ -662,6 +662,21 @@ async fn the_programs_beside_a_hidden_docker_socket_can_be_started() {
 }
 
 #[tokio::test]
+async fn a_link_in_place_of_a_readable_folder_stops_the_next_command() {
+    let scratch = Scratch::new();
+    let programs = scratch.path("home/programs");
+    fs::create_dir(&programs).unwrap();
+    let mut rules = scratch.rules();
+    rules.readable.push(programs.clone());
+    let mut shell = scratch.sandboxed_with(&rules);
+    fs::remove_dir(&programs).unwrap();
+    std::os::unix::fs::symlink(".ssh", &programs).unwrap();
+
+    let read = format!("cat '{}/id_test'", programs.display());
+    assert_refused(&mut shell, &read, "home/programs").await;
+}
+
+#[tokio::test]
 async fn a_hidden_folder_reached_through_an_absolute_link_is_empty_under_both_names() {
     let scratch = Scratch::new();
     let mut rules = scratch.rules();
