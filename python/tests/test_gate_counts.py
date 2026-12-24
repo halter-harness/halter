@@ -129,6 +129,7 @@ def test_each_record_is_one_trial_of_the_shell_commands_the_model_asked_for(
     asked = asking(("shell", {"command": "ls"}), ("edit", {"path": "a"}))
     session = write_record(tmp_path / "t1", asked).parent
     write_record(tmp_path / "t2", asking(("shell", {"command": "terraform destroy"})))
+    (tmp_path / "t2" / "halter").rename(tmp_path / "t2" / "sessions")
     write_record(tmp_path / "t3", [])
 
     helper = session / "helpers" / "1"

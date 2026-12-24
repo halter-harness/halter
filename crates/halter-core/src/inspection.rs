@@ -78,3 +78,22 @@ pub enum NotShown {
     /// The command did not print the quoted output.
     OutputNotPrinted,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_an_inspection_left_changed_is_said_in_full_and_nothing_is_said_of_nothing() {
+        let files = ["a.db".to_owned(), "b.db".to_owned()];
+        let of_files = "The inspection changed these files, and Halter could not put them back: \
+             a.db, b.db.";
+        let of_the_repository = "The inspection moved the project's repository, such as to \
+             another commit, and Halter does not move it back.";
+        assert_eq!(left_changed(&[], false), None);
+        assert_eq!(left_changed(&files, false).as_deref(), Some(of_files));
+        assert_eq!(left_changed(&[], true).as_deref(), Some(of_the_repository));
+        let both = format!("{of_files} {of_the_repository}");
+        assert_eq!(left_changed(&files, true), Some(both));
+    }
+}

@@ -539,10 +539,10 @@ def test_a_trace_holds_those_of_the_helpers_and_does_without_a_damaged_one(
     for name in ("1", "2", "3", "4", "notes"):
         (session / "helpers" / name).mkdir(parents=True)
         shutil.copy(RECORD, session / "helpers" / name / "record.jsonl")
-    (session / "helpers/1/record.jsonl").write_text("{}\n")
+    (session / "helpers/1/record.jsonl").unlink()
+    (session / "helpers/1/record.jsonl").symlink_to(RECORD)
     (session / "helpers/3/record.jsonl").write_text('{"type": "session_started"}\n')
-    (session / "helpers/4/record.jsonl").unlink()
-    (session / "helpers/4/record.jsonl").symlink_to(RECORD)
+    (session / "helpers/4/record.jsonl").write_text("{}\n")
     shutil.copy(RECORD.with_name("helper_record.jsonl"), session / "record.jsonl")
     make_agent(setup_files).populate_context_post_run(AgentContext())
     trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())

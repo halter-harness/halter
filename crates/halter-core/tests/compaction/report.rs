@@ -187,18 +187,40 @@ fn a_helpers_time_cost_and_leftovers_are_in_the_report() {
 }
 
 #[test]
-fn a_helper_that_failed_on_its_first_call_still_costs_its_model_something() {
-    let mut record = Record::new();
-    let started = json!({"helper": 1, "role": "advisor", "model": "adviser", "record": "helpers/1/record.jsonl"});
-    record.add("helper_started", started);
-    let usage = json!({"input_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0,
-        "output_tokens": 0});
-    let used = json!({"turns": 0, "usage": usage, "cost_usd": 0.5});
-    let ended = json!({"helper": 1, "outcome": "cut_off", "used": used});
-    record.add("helper_ended", ended);
-    let models = session_report(&record.lines, None).models;
-    let adviser = models.iter().find(|model| model.model == "adviser");
-    assert_eq!(adviser.and_then(|model| model.cost_usd), Some(0.5));
+fn a_helper_is_named_with_its_model_when_a_call_of_it_was_answered_or_counted() {
+    // Turns, input tokens and whether the model is one that was called.
+    for (turns, tokens, was_called) in [(0, 5, true), (1, 0, true), (0, 0, false)] {
+        let mut record = Record::new();
+        let started = json!({"helper": 1, "role": "advisor", "model": "adviser",
+            "record": "helpers/1/record.jsonl"});
+        record.add("helper_started", started);
+        let usage = json!({"input_tokens": tokens, "cache_read_tokens": 0,
+            "cache_write_tokens": 0, "output_tokens": 0});
+        let used = json!({"turns": turns, "usage": usage, "cost_usd": 0.5});
+        let ended = json!({"helper": 1, "outcome": "cut_off", "used": used});
+        record.add("helper_ended", ended);
+        let models = session_report(&record.lines, None).models;
+        let adviser = models.iter().find(|model| model.model == "adviser");
+        let cost = adviser.and_then(|model| model.cost_usd);
+        assert_eq!(cost, was_called.then_some(0.5), "{turns} {tokens}");
+    }
+}
+
+#[test]
+fn an_inspection_needs_a_look_for_a_file_or_a_repository_it_left_changed() {
+    for (files, moved, needs_a_look) in [
+        (json!(["a.db"]), false, true),
+        (json!([]), true, true),
+        (json!([]), false, false),
+    ] {
+        let mut record = Record::new();
+        let inspected = json!({"helper": 1, "points": [], "findings": [], "dropped": [],
+            "put_back": [], "not_put_back": files, "repository_moved": moved});
+        record.add("inspected", inspected);
+        let looks = session_report(&record.lines, None).needs_a_look;
+        let is_it = |look: &NeedsALook| matches!(look, NeedsALook::InspectionLeftAChange { .. });
+        assert_eq!(looks.iter().any(is_it), needs_a_look, "{files} {moved}");
+    }
 }
 
 #[test]
