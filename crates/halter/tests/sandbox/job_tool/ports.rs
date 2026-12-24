@@ -433,3 +433,35 @@ async fn a_port_that_is_taken_while_the_user_is_asked_starts_nothing() {
     assert_eq!(endings(&scratch), []);
     assert!(!scratch.0.join("work/ran").exists());
 }
+
+#[tokio::test]
+async fn the_check_of_the_user_reaches_the_port_of_a_job() {
+    let scratch = scratch();
+    let port = port();
+    let setup = SessionSetup {
+        check: Some(ask(port)),
+        ..with_jobs(scratch.setup(Policy::default()))
+    };
+    let replies = vec![start_serving(&serve("127.0.0.1", port), &[port]), done()];
+
+    let session = start(
+        setup,
+        "serve it".to_owned(),
+        ScriptedModel::new(replies),
+        None,
+    );
+    let ended = within_3_seconds(session.expect("the session starts").finish()).await;
+
+    assert_eq!(ended.expect("nothing stops it"), EndReason::Completed);
+    let lines = scratch.lines().into_iter();
+    let gave: Vec<_> = lines
+        .filter_map(|line| match line.entry {
+            Entry::CheckFinished { output, .. } => Some(output),
+            _ => None,
+        })
+        .collect();
+    // It runs once before the work too, when nobody serves the port.
+    assert_eq!(gave.len(), 2);
+    assert!(!gave[0].contains("page hi"), "{}", gave[0]);
+    assert!(gave[1].contains("page hi"), "{}", gave[1]);
+}
