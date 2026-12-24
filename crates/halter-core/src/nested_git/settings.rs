@@ -5,8 +5,6 @@
 //! settings that are known to start none, and by lines written the way Git writes them. All else
 //! counts as able to start one.
 
-use super::plain_name;
-
 /// How a finding names a line that is not written the way Git writes one.
 const UNUSUAL_LINES: &str = "unusual lines in config";
 
@@ -128,12 +126,7 @@ fn settings<'a>(lines: &'a [ConfigLine<'_>]) -> impl Iterator<Item = &'a Setting
 
 fn shown(setting: &Setting) -> String {
     match &setting.subsection {
-        Some(subsection) => format!(
-            "{}.{}.{}",
-            setting.section,
-            plain_name(subsection),
-            setting.key
-        ),
+        Some(subsection) => format!("{}.{subsection}.{}", setting.section, setting.key),
         None => format!("{}.{}", setting.section, setting.key),
     }
 }
@@ -366,7 +359,7 @@ mod tests {
             ("[include]\n\tpath = ../x\n", "include.path"),
             (
                 "[includeIf \"gitdir:/\"]\n\tpath = x\n",
-                "includeif.gitdir?/.path",
+                "includeif.gitdir:/.path",
             ),
             ("[filter \"lfs\"]\n\tclean = p\n", "filter.lfs.clean"),
             ("[diff]\n\texternal = p\n", "diff.external"),

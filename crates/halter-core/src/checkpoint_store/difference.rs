@@ -176,6 +176,7 @@ mod tests {
             ),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         };
         let (before, after) = (note(&["a", "b/c"]), note(&["a/x", "a-b", "b"]));
         let not_known = before.not_known.or(&after.not_known);
@@ -200,6 +201,7 @@ mod tests {
             not_known: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         };
         let listed = b":100644 160000 1111 2222 T\0lib\0";
         let changes = changes_in(listed, &note, &note, &NotKnown::default()).unwrap();

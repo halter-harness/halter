@@ -160,6 +160,7 @@ fn update_store(
         not_known: NotKnown::default(),
         modes,
         repository: repository_state(git.workspace()),
+        outside_rules: None,
     })
 }
 

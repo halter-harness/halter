@@ -378,7 +378,7 @@ fn files_that_cannot_be_read_are_removed_and_never_waited_for() {
         }
         let hook = "work/big/.git/hooks/pre-push";
         project.repository("work/big/.git", CLONED);
-        project.write(hook, &"x".repeat((1 << 20) + 1));
+        project.write(hook, &"x".repeat((10 << 20) + 1));
     });
     assert_eq!(
         undone,
@@ -421,17 +421,142 @@ fn a_folder_that_nobody_may_list_or_write_hides_nothing() {
 }
 
 #[test]
-fn what_cannot_be_taken_away_is_told() {
+fn what_is_in_the_way_of_the_undo_does_not_stop_it() {
     let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/lib/.git", PLANTED);
+        project.write("work/lib/.git/halter-new-0/file", "in the way");
+        project.write("work/lib/.git/halter-new-1", "in the way");
+    });
+    assert_eq!(undone, [found("lib", &["core.fsmonitor"])]);
+    let way = "work/lib/.git/halter-new-0/file";
+    assert_eq!(project.read(way), "in the way");
+}
+
+#[test]
+fn a_file_whose_old_text_nobody_could_read_is_left_and_told() {
+    let project = Project::new();
+    let large = format!("{CLONED}#{}\n", "x".repeat(10 << 20));
+    project.repository("work/lib/.git", &large);
+    project.write("work/lib/.git/hooks/pre-commit", &large);
     let before = project.look();
-    project.repository("work/lib/.git", CLONED);
-    project.write("work/lib/.git/hooks/pre-commit", "planted");
-    project.repository("work/lib/.git", PLANTED);
-    // Nothing can be put in the place of the config while its new text can't be written.
-    project.write("work/lib/.git/config.halter-new/file", "in the way");
+    let changed = format!("{large}{PLANTED}");
+    project.write("work/lib/.git/config", &changed);
+    project.write("work/lib/.git/hooks/pre-commit", &changed);
     let findings = project.undo(before);
-    assert_eq!(findings.left, [found("lib", &["core.fsmonitor"])]);
-    assert_eq!(findings.undone, [found("lib", &["hooks/pre-commit"])]);
+    let names = ["a config file that can't be read", "hooks/pre-commit"];
+    assert_eq!(findings.left, [found("lib", &names)]);
+    assert_eq!(findings.undone, []);
+    // Not the text itself, which a failure would print.
+    let left = project.read("work/lib/.git/config");
+    assert_eq!(left.len(), changed.len());
+}
+
+#[test]
+fn a_private_file_stays_private_when_something_is_taken_out_of_it() {
+    let project = Project::new();
+    let config = "work/lib/.git/config";
+    let hook = "work/lib/.git/hooks/pre-commit";
+    project.repository("work/lib/.git", CLONED);
+    project.write(hook, "the user's");
+    let mode = |path| {
+        fs::metadata(project.path(path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let set = |path, mode| {
+        fs::set_permissions(project.path(path), Permissions::from_mode(mode)).unwrap();
+    };
+    set(config, 0o600);
+    set(hook, 0o700);
+    let undone = project.undone(|| {
+        project.write(config, PLANTED);
+        project.write(hook, "planted");
+        set(config, 0o644);
+        set(hook, 0o755);
+    });
+    assert_eq!(
+        undone,
+        [found("lib", &["core.fsmonitor", "hooks/pre-commit"])]
+    );
+    assert_eq!((mode(config), mode(hook)), (0o600, 0o700));
+}
+
+#[test]
+fn a_hook_whose_other_permissions_changed_is_left_alone() {
+    let project = Project::new();
+    let hook = "work/lib/.git/hooks/pre-commit";
+    project.repository("work/lib/.git", CLONED);
+    project.write(hook, "the user's");
+    fs::set_permissions(project.path(hook), Permissions::from_mode(0o755)).unwrap();
+    let undone = project.undone(|| {
+        fs::set_permissions(project.path(hook), Permissions::from_mode(0o775)).unwrap();
+    });
+    assert_eq!(undone, []);
+}
+
+#[test]
+fn a_repository_in_the_sessions_own_folders_is_found_when_the_project_leads_there() {
+    // Halter's home is closed, and the session's folders in it are open.
+    for lead in ["file", "link", "link to the folder above"] {
+        let project = Project::new();
+        let places = WatchedPlaces {
+            writable: vec![project.path("work"), project.path("home/cache")],
+            closed: vec![project.path("work/.git/config"), project.path("home")],
+            also_searched: Vec::new(),
+        };
+        let before = project.ask(&WatchRequest::Look(places.clone()));
+        project.repository("home/cache/a/b/.git", PLANTED);
+        project.repository("home/other/.git", PLANTED);
+        fs::create_dir(project.path("work/lib")).unwrap();
+        match lead {
+            "file" => project.write("work/lib/.git", "gitdir: ../../home/cache/a/b/.git\n"),
+            "link" => symlink("../../home/cache/a/b", project.path("work/lib/b")).unwrap(),
+            _ => symlink("../../home/cache/a", project.path("work/lib/a")).unwrap(),
+        }
+        symlink("../home/other", project.path("work/other")).unwrap();
+        let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+        assert_eq!(findings.undone.len(), 1, "{lead}: {findings:?}");
+        assert_eq!(findings.left, [], "{lead}");
+        let config = project.read("home/cache/a/b/.git/config");
+        assert!(!config.contains("planted"), "{lead}: {config}");
+        assert_eq!(project.read("home/other/.git/config"), PLANTED);
+    }
+}
+
+#[test]
+fn a_repository_inside_the_projects_own_git_folder_is_found_when_something_leads_there() {
+    // Git takes a name up to its first NUL.
+    for pointer in ["gitdir: ../.git/x\n", "gitdir: ../.git/x\0y"] {
+        let project = Project::new();
+        let undone = project.undone(|| {
+            project.repository("work/.git/x", PLANTED);
+            project.write("work/lib/.git", pointer);
+        });
+        assert_eq!(undone.len(), 1, "{pointer:?}");
+        assert_eq!(undone[0].names, ["core.fsmonitor"]);
+    }
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/.git/x/lib/.git", PLANTED);
+        symlink(".git/x", project.path("work/x")).unwrap();
+    });
+    assert_eq!(undone.len(), 1);
+}
+
+#[test]
+fn links_in_a_circle_end() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        fs::create_dir_all(project.path("extra/a/b")).unwrap();
+        symlink("../extra/a", project.path("work/a")).unwrap();
+        symlink("../..", project.path("extra/a/b/up")).unwrap();
+        symlink(".", project.path("work/here")).unwrap();
+        project.repository("extra/a/b/.git", PLANTED);
+    });
+    assert_eq!(undone.len(), 1);
 }
 
 #[test]

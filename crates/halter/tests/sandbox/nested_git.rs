@@ -8,23 +8,23 @@ use std::os::unix::fs::PermissionsExt;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry, ToolStatus};
 use halter_core::model::{Block, ModelFailure, ModelReply, StopReason};
-use halter_core::nested_git::{GitFinding, GitFindings};
+use halter_core::nested_git::{GitFinding, GitFindings, WatchedPlaces};
 use halter_core::policy::Policy;
+use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, SessionSetup, open};
+use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 
 use crate::failed_snapshot::TOKEN;
-use crate::host_question::{Scratch, done, prompt_end, reply, send};
-use crate::support::within_3_seconds;
+use crate::host_question::{SESSION, Scratch, done, prompt_end, reply, resume_setup, send};
 #[cfg(target_os = "linux")]
-use crate::support::{LIMIT, clock, environment, run, unwatched};
-#[cfg(target_os = "linux")]
-use halter_core::nested_git::WatchedPlaces;
+use crate::support::{LIMIT, clock, environment, unwatched};
+use crate::support::{run, within_3_seconds};
 #[cfg(target_os = "linux")]
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 #[cfg(target_os = "linux")]
-use halter_core::tool::shell::{Ending, Shell};
+use halter_core::tool::shell::{Ending, Shell, TimeLimit};
 #[cfg(target_os = "linux")]
 use std::{future::pending, time::Duration};
 
@@ -72,6 +72,10 @@ async fn called_with(
     assert_eq!(ended, EndReason::Completed);
     send(&session, Command::Close).await;
     session.finish().await.expect("the session ends cleanly");
+    in_the_record(scratch)
+}
+
+fn in_the_record(scratch: &Scratch) -> Called {
     let mut findings = None;
     for line in scratch.lines() {
         match line.entry {
@@ -181,6 +185,86 @@ async fn a_credential_in_a_name_is_hidden_in_what_is_told() {
     assert!(!called.output.contains(TOKEN), "{}", called.output);
 }
 
+#[tokio::test]
+async fn a_long_credential_with_other_signs_is_hidden_too() {
+    let token = format!("made:up={}", "x".repeat(100));
+    let scratch = Scratch::new();
+    let mut setup = scratch.setup(Policy::default());
+    let current = [(OsString::from("CI_TOKEN"), OsString::from(&token))];
+    setup.os_sandbox = setup
+        .os_sandbox
+        .map(|sandbox| sandbox.hiding(&["CI_TOKEN".to_owned()], current));
+    let set = format!("printf '[url \"https://{token}@example.com\"]\\n\\tinsteadOf = x\\n'");
+    let command = format!("{MAKE_LIB}; {set} >> lib/.git/config");
+    let called = called_with(&scratch, setup, "shell", json!({"command": command})).await;
+    let (_, findings) = called.findings.expect("the setting is found");
+    let name = "url.https://[CI_TOKEN]@example.com.insteadof";
+    assert_eq!(findings.undone[0].names, [name]);
+}
+
+#[tokio::test]
+async fn what_the_sandbox_keeps_halter_from_taking_away_is_told_as_left() {
+    let scratch = crate::support::Scratch::new();
+    let git = scratch.path("work/lib/.git");
+    for folder in [git.join("objects"), git.join("hooks")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let mut rules = scratch.rules();
+    rules.protected.push(git.join("hooks"));
+    let writable = vec![scratch.path("work")];
+    let mut shell = scratch.sandboxed_with(&rules).watching_git(WatchedPlaces {
+        writable,
+        ..WatchedPlaces::default()
+    });
+    let gate = scratch.path("work/gate");
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.unwrap().success());
+    // Somebody outside the sandbox writes there while the command runs.
+    let hook = git.join("hooks/pre-push");
+    let planted = tokio::task::spawn_blocking(move || {
+        fs::read(gate).unwrap();
+        fs::write(hook, "planted").unwrap();
+    });
+    let ended = run(
+        &mut shell,
+        "echo > gate; until test -e lib/.git/hooks/pre-push; do :; done",
+    );
+    let ended = ended.await;
+    planted.await.unwrap();
+    assert_eq!(ended.git.undone, []);
+    assert_eq!(ended.git.left[0].names, ["hooks/pre-push"]);
+    assert!(
+        ended.output.contains("could not remove"),
+        "{}",
+        ended.output
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_halter_was_killed_with_is_told_as_one_nobody_looked_after() {
+    let scratch = Scratch::new();
+    called(&scratch, "shell", json!({"command": "true"})).await;
+    let record = scratch.sessions().join(SESSION).join("record.jsonl");
+    let text = fs::read_to_string(&record).unwrap();
+    let end = text.find("\"tool_call_finished\"").unwrap();
+    let line_start = text[..end].rfind('\n').unwrap() + 1;
+    fs::write(&record, &text[..line_start]).unwrap();
+
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
+    let setup = resume_setup(&scratch, Policy::default(), WhenAsked::Wait);
+    let session = resume(stopped, setup, None, ScriptedModel::new(vec![done()]), None);
+    let ended = within_3_seconds(session.unwrap().finish()).await;
+
+    assert_eq!(ended.unwrap(), EndReason::Completed);
+    let called = in_the_record(&scratch);
+    assert_eq!(called.status, ToolStatus::Unknown);
+    let (_, findings) = called.findings.expect("the user is told");
+    let told = findings.for_the_user();
+    assert!(told.contains("(Halter stopped while it ran)"), "{told}");
+    assert!(called.output.contains(&told), "{}", called.output);
+}
+
 /// A shell in bubblewrap whose look at the repositories is what `look` does in bash, and whose undo
 /// never ends.
 #[cfg(target_os = "linux")]
@@ -212,6 +296,13 @@ async fn a_command_does_not_run_when_the_repositories_cannot_be_looked_at() {
     let clock = clock();
     let running = shell.run("echo > ran", 1, LIMIT, &clock, cancel, unwatched());
     assert_eq!(within_3_seconds(running).await.ending, Ending::Cancelled);
+    // The command's own limit is shorter, and it counts from when the command starts.
+    let limit = TimeLimit::Command(Duration::from_secs(1));
+    let running = shell.run("echo > ran", 1, limit, &clock, pending(), unwatched());
+    let waits = clock.advance_through_sleep(Duration::from_secs(60));
+    let (ended, ()) = within_3_seconds(async { tokio::join!(running, waits) }).await;
+    let expected = "the project's Git repositories could not be looked at: it took too long";
+    assert_eq!(ended.ending, Ending::CouldNotStart(expected.to_owned()));
     assert!(!scratch.path("work/ran").exists());
 }
 
@@ -221,11 +312,19 @@ async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
     let scratch = crate::support::Scratch::new();
     let mut shell = with_a_look_that(&scratch, "echo '[]'");
     let clock = clock();
-    let running = shell.run("echo > ran", 1, LIMIT, &clock, pending(), unwatched());
-    let waits = clock.advance_through_sleep(Duration::from_secs(60));
+    let command = "echo > ran; until test -e go; do :; done";
+    let running = shell.run(command, 1, LIMIT, &clock, pending(), unwatched());
+    let waits = async {
+        while !scratch.path("work/ran").exists() {
+            tokio::task::yield_now().await;
+        }
+        // So the end of the second look's time is not that of the first one's.
+        clock.advance(Duration::from_secs(1));
+        fs::write(scratch.path("work/go"), "").unwrap();
+        clock.advance_through_sleep(Duration::from_secs(60)).await;
+    };
     let (ended, ()) = within_3_seconds(async { tokio::join!(running, waits) }).await;
     assert_eq!(ended.ending, Ending::Exited(0));
-    assert!(scratch.path("work/ran").exists());
     assert_eq!(ended.git.not_looked.as_deref(), Some("it took too long"));
     assert!(
         ended.output.contains("it took too long"),

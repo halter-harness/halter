@@ -149,6 +149,10 @@ pub(crate) fn sort_paths(
         match limits.ignored_file_bytes {
             Some(limit) => sorting.sort_changed(path, limit),
             None if sorting.is_closed(&path) => {}
+            // In a folder that cannot be entered nobody can tell a file from a folder.
+            None if sorting.is_out_of_reach(&path) => {
+                sorting.leave_out(path, LeftOutReason::Unreadable);
+            }
             None => sorting.leave_out(path, LeftOutReason::IgnoredFile),
         }
     }
@@ -239,6 +243,12 @@ impl Sorting<'_> {
     /// Whether `path` or a folder it lies in is left out with everything in it.
     fn is_closed(&self, path: &WorkspacePath) -> bool {
         self.closed.contains(path) || path.folder().is_some_and(|folder| self.is_closed(&folder))
+    }
+
+    /// Whether the disk refuses to say what is at `path`.
+    fn is_out_of_reach(&self, path: &WorkspacePath) -> bool {
+        let found = fs::symlink_metadata(self.workspace.join(path.as_path()));
+        found.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
     }
 
     fn drop_stored(&mut self, path: WorkspacePath) {

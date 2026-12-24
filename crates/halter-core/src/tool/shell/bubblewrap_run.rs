@@ -18,7 +18,7 @@ use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
 
 use super::{
-    DRAIN, Ending, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
+    DRAIN, Ending, ForAJob, GRACE, OutputSink, Reading, drain, first_opened, read_into, stopped_by,
     take_last,
 };
 use crate::clock::Clock;
@@ -72,11 +72,13 @@ pub(super) struct Pipes {
     info_writer: PipeWriter,
     /// Those over which Halter has everything inside paused, for a sandbox that may be.
     pause: Option<PausePipes>,
+    /// The listeners for the ports that the command is to serve.
+    ports: Option<OwnedFd>,
 }
 
 impl Pipes {
-    /// Makes the pipes besides `pause`, or says why the command could not start.
-    pub(super) fn new(pause: Option<PausePipes>) -> Result<Pipes, Ending> {
+    /// Makes the pipes besides those `for_a_job`, or says why the command could not start.
+    pub(super) fn new(for_a_job: Option<ForAJob>) -> Result<Pipes, Ending> {
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let receiver = |reader: io::PipeReader| {
             Receiver::from_owned_fd(reader.into()).map_err(could_not_start)
@@ -86,6 +88,10 @@ impl Pipes {
         let (status, status_writer) = io::pipe().map_err(could_not_start)?;
         let (stop_reader, stop) = io::pipe().map_err(could_not_start)?;
         let (info, info_writer) = io::pipe().map_err(could_not_start)?;
+        let (pause, ports) = match for_a_job {
+            Some(ForAJob { pause, ports }) => (Some(pause), ports),
+            None => (None, None),
+        };
         Ok(Pipes {
             output: receiver(output)?,
             output_writer,
@@ -98,6 +104,7 @@ impl Pipes {
             info: receiver(info)?,
             info_writer,
             pause,
+            ports,
         })
     }
 
@@ -108,6 +115,7 @@ impl Pipes {
             stop: self.stop_reader.as_raw_fd(),
             info: self.info_writer.as_raw_fd(),
             pause: self.pause.as_ref().map(PausePipes::numbers),
+            serves_ports: self.ports.is_some(),
         }
     }
 }
@@ -140,6 +148,7 @@ pub(super) fn start(
         info,
         info_writer,
         pause,
+        ports,
     } = pipes;
     // Passed at the numbers they have here, which `start` names, so nothing is moved onto a
     // number in the new process that the standard library may be using there.
@@ -159,7 +168,7 @@ pub(super) fn start(
         )
         .env(super::GIT_PROMPT_VARIABLE, "0")
         .env(OUTPUTS_VARIABLE, sandboxed.outputs)
-        .stdin(Stdio::null())
+        .stdin(ports.map_or_else(Stdio::null, Stdio::from))
         .stdout(output_writer)
         .stderr(messages_writer)
         .preserved_fds(passed)
@@ -223,6 +232,7 @@ impl Running {
                     ending
                 }
                 Ok(ending) => {
+                    let ending = stopped_with(ending, self.sandbox.reported_end());
                     self.sandbox.stop(clock).await;
                     ending
                 }
@@ -278,8 +288,7 @@ impl Sandbox {
         let mut report = String::from_utf8_lossy(&self.reported).into_owned();
         report.push_str(&read_all(&mut self.status, clock).await);
         match EntryReport::read(&report) {
-            EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
-            EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
+            EntryReport::Ended(status) => ended_with(status),
             EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
             EntryReport::Started => abandoned(),
             // Nothing inside ever ran, so what bubblewrap wrote says why.
@@ -290,6 +299,15 @@ impl Sandbox {
                     message => Ending::CouldNotStart(message.to_owned()),
                 }
             }
+        }
+    }
+
+    /// How the command ended, when the sandbox has said that by now.
+    fn reported_end(&mut self) -> Option<Ending> {
+        while matches!(self.status.try_read_buf(&mut self.reported), Ok(1..)) {}
+        match EntryReport::read(&String::from_utf8_lossy(&self.reported)) {
+            EntryReport::Ended(status) => Some(ended_with(status)),
+            EntryReport::NotStarted | EntryReport::Started | EntryReport::Failed(_) => None,
         }
     }
 
@@ -314,6 +332,29 @@ impl Sandbox {
     }
 }
 
+/// How a command ended whose sandbox was stopped with `ending`, when it had `ended` before that. The
+/// sandbox can last a moment longer than its command.
+fn stopped_with(ending: Ending, ended: Option<Ending>) -> Ending {
+    match ending {
+        // Something went wrong while the command ran, so its own end doesn't tell all.
+        Ending::Abandoned(_) => ending,
+        Ending::Cancelled
+        | Ending::TimedOut(_)
+        | Ending::Exited(_)
+        | Ending::Signalled(_)
+        | Ending::CouldNotStart(_)
+        | Ending::ClosedFileOpened(_)
+        | Ending::DiskFilled(_) => ended.unwrap_or(ending),
+    }
+}
+
+fn ended_with(status: EntryStatus) -> Ending {
+    match status {
+        EntryStatus::Exited(code) => Ending::Exited(code),
+        EntryStatus::Signalled(signal) => Ending::Signalled(signal),
+    }
+}
+
 /// Reads `pipe` until every writer has closed it, for at most `DRAIN`.
 pub(crate) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
     let mut bytes = Vec::new();
@@ -323,4 +364,19 @@ pub(crate) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String 
         () = clock.sleep(DRAIN) => {}
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_that_came_after_the_end_counts_only_when_something_went_wrong() {
+        let went_wrong = Ending::Abandoned("a paused job moved".into());
+        let ended = || Some(Ending::Exited(0));
+
+        assert_eq!(stopped_with(Ending::Cancelled, ended()), Ending::Exited(0));
+        assert_eq!(stopped_with(Ending::Cancelled, None), Ending::Cancelled);
+        assert_eq!(stopped_with(went_wrong.clone(), ended()), went_wrong);
+    }
 }

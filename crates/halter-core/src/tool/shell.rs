@@ -7,6 +7,7 @@ pub mod restoration;
 mod sandboxed_edit;
 mod start_lock;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
@@ -25,6 +26,7 @@ use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::{Child, Command};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::added_tool::AnsweredFile;
@@ -44,6 +46,7 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::job_ports::JobPorts;
 use crate::sandbox::pause_pipes::PausePipes;
 use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
@@ -251,8 +254,17 @@ pub struct Shell {
     watched: Option<Vec<PathBuf>>,
     /// Where to look for Git repositories around each command, or none when that is not done.
     git_watch: Option<WatchedPlaces>,
+    /// The ports that a job in this shell serves, until it starts.
+    ports: Option<JobPorts>,
     /// Tells how many bytes are free on the disk that holds a folder, or none when nobody knows.
     free_space: FreeSpace,
+}
+
+/// What the program inside a job's sandbox gets besides what it gets for a command.
+struct ForAJob {
+    pause: PausePipes,
+    /// The listeners for the ports that the job serves.
+    ports: Option<OwnedFd>,
 }
 
 /// How a shell learns the free space of a disk.
@@ -275,6 +287,7 @@ impl fmt::Debug for Shell {
             .field("writable", &self.writable)
             .field("watched", &self.watched)
             .field("git_watch", &self.git_watch)
+            .field("ports", &self.ports)
             .finish_non_exhaustive()
     }
 }
@@ -326,6 +339,7 @@ impl Shell {
             writable: None,
             watched: None,
             git_watch: None,
+            ports: None,
             free_space: Arc::new(free_space),
         }
     }
@@ -354,6 +368,7 @@ impl Shell {
             writable: None,
             watched: None,
             git_watch: None,
+            ports: None,
             free_space: Arc::new(free_space),
         }
     }
@@ -369,6 +384,19 @@ impl Shell {
     /// starts and to no later one.
     pub(crate) fn grant_next(&mut self, variables: Vec<(OsString, OsString)>) {
         self.granted_next = variables;
+    }
+
+    /// This shell, for a job that serves `ports`.
+    #[must_use]
+    pub(crate) fn serving(mut self, ports: Option<JobPorts>) -> Shell {
+        self.ports = ports;
+        self
+    }
+
+    /// Which of the ports that the job in this shell serves answer, now and while it runs, or none
+    /// when it serves none. Call it before [`Shell::run_job`].
+    pub(crate) fn answering_ports(&self) -> Option<watch::Receiver<BTreeSet<u16>>> {
+        self.ports.as_ref().map(|ports| ports.served.answers())
     }
 
     /// This shell, whose commands may write only in `folders`.
@@ -399,6 +427,11 @@ impl Shell {
     pub fn watching_git(mut self, places: WatchedPlaces) -> Shell {
         self.git_watch = Some(places);
         self
+    }
+
+    /// Whether this shell looks at Git repositories around its commands.
+    pub(crate) fn watches_git(&self) -> bool {
+        self.git_watch.is_some()
     }
 
     /// This shell, which goes by what `free` says is free on the disk that holds a folder.
@@ -489,6 +522,7 @@ impl Shell {
             writable: None,
             watched: None,
             git_watch: None,
+            ports: None,
             free_space: Arc::new(free_space),
         }
     }
@@ -566,18 +600,19 @@ impl Shell {
             cap: OutputCap::new(saver, self.mask.fresh()),
             live,
         };
-        let stop = async {
-            tokio::select! {
-                biased;
-                () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
-                ending = stop => ending,
-            }
-        };
         // This and the steps are on the heap, so the future that holds them stays small.
         let mut stop = Box::pin(stop);
-        let (ending, duration, git) = match Box::pin(self.look_at_git(stop.as_mut())).await {
+        let looked = Box::pin(self.look_at_git(stop.as_mut(), clock)).await;
+        let (ending, duration, git) = match looked {
             Err(ending) => (ending, Duration::ZERO, GitFindings::default()),
             Ok(before) => {
+                let stop = async {
+                    tokio::select! {
+                        biased;
+                        () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
+                        ending = stop => ending,
+                    }
+                };
                 let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
                 let (ending, duration) = launched.await;
                 let git = match before {
@@ -621,7 +656,7 @@ impl Shell {
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
-        pause: Option<PausePipes>,
+        job: Option<ForAJob>,
         output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
@@ -651,7 +686,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted, pause) {
+                match self.start(command, &granted, job.map(|job| job.pause)) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -684,7 +719,7 @@ impl Shell {
                     // The lock guards no data, so one a panicking thread left poisoned is still
                     // sound.
                     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-                    bubblewrap_run::Pipes::new(pause).and_then(|pipes| {
+                    bubblewrap_run::Pipes::new(job).and_then(|pipes| {
                         bubblewrap
                             .start(GRACE.as_millis(), pipes.passed())
                             .map_err(Ending::CouldNotStart)
@@ -721,6 +756,7 @@ impl Shell {
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
     ///   `Ending::Cancelled`, a path that its sandbox closes may be open, or the disk is nearly full.
     /// - Its output goes to `output`, with the granted credentials masked.
+    /// - Commands reach each port that it serves for as long as it answers there.
     /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
     ///   those pipes could not be made, nothing runs.
     pub(crate) async fn run_job(
@@ -745,8 +781,23 @@ impl Shell {
             stop.await;
             Ending::Cancelled
         };
+        let (mut served, ports) = match self.ports.take() {
+            Some(JobPorts { served, inside }) => (Some(served), Some(inside)),
+            None => (None, None),
+        };
+        let job = ForAJob { pause, ports };
         // On the heap, so the future that holds it stays small.
-        let (ending, ran) = Box::pin(self.launch(command, clock, stop, Some(pause), output)).await;
+        let run = Box::pin(self.launch(command, clock, stop, Some(job), output));
+        let show_ports = async {
+            match &mut served {
+                Some(served) => served.follow().await,
+                None => pending().await,
+            }
+        };
+        let (ending, ran) = tokio::select! {
+            ended = run => ended,
+            never = show_ports => match never {},
+        };
         JobRun {
             ending,
             ran,
@@ -793,8 +844,9 @@ impl Shell {
     /// landing check without a reply.
     ///
     /// A shell that watches Git does so around the write of a file whose path has a name that Git
-    /// gives its own files, or leads to one through a link, as around a command. An edit from which something was taken away is
-    /// refused, with what and why.
+    /// gives its own files, or leads to one through a link, as around a command. An edit from which
+    /// something was taken away is refused, with what and why. A look that fails or takes too long
+    /// refuses the edit before it is made.
     pub async fn edit(&self, request: &EditRequest, clock: &impl Clock) -> EditReply {
         let is_write = matches!(request.step, EditStep::Apply { .. });
         if self.git_watch.is_none()
@@ -803,7 +855,7 @@ impl Shell {
         {
             return self.edit_unwatched(request).await;
         }
-        let before = match self.look_at_git(pending()).await {
+        let before = match self.look_at_git(pending(), clock).await {
             Ok(before) => before.unwrap_or_default(),
             Err(ending) => return sandboxed_edit::not_started(request, &model_text(&ending, "")),
         };
@@ -812,8 +864,23 @@ impl Shell {
         if findings.is_empty() {
             return reply;
         }
-        EditReply::Refused {
-            text: findings.for_the_model(),
+        let told = findings.for_the_model();
+        if !findings.undone.is_empty() {
+            return EditReply::Refused { text: told };
+        }
+        let with_it = |mut text: String| {
+            push_line(&mut text, &told);
+            text
+        };
+        match reply {
+            EditReply::Made { text } => EditReply::Made {
+                text: with_it(text),
+            },
+            EditReply::Refused { text } => EditReply::Refused {
+                text: with_it(text),
+            },
+            EditReply::Unknown { why } => EditReply::Unknown { why: with_it(why) },
+            other @ (EditReply::Planned { .. } | EditReply::NotLanded | EditReply::Landed) => other,
         }
     }
 

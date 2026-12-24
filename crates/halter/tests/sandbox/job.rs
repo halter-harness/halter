@@ -36,7 +36,12 @@ fn numbered_job_shell(place: &Place, job: u32) -> Shell {
     let search_path = std::env::var_os("PATH").expect("the tests have a PATH");
     place
         .session(&search_path)
-        .job_shell(job, place.paths.workspace.clone(), place.scratch.outputs())
+        .job_shell(
+            job,
+            &[],
+            place.paths.workspace.clone(),
+            place.scratch.outputs(),
+        )
         .expect("the job's proxy starts")
 }
 
@@ -241,7 +246,7 @@ async fn what_a_job_asks_its_proxy_for_is_counted_for_the_job_alone() {
     let session = place.session(&search_path);
     let shell = |number| {
         session
-            .job_shell(number, place.path("work"), place.scratch.outputs())
+            .job_shell(number, &[], place.path("work"), place.scratch.outputs())
             .unwrap()
     };
     let [mut first, mut second] = [1, 2].map(shell);

@@ -162,16 +162,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let outcome = HelperOutcome::Ended {
             end: run.end.clone(),
         };
-        // The user reads the session and not the helper's record.
-        for line in &run.lines {
-            if let Entry::GitChecked { findings, .. } = &line.entry {
-                self.write(Entry::GitChecked {
-                    call_id: call_id.map(str::to_owned),
-                    findings: findings.clone(),
-                })
-                .await?;
-            }
-        }
+        self.tell_of_git(call_id, &run.lines).await?;
         self.write_helper_ended(number, outcome, reckoning(&run.lines))
             .await?;
         Ok((run, asked_to_stop))
@@ -279,8 +270,31 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         for number in helpers_without_an_end(&self.log.lines) {
             let folder = self.log.record.folder().join(HELPERS_FOLDER);
             let reckoning = left_by(&folder, number);
+            // One whose record can't be read has nothing to say.
+            let lines = read_lines(&folder, &number.to_string()).unwrap_or_default();
+            let call_id = call_of_helper(&self.log.lines, number);
+            self.tell_of_git(call_id.as_deref(), &lines).await?;
             self.write_helper_ended(number, HelperOutcome::CutOff, reckoning)
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Writes again what `lines`, those of a helper that the call `call_id` asked, say about Git
+    /// repositories. The user reads the session and not the helper's record.
+    async fn tell_of_git(
+        &mut self,
+        call_id: Option<&str>,
+        lines: &[Line],
+    ) -> Result<(), SessionError> {
+        for line in lines {
+            if let Entry::GitChecked { findings, .. } = &line.entry {
+                self.write(Entry::GitChecked {
+                    call_id: call_id.map(str::to_owned),
+                    findings: findings.clone(),
+                })
+                .await?;
+            }
         }
         Ok(())
     }
@@ -436,6 +450,16 @@ fn left_by(folder: &Path, number: u32) -> Reckoning {
             network: None,
         },
     }
+}
+
+/// The call that asked the helper number `number`, if one did.
+fn call_of_helper(lines: &[Line], number: u32) -> Option<String> {
+    lines.iter().find_map(|line| match &line.entry {
+        Entry::HelperStarted {
+            helper, call_id, ..
+        } if *helper == number => call_id.clone(),
+        _ => None,
+    })
 }
 
 /// The number for the session's next helper. A rewind gives none back.

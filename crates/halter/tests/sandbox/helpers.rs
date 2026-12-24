@@ -512,3 +512,37 @@ async fn what_a_helper_plants_in_a_nested_repository_is_told_in_the_session_too(
     })
     .await;
 }
+
+/// A server can do for a helper what the helper itself may not, such as change a file.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_helper_does_not_reach_the_port_of_a_job() {
+    within_3_seconds(async {
+        let scratch = Scratch::new();
+        let port = port();
+        let serve = format!("exec python3 -m http.server --bind 127.0.0.1 {port}");
+        let start = json!({"action": "start", "command": serve, "ports": [port]});
+        let ask = format!("curl -sS -o page http://localhost:{port}/ 2> why; echo $?");
+        let own_folder = format!("cd \"$TMPDIR\"; {ask}");
+        let setup = SessionSetup {
+            job_tool: true,
+            ..with_helper(
+                scratch.setup(Policy::default()),
+                vec![runs("h1", &own_folder), done()],
+            )
+        };
+        let script = vec![
+            calls("call_1", "job", start),
+            asks("call_2"),
+            runs("call_3", &own_folder),
+            done(),
+        ];
+
+        run(setup, script, 0).await;
+
+        // curl's own number for a port on which nobody listens.
+        assert_eq!(helper_results(&scratch)[0].output, "exit code 0\n7\n");
+        assert_eq!(results(scratch.lines())[2].output, "exit code 0\n0\n");
+    })
+    .await;
+}

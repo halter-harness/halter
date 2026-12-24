@@ -10,6 +10,7 @@ use halter_core::added_tool::AddedTool;
 use halter_core::helper::{Helper, HelperTool, SharedModel};
 use halter_core::helper_run::{HelperOutcome, HelperRole};
 use halter_core::manifest::Manifest;
+use halter_core::nested_git::{GitFinding, GitFindings};
 use halter_core::policy::{PolicyRule, SourcedRule};
 use halter_core::record::read_lines;
 
@@ -553,6 +554,45 @@ async fn a_helper_that_was_cut_off_is_ended_on_a_resume_with_what_its_own_record
     let statuses: Vec<ToolStatus> = session.results().iter().map(|result| result.1).collect();
     assert_eq!(statuses, [ToolStatus::Unknown, ToolStatus::Completed]);
     assert_eq!(own_record(&scratch, 2).len(), 5);
+}
+
+#[tokio::test]
+async fn what_a_cut_off_helper_had_told_about_git_is_told_in_the_session_on_a_resume() {
+    let (_, _, scratch) = asked(vec![done("nothing")], limits()).await;
+    cut_after_the_helper_started(&scratch);
+    let findings = GitFindings {
+        left: vec![GitFinding {
+            folder: "lib".to_owned(),
+            names: vec!["core.pager".to_owned()],
+        }],
+        ..GitFindings::default()
+    };
+    let own = own_record(&scratch, 1);
+    let last = own.last().unwrap();
+    let told = Line {
+        seq: last.seq + 1,
+        entry: Entry::GitChecked {
+            call_id: Some("h1".to_owned()),
+            findings: findings.clone(),
+        },
+        ..last.clone()
+    };
+    let path = scratch
+        .sessions()
+        .join(SESSION)
+        .join("helpers/1/record.jsonl");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str(&serde_json::to_string(&told).unwrap());
+    text.push('\n');
+    fs::write(&path, text).unwrap();
+
+    let session = resumed(&scratch, vec![done("found it")]).await;
+
+    let expected = Entry::GitChecked {
+        call_id: Some("call_1".to_owned()),
+        findings,
+    };
+    assert!(session.entries().contains(&&expected));
 }
 
 #[tokio::test]

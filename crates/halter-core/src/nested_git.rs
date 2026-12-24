@@ -65,14 +65,14 @@ impl GitFindings {
         self.undone.is_empty() && self.left.is_empty() && self.not_looked.is_none()
     }
 
-    /// The same with the values that `mask` knows replaced, since a command can put a credential in a
-    /// name.
+    /// The same with names that can be shown: the values that `mask` knows are replaced first, since a
+    /// command can put a credential in a name, and then each name is made plain.
     #[must_use]
-    pub(crate) fn masked(mut self, mask: &Mask) -> GitFindings {
+    pub(crate) fn shown(mut self, mask: &Mask) -> GitFindings {
         for finding in self.undone.iter_mut().chain(&mut self.left) {
-            finding.folder = mask.text(&finding.folder);
+            finding.folder = plain_name(&mask.text(&finding.folder));
             for name in &mut finding.names {
-                *name = mask.text(name);
+                *name = plain_name(&mask.text(name));
             }
         }
         self.not_looked = self.not_looked.map(|why| mask.text(&why));
@@ -166,16 +166,14 @@ fn has_a_name_of_git(path: &Path) -> bool {
     })
 }
 
-/// `name`, which a command chose, cut to a length and to characters that change nothing around it.
-pub(crate) fn plain_name(name: &str) -> String {
+/// `name`, which a command chose, cut to a length, on one line and without what a terminal acts on.
+fn plain_name(name: &str) -> String {
     const LONGEST: usize = 100;
     let mut plain: String = name
         .chars()
         .take(LONGEST)
         .map(|character| match character {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '_' | '-' | '/' | '@' | '+' | ' ' => {
-                character
-            }
+            ' '..='~' => character,
             other if other.is_alphanumeric() => other,
             _ => '?',
         })
@@ -260,8 +258,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_cannot_break_out_of_the_text() {
-        assert_eq!(plain_name("lib]\n[x \u{1b}[1m"), "lib???x ??1m");
+    fn a_name_stays_short_and_on_its_line() {
+        assert_eq!(plain_name("lib]\n[x \u{1b}[1m"), "lib]?[x ?[1m");
         assert_eq!(plain_name("größe/ok-1.x"), "größe/ok-1.x");
         assert_eq!(
             plain_name(&"a".repeat(101)),

@@ -5,6 +5,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::sandbox::bubblewrap::BRIDGE_PORT;
+use crate::sandbox::job_ports::MOST_PORTS;
 use crate::tool::ToolSpec;
 
 /// The name of the tool.
@@ -14,6 +16,9 @@ pub const JOB: &str = "job";
 /// its last use, and the model's reply needs a part of the fifth.
 pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(240);
 
+/// The first port that a program may serve without special rights.
+const LOWEST_PORT: u16 = 1024;
+
 /// The longest text a wait may look for, in bytes.
 const LONGEST_UNTIL: usize = 1000;
 
@@ -21,11 +26,14 @@ const DESCRIPTION: &str = "Start a command that keeps running while you work, wa
     it. Use it for a server, a watcher or a run you can work beside, and use shell for anything \
     that ends within a couple of minutes. start runs command with bash in the project's root \
     folder and returns after 5 seconds, or sooner when the command ends, with the job's number and \
-    its first output. wait returns when the job ends, when the text in until appears in output you \
+    its first output. Name each port that it serves in ports, or nothing can reach it. start then \
+    returns once all of them answer, or after 30 seconds, and later commands and the user's browser \
+    reach them on localhost. wait returns when the job ends, when the text in until appears in output you \
     have not seen yet, or after seconds, which is 240 unless you set fewer. Never use sleep to wait \
     for a job. stop ends everything the job started. Each result has the output since the last \
     one, shortened in the middle when it is long. A job has no time limit, gets no credential and \
-    no keyboard input, and cannot write in .git. At most 5 run at once, and all of them stop when \
+    no keyboard input, and cannot write in .git. It stands still while a command runs that the user \
+    allowed or that gets a credential, and such a command does not reach its ports. At most 5 run at once, and all of them stop when \
     the session ends.";
 
 /// The tool as the model sees it.
@@ -38,6 +46,11 @@ pub(crate) fn job_spec() -> ToolSpec {
             "properties": {
                 "action": {"type": "string", "enum": ["start", "wait", "stop"]},
                 "command": {"type": "string", "description": "For start."},
+                "ports": {
+                    "type": "array", "maxItems": MOST_PORTS,
+                    "items": {"type": "integer", "minimum": LOWEST_PORT, "maximum": u16::MAX},
+                    "description": "For start: the ports the command serves on localhost."
+                },
                 "job": {"type": "integer", "minimum": 1, "description": "For wait and stop."},
                 "until": {"type": "string", "description": "For wait."},
                 "seconds": {
@@ -55,7 +68,7 @@ pub(crate) fn job_spec() -> ToolSpec {
 /// refuses that input.
 pub fn asked_for(input: &Value) -> Option<String> {
     let words = match JobInput::read(input).ok()? {
-        JobInput::Start { command } => format!("Start job: {command}"),
+        JobInput::Start { command, .. } => format!("Start job: {command}"),
         JobInput::Wait {
             job,
             until: Some(text),
@@ -76,6 +89,8 @@ pub(crate) enum JobInput {
     Start {
         /// The command.
         command: String,
+        /// The ports that it serves.
+        ports: Vec<u16>,
     },
     /// Wait for a job.
     Wait {
@@ -107,6 +122,7 @@ enum Action {
 struct Written {
     action: Action,
     command: Option<String>,
+    ports: Option<Vec<u16>>,
     job: Option<u32>,
     until: Option<String>,
     seconds: Option<u64>,
@@ -125,17 +141,22 @@ impl JobInput {
             Written {
                 action: Action::Start,
                 command: Some(command),
+                ports,
                 job: None,
                 until: None,
                 seconds: None,
-            } => Ok(JobInput::Start { command }),
+            } => Ok(JobInput::Start {
+                command,
+                ports: ports.map_or(Ok(Vec::new()), checked_ports)?,
+            }),
             Written {
                 action: Action::Start,
                 ..
-            } => Err("start takes command and nothing else".to_owned()),
+            } => Err("start takes command, and may take ports".to_owned()),
             Written {
                 action: Action::Wait,
                 command: None,
+                ports: None,
                 job: Some(job),
                 until,
                 seconds,
@@ -151,6 +172,7 @@ impl JobInput {
             Written {
                 action: Action::Stop,
                 command: None,
+                ports: None,
                 job: Some(job),
                 until: None,
                 seconds: None,
@@ -161,6 +183,24 @@ impl JobInput {
             } => Err("stop takes job and nothing else".to_owned()),
         }
     }
+}
+
+fn checked_ports(ports: Vec<u16>) -> Result<Vec<u16>, String> {
+    if ports.len() > MOST_PORTS {
+        return Err(format!("a job serves at most {MOST_PORTS} ports"));
+    }
+    for (index, port) in ports.iter().enumerate() {
+        if *port < LOWEST_PORT {
+            return Err(format!("port {port} is below {LOWEST_PORT}"));
+        }
+        if *port == BRIDGE_PORT {
+            return Err(format!("port {port} is taken by Halter's proxy"));
+        }
+        if ports[..index].contains(port) {
+            return Err(format!("port {port} is there twice"));
+        }
+    }
+    Ok(ports)
 }
 
 fn checked_until(until: String) -> Result<String, String> {
@@ -191,10 +231,19 @@ mod tests {
         };
         let start = JobInput::Start {
             command: "make".to_owned(),
+            ports: Vec::new(),
+        };
+        let serving = JobInput::Start {
+            command: "make".to_owned(),
+            ports: vec![1024, 65535, 3127, 3129],
         };
         let longest = "x".repeat(LONGEST_UNTIL);
         for (input, asked) in [
             (json!({"action": "start", "command": "make"}), start),
+            (
+                json!({"action": "start", "command": "make", "ports": [1024, 65535, 3127, 3129]}),
+                serving,
+            ),
             (json!({"action": "wait", "job": 2}), wait(None, 240)),
             (
                 json!({"action": "wait", "job": 2, "until": "ready", "seconds": 1}),
@@ -222,7 +271,31 @@ mod tests {
                 json!({"action": "start", "command": "make", "job": 1}),
                 "start takes command",
             ),
+            (
+                json!({"action": "start", "command": "make", "ports": [1023]}),
+                "port 1023 is below 1024",
+            ),
+            (
+                json!({"action": "start", "command": "make", "ports": [3128]}),
+                "port 3128 is taken by Halter's proxy",
+            ),
+            (
+                json!({"action": "start", "command": "make", "ports": [8000, 9000, 8000]}),
+                "port 8000 is there twice",
+            ),
+            (
+                json!({"action": "start", "command": "make", "ports": [1, 2, 3, 4, 5]}),
+                "a job serves at most 4 ports",
+            ),
             (json!({"action": "wait"}), "wait takes job"),
+            (
+                json!({"action": "wait", "job": 1, "ports": [8000]}),
+                "wait takes job",
+            ),
+            (
+                json!({"action": "stop", "job": 1, "ports": [8000]}),
+                "stop takes job",
+            ),
             (
                 json!({"action": "wait", "job": 1, "command": "make"}),
                 "wait takes job",

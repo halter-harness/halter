@@ -11,11 +11,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::folders::{FolderId, GitFolder, git_folders, is_git_name, names_in};
-use super::settings::{Cleaned, without_new_programs};
-use super::{GitFinding, GitFindings, WatchedPlaces, plain_name};
+use super::settings::without_new_programs;
+use super::{GitFinding, GitFindings, WatchedPlaces};
 
 /// The files in a repository's own folder that Git reads settings from.
 const SETTINGS_FILES: [&str; 2] = ["config", "config.worktree"];
+
+/// The permission bits of a file that only its owner may read.
+const PRIVATE: u32 = 0o600;
+
+/// The permission bits that let somebody run a file.
+const RUNS: u32 = 0o111;
 
 const HOOKS: &str = "hooks";
 
@@ -23,7 +29,7 @@ const HOOKS: &str = "hooks";
 const EXAMPLE_ENDING: &str = ".sample";
 
 /// The most bytes that are read of one file. Settings and hooks are far smaller.
-const MOST_BYTES: u64 = 1 << 20;
+const MOST_BYTES: u64 = 10 << 20;
 
 /// What a file is, as far as it matters for what Git does with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +37,8 @@ enum FileState {
     Missing,
     File {
         bytes: Vec<u8>,
-        is_program: bool,
+        /// Its permission bits.
+        mode: u32,
     },
     /// A link in the hooks, with the path it leads to.
     Link(OsString),
@@ -120,7 +127,7 @@ fn name_of(git: &Path, workspace: &Path) -> String {
     if inside.as_os_str().is_empty() {
         return "the project's folder".to_owned();
     }
-    plain_name(&inside.to_string_lossy())
+    inside.to_string_lossy().into_owned()
 }
 
 #[derive(Debug, Default)]
@@ -154,11 +161,14 @@ impl Repository {
         let path = Path::new(&self.path);
         for (at, name) in SETTINGS_FILES.iter().enumerate() {
             let old = before.map_or(&FileState::Missing, |before| &before.settings[at]);
-            let Some(cleaned) = cleaned_settings(old, &self.settings[at]) else {
+            let Some(added) = added_settings(old, &self.settings[at]) else {
                 continue;
             };
-            let done = replace_file(&path.join(name), &cleaned.text, 0o644);
-            outcome.add(cleaned.removed, &done);
+            let done = added.text.map_or_else(
+                || Err(ErrorKind::InvalidData.into()),
+                |(text, mode)| replace_file(&path.join(name), &text, mode),
+            );
+            outcome.add(added.removed, &done);
         }
         let no_hooks = Hooks::None;
         let old = before.map_or(&no_hooks, |before| &before.hooks);
@@ -167,57 +177,85 @@ impl Repository {
     }
 }
 
-/// What to write in place of the settings `new`, when a command made them out of `old` and they
-/// could start a program.
-fn cleaned_settings(old: &FileState, new: &FileState) -> Option<Cleaned> {
-    let old_bytes = match old {
-        FileState::File { bytes, .. } => bytes.as_slice(),
-        FileState::Missing | FileState::Link(_) | FileState::Unread { .. } => &[],
-    };
-    match new {
-        FileState::File { bytes, .. } => without_new_programs(old_bytes, bytes),
-        FileState::Unread { .. } if new != old => Some(Cleaned {
-            text: old_bytes.to_vec(),
-            removed: vec!["a config file that can't be read".to_owned()],
+/// What a command added to a file with settings.
+struct Added {
+    /// What to put in the file, with its permission bits, or none when nobody knows what it held.
+    text: Option<(Vec<u8>, u32)>,
+    /// What is not in that text, for a person.
+    removed: Vec<String>,
+}
+
+/// What a command added when it made the settings `new` out of `old`, if that could start a program.
+fn added_settings(old: &FileState, new: &FileState) -> Option<Added> {
+    let unreadable = || vec!["a config file that can't be read".to_owned()];
+    match (old, new) {
+        (_, FileState::Missing | FileState::Link(_)) => None,
+        (FileState::Unread { .. }, _) => (old != new).then(|| Added {
+            text: None,
+            removed: unreadable(),
         }),
-        FileState::Missing | FileState::Link(_) | FileState::Unread { .. } => None,
+        (FileState::File { bytes, mode }, FileState::Unread { .. }) => Some(Added {
+            text: Some((bytes.clone(), *mode)),
+            removed: unreadable(),
+        }),
+        (FileState::Missing | FileState::Link(_), FileState::Unread { .. }) => Some(Added {
+            text: Some((Vec::new(), PRIVATE)),
+            removed: unreadable(),
+        }),
+        (FileState::File { bytes: old, mode }, FileState::File { bytes, .. }) => {
+            without(old, bytes, *mode)
+        }
+        (FileState::Missing | FileState::Link(_), FileState::File { bytes, mode }) => {
+            without(&[], bytes, *mode)
+        }
     }
+}
+
+fn without(old: &[u8], new: &[u8], mode: u32) -> Option<Added> {
+    let cleaned = without_new_programs(old, new)?;
+    Some(Added {
+        text: Some((cleaned.text, mode)),
+        removed: cleaned.removed,
+    })
 }
 
 impl FileState {
     /// A file with settings. Git follows a link there, so this does too.
     fn of_settings(path: &Path) -> FileState {
-        match read_plain_file(path) {
-            Ok(bytes) => FileState::File {
-                bytes,
-                is_program: false,
-            },
-            Err(_) => FileState::unread(path),
-        }
+        read_with_mode(path).unwrap_or_else(|_| FileState::unread(path))
     }
 
     fn of_hook(path: &Path) -> FileState {
-        if let Ok(target) = fs::read_link(path) {
-            return FileState::Link(target.into_os_string());
+        match fs::read_link(path) {
+            Ok(target) => FileState::Link(target.into_os_string()),
+            Err(_) => FileState::of_settings(path),
         }
-        match (read_plain_file(path), fs::metadata(path)) {
-            (Ok(bytes), Ok(metadata)) => FileState::File {
-                bytes,
-                is_program: metadata.permissions().mode() & 0o111 != 0,
-            },
-            _ => FileState::unread(path),
+    }
+
+    /// Whether Git does the same with this hook and with `other`.
+    fn runs_as(&self, other: &FileState) -> bool {
+        match (self, other) {
+            (
+                FileState::File { bytes, mode },
+                FileState::File {
+                    bytes: other,
+                    mode: others,
+                },
+            ) => bytes == other && (mode & RUNS == 0) == (others & RUNS == 0),
+            _ => self == other,
         }
     }
 
     /// What is at `path`, which can't be read.
     fn unread(path: &Path) -> FileState {
         match fs::symlink_metadata(path) {
-            Ok(metadata) => FileState::Unread {
+            Ok(metadata) if !metadata.is_dir() => FileState::Unread {
                 inode: metadata.ino(),
                 size: metadata.size(),
                 changed: (metadata.ctime(), metadata.ctime_nsec()),
             },
-            Err(_) => FileState::Missing,
+            // A folder there starts nothing.
+            Ok(_) | Err(_) => FileState::Missing,
         }
     }
 }
@@ -268,8 +306,8 @@ impl Hooks {
                 for (name, new) in files {
                     let was = old_files.iter().find(|(old, _)| old == name);
                     let old = was.map_or(&FileState::Missing, |(_, old)| old);
-                    if new != old {
-                        let shown = format!("{HOOKS}/{}", plain_name(&name.to_string_lossy()));
+                    if !new.runs_as(old) {
+                        let shown = format!("{HOOKS}/{}", name.to_string_lossy());
                         outcome.add(vec![shown], &put_hook(&path.join(name), old));
                     }
                 }
@@ -282,16 +320,15 @@ fn is_example(name: &OsStr) -> bool {
     name.as_encoded_bytes().ends_with(EXAMPLE_ENDING.as_bytes())
 }
 
-/// Makes the hook at `path` what `state` says. One whose old contents nobody could read is removed.
+/// Makes the hook at `path` what `state` says. Fails for one whose contents nobody could read then.
 fn put_hook(path: &Path, state: &FileState) -> io::Result<()> {
     match state {
-        FileState::File { bytes, is_program } => {
-            replace_file(path, bytes, if *is_program { 0o755 } else { 0o644 })
-        }
+        FileState::File { bytes, mode } => replace_file(path, bytes, *mode),
         FileState::Link(target) => {
             remove(path).and_then(|()| std::os::unix::fs::symlink(target, path))
         }
-        FileState::Missing | FileState::Unread { .. } => remove(path),
+        FileState::Missing => remove(path),
+        FileState::Unread { .. } => Err(ErrorKind::InvalidData.into()),
     }
 }
 
@@ -308,19 +345,33 @@ fn remove(path: &Path) -> io::Result<()> {
 /// does half of it stand there.
 fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     open_folder_of(path)?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".halter-new");
-    let new = PathBuf::from(name);
-    // One is there only when a command made it to be in the way.
-    remove(&new)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&new)?;
-    file.write_all(bytes)?;
-    file.set_permissions(Permissions::from_mode(mode))?;
-    fs::rename(&new, path)
+    let (new, mut file) = new_file_beside(path)?;
+    let put = file
+        .write_all(bytes)
+        .and_then(|()| file.set_permissions(Permissions::from_mode(mode)))
+        .and_then(|()| fs::rename(&new, path));
+    if put.is_err() {
+        // The first failure says more than one to clean up after it.
+        let _ = fs::remove_file(&new);
+    }
+    put
+}
+
+/// Makes a file beside `path` under a name that nothing has.
+fn new_file_beside(path: &Path) -> io::Result<(PathBuf, File)> {
+    let mut number = 0_u64;
+    loop {
+        let new = path.with_file_name(format!("halter-new-{number}"));
+        let made = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(PRIVATE)
+            .open(&new);
+        match made {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            made => return made.map(|file| (new, file)),
+        }
+    }
 }
 
 /// Makes the folder around `path` if it is missing, and lets its owner write in it.
@@ -334,6 +385,13 @@ fn open_folder_of(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     fs::set_permissions(folder, Permissions::from_mode(mode | 0o700))
+}
+
+fn read_with_mode(path: &Path) -> io::Result<FileState> {
+    Ok(FileState::File {
+        bytes: read_plain_file(path)?,
+        mode: fs::metadata(path)?.permissions().mode() & 0o777,
+    })
 }
 
 /// The bytes of the plain file at `path`, or an error when it is something else or too long. It
