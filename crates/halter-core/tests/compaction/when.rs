@@ -110,6 +110,16 @@ fn a_refusal_as_too_long_is_followed_by_a_compaction_and_shows_the_window() {
 }
 
 #[test]
+fn turns_that_already_left_give_nothing_more_to_take_out() {
+    let (mut record, ends) = three_turns(Some(50_000), &NO_TABLE, 40_000);
+    record.compact(ends[2], "Digest 1.", "");
+    record.turn(45_000, 100, 90_000);
+    assert_eq!(due_before_turn(&record.lines), None);
+    record.turn(60_000, 100, 3);
+    assert_eq!(compaction(&record).after_seq, ends[2]);
+}
+
+#[test]
 fn a_refusal_says_nothing_about_the_window_of_another_model() {
     let (mut record, _) = three_turns(None, &NO_TABLE, 100_000);
     record.refused_as_too_long(false);

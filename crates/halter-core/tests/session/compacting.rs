@@ -148,6 +148,34 @@ async fn a_request_refused_as_too_long_is_compacted_and_tried_once_more() {
 }
 
 #[tokio::test]
+async fn a_request_refused_as_too_long_with_no_older_turn_ends_the_prompt() {
+    let script = vec![
+        asks("call_1", "echo one", 100_000, 100),
+        Err(ModelFailure::ContextTooLong),
+    ];
+    let (ended, model, _scratch) = run_with_window(None, "fix the dates", script).await;
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
+    assert_eq!(ended.failures(), [(1, ModelFailure::ContextTooLong, None)]);
+    assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_message_stands_whole_after_a_compaction_up_to_a_tenth_of_the_limit() {
+    // A window of 50,000 tokens has a limit of 40,000, and a token counts as four characters.
+    for (characters, is_whole) in [(16_000, true), (16_001, false)] {
+        let message = "a".repeat(characters);
+        let mut script = two_turns();
+        script.push(done("done"));
+        let (_, model, _scratch) = run_with_window(Some(50_000), &message, script).await;
+        let requests = model.requests();
+        let [_, _, words] = user_texts(&requests[2])[..] else {
+            panic!("the request has other messages of the user's");
+        };
+        assert_eq!(words.contains(&message), is_whole, "{characters}");
+    }
+}
+
+#[tokio::test]
 async fn a_request_that_stays_over_the_limit_ends_the_prompt_and_names_its_largest_part() {
     let pasted = "a long log\n".repeat(50_000);
     let (ended, model, _scratch) = run_with_window(Some(128_000), &pasted, two_turns()).await;
