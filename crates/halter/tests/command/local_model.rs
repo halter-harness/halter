@@ -153,6 +153,9 @@ fn a_reviewer_that_is_another_local_model_stops_neither_new_sessions_nor_the_ope
 
 #[test]
 fn a_model_that_halter_can_run_is_picked_without_a_key_or_a_server() {
+    if !RUNS_MODELS {
+        return;
+    }
     let scratch = Scratch::on_disk("http://127.0.0.1:9/v1");
     know_of(&scratch, &["example-8b"]);
     let profile = home(&scratch).join("profile.toml");
