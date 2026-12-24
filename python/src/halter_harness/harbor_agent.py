@@ -4,6 +4,7 @@ import asyncio
 import json
 import shlex
 import tomllib
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, override
@@ -38,6 +39,7 @@ from halter_harness.atif_trace import (
     trace_from_record,
 )
 from halter_harness.first_done import SAVED, FirstDoneSaver, Saved
+from halter_harness.kept_work import ContainerKeeper, KeptAs, PatchKeeper, WorkKeeper
 from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason, write_new_file
 
 INSTALL_DIR = "/installed-agent"
@@ -56,6 +58,11 @@ PID_FILE = "/tmp/halter.pid"
 
 # How many fifths of a second a stopped halter gets to close its record before it is killed.
 STOP_WAIT_STEPS = 50
+
+KEEPERS: dict[KeptAs, Callable[[BaseEnvironment, Path], WorkKeeper]] = {
+    KeptAs.PATCH: PatchKeeper,
+    KeptAs.CONTAINER: ContainerKeeper,
+}
 
 LAST_LINE_START = "halter: prompt ended: "
 
@@ -132,12 +139,13 @@ class HalterAgentOptions(InstalledAgentOptions):
         gt=0,
         description="Most the session may spend, in US dollars. Needs prices in the profile.",
     )
-    save_first_done: bool = Field(
-        default=False,
+    save_first_done: KeptAs | None = Field(
+        default=None,
         description=(
-            "Also save the patch of a DeepSWE task as it stood when the model first said it was "
-            "done, so the try can be graded there and at its end. Needs auto_mounting in the "
-            "job's environment."
+            "Also keep the work as it stood when the model first said it was done, so the try can "
+            "be graded there and at its end: `patch` for a DeepSWE task, `container` for one whose "
+            "grader looks at the whole container. Needs auto_mounting in the job's environment, "
+            "and `container` needs Docker."
         ),
     )
 
@@ -225,7 +233,8 @@ class HalterAgent(BaseInstalledAgent):
         self._boundary_flags = boundary_flags(run_help.stdout or "")
         saver = None
         if self._settings.save_first_done:
-            saver = FirstDoneSaver(environment, self.logs_dir, PID_FILE)
+            keeper = KEEPERS[self._settings.save_first_done](environment, self.logs_dir)
+            saver = FirstDoneSaver(environment, self.logs_dir, PID_FILE, keeper)
             await saver.prepare()
         run = environment.exec(command=self.command(), env=self.session_env())
         try:
@@ -235,10 +244,10 @@ class HalterAgent(BaseInstalledAgent):
             # client on the host, so halter would go on working while the verifier grades.
             await environment.exec(command=stop_command(), user="root")
             if saver:
-                self._first_done = await saver.save_end()
+                await self._save_end(saver)
             raise
         if saver:
-            self._first_done = await saver.save_end()
+            await self._save_end(saver)
         lines = (result.stdout or "").strip().splitlines()
         last_line = lines[-1] if lines else ""
         error = error_for_last_line(last_line)
@@ -249,6 +258,15 @@ class HalterAgent(BaseInstalledAgent):
                 f"halter exited with status {result.return_code}: {last_line}\n"
                 f"output: {self._truncate_output(result.stdout)}"
             )
+
+    async def _save_end(self, saver: FirstDoneSaver) -> None:
+        """Save the work as the run left it, also when the time limit passes meanwhile."""
+        saving = asyncio.ensure_future(saver.save_end())
+        try:
+            self._first_done = await asyncio.shield(saving)
+        except asyncio.CancelledError:
+            self._first_done = await saving
+            raise
 
     def command(self) -> str:
         """The shell command that runs Halter and prints its last line on standard error.

@@ -68,13 +68,29 @@ def graded_twice_numbers(
 
 
 def same_state(task_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Compare the two grades of each try's end, the run's own and the second grading's.
+    """Compare the two grades of each try's end.
 
-    They are compared as the grader gave them. The judge says nothing about the grader.
+    A patch was graded in the run and once more after it. A copy of a container was graded twice
+    after the run, and where both of those grades are unlike the run's own, the grader needed
+    something that a copy doesn't hold. The grades are compared as the grader gave them, since the
+    judge says nothing about the grader.
     """
     graded = [one for row in task_rows for one in row["tries"] if "end_reward" in one]
-    differing = [one["trial_name"] for one in graded if one["live_reward"] != one["end_reward"]]
-    return {"tries": len(graded), "differing": sorted(differing)}
+    differing = [
+        one["trial_name"]
+        for one in graded
+        if one.get("end_again_reward", one["live_reward"]) != one["end_reward"]
+    ]
+    unlike_live = [
+        one["trial_name"]
+        for one in graded
+        if one.get("end_again_reward") == one["end_reward"] != one["live_reward"]
+    ]
+    return {
+        "tries": len(graded),
+        "differing": sorted(differing),
+        "copies_unlike_live": sorted(unlike_live),
+    }
 
 
 def grades_differ_too_often(compared: Mapping[str, Any]) -> bool:
