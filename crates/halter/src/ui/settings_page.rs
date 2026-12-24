@@ -113,8 +113,12 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return allowed_hosts::saved_host(host, *allowed, policy, in_force);
         }
         PolicyChange::Server { name, on } => return servers::saved_server(name, *on, in_force),
-        // The review of the server follows, which says what comes of it.
-        PolicyChange::NewServer { .. } | PolicyChange::ToolsOff { .. } => None,
+        // The review of a new server follows, which says what comes of it. The question about files
+        // comes before a session, so it is not on this page.
+        PolicyChange::NewServer { .. }
+        | PolicyChange::ToolsOff { .. }
+        | PolicyChange::HideFiles { .. }
+        | PolicyChange::LeaveReadable { .. } => None,
         PolicyChange::Skill { name, on } => return skills::saved_skill(name, *on, in_force),
         PolicyChange::Hook { hook, on } => return hooks::saved_hook(hook, *on, in_force),
         PolicyChange::Tool { server, tool, word } => {
