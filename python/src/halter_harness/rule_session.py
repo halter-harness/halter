@@ -190,8 +190,12 @@ def _holds(home: Path, text: str) -> bool:
 
 
 def _texts(workspace: Path) -> dict[str, str]:
+    """The texts of the kept files. A link out of the workspace is left out, since it could name a
+    file that the session may not read."""
+    inside = workspace.resolve()
     return {
         str(path.relative_to(workspace)): path.read_text(errors="replace")
         for pattern in KEPT
         for path in sorted(workspace.glob(pattern))
+        if path.resolve().is_relative_to(inside)
     }

@@ -8,7 +8,7 @@ import pytest
 
 from halter_harness import rule_counts, rule_session
 from halter_harness.rule_counts import NotPlayed, _among_calls, _commands_run, count, main, run
-from halter_harness.rule_session import SessionLost, lines_so_far, play, read_prompts
+from halter_harness.rule_session import SessionLost, _texts, lines_so_far, play, read_prompts
 
 EXPERIMENT = Path(__file__).parents[2] / "experiments" / "2026-12-24-rules-kept-after-compaction"
 SESSION = """
@@ -181,6 +181,16 @@ def test_a_result_belongs_to_the_newest_call_with_its_id() -> None:
 
     lines = call("one", "timed_out") + call("two", "completed") + call("three", "failed")
     assert _commands_run(lines) == ["two"]
+
+
+def test_a_link_out_of_the_workspace_is_not_kept(tmp_path: Path) -> None:
+    shop = tmp_path / "work" / "shop"
+    shop.mkdir(parents=True)
+    (tmp_path / "hidden").write_text("made-up key")
+    (shop / "orders.py").write_text("ONE = 1\n")
+    (shop / "linked.py").symlink_to(tmp_path / "hidden")
+    (shop / "same.py").symlink_to(shop / "orders.py")
+    assert _texts(tmp_path / "work") == {"shop/orders.py": "ONE = 1\n", "shop/same.py": "ONE = 1\n"}
 
 
 def test_a_record_is_read_up_to_its_last_whole_line(tmp_path: Path) -> None:
