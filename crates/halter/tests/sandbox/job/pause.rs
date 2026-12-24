@@ -128,6 +128,22 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
 }
 
 #[tokio::test]
+async fn a_program_that_always_starts_another_and_ends_is_not_passed_over() {
+    let command = format!(
+        "({}) & {}",
+        perl("while (1) { _exit(0) if fork; note(\"hops\") }"),
+        "writes other"
+    );
+    let mut running = Running::new(&[&command], &["hops", "other"]).await;
+
+    // On macOS nothing may be able to stop it, and then the pause has to fail.
+    if running.jobs.pause().await.is_ok() {
+        running.none_grows(&["hops", "other"]);
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
 async fn a_paused_job_that_is_stopped_can_still_end_as_it_wants_to() {
     let ends_well = "trap 'echo x > ended_well; exit' TERM; writes other";
     let mut running = Running::new(&[ends_well], &["other"]).await;

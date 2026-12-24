@@ -72,6 +72,8 @@ async fn an_allowed_job_is_stopped_when_a_job_that_is_paused_for_its_start_moves
         format!("Job 2 ({RINGS}) was stopped after 0s because job 1 was paused for its start");
     assert!(text.starts_with(&stopped), "{text}");
     assert!(text.contains("\ndeploy\n"), "{text}");
+    // The move came in time, so no line says that it came too late.
+    assert!(!text.contains("Something in job"), "{text}");
 }
 
 /// How long a command or a job gets to end by itself once it was asked to.

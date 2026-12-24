@@ -17,6 +17,9 @@ use proc_pidinfo::{ProcBSDShortInfo, proc_pidinfo};
 use super::{Kept, Line, Other, State, signal};
 use crate::inherited_files::take_pipe;
 
+/// The highest number macOS gives a process.
+const LAST_PID: i32 = 99_999;
+
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
 
@@ -78,16 +81,7 @@ impl Processes {
         if !everyone.contains(&me) {
             return Err(ErrorKind::InvalidData.into());
         }
-        let inside = everyone
-            .into_iter()
-            .filter(|&pid| pid != me && kill(pid, None).is_ok());
-        let others = inside.filter_map(|pid| {
-            Some(Other {
-                pid,
-                state: state_of(pid)?,
-            })
-        });
-        Ok(others.collect())
+        Ok(those_inside(everyone.into_iter()))
     }
 
     /// The numbers of all processes on this computer, read after this was called.
@@ -133,6 +127,36 @@ impl Processes {
     pub(super) fn stopped_now(&mut self) -> io::Result<Vec<Pid>> {
         Ok(mem::take(&mut self.stopped))
     }
+}
+
+/// Whether there are no others than `seen`.
+///
+/// A list is a few milliseconds old when it comes. So a program that starts its successor and
+/// ends, again and again, is in none that this process can still find it by. Asking for each
+/// number in turn finds it, since new processes get rising numbers and this asks much faster
+/// than they start. They begin again at the lowest number after the highest, and one that does so
+/// while this asks can slip through. That takes tens of thousands of new processes to happen
+/// again, so the second round finds it.
+///
+/// Both rounds take tens of milliseconds, and longer when several jobs are asked at once, which
+/// is why they come last.
+pub(super) fn are_all(seen: &[Other]) -> bool {
+    (0..2).all(|_| those_inside((1..=LAST_PID).map(Pid::from_raw)) == seen)
+}
+
+/// Those of `everyone` in the sandbox that have not ended, but this one, by their numbers.
+fn those_inside(everyone: impl Iterator<Item = Pid>) -> Vec<Other> {
+    let me = Pid::this();
+    let inside = everyone.filter(|&pid| pid != me && kill(pid, None).is_ok());
+    let others = inside.filter_map(|pid| {
+        Some(Other {
+            pid,
+            state: state_of(pid)?,
+        })
+    });
+    let mut others: Vec<Other> = others.collect();
+    others.sort_unstable_by_key(|other| other.pid);
+    others
 }
 
 /// Nothing can be held on macOS. A stopped process stays stopped there while nothing else in the
