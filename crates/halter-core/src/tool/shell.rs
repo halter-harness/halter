@@ -573,8 +573,8 @@ impl Shell {
                 ending = stop => ending,
             }
         };
-        let mut stop = pin!(stop);
-        // Each is on the heap, so the future that holds them stays small.
+        // This and the steps are on the heap, so the future that holds them stays small.
+        let mut stop = Box::pin(stop);
         let (ending, duration, git) = match Box::pin(self.look_at_git(stop.as_mut())).await {
             Err(ending) => (ending, Duration::ZERO, GitFindings::default()),
             Ok(before) => {
