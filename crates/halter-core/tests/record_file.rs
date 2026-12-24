@@ -10,7 +10,7 @@ use halter_core::event::{Entry, Line, OLDEST_SCHEMA_VERSION, SCHEMA_VERSION};
 use halter_core::extensions::{Extensions, OfferedSkill, SkillPlace};
 use halter_core::manifest::Manifest;
 use halter_core::receipt::RewindKind;
-use halter_core::record::{Record, RecordError, read_lines};
+use halter_core::record::{Record, RecordError, read_file, read_lines};
 use halter_core::skills::waiting_copy;
 use jiff::Timestamp;
 
@@ -933,6 +933,7 @@ fn a_reader_passes_over_a_torn_last_line_and_leaves_it_on_disk() {
         let before = fs::read(scratch.record_file()).unwrap();
 
         assert_eq!(read_lines(scratch.sessions(), SESSION).unwrap(), written);
+        assert_eq!(read_file(&scratch.record_file()).unwrap(), written);
         assert_eq!(fs::read(scratch.record_file()).unwrap(), before);
     }
 }

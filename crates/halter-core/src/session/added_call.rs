@@ -183,10 +183,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Whether a call to `tool` may change the workspace, by itself or by a hook after it. A helper
-    /// may where no sandbox holds its commands, and by a hook after one of them.
+    /// that runs commands may where no sandbox holds them, and by a hook after one of them.
     pub(super) fn can_write(&self, tool: &AddedTool) -> bool {
-        let by_helper = tool.own == Some(OwnTool::Helper)
-            && (self.sandbox.is_none() || self.has_hook_after("shell"));
+        let has_a_shell =
+            matches!(&tool.runner, ToolRunner::Helper(helper) if helper.role.runs_commands());
+        let by_helper = has_a_shell && (self.sandbox.is_none() || self.has_hook_after("shell"));
         tool.writes_workspace || by_helper || self.has_hook_after(&tool.spec.name)
     }
 

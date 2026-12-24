@@ -7,6 +7,7 @@
 )]
 
 mod acp;
+mod advisor;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod attacks;
 mod checkpoints_off;
@@ -27,6 +28,7 @@ mod gate_verdicts;
 mod given_more;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hooks;
+mod inspect;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod jobs;

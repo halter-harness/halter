@@ -24,7 +24,9 @@ use crate::when_asked::WhenAsked;
 /// - Everything `start` promises of the record, the events and a cancel holds here too. The prompt's
 ///   text is what the user wrote to the agent whose work it is.
 /// - The inspector goes by the profile of `setup`, so its client must be for that profile's model:
-///   that model's key is the one no command sees. The session's own model is never called.
+///   that model's key is one no command sees. The session's own model is never called.
+/// - No command sees the variables in `other_keys` either, such as the key of a reviewer that the
+///   policy names and an inspection never asks.
 /// - Nobody is asked anything. What `setup` would ask about is refused, a command Halter can't read
 ///   included.
 /// - A message that comes meanwhile is written, and no model reads it.
@@ -44,6 +46,7 @@ pub fn inspect<C>(
     setup: SessionSetup<C>,
     inspector: Helper,
     work: ToInspect,
+    other_keys: &[String],
 ) -> Result<SessionHandle, SessionError>
 where
     C: Clock + Clone + 'static,
@@ -58,7 +61,7 @@ where
         ..setup
     };
     let model = inspector.model.clone();
-    let (mut parts, first_line) = create(setup, Mode::Inspection, model, None)?;
+    let (mut parts, first_line) = create(setup, Mode::Inspection, model, None, other_keys)?;
     parts.gate.refuses_unreadable = asks;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;

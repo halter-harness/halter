@@ -1,101 +1,29 @@
 //! The settings page's switch for the notes that the model proposes.
 
-use std::collections::BTreeMap;
-
 use halter_core::notes::PROPOSE_NOTE;
-use halter_core::policy::{Policy, PolicyChange};
-use halter_core::sandbox_setting::SandboxSetting;
-use halter_core::tool_word::ToolWord;
+use halter_core::policy::PolicyChange;
 
-use super::joining::{ON_FROM_THE_NEXT_PROMPT, from_the_next_prompt};
-use super::servers::{here_and_in_new_sessions, on_or_off};
-use super::{InForce, OnReturn, Row};
+use super::InForce;
+use super::tool_switch::ToolSwitch;
 use crate::additions::Addition;
-use crate::listed_servers::NEW_SESSIONS_ARE_OUTSIDE;
 
-/// The word that lets the model of an open session propose notes or keeps it from it, by the name
-/// of its tool.
-pub(crate) fn words_for_proposals(on: bool) -> BTreeMap<String, ToolWord> {
-    let word = if on { ToolWord::Read } else { ToolWord::Off };
-    [(PROPOSE_NOTE.to_owned(), word)].into()
-}
-
-/// The switch. Return acts on the open session where that has the tool, and on new ones alone
-/// where it doesn't. Where new ones could not use it, it is turned on in this session alone.
-pub(super) fn settings_row(policy: &Policy, in_force: &InForce) -> Row {
-    let word = in_force.tools.get(PROPOSE_NOTE);
-    let here = word.is_some_and(|word| *word != ToolWord::Off);
-    let in_file = policy.extensions.notes.propose;
-    let is_usable = policy.sandbox != Some(SandboxSetting::Outside);
-    let is_getting_it = in_force.is_getting(&Addition::ProposedNotes);
-    let turns_on = !(if word.is_some() {
-        here
-    } else if why_not_here(in_force).is_none() && is_usable {
-        is_getting_it
-    } else {
-        in_file
-    });
-    let not_for_new_ones = turns_on && !in_file && !is_usable;
-    let is_blocked = not_for_new_ones && !in_force.can_propose_notes();
-    let mut about = vec![
-        "Lets the model propose notes about the project. You keep or discard each one in /notes, \
-         and no session is sent it before you keep it."
+/// The switch, for a policy file that has it as `in_file` says.
+pub(super) fn note_proposals(in_file: bool, in_force: &InForce) -> ToolSwitch {
+    ToolSwitch {
+        tool: PROPOSE_NOTE,
+        addition: Addition::ProposedNotes,
+        row: "Notes",
+        brings: "proposed notes",
+        lets: "propose notes",
+        about: "Lets the model propose notes about the project. You keep or discard each one in \
+                /notes, and no session is sent it before you keep it."
             .to_owned(),
-    ];
-    if is_blocked {
-        about.push(format!(
-            "It can't be turned on: {NEW_SESSIONS_ARE_OUTSIDE}."
-        ));
-    } else {
-        if !is_usable && (in_file || turns_on) {
-            about.push(format!(
-                "New sessions can't use it: {NEW_SESSIONS_ARE_OUTSIDE}."
-            ));
-        }
-        about.push(effect(turns_on, in_force));
+        needs_sandbox: true,
+        cannot_be_on: None,
+        in_file,
+        why_not_here: why_not_here(in_force),
+        change: PolicyChange::NoteProposals,
     }
-    Row {
-        name: "Notes".to_owned(),
-        value: if is_getting_it {
-            ON_FROM_THE_NEXT_PROMPT
-        } else {
-            here_and_in_new_sessions(here, in_file, is_usable)
-        }
-        .to_owned(),
-        more: Vec::new(),
-        about,
-        does: format!("turn proposed notes {}", on_or_off(turns_on)),
-        then: if is_blocked {
-            OnReturn::Nothing
-        } else if in_file == turns_on || not_for_new_ones {
-            OnReturn::SwitchProposals(turns_on)
-        } else {
-            OnReturn::Change(PolicyChange::NoteProposals(turns_on))
-        },
-        removes: None,
-    }
-}
-
-/// What the switch does in the open session, and what it costs.
-fn effect(turns_on: bool, in_force: &InForce) -> String {
-    let effect = match (turns_on, in_force.can_propose_notes()) {
-        (true, true) => {
-            "Turning it on takes effect now and costs nothing. The tool is still in the prompt."
-        }
-        (true, false) => {
-            let is_in_the_prompt = in_force.told_of.contains(PROPOSE_NOTE);
-            return why_not_here(in_force).map_or_else(
-                || from_the_next_prompt(is_in_the_prompt, in_force),
-                str::to_owned,
-            );
-        }
-        (false, true) => {
-            "Turning it off takes effect now and costs nothing. Halter refuses every call to the \
-             tool, which stays in the prompt so the cache still hits."
-        }
-        (false, false) => "This session goes on without it, and new sessions start without it.",
-    };
-    effect.to_owned()
 }
 
 /// Why the open session, which goes without the proposals, can't be given them, or none when it
@@ -116,45 +44,14 @@ fn why_not_here(in_force: &InForce) -> Option<&'static str> {
     }
 }
 
-/// What the page says once the policy file has the proposals on or off, and the open session goes
-/// by `in_force`.
-pub(super) fn saved_proposals(on: bool, in_force: &InForce) -> String {
-    let now = match (on, in_force.can_propose_notes()) {
-        (true, true) => "The model can propose notes in this session and in new ones.".to_owned(),
-        (true, false) => match why_not_here(in_force) {
-            Some(why) => format!("Proposed notes are on. {why}"),
-            None => "The model can propose notes in new sessions, and in this one from the next \
-                     prompt on."
-                .to_owned(),
-        },
-        (false, true) => {
-            "The model can't propose notes in this session or in new ones. Other sessions that \
-             are open go on as they are."
-                .to_owned()
-        }
-        (false, false) => "New sessions start without proposed notes.".to_owned(),
-    };
-    format!("Saved to policy.toml. {now}")
-}
-
-/// What the page says once the proposals are switched in the open session alone, since the policy
-/// file has them that way already.
-pub(crate) fn proposals_switched_here(on: bool, in_force: &InForce) -> String {
-    match (in_force.can_propose_notes(), on) {
-        (true, _) => format!("Proposed notes are {} in this session now.", on_or_off(on)),
-        (false, true) => {
-            "Proposed notes are on in this session from the next prompt on.".to_owned()
-        }
-        (false, false) => "Proposed notes stay off in this session.".to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::super::tests::{file, in_force, press, press_all, text};
-    use super::super::{Asked, SettingsPage};
+    use halter_core::sandbox_setting::SandboxSetting;
+
+    use super::super::{Asked, SettingsPage, words_for_a_tool};
     use super::*;
 
     const OFF: &str = "[notes]\npropose = false\n";
@@ -163,7 +60,7 @@ mod tests {
     /// A session that started with the tool, which is on or off in it now.
     fn started_with_it(on: bool) -> InForce {
         InForce {
-            tools: words_for_proposals(on),
+            tools: words_for_a_tool(PROPOSE_NOTE, on),
             ..in_force()
         }
     }
@@ -295,7 +192,7 @@ mod tests {
             assert!(shown.contains(says), "{shown}");
             let switched_now = match press(&mut page, KeyCode::Enter) {
                 Asked::Change(_, PolicyChange::NoteProposals(on)) => InTheFile(on),
-                Asked::SwitchProposals(on) => HereAlone(on),
+                Asked::SwitchHere(PolicyChange::NoteProposals(on)) => HereAlone(on),
                 Asked::Nothing => Nothing,
                 other => panic!("{other:?}"),
             };
@@ -328,7 +225,7 @@ mod tests {
                 "{asked:?}"
             );
         }
-        let saved = saved_proposals(true, &after_outside_text());
+        let saved = note_proposals(true, &after_outside_text()).saved(true, &after_outside_text());
         assert!(saved.contains("New sessions get it."), "{saved}");
         assert!(!after_outside_text().can_get(&Addition::ProposedNotes));
         assert!(after_outside_text().can_get(&Addition::WebSearch));
@@ -366,7 +263,7 @@ mod tests {
             (false, started_with_it(false), "can't propose notes in this"),
             (false, in_force(), "New sessions start without proposed"),
         ] {
-            let saved = saved_proposals(on, &session);
+            let saved = note_proposals(on, &session).saved(on, &session);
             assert!(saved.starts_with("Saved to policy.toml. "), "{saved}");
             assert!(saved.contains(said), "{saved}");
         }
@@ -387,7 +284,10 @@ mod tests {
                 "Proposed notes stay off in this session.",
             ),
         ] {
-            assert_eq!(proposals_switched_here(on, &session), said);
+            assert_eq!(
+                note_proposals(true, &session).switched_here(on, &session),
+                said
+            );
         }
     }
 }
