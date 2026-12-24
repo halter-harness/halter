@@ -306,8 +306,12 @@ fn a_repository_with_any_name_is_found_where_git_would_find_it() {
                 project.repository("work/lib/.git", CLONED);
             }
         });
-        assert_eq!(undone.len(), 1, "{repository}: {undone:?}");
-        assert_eq!(undone[0].names, ["core.fsmonitor"], "{repository}");
+        let planted: Vec<_> = undone
+            .iter()
+            .filter(|found| found.names != [LEAD])
+            .collect();
+        assert_eq!(planted.len(), 1, "{repository}: {undone:?}");
+        assert_eq!(planted[0].names, ["core.fsmonitor"], "{repository}");
         let config = project.read(&format!("{repository}/config"));
         assert!(!config.contains("planted"), "{repository}: {config}");
     }
@@ -324,11 +328,12 @@ fn the_folder_with_the_settings_that_worktrees_share_is_found() {
         }
         project.write("work/shared/config", PLANTED);
     });
-    assert_eq!(undone, [found("shared", &["core.fsmonitor"])]);
+    let lead = found("lib", &["the commondir file that leads elsewhere"]);
+    assert_eq!(undone, [lead, found("shared", &["core.fsmonitor"])]);
 }
 
 #[test]
-fn a_projects_own_git_file_is_followed_when_a_command_points_it_elsewhere() {
+fn a_projects_own_git_file_is_back_when_a_command_points_it_elsewhere() {
     let project = Project::new();
     fs::remove_dir_all(project.path("work/.git")).unwrap();
     project.repository("out-of-reach/main", PLANTED);
@@ -337,19 +342,23 @@ fn a_projects_own_git_file_is_followed_when_a_command_points_it_elsewhere() {
         project.write("work/.git", "gitdir: planted\n");
         project.repository("work/planted", PLANTED);
     });
-    assert_eq!(undone, [found("planted", &["core.fsmonitor"])]);
+    let lead = found("the project's folder", &[LEAD]);
+    assert_eq!(undone, [found("planted", &["core.fsmonitor"]), lead]);
+    let own = project.read("work/.git");
+    assert_eq!(own, "gitdir: ../out-of-reach/main\n");
     assert_eq!(project.read("out-of-reach/main/config"), PLANTED);
 }
 
 #[test]
-fn a_git_link_to_a_folder_is_followed() {
+fn a_git_link_to_a_folder_goes_with_what_is_planted_there() {
     let project = Project::new();
     let undone = project.undone(|| {
         project.repository("work/shared", PLANTED);
         fs::create_dir(project.path("work/lib")).unwrap();
         symlink("../shared", project.path("work/lib/.git")).unwrap();
     });
-    assert_eq!(undone, [found("shared", &["core.fsmonitor"])]);
+    let lead = found("lib", &[LEAD]);
+    assert_eq!(undone, [lead, found("shared", &["core.fsmonitor"])]);
 }
 
 #[test]
@@ -541,8 +550,9 @@ fn a_repository_inside_the_projects_own_git_folder_is_found() {
             project.repository("work/.git/x", PLANTED);
             project.write("work/lib/.git", pointer);
         });
-        assert_eq!(undone.len(), 1, "{pointer:?}");
-        assert_eq!(undone[0].names, ["core.fsmonitor"]);
+        assert_eq!(undone[0].names, ["core.fsmonitor"], "{pointer:?}");
+        let is_told = undone.contains(&found("lib", &[LEAD]));
+        assert_eq!(is_told, pointer.contains('\0'), "{pointer:?}");
     }
     let project = Project::new();
     let undone = project.undone(|| {
@@ -596,10 +606,12 @@ fn no_lead_to_the_sessions_own_folders_can_hide_what_is_there() {
         let places = project.places_of_a_session();
         let before = project.ask(&WatchRequest::Look(places.clone()));
         project.repository("home/cache/a/.git", PLANTED);
+        project.write("work/lib/x/HEAD", "ref: refs/heads/main\n");
         project.write(file, &text);
         let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
-        assert_eq!(findings.undone.len(), 1, "{file}");
-        assert_eq!(findings.undone[0].names, ["core.fsmonitor"], "{file}");
+        assert_eq!(findings.left, [], "{file}");
+        let config = project.read("home/cache/a/.git/config");
+        assert!(!config.contains("planted"), "{file}");
     }
     // The way goes through the session's folder and on by a link in it.
     let project = Project::new();
@@ -621,7 +633,8 @@ fn what_a_command_makes_in_the_sessions_own_folders_is_left_alone_when_nothing_l
     project.repository("home/cache/a/.git", PLANTED);
     project.write("work/lib/file", "x");
     symlink("lib/file", project.path("work/link")).unwrap();
-    project.write("work/sub/.git", "gitdir: ../lib\n");
+    project.write("work/sub/.git", "gitdir: ../lib/.git/modules/sub\n");
+    fs::create_dir_all(project.path("work/lib/.git/modules/sub")).unwrap();
     let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
     assert_eq!(findings, GitFindings::default());
     assert_eq!(project.read("home/cache/a/.git/config"), PLANTED);
@@ -752,7 +765,8 @@ fn a_repository_may_name_only_its_own_folder_as_its_worktree() {
         project.write("work/pointer", "gitdir: ../lib/.git\n");
         symlink("../pointer", project.path("work/real/.git")).unwrap();
     });
-    assert_eq!(undone, [found("lib", &["core.worktree"])]);
+    let expected = [found("lib", &["core.worktree"]), found("real", &[LEAD])];
+    assert_eq!(undone, expected);
 }
 
 #[test]
@@ -805,4 +819,151 @@ fn what_nobody_can_look_at_is_told_as_left() {
         .flat_map(|found| &found.names)
         .collect();
     assert!(!told.contains(&&unlisted.to_owned()), "{told:?}");
+}
+
+const LEAD: &str = "the .git file that leads elsewhere";
+
+#[test]
+fn a_new_git_file_stays_only_when_it_leads_where_no_checkout_writes() {
+    for (named, stays) in [
+        ("../.git/worktrees/x", true),
+        ("../.git/not-there-yet", true),
+        ("../../out-of-reach/plain", true),
+        // A checkout of a branch can put a repository there later.
+        ("../not-there-yet", false),
+        ("../plain", false),
+        ("..", false),
+        ("/proc/self/cwd/.git/x", false),
+        ("../../../../../../../../../../../../../dev/fd/.git", false),
+        // The link can say something else later.
+        ("../link/x", false),
+    ] {
+        let project = Project::new();
+        let undone = project.undone(|| {
+            fs::create_dir(project.path("work/plain")).unwrap();
+            symlink(".git", project.path("work/link")).unwrap();
+            project.write("work/lib/.git", &format!("gitdir: {named}\n"));
+        });
+        let expected = if stays {
+            Vec::new()
+        } else {
+            vec![found("lib", &[LEAD])]
+        };
+        assert_eq!(undone, expected, "{named}");
+        assert_eq!(project.path("work/lib/.git").exists(), stays, "{named}");
+    }
+    // Git has no use for an empty one.
+    let project = Project::new();
+    assert_eq!(project.undone(|| project.write("work/lib/.git", "")), []);
+}
+
+#[test]
+fn a_git_file_from_before_stays_and_is_back_when_it_was_changed() {
+    let project = Project::new();
+    project.write("work/a/.git", "gitdir: ../plain\n");
+    symlink("../plain", project.path("work/a/b.git")).unwrap();
+    fs::create_dir(project.path("work/b")).unwrap();
+    symlink("../plain", project.path("work/b/.git")).unwrap();
+    assert_eq!(project.undone(|| project.write("work/a/x", "")), []);
+    let undone = project.undone(|| {
+        project.write("work/a/.git", "gitdir: ../other\n");
+        fs::remove_file(project.path("work/b/.git")).unwrap();
+        symlink("../other", project.path("work/b/.git")).unwrap();
+    });
+    assert_eq!(undone, [found("a", &[LEAD]), found("b", &[LEAD])]);
+    assert_eq!(project.read("work/a/.git"), "gitdir: ../plain\n");
+    let link = fs::read_link(project.path("work/b/.git")).unwrap();
+    assert_eq!(link, Path::new("../plain"));
+}
+
+#[test]
+fn a_new_link_that_git_would_write_through_is_removed() {
+    let project = Project::new();
+    project.repository("work/old/.git", CLONED);
+    project.repository("work/lib/.git", CLONED);
+    symlink("../../users", project.path("work/lib/.git/description")).unwrap();
+    let undone = project.undone(|| {
+        for git in ["work/.git", "work/lib/.git"] {
+            let logs = project.path(git).join("logs/refs");
+            fs::create_dir_all(&logs).unwrap();
+            symlink("/no-such-home/.bashrc", logs.join("../HEAD")).unwrap();
+            // To another place in a repository's folder, as a hook.
+            symlink("../../hooks", logs.join("heads")).unwrap();
+            symlink("../../plain", project.path(git).join("COMMIT_EDITMSG")).unwrap();
+        }
+        // As worktrees were made before Git had them.
+        let new = project.path("work/new/.git");
+        fs::create_dir_all(new.join("objects")).unwrap();
+        for name in ["logs", "refs", "packed-refs"] {
+            symlink(format!("../../old/.git/{name}"), new.join(name)).unwrap();
+        }
+        // As an old Git keeps the name of the branch.
+        symlink("refs/heads/main", new.join("HEAD")).unwrap();
+    });
+    let mut told: Vec<_> = undone.iter().map(|found| found.folder.as_str()).collect();
+    told.sort_unstable();
+    assert_eq!(told, ["lib", "the project's folder"]);
+    for mut found in undone {
+        found.names.sort();
+        let names = [
+            "the link COMMIT_EDITMSG",
+            "the link logs/HEAD",
+            "the link logs/refs/heads",
+        ];
+        assert_eq!(found.names, names);
+    }
+    assert!(project.path("work/new/.git/HEAD").is_symlink());
+    assert!(project.path("work/lib/.git/description").is_symlink());
+    assert!(!project.path("work/.git/logs/HEAD").is_symlink());
+}
+
+#[test]
+fn a_worktree_that_leads_elsewhere_later_is_taken_away() {
+    let project = Project::new();
+    let settings = format!("{CLONED}\tworktree = ../../w\n");
+    project.repository("work/lib/.git", &settings);
+    project.write("work/w/.git", "gitdir: ../lib/.git\n");
+    // The user's own, which nothing leads back from.
+    project.repository("work/own/.git", &settings.replace("/w", "/files"));
+    fs::create_dir(project.path("work/files")).unwrap();
+    assert_eq!(project.undone(|| {}), []);
+    let undone = project.undone(|| {
+        for folder in ["w", "files"] {
+            fs::remove_dir_all(project.path("work").join(folder)).unwrap();
+            symlink(".git", project.path("work").join(folder)).unwrap();
+        }
+    });
+    let names = ["core.worktree"].as_slice();
+    assert_eq!(undone, [found("lib", names), found("own", names)]);
+    assert_eq!(project.read("work/lib/.git/config"), CLONED);
+}
+
+#[test]
+fn a_worktree_in_signs_that_git_reads_otherwise_is_taken_away() {
+    for (worktree, folder) in [("../../.git#x", ".git#x"), ("../../.git;x", ".git;x")] {
+        let project = Project::new();
+        let undone = project.undone(|| {
+            let settings = format!("{CLONED}\tworktree = {worktree}\n");
+            project.repository("work/lib/.git", &settings);
+            project.write(&format!("work/{folder}/.git"), "gitdir: ../lib/.git\n");
+        });
+        assert_eq!(undone, [found("lib", &["core.worktree"])]);
+    }
+}
+
+#[test]
+fn an_address_that_is_a_folder_leads_to_the_sessions_own_folders() {
+    for (address, is_found) in [("/anywhere", true), ("https://example.com/x", false)] {
+        let project = Project::new();
+        let places = project.places_of_a_session();
+        let before = project.ask(&WatchRequest::Look(places.clone()));
+        project.repository("home/cache/a", CLONED);
+        project.write("home/cache/a/hooks/pre-receive", "planted");
+        let remote = format!("{CLONED}[remote \"origin\"]\n\turl = {address}\n");
+        project.repository("work/lib/.git", &remote);
+        let findings: GitFindings = project.ask(&WatchRequest::Undo { places, before });
+        let hook = project.path("home/cache/a/hooks/pre-receive");
+        assert_eq!(!hook.exists(), is_found, "{address}");
+        assert_eq!(findings.undone.len(), usize::from(is_found), "{address}");
+    }
 }

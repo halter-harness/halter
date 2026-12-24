@@ -6,6 +6,7 @@
 //! each command, and what the command added that could start a program is taken away again.
 
 pub(crate) mod folders;
+pub(crate) mod leads;
 pub mod serve_watch;
 pub(crate) mod settings;
 pub mod state;

@@ -5,6 +5,9 @@
 //! settings that are known to start none, and by lines written the way Git writes them. All else
 //! counts as able to start one.
 
+/// The files in a repository's own folder that Git reads settings from.
+pub(crate) const SETTINGS_FILES: [&str; 2] = ["config", "config.worktree"];
+
 /// How a finding names a line that is not written the way Git writes one.
 const UNUSUAL_LINES: &str = "unusual lines in config";
 
@@ -45,19 +48,21 @@ pub(crate) struct Cleaned {
 /// the file held before the command. None when there are none.
 ///
 /// Such a setting that the command changed is back as it was. When a line can't be read for certain,
-/// all of `before` is back. `is_own_worktree` says whether a `core.worktree` is one that the
-/// repository may write.
+/// all of `before` is back. `is_good_worktree` says whether the folder that a `core.worktree` names
+/// is one that the repository may write. It is asked about one that was there before too, since the
+/// folder can be another one now.
 pub(crate) fn without_new_programs(
     before: &[u8],
     after: &[u8],
-    is_own_worktree: &dyn Fn(&str) -> bool,
+    is_good_worktree: &dyn Fn(&str) -> bool,
 ) -> Option<Cleaned> {
-    if before == after {
-        return None;
-    }
     let old = lines(before);
     let new = lines(after);
-    if new.iter().any(|line| line.kind == LineKind::Unusual) {
+    let has_unusual = new.iter().any(|line| line.kind == LineKind::Unusual);
+    if has_unusual && before == after {
+        return None;
+    }
+    if has_unusual {
         return Some(Cleaned {
             text: before.to_vec(),
             removed: vec![UNUSUAL_LINES.to_owned()],
@@ -65,10 +70,8 @@ pub(crate) fn without_new_programs(
     }
     let was_there = |setting: &Setting| settings(&old).any(|old| old == setting);
     let (dropped, kept): (Vec<_>, Vec<_>) = new.iter().partition(|line| match &line.kind {
-        LineKind::Setting(setting) => {
-            let is_own = is_worktree(setting) && is_own_worktree(&setting.value);
-            !starts_no_program(setting) && !is_own && !was_there(setting)
-        }
+        LineKind::Setting(setting) if is_worktree(setting) => !is_good_worktree(&setting.value),
+        LineKind::Setting(setting) => !starts_no_program(setting) && !was_there(setting),
         LineKind::Nothing | LineKind::Unusual => false,
     });
     if dropped.is_empty() {
@@ -86,18 +89,20 @@ pub(crate) fn without_new_programs(
         let name = shown(setting);
         if !removed.contains(&name) {
             removed.push(name);
-            put_back(&mut text, setting, &old, &kept);
+            let is_good = |old: &Setting| !is_worktree(old) || is_good_worktree(&old.value);
+            put_back(&mut text, setting, &old, &kept, &is_good);
         }
     }
     Some(Cleaned { text, removed })
 }
 
-/// Adds to `text` the settings of `old` with the name of `changed` that are not among `kept`.
+/// Adds to `text` the good settings of `old` with the name of `changed` that are not among `kept`.
 fn put_back(
     text: &mut Vec<u8>,
     changed: &Setting,
     old: &[ConfigLine<'_>],
     kept: &[&ConfigLine<'_>],
+    is_good: &dyn Fn(&Setting) -> bool,
 ) {
     for line in old {
         let LineKind::Setting(setting) = &line.kind else {
@@ -106,7 +111,7 @@ fn put_back(
         let is_kept = kept
             .iter()
             .any(|kept| matches!(&kept.kind, LineKind::Setting(kept) if kept == setting));
-        if !has_same_name(setting, changed) || is_kept {
+        if !has_same_name(setting, changed) || is_kept || !is_good(setting) {
             continue;
         }
         if !text.ends_with(b"\n") {
@@ -118,6 +123,39 @@ fn put_back(
         };
         text.extend_from_slice(head.as_bytes());
         text.extend_from_slice(line.bytes);
+    }
+}
+
+/// The values of `core.worktree` in `text`.
+pub(crate) fn worktrees(text: &[u8]) -> Vec<String> {
+    let lines = lines(text);
+    let worktrees = settings(&lines).filter(|setting| is_worktree(setting));
+    worktrees.map(|setting| setting.value.clone()).collect()
+}
+
+/// Whether a repository with the settings `text` could fetch from or push to a folder on this
+/// machine, or nobody can say.
+pub(crate) fn can_name_a_folder(text: &[u8]) -> bool {
+    lines(text).iter().any(|line| match &line.kind {
+        LineKind::Nothing => false,
+        LineKind::Unusual => true,
+        LineKind::Setting(setting) => {
+            let value = setting.value.as_str();
+            match (setting.section.as_str(), setting.key.as_str()) {
+                ("remote" | "submodule", "url" | "pushurl") => !is_elsewhere(value),
+                // The name of a remote, or this repository as `.`, or an address.
+                ("branch", "remote" | "pushremote") => value.contains('/') && !is_elsewhere(value),
+                _ => false,
+            }
+        }
+    })
+}
+
+/// Whether Git takes `address` for one on another machine.
+fn is_elsewhere(address: &str) -> bool {
+    match address.split_once(':') {
+        Some((before, _)) => !before.contains(['/', '"']) && !before.eq_ignore_ascii_case("file"),
+        None => false,
     }
 }
 
@@ -450,6 +488,60 @@ mod tests {
             Some((String::new(), vec![UNUSUAL_LINES.to_owned()]))
         );
         assert!(without_new_programs(b"", b"[core]\n\tabbrev = \xff\n", &|_| true).is_some());
+    }
+
+    #[test]
+    fn a_worktree_that_is_no_good_any_more_goes_though_it_was_there() {
+        let before = "[core]\n\tworktree = other\n\tbare = false\n";
+        let expected = Some((
+            "[core]\n\tbare = false\n".to_owned(),
+            vec!["core.worktree".to_owned()],
+        ));
+        assert_eq!(cleaned(before, before), expected);
+        let changed = "[core]\n\tworktree = else\n\tbare = false\n";
+        assert_eq!(cleaned(before, changed), expected);
+        let good = "[core]\n\tworktree = own\n";
+        assert_eq!(cleaned(good, good), None);
+        assert_eq!(
+            cleaned(good, "[core]\n\tworktree = else\n").unwrap().0,
+            "[core]\n[core]\n\tworktree = own\n"
+        );
+    }
+
+    #[test]
+    fn unusual_lines_that_were_there_before_stay() {
+        let unusual = "[core] fsmonitor = the-users\n";
+        assert_eq!(cleaned(unusual, unusual), None);
+    }
+
+    #[test]
+    fn only_an_address_on_another_machine_names_no_folder() {
+        let names = |text: &str| can_name_a_folder(text.as_bytes());
+        assert!(!names(CLONED));
+        for value in [
+            "ssh://git@example.com/x",
+            "git@example.com:x/y",
+            "https://a.b/c",
+        ] {
+            assert!(
+                !names(&format!("[remote \"o\"]\n\tpushurl = {value}\n")),
+                "{value}"
+            );
+        }
+        assert!(!names(
+            "[branch \"b\"]\n\tremote = .\n\tpushremote = https://a.b/c\n"
+        ));
+        for text in [
+            "[remote \"o\"]\n\turl = /tmp/x\n",
+            "[remote \"o\"]\n\turl = ../x:y\n",
+            "[remote \"o\"]\n\turl = \"https\"://x\n",
+            "[remote \"o\"]\n\tpushurl = FILE:///tmp/x\n",
+            "[submodule \"s\"]\n\turl = x\n",
+            "[branch \"b\"]\n\tpushremote = /tmp/x\n",
+            "[remote \"o\"] url = /tmp/x\n",
+        ] {
+            assert!(names(text), "{text}");
+        }
     }
 
     #[test]

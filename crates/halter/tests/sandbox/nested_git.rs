@@ -330,7 +330,10 @@ async fn a_command_does_not_run_when_the_repositories_cannot_be_looked_at() {
 #[tokio::test]
 async fn a_look_after_the_command_that_never_ends_is_given_up_and_told() {
     let scratch = crate::support::Scratch::new();
-    let mut shell = with_a_look_that(&scratch, "echo '{\"repositories\":[],\"unlisted\":[]}'");
+    let mut shell = with_a_look_that(
+        &scratch,
+        "echo '{\"found\":[],\"own_links\":[],\"leads\":[],\"unlisted\":[]}'",
+    );
     let clock = clock();
     let command = "echo > ran; until test -e go; do :; done";
     let running = shell.run(command, 1, LIMIT, &clock, pending(), unwatched());

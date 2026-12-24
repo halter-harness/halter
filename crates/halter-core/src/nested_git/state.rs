@@ -6,19 +6,14 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::folders::{
-    FolderId, GIT_FOLDER, GitFolder, POINTER_START, Search, is_absence, is_git_folder, is_git_name,
-    named_in, names_in, search,
-};
-use super::settings::without_new_programs;
+use super::folders::{FolderId, GitFolder, Search, is_absence, is_git_name, names_in, search};
+use super::leads::{LinkIn, is_own_worktree, links_out, may_be_followed};
+use super::settings::{SETTINGS_FILES, without_new_programs, worktrees};
 use super::{GitFinding, GitFindings, WatchedPlaces};
-
-/// The files in a repository's own folder that Git reads settings from.
-const SETTINGS_FILES: [&str; 2] = ["config", "config.worktree"];
 
 /// The permission bits of a file that only its owner may read.
 const PRIVATE: u32 = 0o600;
@@ -26,7 +21,7 @@ const PRIVATE: u32 = 0o600;
 /// The permission bits that let somebody run a file.
 const RUNS: u32 = 0o111;
 
-const HOOKS: &str = "hooks";
+pub(crate) const HOOKS: &str = "hooks";
 
 /// The end of the names of the examples that Git puts beside hooks and never runs.
 const EXAMPLE_ENDING: &str = ".sample";
@@ -49,7 +44,7 @@ enum FileState {
         /// Its permission bits.
         mode: u32,
     },
-    /// A link in the hooks, with the path it leads to.
+    /// A link, with the path it leads to.
     Link(OsString),
     /// Something that can't be read, by what changes when it does.
     Unread {
@@ -98,12 +93,19 @@ struct Repository {
     id: FolderId,
     settings: [Settings; 2],
     hooks: Hooks,
+    /// Each `core.worktree` with the folder it led to.
+    worktrees: Vec<(String, Option<OsString>)>,
+    links: Vec<LinkIn>,
 }
 
 /// The repositories as they stood at one moment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repositories {
-    repositories: Vec<Repository>,
+    found: Vec<Repository>,
+    /// The links of the workspace's own repository, whose settings and hooks the sandbox closes.
+    own_links: Vec<LinkIn>,
+    /// Each `.git` that is no folder and each `commondir`, by its path.
+    leads: Vec<(OsString, FileState)>,
     /// The folders whose names could not be read.
     unlisted: Vec<OsString>,
 }
@@ -111,9 +113,24 @@ pub struct Repositories {
 impl Repositories {
     /// Looks at every repository that `search` finds from `workspace`, the current folder.
     pub(crate) fn look(workspace: &Path, places: &WatchedPlaces) -> io::Result<Repositories> {
-        let Search { folders, unlisted } = search(workspace, places)?;
+        let found = search(workspace, places)?;
+        let Search {
+            own,
+            leads,
+            folders,
+            unlisted,
+        } = found;
+        let state_of = |lead: PathBuf| {
+            let state = FileState::of_hook(&lead);
+            (lead.into_os_string(), state)
+        };
         Ok(Repositories {
-            repositories: folders.iter().map(Repository::read).collect(),
+            found: folders
+                .iter()
+                .map(|folder| Repository::read(folder, places))
+                .collect(),
+            own_links: own.map_or_else(Vec::new, |own| links_out(&own, places)),
+            leads: leads.into_iter().map(state_of).collect(),
             unlisted: unlisted.into_iter().map(PathBuf::into_os_string).collect(),
         })
     }
@@ -126,27 +143,50 @@ impl Repositories {
         workspace: &Path,
         places: &WatchedPlaces,
     ) -> io::Result<GitFindings> {
-        let Search { folders, unlisted } = search(workspace, places)?;
-        let repositories = &self.repositories;
+        let found = search(workspace, places)?;
+        let Search {
+            own,
+            leads,
+            folders,
+            unlisted,
+        } = found;
         let by_id: BTreeMap<FolderId, &Repository> =
-            repositories.iter().map(|old| (old.id, old)).collect();
+            self.found.iter().map(|old| (old.id, old)).collect();
         let by_path: BTreeMap<&OsString, &Repository> =
-            repositories.iter().map(|old| (&old.path, old)).collect();
+            self.found.iter().map(|old| (&old.path, old)).collect();
         let mut findings = GitFindings::default();
-        for folder in folders {
-            let now = Repository::read(&folder);
-            let before = by_id.get(&now.id).or_else(|| by_path.get(&now.path));
-            let outcome = now.undo(before.copied());
-            let name = name_of(&folder.path, workspace);
+        let mut tell = |git: &Path, outcome: Outcome| {
             for (names, found) in [
                 (outcome.undone, &mut findings.undone),
                 (outcome.left, &mut findings.left),
             ] {
                 if !names.is_empty() {
-                    let folder = name.clone();
+                    let folder = name_of(git, workspace);
                     found.push(GitFinding { folder, names });
                 }
             }
+        };
+        // First, since whether a repository may write a worktree depends on the file there.
+        for lead in leads {
+            // A `commondir` lies in the repository's own folder.
+            let is_in_the_project = lead.file_name().is_some_and(is_git_name);
+            let git = lead.parent().filter(|_| !is_in_the_project);
+            tell(git.unwrap_or(&lead), self.undo_lead(&lead, places));
+        }
+        if let Some(own) = own {
+            let mut outcome = Outcome::default();
+            undo_links(
+                &own,
+                &links_out(&own, places),
+                &self.own_links,
+                &mut outcome,
+            );
+            tell(&own, outcome);
+        }
+        for folder in folders {
+            let now = Repository::read(&folder, places);
+            let before = by_id.get(&now.id).or_else(|| by_path.get(&now.path));
+            tell(&folder.path, now.undo(before.copied(), places));
         }
         for folder in unlisted {
             if !self.unlisted.iter().any(|old| *old == *folder) {
@@ -160,6 +200,19 @@ impl Repositories {
             found.sort_by(|one, other| one.folder.cmp(&other.folder));
         }
         Ok(findings)
+    }
+
+    /// Puts `lead` back as it was, or away when it is new, if Git may not follow it.
+    fn undo_lead(&self, lead: &Path, places: &WatchedPlaces) -> Outcome {
+        let mut outcome = Outcome::default();
+        let old = self.leads.iter().find(|(path, _)| *path == *lead);
+        let old = old.map_or(&FileState::Missing, |(_, old)| old);
+        if FileState::of_hook(lead) != *old && !may_be_followed(lead, places) {
+            let name = lead.file_name().unwrap_or_default().to_string_lossy();
+            let shown = format!("the {name} file that leads elsewhere");
+            outcome.add(vec![shown], &put_hook(lead, old));
+        }
+        outcome
     }
 }
 
@@ -197,23 +250,40 @@ impl Outcome {
 }
 
 impl Repository {
-    fn read(folder: &GitFolder) -> Repository {
+    fn read(folder: &GitFolder, places: &WatchedPlaces) -> Repository {
+        let settings = SETTINGS_FILES.map(|name| Settings::read(&folder.path.join(name)));
+        let named = settings.iter().flat_map(|settings| match &settings.state {
+            FileState::File { bytes, .. } => worktrees(bytes),
+            FileState::Missing | FileState::Link(_) | FileState::Unread { .. } => Vec::new(),
+        });
+        let with_its_folder = |value: String| {
+            let real = real_folder(&folder.path, &value);
+            (value, real)
+        };
         Repository {
+            worktrees: named.map(with_its_folder).collect(),
+            links: links_out(&folder.path, places),
             path: folder.path.clone().into_os_string(),
             id: folder.id,
-            settings: SETTINGS_FILES.map(|name| Settings::read(&folder.path.join(name))),
+            settings,
             hooks: Hooks::read(&folder.path.join(HOOKS)),
         }
     }
 
     /// Takes away what is in this repository and was not in `before`, which is none for a new one.
-    fn undo(&self, before: Option<&Repository>) -> Outcome {
+    fn undo(&self, before: Option<&Repository>, places: &WatchedPlaces) -> Outcome {
         let mut outcome = Outcome::default();
         let path = Path::new(&self.path);
         for (at, name) in SETTINGS_FILES.iter().enumerate() {
             let old = before.map(|before| &before.settings[at]);
-            let is_own_worktree = |value: &str| is_own_worktree(path, value);
-            let Some(added) = added_settings(old, &self.settings[at], &is_own_worktree) else {
+            let is_as_it_was = |value: &str| {
+                let real = real_folder(path, value);
+                let mut old = before.iter().flat_map(|before| &before.worktrees);
+                old.any(|(old, led_to)| old == value && *led_to == real)
+            };
+            let is_good_worktree =
+                |value: &str| is_as_it_was(value) || is_own_worktree(path, value, places);
+            let Some(added) = added_settings(old, &self.settings[at], &is_good_worktree) else {
                 continue;
             };
             let done = added.text.map_or_else(
@@ -225,7 +295,25 @@ impl Repository {
         let no_hooks = Hooks::None;
         let old = before.map_or(&no_hooks, |before| &before.hooks);
         self.hooks.undo(&path.join(HOOKS), old, &mut outcome);
+        let no_links = Vec::new();
+        let old = before.map_or(&no_links, |before| &before.links);
+        undo_links(path, &self.links, old, &mut outcome);
         outcome
+    }
+}
+
+/// The folder that `value`, a worktree that the repository in `git` names, leads to.
+fn real_folder(git: &Path, value: &str) -> Option<OsString> {
+    let real = git.join(value).canonicalize().ok()?;
+    Some(real.into_os_string())
+}
+
+/// Takes away the links in the folder `git` that are in `now` and not in `old`.
+fn undo_links(git: &Path, now: &[LinkIn], old: &[LinkIn], outcome: &mut Outcome) {
+    for link in now.iter().filter(|link| !old.contains(link)) {
+        let (path, _) = link;
+        let shown = format!("the link {}", path.to_string_lossy());
+        outcome.add(vec![shown], &remove(&git.join(path)));
     }
 }
 
@@ -244,10 +332,10 @@ struct Added {
 fn added_settings(
     old: Option<&Settings>,
     new: &Settings,
-    is_own_worktree: &dyn Fn(&str) -> bool,
+    is_good_worktree: &dyn Fn(&str) -> bool,
 ) -> Option<Added> {
     let old_state = old.map_or(&FileState::Missing, |old| &old.state);
-    let added = added_text(old_state, &new.state, is_own_worktree);
+    let added = added_text(old_state, &new.state, is_good_worktree);
     let is_new_link = new.link.is_some() && old.is_none_or(|old| old.link != new.link);
     if !is_new_link {
         return added;
@@ -266,7 +354,7 @@ fn added_settings(
 fn added_text(
     old: &FileState,
     new: &FileState,
-    is_own_worktree: &dyn Fn(&str) -> bool,
+    is_good_worktree: &dyn Fn(&str) -> bool,
 ) -> Option<Added> {
     let unreadable = || vec!["a config file that can't be read".to_owned()];
     match (old, new) {
@@ -284,10 +372,10 @@ fn added_text(
             removed: unreadable(),
         }),
         (FileState::File { bytes: old, mode }, FileState::File { bytes, .. }) => {
-            without(old, bytes, *mode, is_own_worktree)
+            without(old, bytes, *mode, is_good_worktree)
         }
         (FileState::Missing | FileState::Link(_), FileState::File { bytes, mode }) => {
-            without(&[], bytes, *mode, is_own_worktree)
+            without(&[], bytes, *mode, is_good_worktree)
         }
     }
 }
@@ -296,45 +384,13 @@ fn without(
     old: &[u8],
     new: &[u8],
     mode: u32,
-    is_own_worktree: &dyn Fn(&str) -> bool,
+    is_good_worktree: &dyn Fn(&str) -> bool,
 ) -> Option<Added> {
-    let cleaned = without_new_programs(old, new, is_own_worktree)?;
+    let cleaned = without_new_programs(old, new, is_good_worktree)?;
     Some(Added {
         text: Some((cleaned.text, mode)),
         removed: cleaned.removed,
     })
-}
-
-/// Whether `value`, the worktree that the repository in `git` names, is the folder whose `.git` file
-/// leads to that repository, as for a submodule. Files of any other folder are not the repository's
-/// to write: a checkout could put a hook in another repository, or replace a file elsewhere.
-fn is_own_worktree(git: &Path, value: &str) -> bool {
-    let worktree = without_dots(&git.join(value));
-    let real = |path: &Path| path.canonicalize().ok();
-    // Through no link, since one can lead elsewhere later.
-    if real(&worktree).as_ref() != Some(&worktree) {
-        return false;
-    }
-    let pointer = worktree.join(GIT_FOLDER);
-    let is_file = fs::symlink_metadata(&pointer).is_ok_and(|found| found.is_file());
-    let leads_here = named_in(&pointer, POINTER_START)
-        .is_some_and(|named| without_dots(&worktree.join(named)) == git);
-    is_file && leads_here && !worktree.ancestors().any(is_git_folder)
-}
-
-/// `path` without `.` and `..`, each of which takes the name before it away.
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                plain.pop();
-            }
-            Component::CurDir => {}
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => plain.push(part),
-        }
-    }
-    plain
 }
 
 impl FileState {
