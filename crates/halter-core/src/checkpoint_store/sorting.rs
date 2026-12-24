@@ -95,7 +95,8 @@ enum Found {
 /// holds.
 ///
 /// Fails when the store holds nothing yet and the workspace is over the limits on files or
-/// bytes. A store that has files already takes what fits, and the rest is left out.
+/// bytes. Half as many files again as the limit, by their names, are refused without a look at them,
+/// so files that are too big or can't be read count too. A store that has files already takes what fits, and the rest is left out.
 pub(crate) fn sort_paths(
     workspace: &Path,
     listing: Listing,
@@ -126,6 +127,18 @@ pub(crate) fn sort_paths(
         sorting.leave_out_all(folder, LeftOutReason::NestedRepository);
     }
     let ignored: BTreeSet<WorkspacePath> = listing.ignored_files.into_iter().collect();
+    if index.files() == 0 {
+        let listed = listing
+            .changed
+            .iter()
+            .filter(|path| !ignored.contains(path));
+        let files = listed.filter(|path| !sorting.is_left_alone(path)).count() as u64;
+        // Looking at each of a million files takes longer than a snapshot may. Near the limit only
+        // that look tells, since it leaves files out that are too big or can't be read.
+        if files > limits.files.saturating_add(limits.files / 2) {
+            return Err(CheckpointFailure::OverLimit { files, bytes: 0 });
+        }
+    }
     for path in listing.changed {
         if !ignored.contains(&path) {
             sorting.sort_changed(path, limits.file_bytes);
@@ -164,11 +177,10 @@ struct Sorting<'a> {
 
 impl Sorting<'_> {
     fn sort_changed(&mut self, path: WorkspacePath, limit: u64) {
-        // A restore that was killed left it, and it belongs to nobody.
-        if is_temporary_name(path.name().as_encoded_bytes()) || self.is_closed(&path) {
+        if self.is_left_alone(&path) {
             return;
         }
-        // So does an empty file that keeps a protected path from being made while a command runs.
+        // Nobody owns an empty file that keeps a protected path from being made while a command runs.
         // It is gone when the command ends.
         if is_left_stand_in(self.workspace, &self.workspace.join(path.as_path())) {
             self.drop_stored(path);
@@ -215,6 +227,12 @@ impl Sorting<'_> {
             .extend(stored.filter_map(WorkspacePath::new));
         self.closed.insert(path.clone());
         self.leave_out(path, reason);
+    }
+
+    /// Whether the name of `path` alone tells that it is not stored and needs no word: a folder it
+    /// lies in is left out, or a restore that was killed left it and it belongs to nobody.
+    fn is_left_alone(&self, path: &WorkspacePath) -> bool {
+        is_temporary_name(path.name().as_encoded_bytes()) || self.is_closed(path)
     }
 
     /// Whether `path` or a folder it lies in is left out with everything in it.

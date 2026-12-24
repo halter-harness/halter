@@ -1241,6 +1241,24 @@ fn a_new_session_reads_the_files_again_and_starts_on_the_same_screen() {
 }
 
 #[test]
+fn a_branch_switched_while_a_session_is_open_shows_on_the_screen() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::new(&server.base_url);
+    let head = scratch.workspace().join(".git/HEAD");
+    fs::create_dir_all(head.parent().unwrap()).unwrap();
+    fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    let mut halter = OnTerminal::start(&scratch);
+    // Read in the start table, since a long temporary folder leaves the header no room for it.
+    halter.written.wait_for_a_row("On branch main.");
+
+    fs::write(&head, "ref: refs/heads/new-look\n").unwrap();
+    halter.written.wait_for_a_row("On branch new-look.");
+
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
 fn a_new_session_that_cannot_start_leaves_the_user_in_the_one_they_had() {
     let server = ModelServer::start(vec![text("The dates are fixed."), text("Test added.")]);
     let scratch = Scratch::new(&server.base_url);
