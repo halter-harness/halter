@@ -866,4 +866,25 @@ mod tests {
         let picked: Vec<_> = next.picked_names.iter().collect();
         assert_eq!(picked, ["bar at night.png"]);
     }
+
+    #[test]
+    fn a_message_from_an_editor_says_what_its_numbers_stand_for() {
+        let text = "Fix [1] so it looks like [2]\n\n<attached_files>\n[1] \"main.rs\" at \
+                    \"file:///w/main.rs\"\n[2] \"picture-2\" at \"$HALTER_OUTPUTS/a.png\"\n\
+                    <file number=\"1\">\nfn main() {}\n</file>\n</attached_files>";
+        let attached: Vec<MessageFile> = serde_json::from_value(attached()).unwrap();
+
+        assert_eq!(
+            super::super::shown_words(text, &attached[..1]),
+            "Fix [1] so it looks like [2]\n\n[1] \"main.rs\" at \"file:///w/main.rs\"\n\
+             [2] \"picture-2\" at \"$HALTER_OUTPUTS/a.png\""
+        );
+        assert_eq!(
+            super::super::words_that_come_back(text, &attached[..1]),
+            "Fix [file 1, no longer attached] so it looks like [file 2, no longer attached]"
+        );
+        // One from the terminal names its files as they were typed.
+        let shown = super::super::shown_words(RECORDED, &attached);
+        assert_eq!(shown, "see @a.png and @b c.pdf");
+    }
 }

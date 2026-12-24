@@ -9,9 +9,11 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use crate::sandbox::stand_in::is_left_stand_in;
+
 /// The names Git looks for. A folder is a bare repository to Git only when it holds `HEAD`
 /// and one of the others.
-const HEAD: &str = "HEAD";
+pub(crate) const HEAD: &str = "HEAD";
 const OBJECTS: &str = "objects";
 const COMMON_FOLDER_FILE: &str = "commondir";
 
@@ -20,13 +22,14 @@ const COMMON_FOLDER_FILE: &str = "commondir";
 /// a link is enough for Git.
 ///
 /// A name that cannot be looked up counts as there, so a lookup that fails refuses the command
-/// rather than letting it run.
+/// rather than letting it run. The empty `HEAD` that keeps a running job from making one doesn't
+/// count: Git passes over it.
 pub(crate) fn refuse_bare_repository(workspace: &Path) -> Result<(), String> {
     let holds = |name: &str| match fs::symlink_metadata(workspace.join(name)) {
         Ok(_) => true,
         Err(error) => error.kind() != ErrorKind::NotFound,
     };
-    if !holds(HEAD) {
+    if !holds(HEAD) || is_left_stand_in(workspace, &workspace.join(HEAD)) {
         return Ok(());
     }
     let Some(other) = [OBJECTS, COMMON_FOLDER_FILE]

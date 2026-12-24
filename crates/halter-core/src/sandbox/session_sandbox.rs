@@ -84,6 +84,8 @@ pub struct SessionSandbox {
     environment: CleanEnvironment,
     tool: SandboxTool,
     halter_home: PathBuf,
+    /// The user's home folder, with links followed.
+    home: PathBuf,
     loopback: LoopbackPorts,
     proxy: Arc<RunningProxy>,
     grants: Grants,
@@ -235,6 +237,7 @@ impl SessionSandbox {
             environment,
             tool,
             halter_home: paths.halter_home.clone(),
+            home: resolved(&paths.home),
             loopback,
             proxy,
             grants: Grants::default(),
@@ -387,6 +390,62 @@ impl SessionSandbox {
     /// network and doesn't keep the session's proxy running.
     pub(crate) fn file_shell(&self, workspace: PathBuf, outputs: OutputFolder) -> Shell {
         self.bare_shell(Vec::new(), workspace, outputs)
+    }
+
+    /// A shell for the job with the number `job`, a command that runs for hours beside others. It
+    /// starts in `workspace` and saves its output in `outputs`.
+    ///
+    /// The job may read, write and reach what a command may, with these differences:
+    ///
+    /// - It gets no credential.
+    /// - All of `.git` is read-only.
+    /// - On Linux the home folder is put together without its hidden files, unless commands may
+    ///   write it. An entry that is made there later doesn't show.
+    /// - While it runs, Halter looks once a second at every path that its sandbox closes. The job
+    ///   ends as [`Ending::ClosedFileOpened`](crate::tool::shell::Ending) when one may be open.
+    /// - It has a proxy of its own, so what it reaches is told apart from what commands reach. A
+    ///   host that the user allows for the session is open to it at once.
+    ///
+    /// Use it for this one job. Its proxy runs until the shell is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the proxy cannot start.
+    pub fn job_shell(
+        &self,
+        job: u32,
+        workspace: PathBuf,
+        outputs: OutputFolder,
+    ) -> io::Result<Shell> {
+        let rules = self.rules.for_job();
+        let environment = self.environment.clone();
+        let (shell, proxy) = match &self.launcher {
+            Launcher::Bubblewrap(bubblewrap) => {
+                let socket = job_proxy_socket(&self.rules.temp, job);
+                let proxy = self.proxy.another_at_socket(&socket)?;
+                let bubblewrap = bubblewrap.for_job(self.home.clone(), socket);
+                let shell = Shell::in_bubblewrap(bubblewrap, environment.passed, outputs);
+                (shell, proxy)
+            }
+            Launcher::Seatbelt(seatbelt) => {
+                let (proxy, port) = self.proxy.another_on_port()?;
+                let network = Network {
+                    proxy_port: Some(port),
+                    loopback: self.loopback == LoopbackPorts::Open,
+                };
+                let seatbelt = seatbelt.with_network(&rules, network);
+                let environment = environment.through_proxy(port).passed;
+                (
+                    Shell::in_seatbelt(workspace, seatbelt, environment, outputs),
+                    proxy,
+                )
+            }
+        };
+        Ok(shell
+            .keeping_open(Arc::new(proxy))
+            .masking(self.mask().clone())
+            .writing_only_in(rules.all_writable().map(Path::to_path_buf).collect())
+            .watching(&rules))
     }
 
     /// The rules on which files a command can reach.
@@ -723,6 +782,12 @@ fn host_rule(allowed: &[String], policy: &Policy) -> Result<HostRule, BadHost> {
 /// session has its own, and none is inside a folder commands can write.
 fn proxy_socket(temp: &Path) -> PathBuf {
     beside(temp, ".proxy")
+}
+
+/// Where the proxy of the job with the number `job` listens in the session with the temporary folder
+/// `temp`.
+fn job_proxy_socket(temp: &Path, job: u32) -> PathBuf {
+    beside(temp, &format!(".job-{job}.proxy"))
 }
 
 /// Where the proxy of the server `name` listens in the session with the temporary folder `temp`.
