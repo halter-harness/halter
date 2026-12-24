@@ -165,7 +165,6 @@ def test_a_run_names_how_its_last_call_failed(
     assert stopped == 'failed calls: 2, the last one with {"kind": "refused"}'
 
 
-FAILED = {"failure": {"kind": "timed_out"}, "text": None}
 CALLS = {"text": "Let me look.", "calls": [{"command": "true"}]}
 
 
