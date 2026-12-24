@@ -10,6 +10,7 @@ use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::notes::PROPOSE_NOTE;
 use halter_core::policy::{CheckpointSettings, OnlyLocal, Policy, PolicyChange, PolicyError};
+use halter_core::profile::ModelSettings;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
@@ -207,6 +208,8 @@ pub(crate) struct InForce {
     pub(crate) when_asked: WhenAsked,
     /// Whether that was given as a flag, which each session Halter starts goes by.
     pub(crate) when_asked_is_a_flag: bool,
+    /// The model that answers for the user, when one does.
+    pub(crate) reviewer: Option<ModelSettings>,
     /// Why the session takes no checkpoints, when it doesn't.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
@@ -1987,6 +1990,7 @@ pub(crate) mod tests {
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,
+            reviewer: None,
             checkpoints_off: None,
             keep_days: 30,
             only_local: OnlyLocal::default(),
@@ -2246,6 +2250,7 @@ pub(crate) mod tests {
         let plain = in_force();
         let flags = InForce {
             when_asked_is_a_flag: true,
+            reviewer: None,
             checkpoints_off: Some(CheckpointsOff::Flag),
             ..in_force()
         };

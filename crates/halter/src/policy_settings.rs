@@ -6,12 +6,14 @@ use halter_core::clock::Clock;
 use halter_core::policy::{
     ChangeOutcome, Policy, PolicyChange, PolicyError, change_policy, read_policy,
 };
+use halter_core::profile::ModelSettings;
 use halter_core::reviewer::Fallback;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::when_asked::WhenAsked;
 
 use crate::halter_home::{home_folder, policy_path};
 use crate::model_catalog::built_in;
+use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::reviewer_choice::reviewer;
 use crate::run::utc_day;
@@ -64,21 +66,27 @@ impl PolicySettings {
         wait_here(changing)?.map_err(|error| error.to_string())
     }
 
-    /// Fails with the reason when a reviewer that answers now, by `session` or by the policy `shown`,
-    /// is none that a policy which allows only local models lets answer.
+    /// Fails with the reason when a policy that allows only local models wouldn't let the reviewer
+    /// answer that answers now: `of_the_session`, which the open session keeps to its end, or the one
+    /// that the policy `shown` puts in charge of new ones.
     pub(crate) fn check_reviewer_is_local(
         &self,
         shown: &Policy,
-        session: WhenAsked,
+        of_the_session: Option<&ModelSettings>,
         clock: &impl Clock,
     ) -> Result<(), String> {
         let mut only_local = shown.clone();
         only_local.only_local.by_user = true;
-        [Some(session), shown.when_asked]
-            .into_iter()
-            .flatten()
-            .find(|who| *who == WhenAsked::Review)
-            .map_or(Ok(()), |who| self.check_reviewer(who, &only_local, clock))
+        if let Some(who) = shown.when_asked {
+            self.check_reviewer(who, &only_local, clock)?;
+        }
+        let why = of_the_session.and_then(|model| why_prompts_wait(only_local.only_local, model));
+        why.map_or(Ok(()), |why| {
+            Err(format!(
+                "this session's reviewer is no local model: {why}. Name another under [review] in \
+                 the policy file, start a new session with /new and turn it on there"
+            ))
+        })
     }
 
     /// Fails with the reason when `who` can't answer in a session that goes by `policy`.
@@ -160,19 +168,13 @@ mod tests {
         by_file.when_asked = Some(WhenAsked::Review);
 
         let check = |shown, session| settings.check_reviewer_is_local(shown, session, &SystemClock);
-        let answers = [
-            check(&shown, WhenAsked::Review),
-            check(&by_file, WhenAsked::Refuse),
-        ];
-        let nobody = check(&shown, WhenAsked::Ask);
+        let answers = [check(&shown, Some(&hosted.model)), check(&by_file, None)];
+        let nobody = check(&shown, None);
 
         fs::remove_dir_all(&folder).unwrap();
         for answer in answers {
             let why = answer.unwrap_err();
-            assert!(
-                why.starts_with("the reviewer: your policy file allows only"),
-                "{why}"
-            );
+            assert!(why.contains("reviewer"), "{why}");
             assert!(why.contains("example-hosted runs elsewhere"), "{why}");
         }
         assert_eq!(nobody, Ok(()));

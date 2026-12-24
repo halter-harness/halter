@@ -79,6 +79,7 @@ use halter_core::profile::{ModelSettings, Profile};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::{in_use, read_lines};
 use halter_core::resume::reopen;
+use halter_core::reviewer::Reviewer;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::saved_model::{Saved, save_model};
@@ -97,6 +98,7 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::OpenArgs;
+use crate::adapter::Adapter;
 use crate::additions::{self, Addition, now_here};
 use crate::closed_session::tidy_closed_session;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
@@ -652,6 +654,7 @@ fn ready_again(
         &setup.added_tools,
     );
     in_force.hooks = session_hooks(&setup.hooks);
+    in_force.reviewer = settings_of(reviewer.as_ref());
     let given = manifest.extensions.iter().flat_map(|now| &now.skills);
     in_force.skills = given
         .map(|skill| SessionSkill {
@@ -768,6 +771,7 @@ fn in_force(
         sandbox,
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
+        reviewer: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
@@ -792,6 +796,11 @@ fn servers_of(tools: &[AddedTool]) -> Vec<String> {
         .filter_map(|tool| Some(tool.server.as_ref()?.name.as_str()))
         .collect();
     servers.into_iter().map(str::to_owned).collect()
+}
+
+/// The model of the reviewer that a session has.
+fn settings_of(reviewer: Option<&Reviewer<Adapter>>) -> Option<ModelSettings> {
+    reviewer.map(|reviewer| reviewer.profile.model.clone())
 }
 
 /// Gets a new session in `workspace` ready to start.
@@ -827,6 +836,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .map(|skill| SessionSkill { skill, is_on: true })
                 .collect(),
             hooks: session_hooks(&setup.hooks),
+            reviewer: settings_of(reviewer.as_ref()),
             ..in_force(
                 args,
                 &setup.workspace,

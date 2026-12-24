@@ -21,6 +21,7 @@ use halter_core::notes::NoteAnswer;
 use halter_core::policy::{
     ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
 };
+use halter_core::profile::ModelSettings;
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::saved_model::Saved;
@@ -28,7 +29,6 @@ use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
 use halter_core::skills::Skill;
 use halter_core::tool_word::ToolWord;
-use halter_core::when_asked::WhenAsked;
 use jiff::Timestamp;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -329,17 +329,17 @@ fn do_screen_action(
 }
 
 /// Makes `change` in the user's policy file, as [`PolicySettings::change`] does. It doesn't ask for
-/// local models only while a hosted reviewer answers in the open session, where `answers` does, or
-/// in new ones.
+/// local models only while a hosted reviewer answers in the open session, which has `reviewer`, or in
+/// new ones.
 fn change_setting(
     settings: &PolicySettings,
     shown: &Policy,
     change: &PolicyChange,
-    answers: WhenAsked,
+    reviewer: Option<&ModelSettings>,
     clock: &impl Clock,
 ) -> Result<ChangeOutcome, String> {
     if *change == PolicyChange::OnlyLocal(true) {
-        settings.check_reviewer_is_local(shown, answers, clock)?;
+        settings.check_reviewer_is_local(shown, reviewer, clock)?;
     }
     settings.change(shown, change, clock)
 }
@@ -591,7 +591,8 @@ fn do_with_settings(
             said = show_from_the_page(screen, state, handover, ask)?;
         }
         SettingsAsk::Change(shown, change) => {
-            let answer = change_setting(settings, &shown, &change, in_force.when_asked, clock);
+            let answer =
+                change_setting(settings, &shown, &change, in_force.reviewer.as_ref(), clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
             (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
             in_force = in_force_now(state, facts, handover);
@@ -1220,8 +1221,13 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
 
 /// Why the session's own model may take no prompt while `only_local` holds, as the end of a sentence.
 fn why_this_one_waits(only_local: OnlyLocal, state: &State) -> Option<String> {
-    let now = profile_now(state.lines())?;
-    why_prompts_wait(only_local, &now.model)
+    match profile_now(state.lines()) {
+        Some(now) => why_prompts_wait(only_local, &now.model),
+        // The session's first line comes a moment after its screen does.
+        None => only_local
+            .is_on()
+            .then(|| "the session is still starting".to_owned()),
+    }
 }
 
 /// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
@@ -1772,5 +1778,16 @@ mod tests {
         let sent = state.looked_again(None);
         assert_eq!(sent, Some(Action::Send("a".to_owned())));
         assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_session_says_which_model_it_has() {
+        let only_local = OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let state = State::new();
+        assert!(why_this_one_waits(only_local, &state).is_some());
+        assert_eq!(why_this_one_waits(OnlyLocal::default(), &state), None);
     }
 }
