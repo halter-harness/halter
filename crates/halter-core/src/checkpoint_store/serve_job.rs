@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::StoreError;
+use crate::checkpoint_store::changed_files::ToSnapshot;
 use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
 use crate::checkpoint_store::names_alike::names_alike;
@@ -87,8 +88,8 @@ pub enum StoreJob {
         session: String,
         /// The running program with the copy.
         program: String,
-        /// Where something may have changed.
-        paths: Vec<WorkspacePath>,
+        /// What it looks at.
+        paths: ToSnapshot,
         /// What it covers, the same as for the copy.
         coverage: Coverage,
     },

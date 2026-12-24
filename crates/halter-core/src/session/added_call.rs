@@ -115,8 +115,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if !can_write {
                 break None;
             }
-            let before = match self.checkpoint_before(Some(&call_id)).await? {
-                Before::Ready(snapshot) => snapshot,
+            let before = match self.checkpoint_before(Some(&call_id), &[]).await? {
+                Before::Ready { snapshot, .. } => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
             // The user can mark the tool as one to ask about while the snapshot is taken. The

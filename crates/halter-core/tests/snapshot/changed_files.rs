@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use halter_core::checkpoint_store::changed_files::take_snapshot_of_changes;
+use halter_core::checkpoint_store::changed_files::{ToSnapshot, take_snapshot_of_changes};
 use halter_core::checkpoint_store::snapshot_note::LeftOutReason;
 use halter_core::checkpoint_store::store_folder::{make_store_folder, prepare_store};
 use halter_core::checkpoints::CheckpointFailure;
@@ -34,10 +34,14 @@ impl Project {
         base: &str,
         paths: &[WorkspacePath],
     ) -> Result<Option<String>, CheckpointFailure> {
+        let paths = ToSnapshot {
+            changed: paths.to_vec(),
+            wanted: Vec::new(),
+        };
         let git = self.on_work();
         let mut quiet = |_| panic!("only a long snapshot tells how far it is");
         let coverage = &self.coverage;
-        take_snapshot_of_changes(&git, session, base, paths, coverage, now, &mut quiet)
+        take_snapshot_of_changes(&git, session, base, &paths, coverage, now, &mut quiet)
     }
 
     fn changes(&self, base: &str, paths: &[&str]) -> String {
@@ -47,8 +51,8 @@ impl Project {
         id.expect("the store has the snapshot before it")
     }
 
-    /// Fails unless the snapshot `id` says of the workspace what one of the whole of it does that
-    /// an empty store takes.
+    /// Fails unless the snapshot `id` says of all that it knows what one of the whole workspace
+    /// does that an empty store takes, and holds nothing else.
     pub(crate) fn assert_is_whole(&self, id: &str, after: &str) {
         let whole = Project {
             root: self.root.join("other"),
@@ -61,9 +65,18 @@ impl Project {
         prepare_store(&whole.store_git()).expect("the store can be made");
         let expected = whole.snapshot();
         let held = self.held(id);
-        assert_eq!(held, whole.held(&expected), "{after}");
-        let (note, expected) = (self.note(id), whole.note(&expected));
-        assert_eq!(note.left_out, expected.left_out, "{after}");
+        let note = self.note(id);
+        let is_known = |path: &WorkspacePath| !note.not_known.holds(path);
+        let mut expected_held = whole.held(&expected);
+        expected_held
+            .retain(|name, _| WorkspacePath::new(name.clone()).is_some_and(|path| is_known(&path)));
+        assert_eq!(held, expected_held, "{after}");
+        let mut expected = whole.note(&expected);
+        expected.left_out.retain(|entry| is_known(&entry.path));
+        // A hidden path is named wherever it lies.
+        let mut left_out = note.left_out.clone();
+        left_out.retain(|entry| is_known(&entry.path));
+        assert_eq!(left_out, expected.left_out, "{after}");
         assert_eq!(note.repository, expected.repository, "{after}");
         for (name, (mode, _)) in held.into_iter().filter(|(_, held)| held.0 != "120000") {
             let path = WorkspacePath::new(name).expect("a stored name is sound");
@@ -96,7 +109,7 @@ pub(crate) struct Changer<'a> {
 
 impl Changer<'_> {
     /// A path of up to three parts from a few names, so that most meet one another.
-    fn any_path(&mut self) -> PathBuf {
+    pub(crate) fn any_path(&mut self) -> PathBuf {
         // On a Mac's disk this is git's own folder, and at the top it says what is ignored.
         const OTHER_GIT: &str = if cfg!(target_os = "macos") {
             "GIT"

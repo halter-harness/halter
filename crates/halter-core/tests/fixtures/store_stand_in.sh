@@ -5,7 +5,8 @@
 # Each snapshot adds the text of the workspace's state.txt to `seen`, and is named after its place
 # in there. A file `answers/3` is run in place of the third snapshot's answer. A file
 # `answers/compare` is run in place of the answer that nothing changed between two snapshots. No
-# snapshot leaves anything out. With a file `no_summary`, the store can't be looked at.
+# snapshot leaves anything out, or lacks what nobody had looked at yet, except as a file
+# `answers/note 3` says it of the third one. With a file `no_summary`, the store can't be looked at.
 
 job=$(cat)
 printf '%s\n' "$job" >> jobs
@@ -40,6 +41,12 @@ case $job in
     fi
     ;;
 *'"job":"notes"'*)
+    of=${job##*snapshot }
+    of=${of%%\"*}
+    if [ -f "answers/note $of" ]; then
+        . "./answers/note $of"
+        exit
+    fi
     note='{"left_out":[],"unnamed":0,"modes":{"usual":420,"others":{}},"repository":null}'
     echo "{\"answer\":{\"Ok\":[$note,$note]}}"
     ;;
