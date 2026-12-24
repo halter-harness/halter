@@ -104,7 +104,7 @@ fn a_line_that_is_no_question_and_an_unknown_session_end_the_command() {
     assert_ne!(shown.status.code(), Some(0));
     let error = last_error_line(&shown);
     assert!(error.contains("line 1 is no question"), "{error}");
-    assert!(requests.is_empty());
+    assert_eq!(requests, [] as [Value; 0]);
 
     let other = json!({"session": "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d90", "view": "whole",
         "asked": "notes"});
