@@ -1,11 +1,11 @@
 //! The processes of a macOS sandbox, found among all of the computer's, which Halter lists.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::{AsFd, RawFd};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,9 @@ const BETWEEN_WATCHES: u8 = 10;
 /// How long to wait for killed processes when none goes and none comes, before all are searched for
 /// again.
 const NOTHING_CHANGES: Duration = Duration::from_millis(10);
+
+/// How long to wait between two tries to get the pipes for the lists.
+const BETWEEN_TRIES: Duration = Duration::from_millis(1);
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -108,10 +111,7 @@ impl Processes {
     pub(super) fn others(&mut self, line: &Line, end: Instant) -> io::Result<Vec<Other>> {
         // This runs in its own process, outside the clock Halter passes around.
         let asked = Instant::now();
-        // The number in it only tells the lists apart, so one from a thread that panicked is sound.
-        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
-        let ProcessList { reader, numbers } = lists.every_process(line, end)?;
-        drop(lists);
+        let ProcessList { reader, numbers } = self.lists_before(end)?.every_process(line, end)?;
         let me = Pid::this().as_raw().cast_unsigned();
         if !numbers.contains(&me) {
             return Err(ErrorKind::InvalidData.into());
@@ -133,6 +133,24 @@ impl Processes {
         }
         others.sort_unstable_by_key(|other| other.pid);
         Ok(others)
+    }
+
+    /// The pipes, once no other part of this process waits for a list. Fails when one still does at
+    /// `end`.
+    fn lists_before(&self, end: Instant) -> io::Result<MutexGuard<'_, ListPipes>> {
+        loop {
+            match self.lists.try_lock() {
+                Ok(lists) => return Ok(lists),
+                // The number in it only tells the lists apart, so one from a thread that panicked is
+                // sound.
+                Err(TryLockError::Poisoned(lists)) => return Ok(lists.into_inner()),
+                // This runs in its own process, outside the clock Halter passes around.
+                Err(TryLockError::WouldBlock) if Instant::now() >= end => {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                Err(TryLockError::WouldBlock) => thread::sleep(BETWEEN_TRIES),
+            }
+        }
     }
 
     /// Stops each of `seen` that runs. One signal to all of them would stop this process too.
@@ -234,29 +252,36 @@ impl ListPipes {
 /// A killed process first finishes the system call that it is in. So one that was starting another
 /// dies only once the other runs, which has one of the next numbers. The other can be killed before it
 /// does the same only for a moment, so this doesn't wait until the first one is gone.
+///
+/// All are looked at before the first number is asked for, so what those that are gone have started is
+/// there by then. Each number is asked for once, since hundreds of processes that end together have the
+/// same next numbers.
 fn kill_successors(left: &mut Vec<(Pid, Instant)>, end: Instant) -> bool {
-    let mut seen: BTreeSet<i32> = left.iter().map(|(pid, _)| pid.as_raw()).collect();
-    let mut successors = Vec::new();
-    let mut one_is_gone = false;
+    let mut killed = Vec::new();
     left.retain_mut(|(pid, was_there)| {
         // This runs in its own process, outside the clock Halter passes around.
         let now = Instant::now();
-        let is_gone = look_inside(*pid).is_none();
-        if is_gone {
-            one_is_gone = true;
-        } else {
+        let is_there = look_inside(*pid).is_some();
+        if is_there {
             *was_there = now;
         }
-        let known = (pid.as_raw().unsigned_abs(), *was_there);
-        let started = started_since(known).take_while(|_| Instant::now() < end);
-        for other in started {
-            if seen.insert(other.pid.as_raw()) {
+        killed.push((pid.as_raw().unsigned_abs(), *was_there));
+        is_there
+    });
+    let one_is_gone = left.len() < killed.len();
+    let mut asked: HashSet<u32> = killed.iter().map(|&(number, _)| number).collect();
+    let mut successors = Vec::new();
+    for known in killed {
+        for number in numbers_since(known).take_while(|_| Instant::now() < end) {
+            if !asked.insert(number) {
+                continue;
+            }
+            if let Some(other) = look_inside(Pid::from_raw(number.cast_signed())) {
                 signal(other.pid, Signal::SIGKILL);
                 successors.push((other.pid, Instant::now()));
             }
         }
-        !is_gone
-    });
+    }
     let found_one = !successors.is_empty();
     left.append(&mut successors);
     one_is_gone || found_one
@@ -301,11 +326,16 @@ fn look_inside(pid: Pid) -> Option<Other> {
 /// process can look. But each successor gets the next free one, so to ask for the numbers after
 /// `known` one by one overtakes it. This asks for more of them than can have been given out by the time
 /// it ends.
-fn started_since((known, then): (u32, Instant)) -> impl Iterator<Item = Other> {
+fn started_since(known: (u32, Instant)) -> impl Iterator<Item = Other> {
+    numbers_since(known).filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())))
+}
+
+/// The numbers that macOS can have given out since the process `known` was there at `then`.
+fn numbers_since((known, then): (u32, Instant)) -> impl Iterator<Item = u32> {
     numbers_after(known)
         .zip(1..)
         .take_while(move |&(_, count)| count <= (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS)
-        .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
+        .map(|(number, _)| number)
 }
 
 /// Nothing can be held on macOS. A stopped process stays stopped there while nothing else in the
@@ -536,6 +566,17 @@ mod tests {
         assert!(found.contains(&Pid::from_raw(child.id().cast_signed())));
         assert!(!found.contains(&Pid::this()));
         assert_eq!(too_late, 0);
+    }
+
+    #[test]
+    fn a_wait_for_the_pipes_ends_at_its_time() {
+        let (line, _halter, _answers) = line(Phase::Changing);
+        let (mut processes, _asks, _lists) = processes();
+        let other_part = processes.for_another_part();
+        let _waits = other_part.lists.lock().unwrap();
+
+        let looked = processes.others(&line, Instant::now());
+        assert!(looked.is_err_and(|error| error.kind() == ErrorKind::TimedOut));
     }
 
     #[test]

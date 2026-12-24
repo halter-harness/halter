@@ -176,18 +176,29 @@ async fn no_process_of_a_job_is_left_once_the_jobs_were_dropped() {
 
 #[tokio::test]
 async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
+    ends_with_its_job(STARTS_SUCCESSORS.to_owned()).await;
+}
+
+#[tokio::test]
+async fn such_a_program_ends_beside_hundreds_of_others() {
+    let others = "exec 4> held; for other in {1..200}; do sleep 600 >&4 & done; exec 4>&-";
+    ends_with_its_job(format!("{others}; {STARTS_SUCCESSORS}")).await;
+}
+
+/// Runs `command` as a job, which writes "left" to the pipe `held`. Checks that nothing that holds the
+/// pipe outlives the job.
+async fn ends_with_its_job(command: String) {
     let place = Place::new();
     let lines = lines_of_pipe(&place.path("work/held"));
     let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
     let shell = numbered_job_shell(&place, 1);
-    jobs.start(1, STARTS_SUCCESSORS.to_owned(), shell)
-        .expect("there is room");
+    jobs.start(1, command, shell).expect("there is room");
     let lines = tokio::task::spawn_blocking(|| {
         let said = lines.recv_timeout(Duration::from_secs(3));
         assert_eq!(said.as_deref(), Ok("left"));
         lines
     });
-    let lines = lines.await.unwrap();
+    let lines = lines.await.expect("the job says that it runs");
 
     within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
 
