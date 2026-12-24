@@ -115,7 +115,7 @@ async fn a_file_of_a_publisher_that_halter_knows_keeps_its_template() {
     for (id, made_from) in [
         ("Qwen/Example-8B-GGUF", &[][..]),
         (copy, &[ORIGINAL]),
-        (copy, &["someone/Example-8B", "unsloth/Example-8B"]),
+        (copy, &[ORIGINAL, "unsloth/Example-8B"]),
     ] {
         let (rule, asked) = rule_on(answers(), &page_of(id, made_from)).await;
         assert_eq!(rule, Ok(TemplateRule::OfTheFile), "{made_from:?}");
@@ -125,10 +125,16 @@ async fn a_file_of_a_publisher_that_halter_knows_keeps_its_template() {
 
 #[tokio::test]
 async fn a_known_uploader_does_not_vouch_for_the_model_of_a_stranger() {
-    let page = page_of("unsloth/Example-8B-GGUF", &["someone/Example-8B"]);
-    let (rule, _) = rule_on(answers(), &page).await;
-    let to_read = TemplateRule::AfterReading(WhyReading::NoKnownMaker);
-    assert_eq!(rule, Ok(to_read));
+    let copy = "unsloth/Example-8B-GGUF";
+    for made_from in [
+        &[][..],
+        &["someone/Example-8B"],
+        &["someone/Example-8B", "unsloth/a"],
+    ] {
+        let (rule, _) = rule_on(answers(), &page_of(copy, made_from)).await;
+        let to_read = TemplateRule::AfterReading(WhyReading::NoKnownMaker);
+        assert_eq!(rule, Ok(to_read), "{made_from:?}");
+    }
 }
 
 #[tokio::test]

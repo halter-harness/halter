@@ -24,7 +24,7 @@ const SETTINGS_FILES: [&str; 2] = ["chat_template.json", "tokenizer_config.json"
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TemplateRule {
     /// The file's own, since a maker that Halter knows uploaded it, or an uploader that Halter knows
-    /// made it from a model of such a publisher.
+    /// made it from models of such publishers alone.
     OfTheFile,
     /// The original one of the model that this one was made from, in place of the file's own.
     OfTheMaker(MakerTemplate),
@@ -98,7 +98,9 @@ pub async fn template_rule(
     match KnownPublisher::of(&page.id) {
         Some(KnownPublisher::Maker(_)) => return Ok(TemplateRule::OfTheFile),
         // It passes on the template of the model it converted, which can be anybody's.
-        Some(KnownPublisher::Uploader(_)) if page.made_from.iter().any(is_known) => {
+        Some(KnownPublisher::Uploader(_))
+            if !page.made_from.is_empty() && page.made_from.iter().all(is_known) =>
+        {
             return Ok(TemplateRule::OfTheFile);
         }
         Some(KnownPublisher::Uploader(_)) | None => {}
