@@ -51,12 +51,23 @@ impl Drop for Scratch {
 
 /// A model file with the chat template `template` and one weight.
 fn model_file(template: &str) -> Vec<u8> {
+    part_of_model(template, 0, 1)
+}
+
+/// The same as the part `index` of `count`, counted from 0.
+fn part_of_model(template: &str, index: u64, count: u64) -> Vec<u8> {
     let text = |text: &str| [&(text.len() as u64).to_le_bytes(), text.as_bytes()].concat();
     let file = [
         &b"GGUF"[..],
         &3_u32.to_le_bytes(),
         &1_u64.to_le_bytes(),
-        &2_u64.to_le_bytes(),
+        &4_u64.to_le_bytes(),
+        &text("split.no"),
+        &10_u32.to_le_bytes(),
+        &index.to_le_bytes(),
+        &text("split.count"),
+        &10_u32.to_le_bytes(),
+        &count.to_le_bytes(),
         &text("general.architecture"),
         &8_u32.to_le_bytes(),
         &text("example"),
@@ -115,14 +126,17 @@ fn a_file_that_several_names_lead_to_counts_once() {
 #[test]
 fn a_split_model_is_one_model_and_needs_all_its_parts() {
     let scratch = Scratch::new();
-    let file = model_file("");
-    let first = scratch.keep("whole/a-00001-of-00002.gguf", &file);
-    let second = scratch.keep("whole/a-00002-of-00002.gguf", &file);
-    scratch.keep("lacks/a-00001-of-00002.gguf", &file);
+    let [one, two] = [0, 1].map(|index| part_of_model("", index, 2));
+    let first = scratch.keep("whole/a-00001-of-00002.gguf", &one);
+    let second = scratch.keep("whole/a-00002-of-00002.gguf", &two);
+    scratch.keep("lacks/a-00001-of-00002.gguf", &one);
+    // Its name doesn't say that it is a part, but its header does.
+    let renamed = scratch.keep("renamed.gguf", &two);
     let found = scratch.found();
-    assert_eq!(scratch.paths(), [vec![first, second]]);
-    assert_eq!(found[0].bytes, 2 * file.len() as u64);
-    assert_eq!(found[0].headers.as_ref().map(Vec::len), Ok(2));
+    assert_eq!(scratch.paths(), [vec![renamed], vec![first, second]]);
+    assert_eq!(found[0].headers, Err(FileProblem::LacksParts));
+    assert_eq!(found[1].bytes, (one.len() + two.len()) as u64);
+    assert_eq!(found[1].headers.as_ref().map(Vec::len), Ok(2));
 }
 
 #[test]
@@ -166,10 +180,45 @@ fn the_folders_of_the_tools_move_with_their_variables() {
     for (name, folder) in [
         ("HF_HOME", "/large/hub"),
         ("HF_HUB_CACHE", "/large"),
+        ("HUGGINGFACE_HUB_CACHE", "/large"),
         ("XDG_CACHE_HOME", "/large/huggingface/hub"),
         ("XDG_CACHE_HOME", "/large/llama.cpp"),
         ("LLAMA_CACHE", "/large"),
     ] {
         assert!(one(name).contains(&PathBuf::from(folder)), "{name}");
     }
+}
+
+#[test]
+fn a_whole_split_model_is_found_beside_an_older_version_that_lacks_a_part() {
+    let scratch = Scratch::new();
+    let parts = ["00001", "00002", "00003"].map(|part| {
+        let blob = scratch.keep(&format!("blobs/{part}"), &model_file(part));
+        (blob, format!("a-{part}-of-00003.gguf"))
+    });
+    for (version, count) in [("older", 2), ("whole", 3)] {
+        let version = scratch.0.join("snapshots").join(version);
+        fs::create_dir_all(&version).unwrap();
+        for (blob, name) in &parts[..count] {
+            symlink(blob, version.join(name)).unwrap();
+        }
+    }
+    let whole = |(_, name): &(PathBuf, String)| scratch.0.join("snapshots/whole").join(name);
+    assert_eq!(
+        scratch.paths(),
+        [parts.iter().map(whole).collect::<Vec<_>>()]
+    );
+}
+
+#[test]
+fn folders_that_hold_no_models_are_not_searched() {
+    let scratch = Scratch::new();
+    for folder in ["datasets--a", "spaces--a", "models--a/blobs", "1/2/3/4/5/6"] {
+        scratch.keep(&format!("{folder}/a.gguf"), &model_file(""));
+    }
+    let deep = scratch.keep(
+        "models--a/snapshots/one/folder/again/a.gguf",
+        &model_file(""),
+    );
+    assert_eq!(scratch.paths(), [vec![deep]]);
 }

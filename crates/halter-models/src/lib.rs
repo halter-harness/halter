@@ -62,3 +62,4 @@ pub use openai_responses::{OPENAI_BASE_URL, OpenaiResponsesModel};
 pub use providers::{KNOWN_PROVIDERS, KnownProvider};
 pub use setup_error::SetupError;
 pub use template_rule::{MakerTemplate, TemplateRule, WhyReading, template_in, template_rule};
+pub use this_machine::UnknownMemory;

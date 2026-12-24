@@ -9,6 +9,13 @@ use tokio::process::Command;
 
 use crate::model_fit::{Machine, ModelChip};
 
+/// Where the program of NVIDIA's driver is. The folders in `PATH` aren't searched, since a command
+/// that the model ran could have put another program there.
+const NVIDIA_PROGRAMS: [&str; 2] = [
+    "/usr/bin/nvidia-smi",
+    "/run/current-system/sw/bin/nvidia-smi",
+];
+
 /// How long a program that knows the hardware may take. The one of NVIDIA wakes the card first.
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -16,30 +23,41 @@ const WAIT: Duration = Duration::from_secs(5);
 /// a piece of the machine's memory has less, and speeds nothing up.
 const SMALLEST_CARD: u64 = 4_000_000_000;
 
+/// The memory of this machine could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Halter can't tell how much memory this machine has")]
+pub struct UnknownMemory;
+
 impl Machine {
     /// This machine, or none when Halter runs no models on one like it: on an Intel Mac or on Linux
-    /// for ARM. The programs `sysctl` on a Mac and `nvidia-smi` on Linux are asked.
+    /// for ARM. The programs `sysctl` on a Mac and `nvidia-smi` on Linux are asked. A card whose
+    /// memory can't be read counts as none.
     ///
     /// Dropping the future ends them.
-    pub async fn this_one() -> Option<Machine> {
+    pub async fn this_one() -> Result<Option<Machine>, UnknownMemory> {
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            let bytes = said_by("/usr/sbin/sysctl", &["-n", "hw.memsize"]).await?;
-            return Some(Machine {
-                memory_bytes: bytes.trim().parse().ok()?,
+            let said = said_by("/usr/sbin/sysctl", &["-n", "hw.memsize"]).await;
+            let bytes = said.and_then(|said| said.trim().parse().ok());
+            return Ok(Some(Machine {
+                memory_bytes: bytes.ok_or(UnknownMemory)?,
                 chip: ModelChip::SharedMemory,
-            });
+            }));
         }
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             let asked = ["--query-gpu=memory.total", "--format=csv,noheader,nounits"];
-            let nvidia = said_by("nvidia-smi", &asked).await.unwrap_or_default();
-            let memory = fs::read_to_string("/proc/meminfo").ok()?;
+            let program = NVIDIA_PROGRAMS.iter().find(|it| Path::new(it).exists());
+            let nvidia = match program {
+                Some(program) => said_by(program, &asked).await.unwrap_or_default(),
+                None => String::new(),
+            };
+            let memory = fs::read_to_string("/proc/meminfo").map_err(|_| UnknownMemory)?;
             let cards = nvidia_cards(&nvidia).chain(amd_cards(Path::new("/sys/class/drm")));
-            return Some(Machine {
-                memory_bytes: memory_in(&memory)?,
+            return Ok(Some(Machine {
+                memory_bytes: memory_in(&memory).ok_or(UnknownMemory)?,
                 chip: chip_of(cards),
-            });
+            }));
         }
-        None
+        Ok(None)
     }
 }
 
@@ -48,6 +66,7 @@ async fn said_by(program: &str, arguments: &[&str]) -> Option<String> {
     let mut asked = Command::new(program);
     asked
         .args(arguments)
+        .env_clear()
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -87,10 +106,13 @@ fn amd_cards(cards: &Path) -> impl Iterator<Item = u64> {
     })
 }
 
-/// What models run on in a machine with `cards`. llama.cpp gets the largest one.
+/// What models run on in a machine with `cards`. llama.cpp spreads a model over all of them.
 fn chip_of(cards: impl Iterator<Item = u64>) -> ModelChip {
-    let largest = cards.filter(|bytes| *bytes >= SMALLEST_CARD).max();
-    largest.map_or(ModelChip::Processor, ModelChip::Card)
+    let real = cards.filter(|bytes| *bytes >= SMALLEST_CARD);
+    match real.fold(0, u64::saturating_add) {
+        0 => ModelChip::Processor,
+        bytes => ModelChip::Card(bytes),
+    }
 }
 
 #[cfg(test)]
@@ -106,9 +128,12 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_card_counts_and_a_chip_in_the_processor_does_not() {
+    fn all_cards_count_and_a_chip_in_the_processor_does_not() {
         let cards = nvidia_cards("8192\n24564\n[N/A]\n");
-        assert_eq!(chip_of(cards), ModelChip::Card(24_564 * 1024 * 1024));
+        assert_eq!(
+            chip_of(cards),
+            ModelChip::Card((8_192 + 24_564) * 1024 * 1024)
+        );
         assert_eq!(chip_of([536_870_912].into_iter()), ModelChip::Processor);
         assert_eq!(
             chip_of([SMALLEST_CARD].into_iter()),
@@ -134,8 +159,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn this_machine_has_memory_where_halter_runs_models() {
+        let runs_models = cfg!(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64"),
+        ));
+        let machine = Machine::this_one().await.unwrap();
+        assert_eq!(
+            machine.is_some_and(|it| it.memory_bytes > 1 << 30),
+            runs_models
+        );
+    }
+
+    #[tokio::test]
     async fn a_program_that_is_missing_or_fails_says_nothing() {
         assert_eq!(said_by("/bin/echo", &["64"]).await.as_deref(), Some("64\n"));
+        let variables = said_by("/usr/bin/env", &[]).await;
+        assert_eq!(variables.as_deref(), Some(""));
         assert_eq!(said_by("/bin/sh", &["-c", "echo 64; exit 1"]).await, None);
         assert_eq!(said_by("/made/up/program", &[]).await, None);
     }

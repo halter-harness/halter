@@ -6,13 +6,13 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crate::hugging_face::{is_companion, is_model_file, part_of};
-use crate::model_file::{MOST_HEADER_BYTES, ModelFile, ModelFileError, read_model_file};
+use crate::model_file::{MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart, read_model_file};
 
 /// How deep a tool keeps its files. Hugging Face's own has the most steps, with one for the
 /// repository, one for its versions, one for a version and up to two inside it.
 const DEEPEST: usize = 5;
 
-/// The most files and folders that are looked at.
+/// The most entries that are looked at in the folders of one tool.
 const MOST_ENTRIES: usize = 20_000;
 
 /// How much of a file is read before its header is looked at.
@@ -38,18 +38,24 @@ pub enum FileProblem {
     /// It is one that Halter doesn't run.
     #[error(transparent)]
     File(#[from] ModelFileError),
+    /// It is a part of a split model, and the other parts aren't beside it under their names.
+    #[error("other parts of the model are missing")]
+    LacksParts,
 }
 
 /// Where Hugging Face, LM Studio and llama.cpp keep the models of a user whose home folder is
 /// `home`. `variable` gives the value of an environment variable, as some of them can be moved.
 pub fn folders_of_models(home: &Path, variable: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
     let caches = variable("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache"));
-    let of_hugging_face = || {
-        let own = variable("HF_HOME").unwrap_or_else(|| caches.join("huggingface"));
-        own.join("hub")
-    };
+    let of_hugging_face = variable("HF_HUB_CACHE")
+        // Its older name, which Hugging Face's own library still reads.
+        .or_else(|| variable("HUGGINGFACE_HUB_CACHE"))
+        .unwrap_or_else(|| {
+            let own = variable("HF_HOME").unwrap_or_else(|| caches.join("huggingface"));
+            own.join("hub")
+        });
     let mut folders = vec![
-        variable("HF_HUB_CACHE").unwrap_or_else(of_hugging_face),
+        of_hugging_face,
         home.join(".lmstudio/models"),
         home.join(".cache/lm-studio/models"),
         caches.join("llama.cpp"),
@@ -60,13 +66,14 @@ pub fn folders_of_models(home: &Path, variable: impl Fn(&str) -> Option<PathBuf>
 }
 
 /// The models in `folders`, by their paths. A folder that isn't there or can't be read has none, and
-/// so has a split model that lacks a part. A file that several names lead to counts once.
+/// so has a split model that lacks a part. A model that several names lead to counts once. In
+/// a folder with tens of thousands of files, not all of them are looked at.
 ///
 /// It reads the first part of each file, so call it off the threads that draw the screen.
 pub fn models_on_disk(folders: &[PathBuf]) -> Vec<ModelOnDisk> {
     let mut models = Vec::new();
     let mut split: BTreeMap<(String, u32), BTreeMap<u32, PathBuf>> = BTreeMap::new();
-    for path in model_files(folders) {
+    for path in folders.iter().flat_map(|folder| model_files(folder)) {
         let part = path.to_str().and_then(part_of);
         match part.map(|(name, part, count)| (name.to_owned(), part, count)) {
             Some((name, part, count)) => {
@@ -81,14 +88,20 @@ pub fn models_on_disk(folders: &[PathBuf]) -> Vec<ModelOnDisk> {
         }
     }
     models.sort();
+    // Hugging Face's own tool names each file by a link to where its bytes are, once for each
+    // version of the repository.
+    let mut seen = BTreeSet::new();
+    models.retain(|files| {
+        let real: io::Result<Vec<_>> = files.iter().map(fs::canonicalize).collect();
+        real.is_ok_and(|real| seen.insert(real))
+    });
     models.into_iter().map(ModelOnDisk::read).collect()
 }
 
-/// The paths of all model files in `folders`.
-fn model_files(folders: &[PathBuf]) -> Vec<PathBuf> {
+/// The paths of all model files in the folder `root`.
+fn model_files(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut waiting: VecDeque<_> = folders.iter().map(|folder| (folder.clone(), 0)).collect();
+    let mut waiting = VecDeque::from([(root.to_owned(), 0)]);
     let mut entries = 0;
     while let Some((folder, depth)) = waiting.pop_front() {
         // One that can't be read has nothing to offer, and the user didn't ask for it by name.
@@ -97,23 +110,16 @@ fn model_files(folders: &[PathBuf]) -> Vec<PathBuf> {
             if entries > MOST_ENTRIES {
                 return found;
             }
-            let path = entry.path();
-            // A link to a folder isn't followed, so no loop can form.
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if depth < DEEPEST {
-                    waiting.push_back((path, depth + 1));
-                }
-                continue;
-            }
-            let name = entry.file_name();
-            let is_model = name
-                .to_str()
-                .is_some_and(|name| is_model_file(name) && !is_companion(name));
-            // Hugging Face's own tool names each file by a link to where its bytes are.
-            let Some(real) = is_model.then(|| fs::canonicalize(&path).ok()).flatten() else {
+            let (path, name) = (entry.path(), entry.file_name());
+            let Some(name) = name.to_str() else {
                 continue;
             };
-            if real.is_file() && seen.insert(real) {
+            // A link to a folder isn't followed, so no loop can form.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if depth < DEEPEST && !holds_no_models(name) {
+                    waiting.push_back((path, depth + 1));
+                }
+            } else if is_model_file(name) && !is_companion(name) && path.is_file() {
                 found.push(path);
             }
         }
@@ -121,15 +127,32 @@ fn model_files(folders: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
+/// Whether Hugging Face's own tool has no model files under their names in its folder `name`.
+fn holds_no_models(name: &str) -> bool {
+    name == "blobs" || name.starts_with("datasets--") || name.starts_with("spaces--")
+}
+
 impl ModelOnDisk {
     fn read(files: Vec<PathBuf>) -> ModelOnDisk {
         let sizes = files.iter().filter_map(|file| fs::metadata(file).ok());
+        let headers: Result<Vec<_>, _> = files.iter().map(|file| header_of(file)).collect();
         ModelOnDisk {
             bytes: sizes.map(|about| about.len()).sum(),
-            headers: files.iter().map(|file| header_of(file)).collect(),
+            headers: headers.and_then(|headers| {
+                let are_all = are_all_parts(&headers);
+                are_all.then_some(headers).ok_or(FileProblem::LacksParts)
+            }),
             files,
         }
     }
+}
+
+/// Whether `headers` are those of all the parts of one model, in their order.
+fn are_all_parts(headers: &[ModelFile]) -> bool {
+    let count = headers.len() as u64;
+    let whole = ModelPart { index: 0, count: 1 };
+    let parts = headers.iter().map(|header| header.part.unwrap_or(whole));
+    parts.eq((0..count).map(|index| ModelPart { index, count }))
 }
 
 /// Reads the header of the file at `path`, and no more of it than that takes.

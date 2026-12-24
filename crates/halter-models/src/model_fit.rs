@@ -3,8 +3,15 @@
 use crate::local_servers::SMALLEST_WINDOW;
 use crate::model_file::ModelFile;
 
-/// What llama.cpp takes for itself, in bytes.
+/// What llama.cpp takes for itself and for the earlier prompts it keeps, in bytes.
 const FOR_THE_PROGRAM: u64 = 2_000_000_000;
+
+/// The largest table that llama.cpp reads into memory although it could be left on disk, in bytes.
+const LARGEST_READ_TABLE: u64 = 4 << 30;
+
+/// From this size on, macOS lets the graphics chip have three quarters of the memory, in bytes. On
+/// a smaller Mac it is two thirds.
+const LARGE_MAC: u64 = 36 << 30;
 
 /// What a graphics card keeps for the screen, in bytes.
 const FOR_THE_SCREEN: u64 = 1_000_000_000;
@@ -23,7 +30,7 @@ const A_LOT_OF_MEMORY: u64 = 60 << 30;
 pub enum ModelChip {
     /// A graphics chip that shares the machine's memory, as in a Mac with Apple silicon.
     SharedMemory,
-    /// A graphics card with this much memory of its own, in bytes.
+    /// Graphics cards with this much memory of their own together, in bytes.
     Card(u64),
     /// The processor alone, which is slow.
     Processor,
@@ -74,7 +81,10 @@ pub fn model_fit(parts: &[ModelFile], machine: &Machine) -> Option<ModelFit> {
     } else {
         USUAL_WINDOW
     };
-    let weights = parts.iter().map(|part| part.memory_bytes);
+    let weights = parts.iter().map(|part| match part.left_on_disk_bytes {
+        table @ ..=LARGEST_READ_TABLE => part.memory_bytes.saturating_add(table),
+        _ => part.memory_bytes,
+    });
     let weights = weights.fold(FOR_THE_PROGRAM, u64::saturating_add);
     [largest, USUAL_WINDOW, SMALLEST_WINDOW]
         .map(|window| {
@@ -98,8 +108,11 @@ impl Machine {
         let two_thirds = self.memory_bytes / 3 * 2;
         match self.chip {
             ModelChip::SharedMemory if bytes <= two_thirds => Fit::Fits,
-            // macOS lets the graphics chip have about as much.
-            ModelChip::SharedMemory if bytes <= self.memory_bytes / 4 * 3 => Fit::Tight,
+            ModelChip::SharedMemory
+                if self.memory_bytes >= LARGE_MAC && bytes <= self.memory_bytes / 4 * 3 =>
+            {
+                Fit::Tight
+            }
             ModelChip::SharedMemory => Fit::TooBig,
             ModelChip::Card(card) => {
                 let card = card.saturating_sub(FOR_THE_SCREEN);
@@ -230,5 +243,24 @@ mod tests {
             assert_eq!(model_fit(&[short.clone()], &mac(64)), None);
         }
         assert_eq!(model_fit(&[], &mac(64)), None);
+    }
+
+    #[test]
+    fn a_small_mac_has_no_room_beyond_two_thirds() {
+        assert_eq!(mac(36).fit(28 * GB), Fit::Tight);
+        assert_eq!(mac(32).fit(22 * GB), Fit::Fits);
+        assert_eq!(mac(32).fit(23 * GB), Fit::TooBig);
+    }
+
+    #[test]
+    fn only_a_large_table_stays_on_the_disk() {
+        let needs = |table| {
+            let mut file = model(1);
+            file.left_on_disk_bytes = table;
+            model_fit(&[file], &mac(48)).unwrap().memory_bytes
+        };
+        let without = needs(0);
+        assert_eq!(needs(4 * GIB), without + 4 * GIB);
+        assert_eq!(needs(4 * GIB + 1), without);
     }
 }

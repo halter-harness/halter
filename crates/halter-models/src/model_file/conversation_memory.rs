@@ -36,8 +36,8 @@ const SUMMARIZING: [(&str, u64); 4] = [
 
 /// The memory that a model needs for a conversation.
 ///
-/// It is an estimate from above for a kind of model that saves memory in a way this doesn't know,
-/// and nothing for a header that doesn't tell.
+/// It is an estimate. A kind of model that saves memory in a way of its own needs less, and one that
+/// goes through its layers several times needs more. It is nothing for a header that doesn't tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ConversationMemory {
     /// How many bytes each token takes.
