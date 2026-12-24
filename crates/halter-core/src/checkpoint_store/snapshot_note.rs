@@ -25,6 +25,10 @@ pub struct SnapshotNote {
     pub modes: FileModes,
     /// Where the user's repository stood, or none when the workspace lies in none.
     pub repository: Option<RepositoryState>,
+    /// What tells the ignore rules outside the workspace from others, in a snapshot on a program's
+    /// copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_rules: Option<String>,
 }
 
 impl SnapshotNote {
@@ -40,6 +44,13 @@ impl SnapshotNote {
             || reason(path).is_some()
             || iter::successors(path.folder(), WorkspacePath::folder)
                 .any(|folder| reason(&folder).is_some_and(LeftOutReason::can_be_a_folders))
+    }
+
+    /// Whether something could not be read that is `folder` or lies in it.
+    pub(crate) fn names_unreadable_in(&self, folder: &WorkspacePath) -> bool {
+        let unreadable = |entry: &LeftOut| entry.reason == LeftOutReason::Unreadable;
+        let is_one = |entry: &LeftOut| unreadable(entry) && entry.path.is_in(folder);
+        self.unnamed > 0 || self.left_out.iter().any(is_one)
     }
 }
 
@@ -226,6 +237,7 @@ mod tests {
             not_known: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         };
         let leaves_out = |text: &str| note.may_leave_out(&path(text));
         assert!(leaves_out("build") && leaves_out("build/deep/x"));
@@ -234,6 +246,30 @@ mod tests {
         // Any path may be one of those that the list has no room for.
         let unnamed = 1;
         assert!(SnapshotNote { unnamed, ..note }.may_leave_out(&path("other")));
+    }
+
+    #[test]
+    fn only_a_folder_with_something_unreadable_in_it_is_named_as_such() {
+        let left_out = |text: &str, reason| LeftOut {
+            path: path(text),
+            reason,
+        };
+        let note = SnapshotNote {
+            left_out: vec![
+                left_out("closed/deep", LeftOutReason::Unreadable),
+                left_out("open/build", LeftOutReason::IgnoredFolder),
+            ],
+            unnamed: 0,
+            not_known: NotKnown::default(),
+            modes: FileModes::new(0o644),
+            repository: None,
+            outside_rules: None,
+        };
+        assert!(note.names_unreadable_in(&path("closed")));
+        assert!(!note.names_unreadable_in(&path("open")));
+        // Any path may be one of those that the list has no room for.
+        let unnamed = 1;
+        assert!(SnapshotNote { unnamed, ..note }.names_unreadable_in(&path("open")));
     }
 
     #[test]
@@ -258,6 +294,7 @@ mod tests {
             not_known: NotKnown::default(),
             modes,
             repository: None,
+            outside_rules: None,
         };
         let json = serde_json::to_string(&note).unwrap();
         assert!(!json.contains('\n'));

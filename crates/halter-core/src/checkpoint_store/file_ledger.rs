@@ -1,9 +1,11 @@
 //! Keeps what each stored file looked like when it was read, so that one that still looks the same
 //! is not read again.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry::{Occupied, Vacant};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::mem;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -23,13 +25,19 @@ const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(2);
 
 /// How many entries may be out of date, beside as many as there are files, before the ledger is
 /// written anew.
-const SPARE_ENTRIES: usize = 10_000;
+pub(crate) const SPARE_ENTRIES: usize = 10_000;
 
 /// How many bytes of a block's checksum are kept.
 const CHECK_BYTES: usize = 8;
 
 /// The id of stored contents, as bytes.
 type ContentsId = [u8; 20];
+
+/// One file in the ledger.
+type Entry = (WorkspacePath, (FileLook, ContentsId));
+
+/// Stands for the contents of a file whose name and look are all that is kept.
+pub(crate) const NO_CONTENTS: &str = "0000000000000000000000000000000000000000";
 
 /// What the disk says of a file without a look at its contents. No program can set the time of its
 /// last change of any kind back, so a file with the same look has the same contents.
@@ -54,8 +62,13 @@ impl FileLook {
         }
     }
 
+    /// The file's number on its disk, the same under each of its names.
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+
     /// Whether the file had been left alone for a while at `now`.
-    fn is_settled(&self, now: Timestamp) -> bool {
+    pub(crate) fn is_settled(&self, now: Timestamp) -> bool {
         let last = i128::from(self.changed.max(self.modified));
         last + SETTLED_AFTER.as_nanos() <= now.as_nanosecond()
     }
@@ -73,19 +86,30 @@ pub(crate) struct FileLedger {
     read_to: u64,
     /// How many entries that part of the file has.
     entries: usize,
-    stored: HashMap<WorkspacePath, (FileLook, ContentsId)>,
+    /// In the order of the paths, which is close to the order in the file. That makes reading a
+    /// million of them several times as fast as in a hash map.
+    stored: BTreeMap<WorkspacePath, (FileLook, ContentsId)>,
+    /// The entries that a later one with another file number replaced, as far back as the file
+    /// still tells.
+    replaced: Vec<(WorkspacePath, FileLook)>,
 }
 
 impl FileLedger {
     /// The ledger of the store in the folder `store`. Nothing is read before
     /// [`FileLedger::catch_up`].
     pub(crate) fn new(store: &Path) -> FileLedger {
+        FileLedger::in_file(store, LEDGER_FILE)
+    }
+
+    /// The ledger that the store in the folder `store` keeps in its file `name`.
+    pub(crate) fn in_file(store: &Path, name: &str) -> FileLedger {
         FileLedger {
-            place: store.join(LEDGER_FILE),
+            place: store.join(name),
             file: None,
             read_to: 0,
             entries: 0,
-            stored: HashMap::new(),
+            stored: BTreeMap::new(),
+            replaced: Vec::new(),
         }
     }
 
@@ -99,11 +123,12 @@ impl FileLedger {
         let known = self.file.as_ref().map(File::metadata).transpose()?;
         if there.is_none() || known.map(|known| (known.dev(), known.ino())) != there {
             *self = FileLedger {
-                place: std::mem::take(&mut self.place),
+                place: mem::take(&mut self.place),
                 file: None,
                 read_to: 0,
                 entries: 0,
-                stored: HashMap::new(),
+                stored: BTreeMap::new(),
+                replaced: Vec::new(),
             };
             self.file = Some(
                 OpenOptions::new()
@@ -126,28 +151,76 @@ impl FileLedger {
             let Some(entries) = entries_in(block) else {
                 break;
             };
-            self.entries += entries.len();
-            self.stored.extend(entries);
+            self.take_in(entries);
             self.read_to += (rest.len() - after.len()) as u64;
             rest = after;
         }
         Ok(())
     }
 
+    fn take_in(&mut self, entries: Vec<Entry>) {
+        self.entries += entries.len();
+        for (path, entry) in entries {
+            match self.stored.entry(path) {
+                Occupied(mut known) => {
+                    let before = known.get().0;
+                    if before.number != entry.0.number {
+                        self.replaced.push((known.key().clone(), before));
+                    }
+                    known.insert(entry);
+                }
+                Vacant(new) => {
+                    new.insert(entry);
+                }
+            }
+        }
+    }
+
+    /// Every file with how it looked when it was last stored, and also with how others looked that
+    /// it replaced.
+    pub(crate) fn all_looks(&self) -> impl Iterator<Item = (&WorkspacePath, &FileLook)> {
+        let replaced = self.replaced.iter().map(|(path, look)| (path, look));
+        replaced.chain(self.looks())
+    }
+
+    /// Every file with how it looked when it was last stored.
+    pub(crate) fn looks(&self) -> impl Iterator<Item = (&WorkspacePath, &FileLook)> {
+        self.stored.iter().map(|(path, (look, _))| (path, look))
+    }
+
+    /// How the file at `path` looked when it was last stored.
+    pub(crate) fn last_look_of(&self, path: &WorkspacePath) -> Option<&FileLook> {
+        self.stored.get(path).map(|(look, _)| look)
+    }
+
     /// The id of what the file at `path` held when it was last stored, however it looks now.
     pub(crate) fn last_contents_of(&self, path: &WorkspacePath) -> Option<String> {
-        self.stored.get(path).map(|(_, id)| hex(id))
+        let (_, id) = self.stored.get(path)?;
+        id_of_contents(id)
     }
 
     /// The id of what the file at `path` holds, when it looks as it did when that was stored.
     pub(crate) fn contents_of(&self, path: &WorkspacePath, look: &FileLook) -> Option<String> {
         let (known, id) = self.stored.get(path)?;
-        (known == look).then(|| hex(id))
+        (known == look).then(|| id_of_contents(id))?
     }
 
-    /// Adds files whose contents the store has by now, each with its look and the id of its
-    /// contents, as it was read at `now` or later.
+    /// As [`FileLedger::append`]. Writes the file anew when most of it is out of date.
     pub(crate) fn add(
+        &mut self,
+        files: Vec<(WorkspacePath, FileLook, String)>,
+        now: Timestamp,
+    ) -> io::Result<()> {
+        self.append(files, now)?;
+        if self.entries > 2 * self.stored.len() + SPARE_ENTRIES {
+            self.write_anew()?;
+        }
+        Ok(())
+    }
+
+    /// Adds files whose contents the store has by now or is about to have, each with its look and the id of its
+    /// contents, as it was read at `now` or later.
+    pub(crate) fn append(
         &mut self,
         files: Vec<(WorkspacePath, FileLook, String)>,
         now: Timestamp,
@@ -169,30 +242,42 @@ impl FileLedger {
         file.set_len(self.read_to)?;
         file.write_all_at(&block, self.read_to)?;
         self.read_to += block.len() as u64;
-        self.entries += entries.len();
-        self.stored.extend(entries);
-        if self.entries > 2 * self.stored.len() + SPARE_ENTRIES {
-            self.write_anew()?;
-        }
+        self.take_in(entries);
         Ok(())
     }
 
-    /// Forgets every file, as when the store turns out not to have their contents.
-    pub(crate) fn forget_all(&mut self) -> io::Result<()> {
-        self.stored.clear();
-        self.write_anew()
+    /// Forgets the contents of the files at `paths`, as when the store turns out not to have them.
+    /// How each looked is still known.
+    pub(crate) fn forget_contents_of(&mut self, paths: Vec<WorkspacePath>) -> io::Result<()> {
+        let without = |path: WorkspacePath| {
+            let look = *self.last_look_of(&path)?;
+            Some((path, look, NO_CONTENTS.to_owned()))
+        };
+        let forgotten = paths.into_iter().filter_map(without).collect();
+        // They were settled when they were added.
+        self.add(forgotten, Timestamp::MAX)
+    }
+
+    /// Has the file hold these `looks` and nothing else, without contents.
+    pub(crate) fn keep_only(&mut self, looks: Vec<(WorkspacePath, FileLook)>) -> io::Result<()> {
+        let without = |(path, look)| (path, (look, ContentsId::default()));
+        self.write_whole_file(&looks.into_iter().map(without).collect::<Vec<_>>())
     }
 
     fn write_anew(&mut self) -> io::Result<()> {
-        let entries: Vec<_> = self.stored.drain().collect();
-        write_whole(&self.place, &block_of(&entries))?;
+        let entries: Vec<_> = mem::take(&mut self.stored).into_iter().collect();
+        self.write_whole_file(&entries)
+    }
+
+    fn write_whole_file(&mut self, entries: &[Entry]) -> io::Result<()> {
+        write_whole(&self.place, &block_of(entries))?;
         // The next call finds a new file in the place of its own.
         self.catch_up()
     }
 }
 
 /// `entries` as one block of the file.
-fn block_of(entries: &[(WorkspacePath, (FileLook, ContentsId))]) -> Vec<u8> {
+fn block_of(entries: &[Entry]) -> Vec<u8> {
     if entries.is_empty() {
         return Vec::new();
     }
@@ -224,7 +309,7 @@ fn next_block(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     (length > 0 && checksum(held) == *check).then_some((held, after))
 }
 
-fn entries_in(mut held: &[u8]) -> Option<Vec<(WorkspacePath, (FileLook, ContentsId))>> {
+fn entries_in(mut held: &[u8]) -> Option<Vec<Entry>> {
     let mut entries = Vec::new();
     while let Some((length, rest)) = held.split_first_chunk::<4>() {
         let (path, rest) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
@@ -257,6 +342,11 @@ fn checksum(bytes: &[u8]) -> [u8; CHECK_BYTES] {
     let mut check = [0; CHECK_BYTES];
     check.copy_from_slice(&whole[..CHECK_BYTES]);
     check
+}
+
+/// The hex digits of `id`, or none when it stands for no contents.
+fn id_of_contents(id: &ContentsId) -> Option<String> {
+    Some(hex(id)).filter(|id| id != NO_CONTENTS)
 }
 
 /// The bytes that the 40 hex digits of `id` stand for.
@@ -325,12 +415,17 @@ mod tests {
             let id = ledger.contents_of(&path("b\n"), &look(0xab));
             assert_eq!(id, Some(format!("{:040x}", 0xab)));
         }
-        // One that forgets starts a new file, and the other goes on in that.
-        one.forget_all().unwrap();
-        one.add(vec![file("c", 3)], LATER).unwrap();
+        // What one forgets the other does too, but not which file the name led to.
+        one.forget_contents_of(vec![path("a"), path("never there")])
+            .unwrap();
         other.catch_up().unwrap();
-        assert_eq!(other.last_contents_of(&path("a")), None);
-        assert!(other.last_contents_of(&path("c")).is_some());
+        for ledger in [&one, &other] {
+            assert_eq!(ledger.last_contents_of(&path("a")), None);
+            assert_eq!(ledger.contents_of(&path("a"), &look(2)), None);
+            assert_eq!(ledger.last_look_of(&path("a")), Some(&look(2)));
+            assert!(ledger.last_contents_of(&path("b\n")).is_some());
+            assert_eq!(ledger.looks().count(), 2);
+        }
         fs::remove_dir_all(&store).unwrap();
     }
 

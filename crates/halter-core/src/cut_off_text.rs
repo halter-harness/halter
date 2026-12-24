@@ -213,6 +213,7 @@ mod tests {
             not_known: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
+            outside_rules: None,
         }
     }
 

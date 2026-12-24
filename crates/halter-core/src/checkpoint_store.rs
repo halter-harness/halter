@@ -9,6 +9,7 @@ pub mod changed_files;
 pub mod difference;
 mod fast_import;
 mod file_ledger;
+mod file_names;
 pub mod git_program;
 mod ignore_rules;
 mod index_file;
