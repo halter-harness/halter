@@ -2,7 +2,8 @@
 //!
 //! It keeps no memory of its own. The same lines always give the same request, byte for byte.
 //! In a record with no branches, each request only adds to the end of the one before it, which
-//! keeps a provider's reasoning blocks valid and its prompt cache warm.
+//! keeps a provider's reasoning blocks valid and its prompt cache warm. A clear or a compaction
+//! changes what came before once, and later requests only add to the end again.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
@@ -11,6 +12,7 @@ use serde_json::Value;
 
 use crate::active_path::active_path;
 use crate::changed_profile::{RepliesNow, profile_now};
+use crate::compacted_view::{CompactedView, compacted_view};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::manifest::Manifest;
 use crate::message_file::{MessageFile, sent_as_pictures};
@@ -96,6 +98,10 @@ pub enum ContextError {
 ///   beyond the shell and the edit tool names the saved output. A clear changes the
 ///   request once, at its first cleared result, and each later request only adds to the end
 ///   again.
+/// - After a compaction, the lines up to the `through_seq` of the newest `compacted` line on the path
+///   give way to the user's first message, the digest of each compaction and the block of the user's
+///   words, in this order and as those lines hold them. The rest follows as before, and the replies
+///   from before that compaction are marked, since what came before them has changed.
 /// - The pictures of a result, and those the user added to a message, go with it, without their
 ///   bytes. One that a `pictures_missing` line on the path names is left out, and so is one whose
 ///   line is at or before the `through_seq` of a `pictures_cleared` line. The text ends with a line in
@@ -124,7 +130,13 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
         replies: RepliesNow::of(lines),
         ..Messages::default()
     };
-    for line in rest {
+    let compacted = compacted_view(rest);
+    let through = compacted.as_ref().map_or(0, |view| view.through_seq);
+    let (covered, newest) = rest.split_at(rest.partition_point(|line| line.seq <= through));
+    if let Some(view) = compacted {
+        messages.add_compacted(covered, &view)?;
+    }
+    for line in newest {
         messages.add(line)?;
     }
     let messages = messages.finish()?;
@@ -296,6 +308,39 @@ impl Messages<'_> {
             earlier_changed: self.changed_by.is_some_and(|by| seq < by)
                 || (self.has_pictures && self.replies.with_other_pictures.contains(&seq)),
         });
+    }
+
+    /// Adds what stands in place of the `covered` lines: the user's first message as it was, since
+    /// the instructions, the skills and the notes are at its top, then each digest, then the user's
+    /// words. What the model was told of the session's skills with those words goes above them.
+    fn add_compacted(
+        &mut self,
+        covered: &[&Line],
+        view: &CompactedView<'_>,
+    ) -> Result<(), ContextError> {
+        let first = covered.iter().find(|line| {
+            matches!(
+                line.entry,
+                Entry::PromptStarted { .. } | Entry::UserMessage { .. }
+            )
+        });
+        if let Some(first) = first {
+            self.add(first)?;
+        }
+        for digest in &view.digests {
+            self.push_user(digest, Vec::new());
+        }
+        let newer = self.before_words.split_off(&(view.through_seq + 1));
+        let told = std::mem::replace(&mut self.before_words, newer);
+        let words: String = told
+            .into_values()
+            .chain([view.user_words.to_owned()])
+            .collect();
+        if !words.is_empty() {
+            self.push_user(&words, Vec::new());
+        }
+        self.changed_by = self.changed_by.max(Some(view.by));
+        Ok(())
     }
 
     fn add(&mut self, line: &Line) -> Result<(), ContextError> {
