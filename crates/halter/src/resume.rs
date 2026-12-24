@@ -25,6 +25,7 @@ use halter_core::reviewer::Reviewer;
 
 use crate::adapter::{Adapter, ForSession};
 use crate::additions::{Addition, given};
+use crate::advisor_setup::advisor_for_a_resume;
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
 use crate::credentials::Credentials;
 use crate::drive::run_session;
@@ -245,10 +246,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         Some(who) => who,
         None => who_answers(&policy, sandbox)?,
     };
-    let hooks = match hooks {
-        Some(hooks) => hooks,
-        None => hooks_for_a_session(&policy, sandbox)?,
-    };
+    let hooks = hooks.map_or_else(|| hooks_for_a_session(&policy, sandbox), Ok)?;
     let model = recorded_model(stopped.manifest(), sandbox, &person, &mut reviewer)?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
@@ -270,6 +268,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         sandbox,
         &credentials,
         &mut stopped,
+        &model,
         &person,
     )?;
     let setup = ResumeSetup {
@@ -287,7 +286,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         decision,
         check: None,
         skills: skills.usable,
-        added_tools: [servers.tools, web.tools, own, added.tools].concat(),
+        added_tools: [servers.tools, web.tools, own.tools, added.tools].concat(),
         hooks,
     };
     Ok(ReadyToResume {
@@ -296,7 +295,14 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         model,
         reviewer,
         no_checkpoints,
-        extension_notices: [skills.notices, servers.notices, web.notices, added.notices].concat(),
+        extension_notices: [
+            skills.notices,
+            servers.notices,
+            web.notices,
+            own.notices,
+            added.notices,
+        ]
+        .concat(),
         credentials,
     })
 }
@@ -331,7 +337,15 @@ fn recorded_model(
     Ok(model)
 }
 
-/// Halter's own tools that the session can still use, but for those of the web.
+/// Halter's own tools, but for those of the web.
+struct OwnTools {
+    /// The ones that the session can still use.
+    tools: Vec<AddedTool>,
+    /// Why it goes on without one that the user may miss.
+    notices: Vec<String>,
+}
+
+/// Halter's own tools for the session `stopped`, by the policy as it is now.
 fn own_tools(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
@@ -339,14 +353,25 @@ fn own_tools(
     model: &Adapter,
     sessions_dir: &Path,
     person: &PersonAt,
-) -> Result<Vec<AddedTool>, Outcome> {
+) -> Result<OwnTools, Outcome> {
     let manifest = stopped.manifest();
     let session_id = &manifest.session_id;
     let folder = sessions_dir.join(session_id);
     let view = view_for_a_resume(policy, sandbox, manifest, &folder)?;
     let proposals = note_proposals_for_a_resume(policy, sandbox, manifest, session_id, person);
     let explorer = explorer_for_a_resume(policy, manifest, model, sandbox, person)?;
-    Ok(view.into_iter().chain(proposals).chain(explorer).collect())
+    let session = ForSession::of(session_id, setting_of(sandbox));
+    let now = SystemClock.now();
+    let advisor = advisor_for_a_resume(policy, manifest, &session, person, now);
+    let (advisor, no_advisor) = match advisor {
+        Ok(advisor) => (advisor, None),
+        Err(why) => (None, Some(why)),
+    };
+    let tools = view.into_iter().chain(proposals).chain(explorer);
+    Ok(OwnTools {
+        tools: tools.chain(advisor).collect(),
+        notices: no_advisor.into_iter().collect(),
+    })
 }
 
 /// Who answers the calls that need a decision: the setting that `when_asked` or else `policy` gives

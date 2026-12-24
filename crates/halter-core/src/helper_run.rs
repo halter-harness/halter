@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{EndReason, ToolStatus};
-use crate::record::RECORD_FILE;
+use crate::event::{EndReason, Line, ToolStatus};
+use crate::record::{RECORD_FILE, RecordError, read_lines};
 
 /// What a helper is there for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -24,8 +24,16 @@ impl HelperRole {
     /// Whether a helper of this role may change files in the workspace.
     pub(crate) fn writes_workspace(self) -> bool {
         match self {
-            HelperRole::Inspector | HelperRole::Advisor => true,
-            HelperRole::Explorer => false,
+            HelperRole::Inspector => true,
+            HelperRole::Explorer | HelperRole::Advisor => false,
+        }
+    }
+
+    /// Whether a helper of this role runs commands. An advisor only gets to read what is said to it.
+    pub(crate) fn runs_commands(self) -> bool {
+        match self {
+            HelperRole::Inspector | HelperRole::Explorer => true,
+            HelperRole::Advisor => false,
         }
     }
 }
@@ -62,6 +70,17 @@ pub(crate) const HELPERS_FOLDER: &str = "helpers";
 /// session's own is, so whatever reads a session reads a helper too.
 pub(crate) fn helper_folder(helper: u32) -> PathBuf {
     Path::new(HELPERS_FOLDER).join(helper.to_string())
+}
+
+/// Reads the lines of the helper number `helper` of a session, as [`read_lines`] reads a session's
+/// own, also while the helper runs.
+pub fn read_helper_lines(
+    sessions_dir: &Path,
+    session_id: &str,
+    helper: u32,
+) -> Result<Vec<Line>, RecordError> {
+    let helpers = sessions_dir.join(session_id).join(HELPERS_FOLDER);
+    read_lines(&helpers, &helper.to_string())
 }
 
 /// The record of the helper number `helper`, as a path inside its session's folder.

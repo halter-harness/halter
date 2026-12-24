@@ -1,10 +1,11 @@
-"""The model that the made-up harnesses ask, on this machine."""
+"""The models on this machine that tests ask."""
 
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from made_up_model import KEY, MadeUpModel, answering
 
 # One reply costs a cent.
 REPLY = b'{"usage": {"input_tokens": 0, "output_tokens": 1000}}'
@@ -31,3 +32,12 @@ def model_url() -> Iterator[str]:
     server.shutdown()
     thread.join()
     server.server_close()
+
+
+@pytest.fixture
+def model(monkeypatch: pytest.MonkeyPatch) -> Iterator[MadeUpModel]:
+    """A model on this machine that repeats each message, with its key set."""
+    monkeypatch.setenv("MADE_UP_KEY", KEY)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with answering(lambda text: text) as server:
+        yield server
