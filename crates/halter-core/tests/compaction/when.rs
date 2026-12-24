@@ -4,6 +4,7 @@ use halter_core::clearing::batch_after_too_long;
 use halter_core::compaction::{Compaction, Due, due_before_turn, due_when_asked};
 use halter_core::event::{CompactionCause, RequestPart};
 use halter_core::profile::ContextSettings;
+use halter_core::request_estimate::conversation_tokens;
 use halter_core::tool_findings::has_outside_text;
 use serde_json::{Value, json};
 
@@ -548,19 +549,34 @@ fn the_oldest_turn_leaves_alone_when_only_reasoning_that_goes_with_it_takes_the_
 }
 
 #[test]
-fn a_reply_from_before_older_pictures_were_cleared_goes_back_with_no_reasoning() {
-    let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
-    record.prompt("Fix the dates.");
-    let mut through = 0;
-    for request in [5_000, 41_000, 77_000] {
-        through = think(&mut record, request);
+fn a_reply_from_before_pictures_were_cleared_or_tools_came_goes_back_with_no_reasoning() {
+    let due_after = |change: Option<(&str, &Value)>, is_counted_anew: bool| {
+        let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
+        record.prompt("Fix the dates.");
+        for request in [5_000, 41_000, 77_000] {
+            think(&mut record, request);
+        }
+        if let Some((kind, fields)) = change {
+            record.add(kind, fields.clone());
+        }
+        if is_counted_anew {
+            change_model(&mut record, "example-model-2");
+            record.turn(6_000, 100, 40);
+            change_model(&mut record, "example-model-1");
+        }
+        due_before_turn(&record.lines)
+    };
+    let cleared = json!({"through_seq": 9, "pictures": 1});
+    let more_tools = json!({"more_tools": {"specs": [], "prompt_end": "You have a page tool."}});
+    for is_counted_anew in [true, false] {
+        assert!(due_after(None, is_counted_anew).is_some());
+        for change in [
+            ("pictures_cleared", &cleared),
+            ("session_changed", &more_tools),
+        ] {
+            assert_eq!(due_after(Some(change), is_counted_anew), None, "{change:?}");
+        }
     }
-    let cleared = json!({"through_seq": through, "pictures": 1});
-    record.add("pictures_cleared", cleared);
-    change_model(&mut record, "example-model-2");
-    record.turn(6_000, 100, 40);
-    change_model(&mut record, "example-model-1");
-    assert_eq!(due_before_turn(&record.lines), None);
 }
 
 #[test]
@@ -651,6 +667,23 @@ fn reasoning_that_no_longer_goes_back_is_not_counted_after_a_compaction() {
         };
         assert_eq!((largest.part, largest.tokens), (RequestPart::Reply, 45_000));
     }
+}
+
+#[test]
+fn the_size_falls_by_the_reasoning_alone_when_tools_come() {
+    let mut record = Record::with_profile(Some(1_000_000), &NO_TABLE);
+    record.prompt("Fix the dates.");
+    think(&mut record, 5_000);
+    record.turn(41_000, 9_000, 40);
+    // Another format keeps its reasoning whatever tools there are.
+    assert_eq!(conversation_tokens(&record.lines), Some(50_010));
+    let more_tools = json!({"specs": [], "prompt_end": ""});
+    record.add("session_changed", json!({"more_tools": more_tools}));
+    let tokens = conversation_tokens(&record.lines).expect("a call reported its size");
+    assert!((14_010..14_100).contains(&tokens), "{tokens}");
+    // The next report holds none of it any more.
+    record.turn(15_000, 100, 40);
+    assert_eq!(conversation_tokens(&record.lines), Some(15_110));
 }
 
 #[test]
