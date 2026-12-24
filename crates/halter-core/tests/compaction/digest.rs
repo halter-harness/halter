@@ -513,6 +513,7 @@ fn a_rewind_of_the_files_takes_what_it_put_back_off_the_list() {
     let kept = json!([{"path": "c.rs", "reason": "changed_during_rewind"}]);
     let mut unfinished = Record {
         lines: record.lines.clone(),
+        ..Record::new()
     };
     let seq = record.add("rewound", rewound(target, "files", &kept, &Value::Null));
     let text = record.whole();

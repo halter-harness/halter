@@ -6,7 +6,7 @@ use std::path::Path;
 
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::pins::{ApprovedPin, Pin, PinChange, Pins, PinsError};
-use halter_core::skills::{FoundSkill, Skill};
+use halter_core::skills::{BUILT_IN_SKILLS, FoundSkill, Skill};
 use nix::sys::termios::{FlushArg, tcflush};
 use ratatui::crossterm::terminal;
 
@@ -15,7 +15,7 @@ use crate::halter_home::pins_path;
 use crate::meter_line::grouped;
 use crate::skill_page::{other_files, skill_page};
 use crate::skills_list::Skills;
-use crate::skills_setup::{Standing, left_out, name_among};
+use crate::skills_setup::{Standing, comes_with_halter, left_out, name_among};
 use crate::text_log::shown;
 use crate::ui::item_lines::wrap;
 
@@ -33,12 +33,22 @@ enum Answer {
     No,
 }
 
-/// Goes through the skills for the project in `workspace` that need a review, or through those
-/// named `name`, and keeps each yes. A yes covers the very bytes that were shown.
-pub(crate) fn review_skills(workspace: &Path, name: Option<&str>) -> Outcome {
+/// The skills to go through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToShow<'a> {
+    /// Those that need a review, without the ones that come with Halter and were never added.
+    Waiting,
+    /// Those with this name.
+    Named(&'a str),
+    /// The one with this name that comes with Halter.
+    BuiltIn(&'a str),
+}
+
+/// Goes through the skills `to_show` for the project in `workspace`, and keeps each yes. A yes covers the very bytes that were shown.
+pub(crate) fn review_skills(workspace: &Path, to_show: ToShow<'_>) -> Outcome {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Outcome::CannotRun(
-            "halter skills review needs a terminal, because a person has to read a skill before \
+            "a review of a skill needs a terminal, because a person has to read a skill before \
              Halter uses it. Nothing was approved."
                 .to_owned(),
         );
@@ -58,7 +68,7 @@ pub(crate) fn review_skills(workspace: &Path, name: Option<&str>) -> Outcome {
             let _ = tcflush(io::stdin(), FlushArg::TCIFLUSH);
         },
     };
-    match asked.review(&skills, name, &pins_file, &SystemClock) {
+    match asked.review(&skills, to_show, &pins_file, &SystemClock) {
         Ok(outcome) => outcome,
         Err(error) => Outcome::CannotRun(format!("cannot use the terminal: {error}")),
     }
@@ -81,19 +91,31 @@ impl<I: BufRead, O: Write, F: Fn()> Asked<I, O, F> {
     fn review(
         &mut self,
         skills: &Skills,
-        name: Option<&str>,
+        to_show: ToShow<'_>,
         pins_file: &Path,
         clock: &impl Clock,
     ) -> io::Result<Outcome> {
         let mut to_review = Vec::new();
         for (skill, standing) in skills.found.skills.iter().zip(skills.standings()) {
-            let needs_review = matches!(standing, Standing::NotApproved | Standing::Changed(_));
-            if name.map_or(needs_review, |name| skill.name == name) {
+            let is_shown = match to_show {
+                ToShow::Waiting => match standing {
+                    Standing::NotApproved => !comes_with_halter(skill),
+                    Standing::Changed(_) => true,
+                    Standing::On(_)
+                    | Standing::Unusable(_)
+                    | Standing::BehindAnother
+                    | Standing::PastTheLimit
+                    | Standing::Off(_) => false,
+                },
+                ToShow::Named(name) => skill.name == name,
+                ToShow::BuiltIn(name) => comes_with_halter(skill) && skill.name == name,
+            };
+            if is_shown {
                 to_review.push(skill);
             }
         }
         if to_review.is_empty() {
-            return Ok(nothing_to_review(name));
+            return Ok(nothing_to_review(to_show));
         }
         let (mut approved, mut left) = (0, 0);
         for skill in to_review {
@@ -317,12 +339,19 @@ fn keep(
 }
 
 /// What is said when there is no skill to ask about.
-fn nothing_to_review(name: Option<&str>) -> Outcome {
-    match name {
-        Some(name) => Outcome::CannotRun(shown(&format!(
+fn nothing_to_review(to_show: ToShow<'_>) -> Outcome {
+    match to_show {
+        ToShow::Named(name) => Outcome::CannotRun(shown(&format!(
             "there is no skill named {name}. halter skills lists the ones there are"
         ))),
-        None => Outcome::Shown("no skill needs a review. halter skills lists them all.".to_owned()),
+        ToShow::BuiltIn(name) => Outcome::CannotRun(shown(&format!(
+            "no skill named {name} comes with Halter. The one that does is {}. To add one of your \
+             own, put its folder in ~/.agents/skills",
+            BUILT_IN_SKILLS.join(", ")
+        ))),
+        ToShow::Waiting => {
+            Outcome::Shown("no skill needs a review. halter skills lists them all.".to_owned())
+        }
     }
 }
 
@@ -376,9 +405,9 @@ mod tests {
             }
         }
 
-        /// Goes through the skills, of one name when it is given, with these lines typed.
+        /// Goes through the skills, those `to_show`, with these lines typed.
         /// Returns the outcome and what was printed.
-        fn review(&self, name: Option<&str>, typed: &str) -> (Outcome, String) {
+        fn review(&self, to_show: ToShow<'_>, typed: &str) -> (Outcome, String) {
             let skills = self.skills(None);
             let mut printed = Vec::new();
             let mut asked = Asked {
@@ -389,7 +418,7 @@ mod tests {
                 forget_typed: || {},
             };
             let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
-            let outcome = asked.review(&skills, name, &self.pins_file(), &clock);
+            let outcome = asked.review(&skills, to_show, &self.pins_file(), &clock);
             (outcome.unwrap(), String::from_utf8(printed).unwrap())
         }
 
@@ -425,7 +454,7 @@ mod tests {
         scratch.skill("pdf", "Run fill.py.");
         scratch.skill("sql", "Read schema.sql.");
 
-        let (outcome, printed) = scratch.review(None, "\nyes\nn\ny\n");
+        let (outcome, printed) = scratch.review(ToShow::Waiting, "\nyes\nn\ny\n");
 
         assert_eq!(
             outcome,
@@ -451,12 +480,12 @@ mod tests {
     fn a_changed_skill_says_what_changed_and_shows_its_other_files_when_asked() {
         let scratch = Scratch::new("changed");
         let file = scratch.skill("pdf", "Run fill.py.");
-        assert_eq!(scratch.review(None, "y\n").0, done(ONE_APPROVED));
-        assert_eq!(scratch.review(None, "").0, done(NONE_LEFT));
+        assert_eq!(scratch.review(ToShow::Waiting, "y\n").0, done(ONE_APPROVED));
+        assert_eq!(scratch.review(ToShow::Waiting, "").0, done(NONE_LEFT));
         fs::write(file.with_file_name("fill.py"), "print(1)\n").unwrap();
         assert_eq!(scratch.on(), Vec::<String>::new());
 
-        let (outcome, printed) = scratch.review(None, "d\ny\n");
+        let (outcome, printed) = scratch.review(ToShow::Waiting, "d\ny\n");
 
         assert_eq!(outcome, done(ONE_APPROVED));
         assert_eq!(scratch.on(), ["pdf"]);
@@ -475,12 +504,12 @@ mod tests {
     fn a_yes_can_be_taken_back_and_a_no_to_a_new_skill_writes_nothing() {
         let scratch = Scratch::new("back");
         scratch.skill("pdf", "Run fill.py.");
-        scratch.review(None, "n\n");
+        scratch.review(ToShow::Waiting, "n\n");
         assert!(!scratch.pins_file().exists());
-        scratch.review(None, "y\n");
+        scratch.review(ToShow::Waiting, "y\n");
         assert_eq!(scratch.on(), ["pdf"]);
 
-        let (_, printed) = scratch.review(Some("pdf"), "n\n");
+        let (_, printed) = scratch.review(ToShow::Named("pdf"), "n\n");
 
         assert_eq!(scratch.on(), Vec::<String>::new());
         assert!(
@@ -488,7 +517,7 @@ mod tests {
             "{printed}"
         );
         assert_eq!(
-            scratch.review(Some("sql"), "").0,
+            scratch.review(ToShow::Named("sql"), "").0,
             Outcome::CannotRun(
                 "there is no skill named sql. halter skills lists the ones there are".to_owned()
             )
@@ -501,14 +530,14 @@ mod tests {
         fs::write(scratch.skill("bad", "Any."), "No front part.").unwrap();
         scratch.skill("pdf", "Run fill.py.");
 
-        let (_, printed) = scratch.review(Some("bad"), "");
+        let (_, printed) = scratch.review(ToShow::Named("bad"), "");
 
         assert_eq!(
             printed,
             "\nHalter leaves out the skill bad, because its SKILL.md does not start with a name \
              and a description between two --- lines.\n"
         );
-        assert_eq!(scratch.review(None, "y\n").0, done(ONE_APPROVED));
+        assert_eq!(scratch.review(ToShow::Waiting, "y\n").0, done(ONE_APPROVED));
     }
 
     #[test]
@@ -529,7 +558,7 @@ mod tests {
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
 
         let outcome = asked
-            .review(&skills, Some("pdf"), &scratch.pins_file(), &clock)
+            .review(&skills, ToShow::Named("pdf"), &scratch.pins_file(), &clock)
             .unwrap();
 
         assert_eq!(
@@ -564,7 +593,7 @@ mod tests {
             let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
             let skills = scratch.skills(None);
             asked
-                .review(&skills, None, &scratch.pins_file(), &clock)
+                .review(&skills, ToShow::Waiting, &scratch.pins_file(), &clock)
                 .unwrap();
             String::from_utf8(asked.output).unwrap()
         };
@@ -595,11 +624,11 @@ mod tests {
     fn a_yes_to_a_skill_that_cannot_be_read_any_more_can_be_taken_back() {
         let scratch = Scratch::new("broken");
         let file = scratch.skill("pdf", "Run fill.py.");
-        scratch.review(None, "y\n");
+        scratch.review(ToShow::Waiting, "y\n");
         let approved = fs::read(&file).unwrap();
         fs::write(&file, "No front part.").unwrap();
 
-        let (_, printed) = scratch.review(Some("pdf"), "d\ny\n");
+        let (_, printed) = scratch.review(ToShow::Named("pdf"), "d\ny\n");
         assert!(
             printed.ends_with(
                 "\nYou approved it before. It is on again once that is fixed and its files are \
@@ -613,7 +642,7 @@ mod tests {
         assert_eq!(scratch.on(), ["pdf"]);
 
         fs::write(&file, "No front part.").unwrap();
-        scratch.review(Some("pdf"), "n\n");
+        scratch.review(ToShow::Named("pdf"), "n\n");
         fs::write(&file, &approved).unwrap();
         assert_eq!(scratch.on(), Vec::<String>::new());
     }
@@ -640,7 +669,7 @@ mod tests {
             };
             let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
             asked
-                .review(&skills, Some("pdf"), &scratch.pins_file(), &clock)
+                .review(&skills, ToShow::Named("pdf"), &scratch.pins_file(), &clock)
                 .unwrap();
             String::from_utf8(asked.output).unwrap()
         };
@@ -691,7 +720,7 @@ mod tests {
         let file = scratch.skill("pdf", "Run fill.py.");
         let script = file.with_file_name("fill.py");
         fs::write(&script, "print(1)\n").unwrap();
-        scratch.review(None, "y\n");
+        scratch.review(ToShow::Waiting, "y\n");
         fs::write(file.with_file_name("NOTES.md"), "Any.").unwrap();
         scratch.skill("aaa", "Any.");
         let skills = scratch.skills(None);
@@ -706,7 +735,7 @@ mod tests {
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
 
         asked
-            .review(&skills, None, &scratch.pins_file(), &clock)
+            .review(&skills, ToShow::Waiting, &scratch.pins_file(), &clock)
             .unwrap();
 
         let printed = String::from_utf8(asked.output).unwrap();
@@ -735,9 +764,82 @@ mod tests {
         let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
 
         asked
-            .review(&skills, None, &scratch.pins_file(), &clock)
+            .review(&skills, ToShow::Waiting, &scratch.pins_file(), &clock)
             .unwrap();
 
         assert_eq!(dropped.get(), 2);
+    }
+
+    #[test]
+    fn a_skill_that_comes_with_halter_is_shown_only_when_it_is_asked_for() {
+        let scratch = Scratch::new("built-in");
+        scratch.skill("browser-check", "The project's.");
+        let review = |to_show, typed: &str| {
+            let skills = Skills {
+                found: find_skills(&scratch.0.join("project"), None).with_built_in(),
+                ..scratch.skills(None)
+            };
+            let mut printed = Vec::new();
+            let mut asked = Asked {
+                input: typed.as_bytes(),
+                output: &mut printed,
+                width: 80,
+                height: 1000,
+                forget_typed: || {},
+            };
+            let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+            let outcome = asked.review(&skills, to_show, &scratch.pins_file(), &clock);
+            (outcome.unwrap(), String::from_utf8(printed).unwrap())
+        };
+        let left = "0 approved, 1 left out. New sessions get the approved ones.";
+        assert_eq!(review(ToShow::Waiting, "n\nn\n").0, done(left));
+
+        let (outcome, printed) = review(ToShow::BuiltIn("browser-check"), "y\n");
+
+        assert_eq!(outcome, done(ONE_APPROVED));
+        assert!(
+            printed.contains("Source         Comes with Halter\n"),
+            "{printed}"
+        );
+        assert!(!printed.contains("Folder"), "{printed}");
+        let pins = Pins::read(&scratch.pins_file()).unwrap();
+        let approved: Vec<_> = pins.skills.keys().collect();
+        assert_eq!(approved, ["halter:browser-check"]);
+        assert_eq!(
+            review(ToShow::BuiltIn("pdf"), "").0,
+            Outcome::CannotRun(
+                "no skill named pdf comes with Halter. The one that does is browser-check. To add \
+                 one of your own, put its folder in ~/.agents/skills"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_skill_that_came_with_an_earlier_halter_is_reviewed_again_when_it_changed() {
+        let scratch = Scratch::new("newer");
+        let skills = Skills {
+            found: find_skills(&scratch.0.join("project"), None).with_built_in(),
+            ..scratch.skills(None)
+        };
+        let mut pins = Pins::default();
+        let older = ApprovedPin {
+            approved_at: "2027-01-10T09:00:00Z".parse().unwrap(),
+            pin: Pin::default(),
+        };
+        pins.skills.insert("halter:browser-check".to_owned(), older);
+        let skills = Skills { pins, ..skills };
+        let mut asked = Asked {
+            input: "y\n".as_bytes(),
+            output: Vec::new(),
+            width: 80,
+            height: 1000,
+            forget_typed: || {},
+        };
+        let clock = ManualClock::new("2027-01-10T09:00:00Z".parse().unwrap());
+
+        let outcome = asked.review(&skills, ToShow::Waiting, &scratch.pins_file(), &clock);
+
+        assert_eq!(outcome.unwrap(), done(ONE_APPROVED));
     }
 }

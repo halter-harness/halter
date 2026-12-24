@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::extensions::SkillPlace;
 use halter_core::skills::{
-    FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill, SkillError,
-    copy_skills, find_skills, fitting_in_the_list, waiting_copy,
+    BROWSER_CHECK, FoundSkill, FoundSkills, MOST_SKILL_LIST_BYTES, MOST_SKILLS_LISTED, Skill,
+    SkillError, copy_skills, find_skills, fitting_in_the_list, place_of, waiting_copy,
 };
 use nix::sys::stat::Mode;
 
@@ -494,4 +494,39 @@ fn a_copy_that_fails_part_way_leaves_nothing() {
 
     assert!(twice.is_err());
     assert!(!copy.exists());
+}
+
+#[test]
+fn halters_own_skill_is_found_last_and_read_from_the_binary() {
+    let scratch = Scratch::new();
+    scratch.write("home/.agents/skills/browser-check/SKILL.md", "Any.");
+    scratch.write("project/.agents/skills/work/SKILL.md", "Any.");
+    let found = scratch.found().with_built_in();
+    assert_eq!(
+        names(&found.skills),
+        [
+            (BROWSER_CHECK, SkillPlace::Home),
+            ("work", SkillPlace::Workspace),
+            (BROWSER_CHECK, SkillPlace::Halter),
+        ]
+    );
+    let of_halter = &found.skills[2];
+    assert_eq!(of_halter.approval_name(), "halter:browser-check");
+
+    let skill = Skill::read(of_halter).unwrap();
+
+    assert_eq!(skill.name, BROWSER_CHECK);
+    let place = place_of(&skill.offered(), &scratch.path("project"), None);
+    assert_eq!(place.as_ref(), Some(of_halter));
+    // A session reads the copy it was given, also with a later Halter.
+    let copy = scratch.path("copy");
+    copy_skills(std::slice::from_ref(&skill), &copy).unwrap();
+    assert_eq!(
+        Skill::read_from_copy(&skill.offered(), &copy)
+            .unwrap()
+            .files,
+        skill.files
+    );
+    fs::write(copy.join("browser-check/SKILL.md"), "Swapped.").unwrap();
+    assert!(Skill::read_from_copy(&skill.offered(), &copy).is_err());
 }

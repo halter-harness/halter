@@ -319,7 +319,7 @@ fn a_skill_that_the_policy_file_has_off_is_in_no_session() {
     let workspace = scratch.workspace();
     let list = output(scratch.halter(&[list[0], list[1], workspace.to_str().unwrap()]));
     let listed = String::from_utf8(list.stdout).unwrap();
-    assert!(listed.contains("pdf     Off "), "{listed}");
+    assert!(listed.contains("pdf             Off "), "{listed}");
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn a_skill_that_changed_while_the_page_was_open_stays_off_and_the_page_says_why(
     halter
         .written
         .wait_for_a_row("pdf is off in this session and");
-    halter.press("\u{1b}[B");
+    halter.press("\u{1b}[B\u{1b}[A");
     halter.written.wait_for_a_row("turn pdf on");
     fs::write(folder.join("scripts/fill.py"), "print('swapped')\n").unwrap();
 

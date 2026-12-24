@@ -153,6 +153,8 @@ pub enum SkillPlace {
     Workspace,
     /// `~/.agents/skills/`, the user's own.
     Home,
+    /// Inside the Halter binary.
+    Halter,
 }
 
 /// A note about the project, as the model was sent it.
