@@ -51,9 +51,11 @@ pub(crate) struct Cleaned {
 /// the file held before the command. None when there are none.
 ///
 /// Such a setting that the command changed is back as it was. When a line can't be read for certain,
-/// and is not one of those that were there in the same order before, all of `before` is back. `is_good_worktree` says whether the folder that a `core.worktree` names
-/// is one that the repository may write. It is asked about one that was there before too, since the
-/// folder can be another one now.
+/// and is not one of those that were there in the same order before, all of `before` is back.
+///
+/// `is_good_worktree` says whether the folder that a `core.worktree` names is one that the
+/// repository may write. It is asked about one that was there before too, since the folder can be
+/// another one now.
 pub(crate) fn without_new_programs(
     before: &[u8],
     after: &[u8],
