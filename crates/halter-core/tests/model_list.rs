@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime};
 use halter_core::clock::ManualClock;
 use halter_core::model::{Effort, Provider};
 use halter_core::model_list::{
-    AddedServer, LocalFile, LocalModel, ModelList, ModelListError, UsedModel,
+    AddedServer, LocalFile, LocalModel, ModelList, ModelListError, UnfinishedFile, UnfinishedModel,
+    UsedModel,
 };
 use halter_core::server_url::{ServerUrl, ServerUrlError};
 use jiff::Timestamp;
@@ -198,6 +199,86 @@ async fn a_local_model_is_found_by_its_first_file_and_added_once() {
     assert_eq!(list.local, [models[2].clone(), models[1].clone()]);
     assert_eq!(list.local_model(&"b".repeat(64)), Some(&models[1]));
     assert_eq!(list.local_model(&"c".repeat(64)), None);
+}
+
+/// A download of `id` whose only file has a checksum that repeats `digit`.
+fn unfinished(id: &str, digit: &str) -> UnfinishedModel {
+    UnfinishedModel {
+        id: id.to_owned(),
+        repository: format!("example-lab/{id}-GGUF"),
+        commit: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        files: vec![UnfinishedFile {
+            path: format!("q4/{id}.gguf"),
+            bytes: 7,
+            sha256: digit.repeat(64),
+        }],
+        window_tokens: 65_536,
+        template: None,
+    }
+}
+
+#[tokio::test]
+async fn a_download_is_on_the_list_until_its_model_is_or_it_is_forgotten() {
+    let home = Home::new();
+    let mut again = unfinished("first", "a");
+    again.window_tokens = 32_768;
+    let begun = [
+        unfinished("first", "a"),
+        unfinished("second", "b"),
+        unfinished("third", "c"),
+        again.clone(),
+    ];
+    for model in begun.clone() {
+        ModelList::add_unfinished(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    let read = || ModelList::read(home.path()).unwrap();
+    assert_eq!(
+        read().unfinished,
+        [again, begun[1].clone(), begun[2].clone()]
+    );
+    ModelList::add_local_model(home.path(), local(&home, "first", &["a"]), &clock())
+        .await
+        .unwrap();
+    assert_eq!(read().unfinished, [begun[1].clone(), begun[2].clone()]);
+    assert_eq!(read().local.len(), 1);
+    ModelList::forget_unfinished(home.path(), &"b".repeat(64), &clock())
+        .await
+        .unwrap();
+    assert_eq!(read().unfinished, [begun[2].clone()]);
+}
+
+#[tokio::test]
+async fn a_download_that_leads_out_of_its_folder_or_can_not_be_checked_is_not_added() {
+    let home = Home::new();
+    let changed = |change: fn(&mut UnfinishedModel)| {
+        let mut model = unfinished("example", "a");
+        change(&mut model);
+        model
+    };
+    for bad in [
+        changed(|model| model.files.clear()),
+        changed(|model| model.files[0].path = "../../profile.toml".to_owned()),
+        changed(|model| model.files[0].path = "/etc/passwd".to_owned()),
+        changed(|model| model.files[0].path = "./example.gguf".to_owned()),
+        changed(|model| model.files[0].sha256 = "a".to_owned()),
+        changed(|model| model.repository = "../example".to_owned()),
+        changed(|model| model.repository = "example".to_owned()),
+        changed(|model| model.repository = "example-lab/example/more".to_owned()),
+        changed(|model| model.commit = "main".to_owned()),
+        changed(|model| model.commit = "x".repeat(40)),
+    ] {
+        let added = ModelList::add_unfinished(home.path(), bad.clone(), &clock()).await;
+        assert!(
+            matches!(&added, Err(ModelListError::BadUnfinishedModel(id)) if id == "example"),
+            "{added:?} for {bad:?}"
+        );
+    }
+    let empty = changed(|model| model.template = Some("\n".to_owned()));
+    let added = ModelList::add_unfinished(home.path(), empty, &clock()).await;
+    assert!(matches!(added, Err(ModelListError::EmptyTemplate(id)) if id == "example"));
+    assert_eq!(ModelList::read(home.path()).unwrap(), ModelList::default());
 }
 
 #[tokio::test]
