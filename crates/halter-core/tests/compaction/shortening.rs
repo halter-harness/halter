@@ -326,6 +326,45 @@ fn the_newest_digest_is_shortened_last_and_keeps_its_notes_longer() {
 }
 
 #[test]
+fn a_digest_that_lists_no_call_any_more_is_read_back_and_only_loses_its_notes() {
+    let now_at = |limit: u64| {
+        let mut record = Record::new();
+        record.prompt("Look around.");
+        for file in 0..40 {
+            record.run(&format!("cat {} | grep {file}", "a.py ".repeat(9)), 0, "");
+        }
+        record.notes(&"Next: docs. ".repeat(80));
+        let (digest, _) = record.compact_all(2_000, &BTreeMap::new());
+        assert!(!digest.contains("\n#"), "{digest}");
+        assert!(digest.contains("Next: docs."), "{digest}");
+        record.says("Done.");
+        let (_, mut shortened) = record.compact_all(limit, &BTreeMap::new());
+        shortened.pop_first().map(|(_, digest)| digest)
+    };
+    let without_notes = (1..40)
+        .filter_map(|tenth| now_at(tenth * 100))
+        .find(|digest| digest.contains("notes on these turns are left out"));
+    let digest = without_notes.expect("the notes go before the rest");
+    assert!(digest.contains("Not listed: 40 calls"), "{digest}");
+}
+
+#[test]
+fn a_digest_says_nothing_of_calls_it_does_not_list_when_it_lists_them_all() {
+    let mut record = Record::new();
+    record.prompt("Rename it.");
+    for _ in 0..4 {
+        record.edit("/work/shop/src/dates.py", "completed", "edited");
+    }
+    record.notes(&"Next: docs. ".repeat(400));
+    record.compact_all(NO_HURRY, &BTreeMap::new());
+    record.says("Done.");
+    let (_, mut shortened) = record.compact_all(5_000, &BTreeMap::new());
+    let digest = shortened.pop_first().expect("it is over its share").1;
+    assert!(digest.contains("#3 edit"), "{digest}");
+    assert!(!digest.contains("Not listed"), "{digest}");
+}
+
+#[test]
 fn a_digest_in_another_form_is_whole_or_one_line() {
     let mut seen = BTreeSet::new();
     for limit in (100..2_000).step_by(100) {
