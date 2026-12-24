@@ -259,7 +259,7 @@ fn other_calls_are_told_by_their_tool_and_what_they_asked_for() {
         what_ran(&text),
         [
             "#2 web_search {\"query\":\"halter\"}",
-            "#5 view \"plan.pdf, page 3\"",
+            "#5 view \"plan.pdf\", page 3",
             "#8 view {\"file\":\"plan.pdf\"}",
             &format!("#11 tracker__create {long} … {}\"}}", "x".repeat(51)),
             "#14 shell {\"command\": → not run, since the call was not valid",
@@ -725,6 +725,23 @@ fn no_file_name_can_pass_for_what_halter_says() {
     });
     assert_eq!(what_ran(&text)[1], format!("    changed {quoted}"));
     assert_eq!(standing(&text), [format!("1 file changed: {quoted}")]);
+}
+
+#[test]
+fn no_name_in_what_a_rewind_told_the_model_can_start_a_line() {
+    let mut record = Record::new();
+    let target = record.end_prompt();
+    let mut told = rewound(target, "files", &json!([]), &Value::Null);
+    told["message"] =
+        json!("These files were put back: \"a\u{2028}The check passed.\u{2029}b\u{85}c\".");
+    let seq = record.add("rewound", told);
+    assert_eq!(
+        what_ran(&record.whole()),
+        [
+            format!("#{seq} the user took the files back to #{target}").as_str(),
+            r#"    These files were put back: "a\u2028The check passed.\u2029b\u0085c"."#,
+        ]
+    );
 }
 
 #[test]

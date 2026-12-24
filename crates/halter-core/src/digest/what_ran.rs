@@ -11,6 +11,7 @@ use crate::event::{Entry, Line, ToolStatus};
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
+use crate::rewind::message::line_ends_written_out;
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
 
@@ -236,7 +237,7 @@ fn called(block: &Block) -> (String, Option<String>) {
             Checked::Other { .. } | Checked::Rejected(_) => {
                 let file = (name == VIEW).then(|| ViewInput::read(input));
                 match file {
-                    Some(Ok(file)) => (with_file(name, &file.named()), None),
+                    Some(Ok(file)) => (with_file(name, &file.path) + &file.part(), None),
                     Some(Err(_)) | None => (with_input(name, &input.to_string()), None),
                 }
             }
@@ -377,7 +378,9 @@ fn rewind_item(
     } else {
         ""
     };
-    let message = both_ends(message.unwrap_or_default(), REPLY_CHARACTERS, "");
+    // It quotes names that a stranger can have chosen, so no name may start a line here.
+    let message = line_ends_written_out(message.unwrap_or_default());
+    let message = both_ends(&message, REPLY_CHARACTERS, "");
     format!(
         "#{seq} the user took {what} back to #{target}{unfinished}\n{}",
         set_in(&message)

@@ -7,6 +7,7 @@ use crate::attached_files::{attached_list, numbers_with_text, own_words, without
 use crate::cut_text::both_ends;
 use crate::event::{Entry, Line};
 use crate::message_file::{MessageFile, MessageFileKind};
+use crate::rewind::message::line_ends_written_out;
 use crate::told_of_file::for_the_model;
 
 /// The line above the user's words.
@@ -24,10 +25,10 @@ pub struct UserWords {
 /// The user's messages on `path` up to the line `through_seq`, oldest first, each with its number.
 ///
 /// Each stands word for word, with the text of a skill it called. Words of more than
-/// `most_characters` keep their start and their end, and name the file with all of it when `saved`
-/// has its number. The text of a file that came with a message gives way to the file's name and its
-/// saved copy. Without a copy it names that same file, or says that the text is gone. What one of
-/// Halter's guards or a rewind told the model is not in it.
+/// `most_characters`, and a skill's text of more, keep their start and their end, and name the file
+/// with all of it when `saved` has its number. The text of a file that came with a message gives
+/// way to the file's name and its saved copy. Without a copy it names that same file, or says that
+/// the text is gone. What one of Halter's guards or a rewind told the model is not in it.
 #[must_use]
 pub fn user_words(
     path: &[&Line],
@@ -75,10 +76,21 @@ fn message(written: &str, attached: &[MessageFile], most: usize, whole: Option<&
             Some(whole) => format!(", with its text in {whole}"),
             None => ", whose text is gone".to_owned(),
         };
+        let name = line_ends_written_out(name);
         let _ = write!(text, "\n{name}{saved}");
     }
-    text.push_str(&written[without_called_skill(written).len()..]);
+    let skill = &written[without_called_skill(written).len()..];
+    text.push_str(&shortened_skill(skill, most, &rest_is_in));
     text
+}
+
+/// A called skill with at most `most` characters of its text, inside the tag that marks it as no
+/// words of the user's.
+fn shortened_skill(skill: &str, most: usize, rest_is_in: &str) -> String {
+    let start = skill.find(">\n").map_or(0, |at| at + 2);
+    let end = skill.rfind("\n</").unwrap_or(skill.len());
+    let instructions = both_ends(&skill[start..end], most, rest_is_in);
+    format!("{}{instructions}{}", &skill[..start], &skill[end..])
 }
 
 /// The saved copies of a file, as commands find them: the file itself, or else its picture, and the

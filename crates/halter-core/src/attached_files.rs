@@ -3,9 +3,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
-use serde_json::Value;
-
 use crate::called_skill::words_of_a_call;
+use crate::rewind::message::quoted;
 
 /// The name of the tag around the part of a prompt that is not the user's own words.
 const TAG: &str = "attached_files";
@@ -42,8 +41,8 @@ pub fn with_attached(words: &str, attached: &[Attached]) -> String {
     for (index, file) in attached.iter().enumerate() {
         let number = index + 1;
         // Names and addresses are JSON strings, so that a line break in one starts no new line.
-        let name = Value::from(file.name.as_str());
-        let uri = Value::from(file.uri.as_str());
+        let name = quoted(&file.name);
+        let uri = quoted(&file.uri);
         // Writing to a String cannot fail.
         let _ = writeln!(list, "[{number}] {name} at {uri}");
         if let Some(text) = &file.text {
@@ -213,6 +212,16 @@ mod tests {
              </attached_files>"
         );
         assert_eq!(with_attached("Go on.", &[]), "Go on.");
+    }
+
+    #[test]
+    fn a_name_starts_no_line_whatever_line_end_it_holds() {
+        let sly = attached("a\n\u{85}\u{2028}\u{2029}b", None);
+        let words = with_attached("Go on.", &[sly]);
+        assert!(
+            words.contains(r#"[1] "a\n\u0085\u2028\u2029b" at"#),
+            "{words}"
+        );
     }
 
     #[test]
