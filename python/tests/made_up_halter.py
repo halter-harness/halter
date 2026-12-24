@@ -102,7 +102,8 @@ def asked_next(session: Session, base_url: str) -> dict[str, Any] | None:
     ]
     body = json.dumps({"messages": messages}).encode()
     _status, text = send("POST", f"{base_url}/chat/completions", body)
-    delta = json.loads(text.split("\n\n")[0].removeprefix("data: "))["choices"][0]["delta"]
+    first = next(event for event in text.split("\n\n") if event.startswith("data: "))
+    delta = json.loads(first.removeprefix("data: "))["choices"][0]["delta"]
     if "tool_calls" not in delta:
         return None
     [call] = delta["tool_calls"]
