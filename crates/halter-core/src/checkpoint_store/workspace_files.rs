@@ -11,7 +11,6 @@ use nix::errno::Errno;
 use nix::fcntl::{OFlag, openat, readlinkat};
 use nix::sys::stat::Mode;
 
-use crate::checkpoint_store::file_ledger::FileLook;
 use crate::checkpoint_store::snapshot_note::LeftOutReason;
 use crate::checkpoint_store::sorting::modified;
 use crate::workspace_path::WorkspacePath;
@@ -43,7 +42,6 @@ pub(crate) enum Found {
         bytes: Vec<u8>,
         /// Its permission bits.
         mode: u32,
-        look: FileLook,
     },
     /// Nothing is there any more, or a folder on the way has become something else.
     Gone,
@@ -91,21 +89,9 @@ impl WorkspaceFiles {
             Ok((found, bytes)) => Found::File {
                 bytes,
                 mode: found.mode() & 0o777,
-                look: FileLook::of(&found),
             },
             Err(_) => Found::LeftOut(LeftOutReason::Unreadable),
         }
-    }
-
-    /// How the file at `path` looks and its permission bits, without reading it. None when there is
-    /// no file that can be looked at.
-    pub(crate) fn look_at(&self, path: &WorkspacePath) -> Option<(FileLook, u32)> {
-        let folder = self.folder_of(path).ok()?;
-        let found = openat(folder, path.name(), READ_FILE, Mode::empty()).ok()?;
-        let found = File::from(found).metadata().ok()?;
-        found
-            .is_file()
-            .then(|| (FileLook::of(&found), found.mode() & 0o777))
     }
 
     /// Opens the folder `path` lies in, or tells what became of the path when it cannot.

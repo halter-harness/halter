@@ -3890,13 +3890,6 @@
             "type": "string"
           }
         },
-        "not_known": {
-          "description": "The files and folders whose state no snapshot had yet at the target or at the rewind. What\ncommands changed there before then can't be told.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
         "outside_folders": {
           "description": "The folders outside the workspace that commands could write to.",
           "type": "array",

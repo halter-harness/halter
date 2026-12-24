@@ -157,8 +157,6 @@ impl HuggingFace {
             .iter()
             .filter_map(|one| ModelLink::named(one["id"].as_str()?))
             .take(MOST_READ);
-        // An iterator over borrowed values can't wait in a task that moves between threads.
-        let links: Vec<_> = links.collect();
         let read: Vec<_> = stream::iter(links)
             .map(|link| async move { self.read(&link, until).await })
             .buffered(READ_AT_ONCE)

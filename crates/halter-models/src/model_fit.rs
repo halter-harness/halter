@@ -102,13 +102,6 @@ pub fn model_fit(parts: &[ModelFile], machine: &Machine) -> Option<ModelFit> {
 }
 
 impl Machine {
-    /// How well a model fits whose files have `bytes` together, as far as their size tells. A part
-    /// of them can stay on the disk, and the conversation needs memory too, so [`model_fit`] knows
-    /// better.
-    pub fn fit_of_files(&self, bytes: u64) -> Fit {
-        self.fit(bytes.saturating_add(FOR_THE_PROGRAM))
-    }
-
     /// How well a model that needs `bytes` of memory fits.
     pub fn fit(&self, bytes: u64) -> Fit {
         // Dividing first loses a few bytes and can't overflow.
@@ -192,7 +185,6 @@ mod tests {
             (36 * GB + 1, Fit::TooBig),
         ] {
             assert_eq!(mac.fit(bytes), fit, "{bytes}");
-            assert_eq!(mac.fit_of_files(bytes - 2 * GB), fit, "{bytes}");
         }
     }
 

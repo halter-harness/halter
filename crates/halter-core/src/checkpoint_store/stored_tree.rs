@@ -186,7 +186,7 @@ mod tests {
                 .map(|name| StoredFile {
                     path: path(name),
                     stored_as: StoredAs::File,
-                    contents: contents.clone(),
+                    contents,
                 })
                 .collect();
             import.write(&NewSnapshot {

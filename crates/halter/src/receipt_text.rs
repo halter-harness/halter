@@ -140,7 +140,6 @@ fn not_tracked_rows(not_tracked: &NotTracked) -> Vec<String> {
         unreadable_files,
         nested_repositories,
         outside_folders,
-        not_known,
         more_paths,
     } = not_tracked;
     let mut rows = Vec::new();
@@ -164,7 +163,6 @@ fn not_tracked_rows(not_tracked: &NotTracked) -> Vec<String> {
         ),
         (unreadable_files, "", "can't be read"),
         (nested_repositories, "/", "is a repository of its own"),
-        (not_known, "", "wasn't saved yet when a command ran"),
         (outside_folders, "/", "is outside the workspace"),
     ] {
         rows.extend(
@@ -457,7 +455,6 @@ mod tests {
                 unreadable_files: vec!["key".to_owned()],
                 nested_repositories: vec!["vendor\nrestored\t9 files".to_owned()],
                 outside_folders: vec!["/var/cache".to_owned()],
-                not_known: vec!["src".to_owned()],
                 more_paths: 3,
             },
             repository: Some(RepositoryChange {
@@ -502,7 +499,6 @@ not tracked  node_modules/   .pytest_cache/
              data.bin  changed, and is over the size limit
              key  can't be read
              vendor\\nrestored\\t9 files/  is a repository of its own
-             src  wasn't saved yet when a command ran
              /var/cache/  is outside the workspace
              3 more that a snapshot had no room for or did not name
 repository   main moved from 3f2a91c to 9c1d0e4, other branches, tags or stashes changed, and Halter leaves .git alone

@@ -539,7 +539,6 @@ fn job_ending(ending: Ending, asked: Option<JobEnding>) -> JobEnding {
         // A job has no time limit.
         Ending::TimedOut(_) | Ending::Abandoned(_) => nobody_knows,
         Ending::CouldNotStart(reason) => JobEnding::FailedToStart { reason },
-        Ending::DiskFilled(_) => JobEnding::DiskLimit,
         Ending::ClosedFileOpened(path) => JobEnding::ClosedFileOpened {
             path: path.display().to_string(),
         },

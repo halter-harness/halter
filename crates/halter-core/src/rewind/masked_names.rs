@@ -95,7 +95,6 @@ fn mask_not_tracked(not_tracked: &mut NotTracked, mask: &Mask) {
         unreadable_files,
         nested_repositories,
         outside_folders,
-        not_known,
         more_paths: _,
     } = not_tracked;
     for name in [
@@ -104,7 +103,6 @@ fn mask_not_tracked(not_tracked: &mut NotTracked, mask: &Mask) {
         unreadable_files,
         nested_repositories,
         outside_folders,
-        not_known,
     ]
     .into_iter()
     .flatten()
@@ -150,7 +148,6 @@ mod tests {
             unreadable_files: names(),
             nested_repositories: names(),
             outside_folders: names(),
-            not_known: names(),
             more_paths: 1,
         };
         let repository = RepositoryChange {

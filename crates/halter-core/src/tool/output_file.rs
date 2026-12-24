@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 
-use crate::free_bytes::free_bytes;
+use nix::sys::statvfs::statvfs;
+
 use crate::sha256::sha256_hex;
 use crate::unchanged_file::read_unchanged;
 
@@ -389,15 +390,22 @@ impl OutputSaver {
     }
 }
 
-/// How many bytes are free on the disk that holds `folder`, or its session folder when it does not
-/// exist yet.
+/// How many bytes are free for this user on the disk that holds `folder`, or its session folder
+/// when it does not exist yet.
 fn free_space(folder: &Path) -> Result<u64, String> {
     let existing = if folder.exists() {
         folder
     } else {
         folder.parent().unwrap_or(folder)
     };
-    free_bytes(existing).map_err(|error| error.to_string())
+    let stats = statvfs(existing).map_err(|error| error.to_string())?;
+    Ok(widened(stats.blocks_available()).saturating_mul(widened(stats.fragment_size())))
+}
+
+/// A count of a platform's own integer type as a u64. The types differ between Linux and macOS,
+/// and a u64 holds each of them.
+fn widened<T: Into<u64>>(count: T) -> u64 {
+    count.into()
 }
 
 /// The writer thread: makes the file and writes each piece until the queue closes.

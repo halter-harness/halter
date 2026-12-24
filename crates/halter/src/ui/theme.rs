@@ -227,8 +227,6 @@ pub(crate) mod marks {
     pub(crate) const NOTICE: &str = "!";
     /// A message the user added while a prompt ran.
     pub(crate) const MESSAGE: &str = "↳";
-    /// Before a model that is being downloaded.
-    pub(crate) const LOADING: &str = "↓";
     /// What a rewind did.
     pub(crate) const REWOUND: &str = "↶";
     /// A step that passed.

@@ -25,7 +25,6 @@ mod hook_page;
 mod hook_scripts;
 mod hooks;
 mod hosted_servers;
-mod hub_work;
 mod inherited_files;
 mod install_facts;
 mod job_numbers;
@@ -54,12 +53,13 @@ mod note_proposals;
 mod notes;
 mod notes_setup;
 mod only_local;
-mod open_models;
 mod os_sandbox;
 mod output;
 mod own_runtime;
 mod page_command;
 mod page_lines;
+#[cfg(target_os = "linux")]
+mod pass_on;
 mod pasted_key;
 mod pins_file;
 mod policy_file;
@@ -85,15 +85,21 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+#[cfg(target_os = "macos")]
+mod sandbox_members;
 mod sandbox_pause;
 mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
 mod seatbelt_entry;
+#[cfg(target_os = "linux")]
+mod served_ports;
 mod server_config;
 mod server_review;
 mod server_setup;
 mod session_hooks;
+#[cfg(target_os = "linux")]
+mod shown_ports;
 mod signals;
 mod skill_commands;
 mod skill_copies;
@@ -305,6 +311,8 @@ struct SeatbeltEntryArgs {
     pause: sandbox_pause::PauseNumbers,
     #[command(flatten)]
     lists: sandbox_pause::ListNumbers,
+    #[command(flatten)]
+    members: sandbox_members::MemberNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -360,6 +368,12 @@ struct SandboxEntryArgs {
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
+    /// Standard input holds the listeners for the ports that the command serves.
+    #[arg(long)]
+    serves_ports: bool,
+    /// Lead the ports that background jobs serve into the sandbox.
+    #[arg(long)]
+    job_ports: bool,
     /// The command to run with bash.
     command: String,
 }
@@ -604,7 +618,12 @@ fn enter_sandbox(args: &SandboxEntryArgs) -> ExitCode {
         stop: args.stop_fd,
         pause: args.pause,
     };
-    sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes)
+    let ways = sandbox_entry::WaysThrough {
+        bridge_port: args.bridge_port,
+        serves_ports: args.serves_ports,
+        job_ports: args.job_ports,
+    };
+    sandbox_entry::sandbox_entry(&args.command, grace, ways, pipes)
 }
 
 /// Runs the hidden macOS sandbox mode.
@@ -617,6 +636,7 @@ fn enter_seatbelt(args: &SeatbeltEntryArgs) -> ExitCode {
         args.status_fd,
         args.pause,
         args.lists,
+        args.members,
     )
 }
 

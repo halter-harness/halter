@@ -194,14 +194,12 @@ fn not_tracked(not_tracked: &NotTracked) -> Option<String> {
         unreadable_files,
         nested_repositories,
         outside_folders,
-        not_known,
         more_paths,
     } = not_tracked;
     let names = changed_large_files
         .iter()
         .chain(unreadable_files)
         .chain(nested_repositories)
-        .chain(not_known)
         .chain(ignored_folders)
         .chain(outside_folders);
     list(names.map(quoted), *more_paths)
@@ -355,7 +353,6 @@ mod tests {
                 unreadable_files: vec!["key".to_owned()],
                 nested_repositories: vec!["vendor".to_owned()],
                 outside_folders: vec!["/var/cache".to_owned()],
-                not_known: vec!["src".to_owned()],
                 more_paths: 3,
             },
             repository: Some(RepositoryChange {
@@ -395,7 +392,7 @@ These files stay as they are now, because someone else changed them too or they 
 
 These files stay as they are now, because they changed while a background job ran and Halter can't tell who changed them: "log.txt", and 4 more
 
-No checkpoint holds these, so they may have changed: "big.bin", "key", "vendor", "src", "build", "/var/cache", and 3 more
+No checkpoint holds these, so they may have changed: "big.bin", "key", "vendor", "build", "/var/cache", and 3 more
 
 The git repository was not taken back: it was on branch "main" at 1111 and is on no branch at 2222, and other branches, tags or stashes changed
 

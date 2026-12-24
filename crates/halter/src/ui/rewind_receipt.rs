@@ -436,7 +436,6 @@ fn not_covered(not_tracked: &NotTracked) -> Vec<Item> {
         unreadable_files,
         nested_repositories,
         outside_folders,
-        not_known,
         more_paths,
     } = not_tracked;
     [
@@ -447,7 +446,6 @@ fn not_covered(not_tracked: &NotTracked) -> Vec<Item> {
         ),
         (unreadable_files, "can't be read"),
         (nested_repositories, "a Git repository of its own"),
-        (not_known, "not saved yet when a command ran"),
         (outside_folders, "outside the project"),
     ]
     .into_iter()
@@ -938,7 +936,6 @@ mod tests {
                 unreadable_files: vec!["secret".to_owned()],
                 nested_repositories: vec!["vendor/lib/".to_owned()],
                 outside_folders: vec!["/tmp/made-up".to_owned()],
-                not_known: vec!["src".to_owned()],
                 more_paths: 3,
             },
             outside: vec![
@@ -983,7 +980,6 @@ mod tests {
                 "   vid\\u{202e}\\n.mp4   over the size limit, and changed since",
                 "   secret              can't be read",
                 "   vendor/lib/         a Git repository of its own",
-                "   src                 not saved yet when a command ran",
                 "   /tmp/made-up        outside the project",
                 "   and 3 more",
             ]

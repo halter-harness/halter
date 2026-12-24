@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
@@ -22,9 +22,8 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
-use crate::sandbox_pause::{
-    Line, ListNumbers, PauseNumbers, PausePipes, Processes, kill_every_other,
-};
+use crate::sandbox_members::MemberNumbers;
+use crate::sandbox_pause::{Line, ListNumbers, PauseNumbers, PausePipes, Processes};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -43,17 +42,21 @@ const STARTING_PAUSE: Duration = Duration::from_millis(50);
 /// sandbox gets SIGTERM and SIGCONT, and SIGKILL half of `grace` later, so all have ended
 /// before Halter's own kill at `grace`. The status pipe is the one Halter passed at file number
 /// `status_fd`. Over the pipes of `pause` it is asked to stop everything for a while, for which it
-/// gets the system's processes over those of `lists`.
+/// gets the system's processes over those of `lists`. Over those of `members` it is asked whether a
+/// process is in the sandbox.
 pub(crate) fn seatbelt_entry(
     bash_arguments: &[OsString],
     grace: Duration,
     status_fd: i32,
     pause: PauseNumbers,
     lists: ListNumbers,
+    members: MemberNumbers,
 ) -> ExitCode {
-    let pipes = take_status_pipe(status_fd)
-        .and_then(|status| Ok((status, pause.take()?.zip(lists.take()?))));
-    let (mut status, pause) = match pipes {
+    let pipes = take_status_pipe(status_fd).and_then(|status| {
+        let pause = pause.take()?.zip(lists.take()?);
+        Ok((status, pause, members.take()?))
+    });
+    let (mut status, pause, members) = match pipes {
         Ok(pipes) => pipes,
         Err(problem) => return could_not_run(&problem),
     };
@@ -67,6 +70,9 @@ pub(crate) fn seatbelt_entry(
             return could_not_run(&problem);
         }
     };
+    if let Some(members) = members {
+        thread::spawn(move || members.serve());
+    }
     let line_to_halter = pause.as_ref().map(|(pause, _)| pause.line());
     let ended = run(bash_arguments, grace, stop, &mut status, pause);
     let line = match &ended {
@@ -76,14 +82,10 @@ pub(crate) fn seatbelt_entry(
     // Halter falls back on this process's exit if the status never arrives.
     let _ = status.write_all(line.as_bytes());
     drop(status);
-    match line_to_halter {
-        Some(line) => {
-            if !line.close_since_bash_ended() {
-                ask_everything_to_end();
-            }
-            kill_a_job(grace);
-        }
-        None => end_everything(),
+    if line_to_halter.is_some_and(|line| line.close_since_bash_ended()) {
+        kill_the_paused();
+    } else {
+        end_everything();
     }
     match ended {
         Ok(EntryStatus::Exited(code)) => ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
@@ -190,21 +192,17 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
     if !stop.wait() {
         return;
     }
-    // This runs in its own process, outside the clock Halter passes around. Halter kills this
-    // process's group after the whole grace, so the kill here comes first.
-    let time_to_kill = Instant::now() + grace / 2;
     if line.is_some_and(|line| line.close_if_paused(grace / 4)) {
-        kill_a_job(grace);
+        kill_the_paused();
         return;
     }
-    ask_everything_to_end();
-    thread::sleep(time_to_kill.saturating_duration_since(Instant::now()));
-    if line.is_some() {
-        ask_everything_to_end();
-        kill_a_job(grace);
-    } else {
-        end_everything();
-    }
+    signal_everything(Signal::SIGTERM);
+    // A paused process cannot act on SIGTERM until it is woken.
+    signal_everything(Signal::SIGCONT);
+    // This runs in its own process, outside the clock Halter passes around. Halter kills this
+    // process's group after the whole grace, so the kill here comes first.
+    thread::sleep(grace / 2);
+    end_everything();
 }
 
 /// Ends every process in the sandbox: SIGTERM and SIGCONT, then SIGKILL a moment later. On
@@ -216,31 +214,22 @@ fn stop_when_asked(stop: StopSignal, grace: Duration, line: Option<&Line>) {
 /// starting, so the SIGKILL reaches it. This process catches SIGTERM, so it lives to send the
 /// SIGKILL.
 pub(crate) fn end_everything() {
-    ask_everything_to_end();
-    // This runs in its own process, outside the clock Halter passes around.
-    thread::sleep(STARTING_PAUSE);
-    kill_everything();
-}
-
-/// Kills every process of a job, one that is just being made too. A paused one does not run again.
-/// This may not return, as with [`end_everything`].
-///
-/// A process can be in the middle of starting a program, in a pause too when it moved there, so it is
-/// given the same time to finish. The search for those just being made takes tens of milliseconds,
-/// which a job can spend and each short command should not.
-fn kill_a_job(grace: Duration) {
-    // This runs in its own process, outside the clock Halter passes around.
-    thread::sleep(STARTING_PAUSE);
-    // It begins when half of the grace is over at most, and ends before Halter's own kill.
-    kill_every_other(Instant::now() + grace * 3 / 8);
-    kill_everything();
-}
-
-/// Sends every process in the sandbox SIGTERM.
-fn ask_everything_to_end() {
     signal_everything(Signal::SIGTERM);
-    // A paused process cannot act on SIGTERM until it is woken.
     signal_everything(Signal::SIGCONT);
+    // This runs in its own process, outside the clock Halter passes around.
+    thread::sleep(STARTING_PAUSE);
+    kill_everything();
+}
+
+/// Kills every process of a paused sandbox without having it run again. This may not return, as with
+/// [`end_everything`].
+///
+/// One that moved in the pause can be in the middle of starting a program, so it is given the same
+/// time to finish.
+fn kill_the_paused() {
+    // This runs in its own process, outside the clock Halter passes around.
+    thread::sleep(STARTING_PAUSE);
+    kill_everything();
 }
 
 /// Kills every process in the sandbox. On macOS that is this one too, so this may not return.

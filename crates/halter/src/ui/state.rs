@@ -66,7 +66,6 @@ pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
 use crate::held_prompts::HeldPrompts;
-use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
@@ -400,10 +399,6 @@ pub(crate) enum ModelsAsk {
     Edit,
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
-    /// Ask this of Hugging Face, and give the page its answer.
-    Hub(HubAsk),
-    /// Begin or end a download.
-    Download(DownloadAsk),
     /// Look again where the session's model runs, since the user wants to send it something that
     /// `held` keeps back, and give the answer to `looked_again`.
     LookAgain,
@@ -609,10 +604,6 @@ pub(crate) struct State {
     picked: Option<Box<Picked>>,
     /// The key that the user pasted, while its provider is asked about it.
     pub(crate) key_test: Option<KeyTest>,
-    /// What runs of the questions to Hugging Face and of the downloads from there.
-    pub(crate) hub: HubWork,
-    /// How far the download is, as it was last looked at.
-    pub(crate) loading: Option<Loading>,
     /// The model to go on with once the rewind that is under way is done.
     after_the_rewind: Option<Box<Picked>>,
     /// The model that the new session is to go on with, which takes this one's place.
@@ -848,8 +839,6 @@ impl State {
             joining: BTreeSet::new(),
             picked: None,
             key_test: None,
-            hub: HubWork::new(),
-            loading: None,
             after_the_rewind: None,
             for_new_session: None,
             leaving: false,
@@ -1894,9 +1883,6 @@ impl State {
         if !page.is_testing_a_key() {
             self.key_test = None;
         }
-        if !page.waits_for_the_hub() {
-            self.hub.stop_asking();
-        }
         match asked {
             model_page::Asked::Nothing => {}
             model_page::Asked::Close => self.page = None,
@@ -1904,7 +1890,7 @@ impl State {
                 self.page = None;
                 self.pick(picked);
             }
-            model_page::Asked::LookAgain | model_page::Asked::FindAgain => {
+            model_page::Asked::LookAgain => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
             }
             model_page::Asked::Edit => {
@@ -1912,12 +1898,6 @@ impl State {
             }
             model_page::Asked::TestKey(of, key) => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::TestKey(of, key)));
-            }
-            model_page::Asked::Hub(ask) => {
-                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Hub(ask)));
-            }
-            model_page::Asked::Download(ask) => {
-                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Download(ask)));
             }
             model_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
@@ -1936,7 +1916,6 @@ impl State {
         let mut page = ModelPage::new(now.clone(), choices);
         let held = self.held.as_ref().filter(|_| !self.has_new_key);
         page.held = held.map(HeldPrompts::on_the_page);
-        page.set_loading(self.loading.clone());
         if matches!(&self.page, Some(Page::Models(before)) if before.shows_looked()) {
             page = page.with_looked();
         }
@@ -1982,73 +1961,6 @@ impl State {
                 self.open_page(Page::Switch(Box::new(page)));
             }
             Err(picked) => self.go_on_with(picked),
-        }
-    }
-
-    /// Takes in what Hugging Face answered, for the page that asked.
-    pub(crate) fn take_hub_answer(&mut self, answer: HubAnswer) {
-        if let Some(Page::Models(page)) = &mut self.page {
-            page.take_hub_answer(answer);
-        }
-    }
-
-    /// Takes in how far the download is, and says whether that shows.
-    pub(crate) fn set_loading(&mut self, loading: Option<Loading>) -> bool {
-        if self.loading == loading {
-            return false;
-        }
-        if let Some(Page::Models(page)) = &mut self.page {
-            page.set_loading(loading.clone());
-        }
-        self.loading = loading;
-        true
-    }
-
-    /// Goes back to the conversation, below which the download that has begun shows how far it is.
-    pub(crate) fn download_began(&mut self) {
-        self.page = None;
-    }
-
-    /// Tells the user that the download `ended`. Returns a note instead when the page of models is
-    /// shown and can be made anew with the model that came.
-    pub(crate) fn download_ended(&mut self, ended: Result<String, String>) -> Option<String> {
-        let is_shown_and_idle = match (&ended, &mut self.page) {
-            (Ok(_), Some(Page::Models(page))) => page.a_model_came(),
-            _ => false,
-        };
-        match ended {
-            Ok(id) if is_shown_and_idle => return Some(format!("{id} is ready.")),
-            Ok(id) => self.tell_of_the_download(format!("{id} is ready. /model changes to it.")),
-            Err(why) => self.tell_of_the_download(why),
-        }
-        None
-    }
-
-    /// Tells the user something of a download: on the page of downloads, when it is shown, or else
-    /// in the conversation. A page that hides the conversation gets it as a note too.
-    pub(crate) fn tell_of_the_download(&mut self, words: String) {
-        let left = match &mut self.page {
-            Some(Page::Models(page)) => page.say_of_the_download(words),
-            _ => Some(words),
-        };
-        let Some(words) = left else {
-            return;
-        };
-        if self.page.is_some() {
-            self.note = Some(words.clone());
-        }
-        if self.has_conversation() {
-            self.notice(words);
-        } else {
-            self.start_says.push(words);
-        }
-    }
-
-    /// The page of models, when it is shown.
-    pub(crate) fn models_page(&mut self) -> Option<&mut ModelPage> {
-        match &mut self.page {
-            Some(Page::Models(page)) => Some(page),
-            _ => None,
         }
     }
 
@@ -2752,7 +2664,6 @@ impl State {
             KeyCode::Char('c' | 'd') if control => {
                 self.page = None;
                 self.key_test = None;
-                self.hub.stop_asking();
                 return true;
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
@@ -3161,8 +3072,6 @@ impl State {
             chosen: self.chosen,
             named: self.named.unread(),
             picked_names: self.picked_names,
-            hub: self.hub,
-            loading: self.loading,
             arriving: self.arriving,
             arrivals: self.arrivals,
             from_clipboard: self.from_clipboard,

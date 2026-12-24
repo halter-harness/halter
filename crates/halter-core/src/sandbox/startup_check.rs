@@ -415,8 +415,9 @@ fn ran_to_its_end(run: ShellRun) -> Result<ShellRun, StartupCheckError> {
         Ending::Signalled(_)
         | Ending::TimedOut(_)
         | Ending::Cancelled
-        | Ending::ClosedFileOpened(_)
-        | Ending::DiskFilled(_) => Err(StartupCheckError::DidNotFinish { output: run.output }),
+        | Ending::ClosedFileOpened(_) => {
+            Err(StartupCheckError::DidNotFinish { output: run.output })
+        }
     }
 }
 

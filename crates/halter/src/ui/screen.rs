@@ -24,7 +24,6 @@ use crate::text_log::shown;
 use crate::ui::changes_page::{ChangesPage, Project};
 use crate::ui::checkpoint_words::Checkpoints;
 use crate::ui::cut_off_bar::CutOffPrompt;
-use crate::ui::download_words::progress_words;
 use crate::ui::file_list::ListedFile;
 use crate::ui::gate_question::{Asking, GateQuestion};
 use crate::ui::item_lines::{
@@ -199,7 +198,6 @@ fn draw_everything(
     let buffer = frame.buffer_mut();
     // Messages waiting to be read sit above that, with an empty row between.
     let unread_top = draw_waiting(buffer, state, list_top, pad, look);
-    let unread_top = draw_loading(buffer, state, unread_top, pad, theme);
     // An empty row parts the conversation from what is below it, when there is room for one.
     let conversation = Rect::new(0, HEADER_ROWS, area.width, unread_top - pad - HEADER_ROWS);
     let (lines, copies, pictures) = if state.has_conversation() {
@@ -274,29 +272,6 @@ fn draw_waiting(buffer: &mut Buffer, state: &State, below: u16, pad: u16, look: 
         put(buffer, area, row, line);
     }
     top
-}
-
-/// Draws how far the download of a model is, `pad` rows above the row `below`, and gives the row that
-/// this is in. In a window with no room for it, nothing is drawn.
-fn draw_loading(buffer: &mut Buffer, state: &State, below: u16, pad: u16, theme: &Theme) -> u16 {
-    let Some(loading) = &state.loading else {
-        return below;
-    };
-    if below < HEADER_ROWS + 4 + pad {
-        return below;
-    }
-    let area = buffer.area;
-    let room = usize::from(area.width).saturating_sub(TEXT_START + MARGIN);
-    let words = format!("{}   {}", loading.id, progress_words(loading));
-    let line = Line::from(vec![
-        Span::raw(" ".repeat(MARGIN)),
-        Span::styled(marks::LOADING, Style::new().fg(theme.teal)),
-        Span::raw(" ".repeat(TEXT_START - MARGIN - 1)),
-        Span::styled(cut(&words, room), Style::new().fg(theme.quiet)),
-    ]);
-    let row = below - 1 - pad;
-    put(buffer, area, row, &line);
-    row
 }
 
 /// Draws what goes with the message under where the writing area of `writing_rows` rows is, and gives
@@ -498,16 +473,9 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         }
         Some(Page::Models(page)) => {
             let (lines, chosen, heading) = page.lines(now, &facts.time_zone, width, &look.theme);
-            let foot = model_page_foot(
-                page,
-                area,
-                (&chosen, heading),
-                state.page_top,
-                now,
-                (look.keys.send, &look.theme),
-            );
             in_sight = Some((chosen, heading));
-            (lines.into(), foot)
+            let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
+            (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Switch(page)) => {
             let (lines, chosen, heading) = switch_lines(page, area, look);
@@ -568,27 +536,6 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     put(buffer, area, status_row, &status);
 }
 
-/// The keys at the foot of the model page, whose chosen lines and heading are `in_sight`. The keys
-/// are named with `send` and in the colours of `theme`. Some count only once the end of a text is in sight, so the page is told of that first.
-fn model_page_foot(
-    page: &mut ModelPage,
-    area: Rect,
-    in_sight: (&Range<usize>, usize),
-    top: usize,
-    now: Timestamp,
-    (send, theme): (&str, &Theme),
-) -> Vec<Vec<Span<'static>>> {
-    let (chosen, heading) = in_sight;
-    let foot = |page: &ModelPage| {
-        let keys = page.keys(send, area.width < ROOM_FOR_SENTENCES.0);
-        foot_keys(&keys, area, theme)
-    };
-    let rows = usize::from(place_of_page(area, foot(page).len()).height);
-    let (_, whole) = top_with(chosen, heading, top, rows);
-    page.drawn_at(now, whole);
-    foot(page)
-}
-
 /// The first line to show of a page with room for `rows` of them, so that its `chosen` lines are in
 /// sight, and whether all of those are. It is as near to `top`, the one of before, as it can be.
 fn top_with(chosen: &Range<usize>, heading: usize, top: usize, rows: usize) -> (usize, bool) {
@@ -631,17 +578,11 @@ pub(crate) fn draw_first_start(
         page.drawn_at(now, false);
         return top;
     }
-    let (lines, chosen, heading) = page.lines(now, &look.time_zone, width, theme);
-    let foot = model_page_foot(
-        page,
-        area,
-        (&chosen, heading),
-        top,
-        now,
-        (look.keys.send, theme),
-    );
+    let keys = page.keys(look.keys.send, area.width < ROOM_FOR_SENTENCES.0);
+    let foot = foot_keys(&keys, area, theme);
     let shown = place_of_page(area, foot.len());
     let rows = usize::from(shown.height);
+    let (lines, chosen, heading) = page.lines(now, &look.time_zone, width, theme);
     let (top, whole) = top_with(&chosen, heading, top, rows);
     let top = top.min(lines.len().saturating_sub(rows));
     page.drawn_at(now, whole);
@@ -1739,16 +1680,9 @@ mod tests {
 
     use super::*;
     use crate::held_prompts::HeldPrompts;
-    use crate::hub_work::tests::made_up_loading;
-    use crate::hub_work::{HubAnswer, HubAsk, HubWork};
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
-    };
-    use crate::open_models::NoOffer;
-    use crate::open_models::tests::{
-        made_up_changed_offer, made_up_downloads, made_up_offer, made_up_search,
-        made_up_unknown_offer,
     };
     use crate::skill_commands::SkillCommand;
     use crate::stored_keys::MissingKey;
@@ -1772,7 +1706,6 @@ mod tests {
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
     use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
-    use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
@@ -1783,7 +1716,7 @@ mod tests {
     use halter_core::sha256::sha256_hex;
     use halter_core::tool_word::ToolWord;
     use halter_core::workspace_path::WorkspacePath;
-    use halter_models::{KNOWN_PROVIDERS, ModelFileError};
+    use halter_models::KNOWN_PROVIDERS;
     use serde_json::json;
 
     fn facts() -> Facts {
@@ -4129,192 +4062,6 @@ mod tests {
         for (size, columns, rows) in sizes {
             let name = format!("model-replace-key{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
-        }
-    }
-
-    /// The choices of a Mac that can run models.
-    fn choices_with_downloads() -> ModelChoices {
-        ModelChoices {
-            downloads: Some(made_up_downloads()),
-            ..made_up_choices_with_keys_to_add()
-        }
-    }
-
-    /// The page that finds a model to download.
-    fn on_the_page_of_downloads(choices: ModelChoices) -> State {
-        let mut state = on_the_page_of(choices, "/model");
-        for _ in 0..20 {
-            state.take_key(KeyEvent::from(KeyCode::Down));
-        }
-        state.take_key(KeyEvent::from(KeyCode::Up));
-        state.take_key(KeyEvent::from(KeyCode::Enter));
-        state
-    }
-
-    fn assert_at_all_sizes(page: &str, state: &mut State) {
-        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
-            let name = format!("{page}{size}");
-            assert_fixture(&name, &drawn(state, columns, rows, "00:55.000"));
-        }
-    }
-
-    #[test]
-    fn an_open_model_is_searched_for_on_the_model_page() {
-        let mut choices = choices_with_downloads();
-        assert_at_all_sizes(
-            "model-get-row",
-            &mut on_the_page_of(choices.clone(), "/model"),
-        );
-        let mut state = on_the_page_of_downloads(choices.clone());
-        assert_at_all_sizes("model-get", &mut state);
-
-        typed(&mut state, "/example coder");
-        assert_at_all_sizes("model-get-typed", &mut state);
-        state.take_key(KeyEvent::from(KeyCode::Enter));
-        assert!(matches!(
-            state.screen_action.take(),
-            Some(ScreenAction::Models(ModelsAsk::Hub(HubAsk::Search(words)))) if words == "example coder"
-        ));
-        state.take_hub_answer(HubAnswer::Found(Ok(made_up_search())));
-        assert_at_all_sizes("model-get-found", &mut state);
-
-        let unfinished = made_up_offer().to_get(&ModelList::default());
-        let mut here = made_up_downloads();
-        here.unfinished = vec![(unfinished, 9_200_000_000)];
-        choices.downloads = Some(here);
-        assert_at_all_sizes(
-            "model-get-unfinished",
-            &mut on_the_page_of_downloads(choices),
-        );
-    }
-
-    #[test]
-    fn all_that_is_known_of_a_model_is_shown_before_its_download() {
-        let offered = |offer| {
-            let mut state = on_the_page_of_downloads(choices_with_downloads());
-            state.take_hub_answer(HubAnswer::Looked(Ok(Box::new(offer))));
-            state
-        };
-        let mut state = offered(made_up_offer());
-        assert_at_all_sizes("model-offer", &mut state);
-        state.take_key(KeyEvent::from(KeyCode::Char('z')));
-        assert_at_all_sizes("model-offer-sizes", &mut state);
-
-        for (name, offer) in [
-            ("model-offer-changed", made_up_changed_offer()),
-            ("model-offer-unknown", made_up_unknown_offer()),
-        ] {
-            let mut state = offered(offer);
-            drawn(&mut state, 100, 30, "00:55.000");
-            state.take_key(KeyEvent::from(KeyCode::Enter));
-            assert_at_all_sizes(name, &mut state);
-        }
-    }
-
-    #[test]
-    fn a_refused_model_says_why() {
-        let id = "someone/Example-Coder-30B-GGUF".to_owned();
-        let trailing = NoOffer::File {
-            id: id.clone(),
-            made_from: Some("Qwen/Example-Coder-30B".to_owned()),
-            problem: ModelFileError::MoreAfterTheEnd { extra: 114_000_000 },
-        };
-        let terms = NoOffer::NeedsTerms { id, had_key: false };
-        for (name, why) in [("model-refused", trailing), ("model-terms", terms)] {
-            let mut state = on_the_page_of_downloads(choices_with_downloads());
-            state.take_hub_answer(HubAnswer::Looked(Err(why)));
-            assert_at_all_sizes(name, &mut state);
-        }
-    }
-
-    #[test]
-    fn the_end_of_a_download_is_told_where_the_user_is() {
-        let mut state = finished();
-        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
-        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        let ready = "example-8b is ready. /model changes to it.";
-        assert!(screen.contains(ready), "{screen}");
-
-        let mut state = on_the_page_of_downloads(choices_with_downloads());
-        let note = state.download_ended(Ok("example-8b".to_owned()));
-        assert_eq!(note.as_deref(), Some("example-8b is ready."));
-        assert_eq!(state.download_ended(Err("It stopped.".to_owned())), None);
-        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        assert!(screen.contains("It stopped."), "{screen}");
-        typed(&mut state, "/coder");
-        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
-        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        assert!(screen.contains(ready), "{screen}");
-    }
-
-    #[test]
-    fn what_the_page_of_downloads_said_is_not_said_again_below_it() {
-        let mut state = on_the_page_of_downloads(choices_with_downloads());
-        state.download_ended(Err("It stopped.".to_owned()));
-        for _ in 0..2 {
-            state.take_key(KeyEvent::from(KeyCode::Esc));
-        }
-        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        assert!(!screen.contains("Choose a model"), "{screen}");
-        assert!(!screen.contains("It stopped."), "{screen}");
-    }
-
-    #[test]
-    fn a_download_goes_on_in_the_session_that_comes_next() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let mut state = on_the_page_of_downloads(choices_with_downloads());
-        state.set_loading(Some(made_up_loading()));
-        let answer = HubAnswer::Found(Ok(made_up_search()));
-        state.hub = HubWork::that_is_done(&runtime, Some(answer), None);
-        state.download_began();
-        let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        assert!(!screen.contains("Download an open model"), "{screen}");
-        let mut next = state.for_the_next_session();
-        assert!(!next.set_loading(Some(made_up_loading())), "it is there");
-        assert!(next.hub.answer(runtime.handle()).is_some());
-    }
-
-    #[test]
-    fn a_question_that_the_page_no_longer_waits_for_is_stopped() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        let mut state = on_the_page_of_downloads(choices_with_downloads());
-        state.take_key(KeyEvent::from(KeyCode::Enter));
-        let answer = HubAnswer::Found(Ok(made_up_search()));
-        state.hub = HubWork::that_is_done(&runtime, Some(answer.clone()), None);
-        state.take_key(KeyEvent::from(KeyCode::Down));
-        assert!(state.hub.answer(runtime.handle()).is_some());
-        state.hub = HubWork::that_is_done(&runtime, Some(answer), None);
-        state.take_key(KeyEvent::from(KeyCode::Esc));
-        assert!(state.hub.answer(runtime.handle()).is_none());
-    }
-
-    #[test]
-    fn a_running_download_shows_above_the_writing_area() {
-        let mut state = finished();
-        assert!(state.set_loading(Some(made_up_loading())));
-        assert!(!state.set_loading(Some(made_up_loading())));
-        assert_at_all_sizes("model-loading", &mut state);
-        let mut state = on_the_page_of_downloads(choices_with_downloads());
-        state.set_loading(Some(made_up_loading()));
-        assert_at_all_sizes("model-get-loading", &mut state);
-    }
-
-    #[test]
-    fn a_running_download_leaves_three_rows_for_the_conversation() {
-        let mut state = finished();
-        state.set_loading(Some(made_up_loading()));
-        for (pad, enough) in [(0, HEADER_ROWS + 4), (1, HEADER_ROWS + 5)] {
-            let mut buffer = Buffer::empty(Rect::new(0, 0, 80, enough));
-            let theme = state.colours();
-            let row = draw_loading(&mut buffer, &state, enough, pad, &theme);
-            assert_eq!(row, HEADER_ROWS + 3);
-            let below = enough - 1;
-            let row = draw_loading(&mut buffer, &state, below, pad, &theme);
-            assert_eq!(row, below, "it has no room");
         }
     }
 

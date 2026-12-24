@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
-use halter_core::disk_room::DiskFilled;
 use halter_core::event::ToolStatus;
 use halter_core::tool::live_output::{LiveOutput, Piece};
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
@@ -485,92 +484,6 @@ async fn the_time_limit_stops_the_command() {
     assert_eq!(run.exit_code(), None);
     assert_eq!(run.duration, Duration::from_secs(120));
     assert_eq!(run.output, "timed out after 120 s and was stopped\nbegun\n");
-}
-
-/// Runs a command that writes on a disk with so many gigabytes free at its start and then at each
-/// look, a second apart.
-async fn run_as_the_disk_fills(free: &[f64], looks: usize) -> ShellRun {
-    let scratch = Scratch::new();
-    let free = free.iter().map(|gigabytes| gigabytes * 1e9);
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the sizes are whole bytes far below 2^63"
-    )]
-    let bytes: Vec<u64> = free.map(|bytes| bytes as u64).collect();
-    let told = std::sync::Mutex::new(bytes.into_iter());
-    let workspace = scratch.path().to_owned();
-    let mut shell = shell(scratch.path()).told_of_free_space(move |folder| {
-        assert_eq!(folder, workspace);
-        told.lock().expect("no look panics").next()
-    });
-    let waits = vec![Duration::from_secs(1); looks];
-    run_letting_time_pass_in(
-        &scratch,
-        &mut shell,
-        "echo writing; READY; exec sleep 30",
-        LIMIT,
-        &waits,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn a_command_that_takes_nine_tenths_of_the_free_space_is_stopped() {
-    let run = run_as_the_disk_fills(&[50.0, 20.0, 5.0], 2).await;
-
-    let filled = DiskFilled {
-        before: 50_000_000_000,
-        left: 5_000_000_000,
-    };
-    assert_eq!(run.ending, Ending::DiskFilled(filled));
-    assert_eq!((run.status(), run.exit_code()), (ToolStatus::Failed, None));
-    assert_eq!(run.duration, Duration::from_secs(2));
-    assert_eq!(
-        run.output,
-        "stopped because the project's disk was nearly full: 5.0 GB free, and 50.0 GB when the \
-         command started. Another program may have filled it\nwriting\n"
-    );
-}
-
-#[tokio::test]
-async fn a_command_that_leaves_less_than_a_gigabyte_is_stopped() {
-    let run = run_as_the_disk_fills(&[2.0, 0.96], 1).await;
-
-    let filled = DiskFilled {
-        before: 2_000_000_000,
-        left: 960_000_000,
-    };
-    assert_eq!(run.ending, Ending::DiskFilled(filled));
-    assert!(run.output.contains(": 0.9 GB free,"), "{}", run.output);
-}
-
-#[tokio::test]
-async fn a_command_runs_on_while_nobody_knows_the_free_space() {
-    let scratch = Scratch::new();
-    let mut shell = shell(scratch.path()).told_of_free_space(|_| None);
-    let waits = [Duration::from_secs(120)];
-    let run = run_letting_time_pass_in(&scratch, &mut shell, "READY; exec sleep 30", LIMIT, &waits);
-    assert_eq!(run.await.ending, Ending::TimedOut(LIMIT));
-}
-
-#[tokio::test]
-async fn a_disk_that_stops_answering_keeps_no_command_past_its_limit() {
-    let scratch = Scratch::new();
-    // The second look waits until the test is over.
-    let (over, wait) = std::sync::mpsc::channel::<()>();
-    let wait = std::sync::Mutex::new(wait);
-    let is_first = std::sync::atomic::AtomicBool::new(true);
-    let mut shell = shell(scratch.path()).told_of_free_space(move |_| {
-        if !is_first.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            let _ = wait.lock().expect("no look panics").recv();
-        }
-        Some(50_000_000_000)
-    });
-    let waits = [Duration::from_secs(1), Duration::from_secs(119)];
-    let run = run_letting_time_pass_in(&scratch, &mut shell, "READY; exec sleep 30", LIMIT, &waits);
-    assert_eq!(run.await.ending, Ending::TimedOut(LIMIT));
-    drop(over);
 }
 
 #[tokio::test]

@@ -5,9 +5,8 @@
 //! there. So all of them share one start of the sandbox. A job that writes holds the store's lock
 //! from start to end, and one that only reads takes none.
 
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::io::{Read, Write};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,24 +22,10 @@ use crate::checkpoint_store::store_git::StoreGit;
 use crate::checkpoint_store::store_lock::{LockError, StoreLock};
 use crate::checkpoint_store::store_summary::summarize;
 use crate::checkpoint_store::tidying::tidy;
-use crate::checkpoint_store::workspace_copy::{
-    CopiedGroup, GroupSize, WorkspaceCopy, take_snapshot_on_copy,
-};
 use crate::checkpoint_store::workspace_git::WorkspaceGit;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
-use crate::free_bytes::free_bytes;
 use crate::workspace_path::WorkspacePath;
-
-/// How much of a disk the copy leaves free.
-pub const KEPT_FREE: u64 = 2 * 1024 * 1024 * 1024;
-
-/// How long the copy leaves the store to others between two groups. Whoever waits for the store
-/// asks for it several times in that time.
-const BETWEEN_GROUPS: Duration = Duration::from_millis(50);
-
-/// How long the copy waits to look at the disk again when it is nearly full.
-const UNTIL_THE_NEXT_LOOK: Duration = Duration::from_secs(30);
 
 /// The name of the halter binary's mode that does a job.
 pub const SNAPSHOT_MODE: &str = "snapshot-entry";
@@ -71,36 +56,15 @@ pub enum StoreJob {
         /// What it covers.
         coverage: Coverage,
     },
-    /// Copies the workspace group by group, and lets go of the store's lock between two. Each line
-    /// before the answer is a [`CopyProgress`]. The answer comes once the copy is whole, and says
-    /// nothing, or is a [`CheckpointFailure`].
-    Copy {
-        /// The running program it is for.
-        program: String,
-        /// What it covers.
-        coverage: Coverage,
-    },
-    /// Takes a snapshot of what changed on top of a program's copy. The answer is its id, or none
-    /// when the copy has to be made first, or a [`CheckpointFailure`].
-    SnapshotOnCopy {
-        /// The session it is for.
-        session: String,
-        /// The running program with the copy.
-        program: String,
-        /// Where something may have changed.
-        paths: Vec<WorkspacePath>,
-        /// What it covers, the same as for the copy.
-        coverage: Coverage,
-    },
     /// Drops the snapshots of old sessions, and packs the store when it needs it. The answer is
     /// what was done, a [`Tidied`](super::tidying::Tidied), or a [`CheckpointFailure`].
     Tidy {
         /// How many days a session's snapshots are kept after its last one.
         keep_days: u32,
     },
-    /// Compares each pair of snapshots. The answer is a
-    /// [`Difference`](super::difference::Difference) for each pair, or none for one of which the
-    /// store no longer has both snapshots, or a [`CheckpointFailure`].
+    /// Compares each pair of snapshots. The answer is a list of
+    /// [`PathChange`](super::difference::PathChange)s for each pair, or none for one of which
+    /// the store no longer has both snapshots, or a [`CheckpointFailure`].
     Compare {
         /// The pairs.
         pairs: Vec<SnapshotPair>,
@@ -147,25 +111,12 @@ pub enum ContentsLine {
     Failed(CheckpointFailure),
 }
 
-/// How a copy of the workspace goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CopyProgress {
-    /// One more group is stored.
-    Copied(CopiedGroup),
-    /// The disk has less than [`KEPT_FREE`], so the copy waits.
-    LowDisk {
-        /// How many bytes it has.
-        free: u64,
-    },
-}
-
 /// One line that the process writes to its standard output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum JobLine<A, P = SnapshotProgress> {
-    /// The job goes on. Only a long snapshot and a copy say so.
-    Progress(P),
+pub enum JobLine<A> {
+    /// The job goes on. Only a long snapshot says so.
+    Progress(SnapshotProgress),
     /// The answer, on the last line.
     Answer(A),
 }
@@ -185,44 +136,19 @@ pub async fn serve_job(
     match job {
         StoreJob::Open => {
             let answer = open(paths);
-            write_answer(output, &JobLine::Answer(answer))
+            write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Snapshot { session, coverage } => {
             let answer = snapshot(paths, clock, &session, &coverage, output).await;
-            write_answer(output, &JobLine::Answer(answer))
-        }
-        StoreJob::Copy { program, coverage } => {
-            let answer = copy(paths, clock, (&program, &coverage), free_bytes, output).await;
-            write_answer(output, &JobLine::Answer(answer))
-        }
-        StoreJob::SnapshotOnCopy {
-            session,
-            program,
-            paths: changed,
-            coverage,
-        } => {
-            let answer = async {
-                let lock = take_lock(paths, clock).await?;
-                let git = workspace_git(paths, &lock)?;
-                let now = clock.now();
-                let mut report = |progress| {
-                    // It only informs. A Halter that has gone away is noticed when the answer is
-                    // written.
-                    let _ = write_line(output, &JobLine::<()>::Progress(progress));
-                };
-                let whose = (session.as_str(), program.as_str());
-                take_snapshot_on_copy(&git, whose, &changed, &coverage, now, &mut report)
-            };
-            let answer = answer.await;
-            write_answer(output, &JobLine::Answer(answer))
+            write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Tidy { keep_days } => {
             let answer = tidy(paths, keep_days, clock).await;
-            write_answer(output, &JobLine::Answer(answer))
+            write_line(output, &JobLine::Answer(answer))
         }
         StoreJob::Compare { pairs } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
-            write_answer(output, &JobLine::Answer(compare(&git, &pairs)))
+            write_line(output, &JobLine::Answer(compare(&git, &pairs)))
         }
         StoreJob::Notes { snapshots } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
@@ -230,18 +156,18 @@ pub async fn serve_job(
                 let notes = snapshots.iter().map(|id| reader.read_note(id));
                 notes.collect::<Result<Vec<_>, _>>()
             });
-            write_answer(output, &JobLine::Answer(notes))
+            write_line(output, &JobLine::Answer(notes))
         }
         StoreJob::Summary { snapshot } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
-            write_answer(output, &JobLine::Answer(summarize(&git, &snapshot)))
+            write_line(output, &JobLine::Answer(summarize(&git, &snapshot)))
         }
         StoreJob::NamesAlike {
             snapshot,
             paths: names,
         } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
-            write_answer(
+            write_line(
                 output,
                 &JobLine::Answer(names_alike(&git, &snapshot, &names)),
             )
@@ -279,11 +205,6 @@ fn write_contents(
     Ok(())
 }
 
-/// As [`write_line`], for the last line.
-fn write_answer<A: Serialize>(output: &mut impl Write, answer: &JobLine<A>) -> Result<(), String> {
-    write_line(output, answer)
-}
-
 fn write_line(output: &mut impl Write, line: &impl Serialize) -> Result<(), String> {
     serde_json::to_writer(&mut *output, line)
         .map_err(std::io::Error::from)
@@ -315,50 +236,12 @@ async fn snapshot(
     output: &mut impl Write,
 ) -> Result<String, CheckpointFailure> {
     let lock = take_lock(paths, clock).await?;
-    let git = workspace_git(paths, &lock)?;
+    let git = locked_git(paths, &lock).map_err(|error| failure(&error.to_string()))?;
+    let git = WorkspaceGit::new(git, paths.workspace.clone())?;
     take_snapshot(&git, session, coverage, clock.now(), &mut |progress| {
         // It only informs. A Halter that has gone away is noticed when the answer is written.
         let _ = write_line(output, &JobLine::<()>::Progress(progress));
     })
-}
-
-/// Copies the workspace to its end, while `free_bytes` says that the store's disk has room.
-async fn copy(
-    paths: &StorePaths,
-    clock: &impl Clock,
-    (program, coverage): (&str, &Coverage),
-    free_bytes: impl Fn(&Path) -> io::Result<u64>,
-    output: &mut impl Write,
-) -> Result<(), CheckpointFailure> {
-    let mut copy = WorkspaceCopy::new(&paths.store, program, coverage, GroupSize::DEFAULT);
-    loop {
-        let free = free_bytes(&paths.store).map_err(|error| {
-            failure(&format!(
-                "asking how much room the disk has failed: {error}"
-            ))
-        })?;
-        let progress = if free < KEPT_FREE {
-            CopyProgress::LowDisk { free }
-        } else {
-            let lock = take_lock(paths, clock).await?;
-            let git = workspace_git(paths, &lock)?;
-            CopyProgress::Copied(copy.add_group(&git, clock.now())?)
-        };
-        // Whoever started this can be gone, and then nobody would end it.
-        write_line(output, &JobLine::<(), _>::Progress(progress))
-            .map_err(|problem| failure(&problem))?;
-        match progress {
-            CopyProgress::Copied(group) if group.is_whole => return Ok(()),
-            CopyProgress::Copied(_) => clock.sleep(BETWEEN_GROUPS).await,
-            CopyProgress::LowDisk { .. } => clock.sleep(UNTIL_THE_NEXT_LOOK).await,
-        }
-    }
-}
-
-/// Git for the workspace, which keeps a copy of `lock` for as long as it runs.
-fn workspace_git(paths: &StorePaths, lock: &StoreLock) -> Result<WorkspaceGit, CheckpointFailure> {
-    let git = locked_git(paths, lock).map_err(|error| failure(&error.to_string()))?;
-    Ok(WorkspaceGit::new(git, paths.workspace.clone())?)
 }
 
 /// Takes the store's lock, or fails when another session holds it for too long.
@@ -377,110 +260,4 @@ pub(crate) async fn take_lock(
 pub(crate) fn locked_git(paths: &StorePaths, lock: &StoreLock) -> Result<StoreGit, LockError> {
     let copy = lock.file().try_clone()?;
     Ok(StoreGit::new(paths.git.clone(), paths.store.clone(), copy))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-    use std::fs;
-
-    use jiff::Timestamp;
-
-    use super::*;
-    use crate::checkpoint_store::git_program::find_git;
-    use crate::checkpoint_store::sorting::SnapshotLimits;
-    use crate::checkpoint_store::store_folder::make_store_folder;
-    use crate::clock::ManualClock;
-
-    static EVERYTHING: Coverage = Coverage {
-        limits: SnapshotLimits::DEFAULT,
-        hidden: Vec::new(),
-    };
-
-    /// A store and a workspace with files for two groups, in a new scratch folder.
-    fn project(name: &str) -> StorePaths {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/tmp")
-            .join(format!("{name}-{}", std::process::id()));
-        let paths = StorePaths {
-            git: find_git().expect("there is a git"),
-            store: root.join("store"),
-            workspace: root.join("work"),
-        };
-        for (folder, files) in [("a/deep", 1), ("b", 5_000)] {
-            let folder = paths.workspace.join(folder);
-            fs::create_dir_all(&folder).expect("the scratch folder is writable");
-            for number in 0..files {
-                let file = folder.join(number.to_string());
-                fs::write(file, "").expect("the scratch folder is writable");
-            }
-        }
-        make_store_folder(&paths.store).expect("the scratch folder is writable");
-        open(&paths).expect("the store can be made");
-        paths
-    }
-
-    #[tokio::test]
-    async fn a_copy_waits_for_room_on_the_disk_and_lets_others_in_between_groups() {
-        let paths = project("copy-job");
-        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let looks = Cell::new(0);
-        let free = |_: &Path| {
-            looks.set(looks.get() + 1);
-            Ok(if looks.get() == 2 {
-                KEPT_FREE - 1
-            } else {
-                KEPT_FREE
-            })
-        };
-        let mut output = Vec::new();
-        let copied = copy(&paths, &clock, ("one", &EVERYTHING), free, &mut output);
-        let others = async {
-            let is_free = || StoreLock::try_take(&paths.store).unwrap().is_some();
-            clock.advance_through_sleep(BETWEEN_GROUPS).await;
-            clock.advance_through_sleep(UNTIL_THE_NEXT_LOOK).await;
-            assert!(is_free());
-        };
-        let (copied, ()) = tokio::join!(copied, others);
-        assert_eq!(copied, Ok(()));
-        let lines = output.split(|&byte| byte == b'\n');
-        let lines = lines.filter(|line| !line.is_empty());
-        let progress: Vec<_> = lines
-            .map(|line| match serde_json::from_slice(line).unwrap() {
-                JobLine::<(), CopyProgress>::Progress(progress) => progress,
-                JobLine::Answer(()) => panic!("the job writes the answer"),
-            })
-            .collect();
-        let group = |files, is_whole| {
-            CopyProgress::Copied(CopiedGroup {
-                files,
-                read: files,
-                is_whole,
-            })
-        };
-        let low = CopyProgress::LowDisk {
-            free: KEPT_FREE - 1,
-        };
-        assert_eq!(progress, [group(5_000, false), low, group(1, true)]);
-        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_copy_ends_when_nobody_listens_any_more() {
-        struct Closed;
-        impl Write for Closed {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let paths = project("copy-unheard");
-        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let free = |_: &Path| Ok(0);
-        let copied = copy(&paths, &clock, ("one", &EVERYTHING), free, &mut Closed).await;
-        assert!(copied.is_err(), "{copied:?}");
-        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
-    }
 }

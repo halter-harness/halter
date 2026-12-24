@@ -155,10 +155,6 @@ pub struct NotTracked {
     pub nested_repositories: Vec<String>,
     /// The folders outside the workspace that commands could write to.
     pub outside_folders: Vec<String>,
-    /// The files and folders whose state no snapshot had yet at the target or at the rewind. What
-    /// commands changed there before then can't be told.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_known: Vec<String>,
     /// How many more paths a snapshot left out, since the store was full or the list too long.
     #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
     pub more_paths: u64,

@@ -94,7 +94,7 @@ impl ModelLink {
     }
 
     /// The model's name without its owner's.
-    pub fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         &self.name
     }
 

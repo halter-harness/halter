@@ -1153,11 +1153,11 @@ async fn a_cut_off_command_gets_its_second_snapshot_and_a_list_of_what_changed()
     let command = shell("call_1", "echo half > state.txt");
     cut_off_during(&scratch, command, |_| ()).await;
     let file = |contents: &str| json!({"at": "file", "contents": contents, "mode": 420});
-    let changes = json!([
+    let changes = json!([[
         {"path": "dist/app.js", "before": file("a"), "after": {"at": "nothing"}},
         {"path": "state.txt", "before": file("a"), "after": file("b")},
-    ]);
-    let answer = json!({"answer": {"Ok": [{"changes": changes, "not_known": []}]}});
+    ]]);
+    let answer = json!({"answer": {"Ok": changes}});
     fs::write(
         scratch.path("store/answers/compare"),
         format!("echo '{answer}'"),
