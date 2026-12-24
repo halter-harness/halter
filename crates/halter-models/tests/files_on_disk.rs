@@ -187,6 +187,7 @@ fn the_folders_of_the_tools_move_with_their_variables() {
     ] {
         assert!(one(name).contains(&PathBuf::from(folder)), "{name}");
     }
+    assert_eq!(folders_of_models(home, |_| Some("here".into())), usual);
 }
 
 #[test]

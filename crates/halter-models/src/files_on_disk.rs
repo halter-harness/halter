@@ -44,8 +44,11 @@ pub enum FileProblem {
 }
 
 /// Where Hugging Face, LM Studio and llama.cpp keep the models of a user whose home folder is
-/// `home`. `variable` gives the value of an environment variable, as some of them can be moved.
+/// `home`. `variable` gives the value of an environment variable, as some of them can be moved to another
+/// whole path.
 pub fn folders_of_models(home: &Path, variable: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
+    // A path from the working folder could lead into the project, where commands write.
+    let variable = |name: &str| variable(name).filter(|path| path.is_absolute());
     let caches = variable("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache"));
     let of_hugging_face = variable("HF_HUB_CACHE")
         // Its older name, which Hugging Face's own library still reads.
@@ -135,9 +138,10 @@ fn holds_no_models(name: &str) -> bool {
 impl ModelOnDisk {
     fn read(files: Vec<PathBuf>) -> ModelOnDisk {
         let sizes = files.iter().filter_map(|file| fs::metadata(file).ok());
+        let sizes = sizes.map(|about| about.len());
         let headers: Result<Vec<_>, _> = files.iter().map(|file| header_of(file)).collect();
         ModelOnDisk {
-            bytes: sizes.map(|about| about.len()).sum(),
+            bytes: sizes.fold(0, u64::saturating_add),
             headers: headers.and_then(|headers| {
                 let are_all = are_all_parts(&headers);
                 are_all.then_some(headers).ok_or(FileProblem::LacksParts)
