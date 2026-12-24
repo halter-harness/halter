@@ -303,7 +303,11 @@ mod tests {
         // The narrowest window with room for whole sentences.
         for (width, is_whole) in [(75, false), (76, true)] {
             let screen = text(&drawn(&mut started(found()), width, 30, at(0)));
-            assert_eq!(screen.contains("show what Halter looked at"), is_whole, "{screen}");
+            assert_eq!(
+                screen.contains("show what Halter looked at"),
+                is_whole,
+                "{screen}"
+            );
         }
         let screen = text(&drawn(&mut started(found()), 39, 12, at(0)));
         assert!(screen.contains("Make the window bigger"), "{screen}");
