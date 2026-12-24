@@ -17,7 +17,8 @@ use crate::tool_word::ToolWord;
 /// A helper as a session is given it.
 ///
 /// Each time it is asked something, the session starts a conversation of its own for it, which
-/// knows these instructions and the question and nothing of the session's. A caller can rely on
+/// knows these instructions and the question and nothing of the session's. An advisor also gets the
+/// user's messages, the list of what ran and a diff of what changed. A caller can rely on
 /// this:
 /// - The conversation has a record of its own inside the session's folder.
 /// - Its commands run where the session's do and under the same rules, with no credential and with
@@ -27,7 +28,7 @@ use crate::tool_word::ToolWord;
 ///   snapshot before and after it, as it does for every other helper.
 /// - The user's hooks see its commands as they see the session's, and one that is switched on or off
 ///   meanwhile is so for the helper too.
-/// - It has the shell, and can't start a helper itself.
+/// - It has the shell, but for an advisor, which has no tool. None can start a helper itself.
 /// - What it spends counts toward the session's limit while it runs, and stops it there.
 /// - No command, the session's own included, gets the variable that holds its model's API key.
 #[derive(Debug, Clone)]
@@ -51,6 +52,8 @@ pub struct HelperTool {
     pub name: String,
     /// What it does, written for the model.
     pub description: String,
+    /// What its question has to hold, written for the model.
+    pub question: String,
     /// How long the helper may take for one question. The prompt's time can cut it shorter.
     pub limit: Duration,
 }
@@ -63,8 +66,7 @@ impl HelperTool {
             "properties": {
                 "question": {
                     "type": "string",
-                    "description": "Everything the helper has to know. It sees nothing of this \
-                        conversation."
+                    "description": self.question
                 }
             },
             "required": ["question"],

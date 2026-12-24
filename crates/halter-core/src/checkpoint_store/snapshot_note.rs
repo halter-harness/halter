@@ -21,6 +21,10 @@ pub struct SnapshotNote {
     /// Where nobody had looked yet. The snapshot tells nothing of it.
     #[serde(flatten)]
     pub not_known: NotKnown,
+    /// Where something may have changed since the session's last snapshot before this one, in what
+    /// that one did not know. Elsewhere, what a snapshot does not know is as a later one finds it.
+    #[serde(default, skip_serializing_if = "NotKnown::is_empty")]
+    pub changed_unknown: NotKnown,
     /// The permission bits of the stored files.
     pub modes: FileModes,
     /// Where the user's repository stood, or none when the workspace lies in none.
@@ -44,6 +48,18 @@ impl SnapshotNote {
             || reason(path).is_some()
             || iter::successors(path.folder(), WorkspacePath::folder)
                 .any(|folder| reason(&folder).is_some_and(LeftOutReason::can_be_a_folders))
+    }
+
+    /// Adds what a `later` snapshot leaves out in the places that this one did not know, and from
+    /// then on counts as not known only what neither knew.
+    pub(crate) fn learn(&mut self, later: SnapshotNote) {
+        let is_new = |path: &WorkspacePath| self.not_known.holds(path);
+        let new = later.left_out.into_iter().filter(|it| is_new(&it.path));
+        let new: Vec<_> = new.collect();
+        self.left_out.extend(new);
+        self.left_out.sort();
+        self.unnamed = self.unnamed.max(later.unnamed);
+        self.not_known = self.not_known.and(&later.not_known);
     }
 
     /// Whether something could not be read that is `folder` or lies in it.
@@ -235,6 +251,7 @@ mod tests {
             ],
             unnamed: 0,
             not_known: NotKnown::default(),
+            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,
@@ -261,6 +278,7 @@ mod tests {
             ],
             unnamed: 0,
             not_known: NotKnown::default(),
+            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,
@@ -292,6 +310,7 @@ mod tests {
             ],
             unnamed: 0,
             not_known: NotKnown::default(),
+            changed_unknown: NotKnown::default(),
             modes,
             repository: None,
             outside_rules: None,
