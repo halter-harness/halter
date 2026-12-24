@@ -292,7 +292,7 @@ pub(crate) fn private_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn sandbox_program() -> Result<SandboxProgram, String> {
+pub(crate) fn sandbox_program() -> Result<SandboxProgram, String> {
     let program = bubblewrap_program(std::env::var_os(BUBBLEWRAP_VARIABLE), SYSTEM_FOLDERS)?;
     let version = std::process::Command::new(&program)
         .arg("--version")
@@ -320,14 +320,14 @@ fn sandbox_program() -> Result<SandboxProgram, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn sandbox_program() -> Result<SandboxProgram, String> {
+pub(crate) fn sandbox_program() -> Result<SandboxProgram, String> {
     let entry = std::env::current_exe()
         .map_err(|error| format!("cannot find the halter binary: {error}"))?;
     Ok(SandboxProgram::Seatbelt { entry })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn sandbox_program() -> Result<SandboxProgram, String> {
+pub(crate) fn sandbox_program() -> Result<SandboxProgram, String> {
     Err("this system has no sandbox Halter can use".to_owned())
 }
 

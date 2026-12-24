@@ -7,9 +7,12 @@ mod api_key;
 mod client;
 mod download;
 mod error_response;
+mod file_check;
 mod hugging_face;
 mod key_check;
 mod limited_body;
+mod llama_model;
+mod llama_program;
 mod local_servers;
 mod model_download;
 mod model_file;
@@ -17,6 +20,7 @@ mod openai_compatible;
 mod openai_responses;
 mod picture_data;
 mod providers;
+mod remote_files;
 mod request_text;
 mod setup_error;
 mod sse;
@@ -31,6 +35,8 @@ pub use hugging_face::{
     RepositoryFile, SearchText,
 };
 pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
+pub use llama_model::{LlamaModel, LlamaSetup};
+pub use llama_program::{ProgramArchive, ProgramError, ProgramSource};
 pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
     local_server_at, local_servers,

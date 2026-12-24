@@ -97,7 +97,9 @@ impl ProgramSandbox {
     }
 }
 
-fn status_pipe() -> io::Result<(Receiver, io::PipeWriter)> {
+/// A pipe on which a hidden mode says how it went. No other process that starts meanwhile gets an end
+/// of it.
+pub(crate) fn status_pipe() -> io::Result<(Receiver, io::PipeWriter)> {
     // The lock guards no data, so one a panicking thread left poisoned is still sound.
     let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let (reader, writer) = io::pipe()?;

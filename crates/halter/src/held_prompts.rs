@@ -12,6 +12,13 @@ use crate::ui::item_lines::plain;
 pub(crate) enum HeldPrompts {
     /// Its key is not there.
     NoKey(MissingKey),
+    /// Halter should run it on this machine and can't.
+    DoesNotRun {
+        /// The model's id.
+        model: String,
+        /// What is in the way.
+        why: String,
+    },
     /// A policy file allows only local models, and it is none.
     NotLocal {
         /// What is known of where it runs.
@@ -20,15 +27,15 @@ pub(crate) enum HeldPrompts {
 }
 
 impl HeldPrompts {
-    /// Why the session on `model` takes no prompt, or none when it does. `no_key` is its key, when
-    /// that is nowhere. Asks the model's server when `only_local` is on, which takes seconds at most.
+    /// Why the session on `model` takes no prompt, or none when it does. `missing` is what
+    /// it had to be opened without. Asks the model's server when `only_local` is on, which takes seconds at most.
     pub(crate) fn of(
         model: &ModelSettings,
-        no_key: Option<&MissingKey>,
+        missing: Option<&HeldPrompts>,
         only_local: OnlyLocal,
     ) -> Option<HeldPrompts> {
-        match no_key {
-            Some(key) => Some(HeldPrompts::NoKey(key.clone())),
+        match missing {
+            Some(why) => Some(why.clone()),
             None => why_prompts_wait(only_local, model).map(|why| HeldPrompts::NotLocal { why }),
         }
     }
@@ -43,6 +50,9 @@ impl HeldPrompts {
                     "picks another model"
                 };
                 format!("{} has no key. /model {helps}.", plain(&key.model))
+            }
+            HeldPrompts::DoesNotRun { model, .. } => {
+                format!("{} can't run. /model says why.", plain(model))
             }
             HeldPrompts::NotLocal { why } => format!(
                 "Only local models are allowed, and {}. /model picks another.",
@@ -65,6 +75,11 @@ impl HeldPrompts {
                 };
                 format!("Nothing can be sent yet: {}. {helps}", plain(&key.why))
             }
+            HeldPrompts::DoesNotRun { model, why } => format!(
+                "Nothing can be sent yet: {} can't run, since {}. Pick another model.",
+                plain(model),
+                plain(why)
+            ),
             HeldPrompts::NotLocal { why } => format!("Nothing can be sent yet: {}.", plain(why)),
         }
     }

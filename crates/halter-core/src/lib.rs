@@ -64,6 +64,7 @@ pub mod message_file;
 pub mod meter;
 pub mod model;
 pub mod model_list;
+pub mod model_process;
 pub mod more_tools;
 pub mod network_log;
 pub mod network_use;

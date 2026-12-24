@@ -185,6 +185,7 @@ fn with_another_model(text: &str, to: &Profile, window: Option<u64>) -> Option<S
             ("id", Some(written(&model.id))),
             ("base_url", model.base_url.as_ref().map(written)),
             ("api_key_env", model.api_key_env.as_ref().map(written)),
+            ("file_sha256", model.file_sha256.as_ref().map(written)),
             ("effort", model.effort.map(written)),
             ("window_tokens", window_key.map(written)),
             ("max_output_tokens", most_output.map(written)),

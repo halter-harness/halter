@@ -39,7 +39,9 @@ impl ApiKey {
             ModelFailure::BadReply { message } => ModelFailure::BadReply {
                 message: self.hide(message),
             },
-            ModelFailure::RateLimited { .. }
+            // The program on this machine never gets a key.
+            ModelFailure::LocalModelStopped { .. }
+            | ModelFailure::RateLimited { .. }
             | ModelFailure::Overloaded
             | ModelFailure::ServerError
             | ModelFailure::ConnectionLost

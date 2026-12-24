@@ -85,11 +85,13 @@ impl KeptOutput {
     }
 
     /// What was kept, once the output has closed. A process that got away with a copy of the
-    /// pipe holds this up only a moment.
+    /// pipe holds this up only a moment. It gives the same when it is asked again.
     pub(crate) async fn end(&mut self, clock: &impl Clock) -> OutputPart {
-        tokio::select! {
-            _ = &mut self.reading => {}
-            () = clock.sleep(LAST_READ) => {}
+        if !self.reading.is_finished() {
+            tokio::select! {
+                _ = &mut self.reading => {}
+                () = clock.sleep(LAST_READ) => {}
+            }
         }
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let whole = match str::from_utf8(&kept.bytes) {
