@@ -607,10 +607,12 @@ async fn a_model_that_is_forgotten_takes_its_uses_and_its_download_along() {
         };
         note(home.path(), used).await;
     }
-    for digit in ["a", "c", "d"] {
+    for (digit, downloads_left) in [("a", 1), ("c", 0), ("d", 0)] {
         ModelList::forget_model(home.path(), &digit.repeat(64), &clock())
             .await
             .unwrap();
+        let list = ModelList::read(home.path()).unwrap();
+        assert_eq!(list.unfinished.len(), downloads_left);
     }
     let list = ModelList::read(home.path()).unwrap();
     assert_eq!(list.local, [models[1].clone()]);
