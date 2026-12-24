@@ -1,6 +1,7 @@
 //! The reviewer: a second model that answers the gate's question about a call in the person's
 //! place, what it is shown, how its reply is read, and when it stops being asked.
 
+use std::collections::HashMap;
 use std::iter;
 use std::path::Path;
 use std::time::Duration;
@@ -580,38 +581,26 @@ fn asking_prompts<'a>(lines: &'a [Line], findings: &[Finding]) -> Vec<&'a str> {
 /// The commands of the calls the reviewer denied, oldest first, on every branch of the record:
 /// a rewind takes back no denial.
 fn denied_commands(lines: &[Line]) -> Vec<String> {
-    // The calls of the last reply that have not ended. They run in their order, and a provider can
-    // give two of them one id, so an id means the first that has it.
-    let mut calls: Vec<(&str, Option<&str>)> = Vec::new();
+    let mut commands: HashMap<&str, String> = HashMap::new();
     let mut denied = Vec::new();
     for line in lines {
-        match &line.entry {
-            Entry::AssistantMessage { blocks, .. } => {
-                calls = blocks
-                    .iter()
-                    .filter_map(|block| match block {
-                        Block::ToolCall { id, input, .. } => {
-                            Some((id.as_str(), input["command"].as_str()))
-                        }
-                        Block::MalformedToolCall { id, .. } => Some((id.as_str(), None)),
-                        Block::Text { .. } => None,
-                    })
-                    .collect();
-            }
-            Entry::ToolCallFinished { call_id, .. } => {
-                if let Some(ended) = calls.iter().position(|(id, _)| id == call_id) {
-                    calls.remove(ended);
+        if let Entry::AssistantMessage { blocks, .. } = &line.entry {
+            for block in blocks {
+                if let Block::ToolCall { id, input, .. } = block
+                    && let Some(command) = input["command"].as_str()
+                {
+                    commands.insert(id, command.to_owned());
                 }
             }
-            Entry::ApprovalReviewed {
-                call_id,
-                answer: ReviewAnswer::Deny,
-                ..
-            } => {
-                let asked = calls.iter().find(|(id, _)| id == call_id);
-                denied.extend(asked.and_then(|(_, command)| command.map(str::to_owned)));
-            }
-            _ => {}
+        }
+        if let Entry::ApprovalReviewed {
+            call_id,
+            answer: ReviewAnswer::Deny,
+            ..
+        } = &line.entry
+            && let Some(command) = commands.get(call_id.as_str())
+        {
+            denied.push(command.clone());
         }
     }
     denied
@@ -709,44 +698,6 @@ mod tests {
             backend: None,
             provider_content: Box::new(provider_content),
         }
-    }
-
-    #[test]
-    fn a_denial_is_of_the_call_it_was_about_when_a_reply_gives_calls_one_id() {
-        let mut reply = asked_to_run("call_1", "terraform destroy");
-        let Entry::AssistantMessage { blocks, .. } = &mut reply else {
-            panic!("it is a reply");
-        };
-        blocks.push(Block::MalformedToolCall {
-            id: "call_1".to_owned(),
-            name: "shell".to_owned(),
-            arguments: "{".to_owned(),
-            error: "it ends too early".to_owned(),
-        });
-        blocks.extend(
-            ["npm run dev", "publish --all"].map(|command| Block::ToolCall {
-                id: "call_1".to_owned(),
-                name: "shell".to_owned(),
-                input: serde_json::json!({ "command": command }),
-            }),
-        );
-        let ended = || {
-            serde_json::from_value(serde_json::json!({
-                "type": "tool_call_finished", "call_id": "call_1", "status": "completed",
-                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
-            }))
-            .expect("the line is one of a record")
-        };
-        let deny = || reviewed("call_1", ReviewAnswer::Deny);
-        let entries = [reply, deny(), ended(), ended(), ended(), deny()];
-        let lines: Vec<Line> = (0..)
-            .zip(entries)
-            .map(|(seq, entry)| line(seq, entry))
-            .collect();
-        assert_eq!(
-            denied_commands(&lines),
-            ["terraform destroy", "publish --all"]
-        );
     }
 
     #[test]
