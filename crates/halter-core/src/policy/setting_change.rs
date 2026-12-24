@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::clock::Clock;
 use crate::file_lock::FileLock;
+use crate::file_swap::{FileSwap, SwapError};
 use crate::policy::changed_text::{ProjectFolder, changed_text};
-use crate::policy::file_swap::{FileSwap, SwapError};
 use crate::policy::{LARGEST_FILE, Policy, PolicyError, policy_with, read_file, too_large};
 use crate::sandbox::changeable_link::follow_unchangeable;
 use crate::tool_word::ToolWord;

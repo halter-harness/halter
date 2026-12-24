@@ -1,6 +1,5 @@
 //! Finds the models that the open session can change to, from what is on this machine.
 
-use std::path::Path;
 use std::time::Duration;
 
 use halter_core::changed_profile::profiles_so_far;
@@ -14,10 +13,12 @@ use halter_models::{KNOWN_PROVIDERS, KnownProvider, LocalServer, USUAL_PORTS, lo
 use jiff::Timestamp;
 use tokio::runtime::Handle;
 
-use crate::halter_home::halter_home;
+use crate::halter_home::{ProfilePlace, halter_home};
 use crate::local_models::program_name;
 use crate::model_catalog::listed_model;
-use crate::model_choices::{KeyPlace, ModelChoices, Sources, WithKey, model_choices};
+use crate::model_choices::{
+    KeyPlace, ModelChoices, OfNewSessions, Sources, WithKey, model_choices,
+};
 use crate::price_list;
 use crate::run::utc_day;
 use crate::stored_keys::stored_keys;
@@ -54,7 +55,7 @@ pub(crate) struct FoundServer {
 }
 
 /// What the session of `lines` can change to, and a sentence on what could not be read, if
-/// anything. `setting` is its sandbox, and `profile_file` is where new sessions have theirs from.
+/// anything. `setting` is its sandbox, and `profile` is where new sessions have theirs from.
 ///
 /// It looks at the key variables of the providers Halter knows, its stored keys, the price lists
 /// it kept, and the usual ports of model servers and those the user added. Nothing leaves this
@@ -63,7 +64,7 @@ pub(crate) fn models_here(
     runtime: &Handle,
     lines: &[Line],
     setting: SandboxSetting,
-    profile_file: Option<&Path>,
+    profile: Option<&ProfilePlace>,
     now: Timestamp,
 ) -> (ModelChoices, Option<String>) {
     let mut problem = None;
@@ -104,8 +105,8 @@ pub(crate) fn models_here(
     });
     let providers: Vec<WithKey> = providers.collect();
     // One that can't be read stops the next new session, which says what is wrong with it.
-    let of_new_sessions = profile_file
-        .and_then(|file| std::fs::read_to_string(file).ok())
+    let of_new_sessions = profile
+        .and_then(|place| std::fs::read_to_string(place.path()).ok())
         .and_then(|text| Profile::from_toml(&text).ok());
     let session: Vec<_> = profiles_so_far(lines).collect();
     let today = utc_day(now);
@@ -121,6 +122,12 @@ pub(crate) fn models_here(
     };
     let mut choices = model_choices(&sources, &today);
     choices.looked = looked(&providers, &servers, &choices, &ports);
+    if let Some(flag) = profile.and_then(ProfilePlace::flag) {
+        choices = choices.with_nothing_saved(flag);
+    } else {
+        let model = of_new_sessions.map(|profile| profile.model);
+        choices.of_new_sessions = OfNewSessions::Saved(model);
+    }
     (choices, problem)
 }
 

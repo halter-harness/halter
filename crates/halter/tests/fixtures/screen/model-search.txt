@@ -23,8 +23,8 @@
 
 
 
-
-      return   use this model in this session
+      return   use this model, here and in new sessions
+      ↓        go to the list, where s uses a model in this session only
       ← →      change the reasoning effort
 
    esc clear the search                                      context ━━━━━━━━ 0.3%   cost $0.0041

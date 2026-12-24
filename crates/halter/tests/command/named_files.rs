@@ -6,6 +6,7 @@ use std::os::unix::fs::symlink;
 use halter_core::event::Entry;
 use halter_core::message_file::{MessageFile, MessageFileKind};
 
+use crate::model_change;
 use crate::model_server::{ModelServer, text};
 use crate::scratch::Scratch;
 use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
@@ -91,7 +92,7 @@ fn a_name_typed_to_its_end_goes_with_the_message_that_waits_for_it() {
     set_policy(&scratch, "[search]\nenabled = false");
     let outside = scratch.path().join("outside.png");
     fs::write(&outside, RED_PIXEL).unwrap();
-    let mut halter = OnTerminal::start(&scratch);
+    let mut halter = model_change::start(&scratch, &[], &[]);
     halter.written.wait_for("or @ to add a file");
 
     halter.press(&format!(
