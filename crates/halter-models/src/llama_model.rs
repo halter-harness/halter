@@ -16,6 +16,7 @@ use halter_core::model::{
 };
 use halter_core::model_list::{LocalModel, ModelList};
 use halter_core::model_process::{ModelProcess, ModelRun};
+use halter_core::model_socket::ModelSocket;
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use reqwest::StatusCode;
 use tokio::sync::Semaphore;
@@ -104,7 +105,8 @@ impl LlamaSetup {
         // What an earlier run left there, its socket included.
         empty(folder).map_err(failed)?;
         let run = self.run(&program).map_err(failed)?;
-        let model = OpenaiCompatibleModel::on_socket(&self.model.id, &run.socket())
+        let socket = run.way_to_the_socket().map_err(failed)?;
+        let model = OpenaiCompatibleModel::on_socket(&self.model.id, socket.path())
             .map_err(|error| stopped(error.to_string()))?;
         // The list of models is there, and it is nothing the program may read.
         let outside = ModelList::file_in(&self.home);
@@ -112,6 +114,7 @@ impl LlamaSetup {
         Ok(Running {
             process: process.map_err(|error| stopped(error.to_string()))?,
             model,
+            socket,
             is_ready: false,
             _lock: lock,
         })
@@ -178,6 +181,8 @@ struct State {
 struct Running {
     process: ModelProcess,
     model: OpenaiCompatibleModel,
+    /// What `model` reaches the program by.
+    socket: ModelSocket,
     /// Whether it has read its model.
     is_ready: bool,
     /// Held as long as the program runs. It comes last, so the program is told to end first.
@@ -222,12 +227,13 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
             let Running {
                 process,
                 model,
+                socket,
                 is_ready,
                 ..
             } = running;
             let answer = async {
                 if !*is_ready {
-                    self.wait_until_ready().await?;
+                    self.wait_until_ready(socket).await?;
                     *is_ready = true;
                 }
                 model.call(request, deltas).await
@@ -306,10 +312,9 @@ impl<C: Clock + Clone + 'static> LlamaModel<C> {
         })
     }
 
-    /// Waits until the program says that it has read its model.
-    async fn wait_until_ready(&self) -> Result<(), ModelFailure> {
-        let socket = self.setup.folder().join(ModelRun::SOCKET);
-        let client = socket_client(&socket).map_err(|error| stopped(error.to_string()))?;
+    /// Waits until the program that listens on `socket` says that it has read its model.
+    async fn wait_until_ready(&self, socket: &ModelSocket) -> Result<(), ModelFailure> {
+        let client = socket_client(socket.path()).map_err(|error| stopped(error.to_string()))?;
         let ready = async {
             loop {
                 let asked = client.get("http://localhost/health").send().await;

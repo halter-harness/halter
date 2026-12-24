@@ -510,8 +510,21 @@ struct CommonArgs {
     /// A plain log for a person, or one JSON event per line.
     #[arg(long, value_enum, default_value_t = OutputForm::Text)]
     output: OutputForm,
+    /// A command that tells good work from bad, such as "make test". Halter runs it before the
+    /// work and each time the model says it is done, and sends a failure back up to 3 times.
+    /// Only an exit code of 0 is a pass. It runs several times, so it must be safe to repeat
+    #[arg(long, value_name = "CMD", value_parser = check_command)]
+    check: Option<String>,
     #[command(flatten)]
     caps: CapArgs,
+}
+
+/// Reads the value of `--check`.
+fn check_command(text: &str) -> Result<String, &'static str> {
+    if text.trim().is_empty() {
+        return Err("it names no command");
+    }
+    Ok(text.to_owned())
 }
 
 /// The most model calls a prompt may make when neither the flag nor the profile says. In 603

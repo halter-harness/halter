@@ -5,6 +5,7 @@
 //! The script needs perl in its sandbox, which only Linux's lets a test add.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -290,6 +291,20 @@ fn end_the_program(scratch: &Scratch) {
         .arg(format!("^/usr/bin/perl .*{}", socket.display()))
         .status();
     assert!(ended.expect("pkill starts").success());
+}
+
+#[tokio::test]
+async fn a_model_also_runs_under_a_home_folder_with_a_long_path() {
+    let scratch = Scratch::for_a_socket();
+    let mut setup = set_up(&scratch, "serve");
+    let deep = scratch.path("home").join("d".repeat(120));
+    fs::rename(home(&scratch), &deep).unwrap();
+    symlink(&deep, home(&scratch)).unwrap();
+    setup.home = deep;
+    let clock = clock();
+    let model = LlamaModel::new(setup, clock.clone());
+    let reply = ask(&model, &clock, &scratch).await;
+    assert_eq!(reply.unwrap(), "example-8b 65536 none");
 }
 
 #[tokio::test]
