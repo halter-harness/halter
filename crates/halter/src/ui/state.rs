@@ -6829,6 +6829,7 @@ mod tests {
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }

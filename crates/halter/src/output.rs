@@ -109,6 +109,7 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. },
             ) => return Ok(()),
         };

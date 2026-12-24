@@ -281,6 +281,7 @@ impl Running {
                     | Event::RewindPreview { .. }
                     | Event::RewindDifferences { .. }
                     | Event::Changes(_)
+                    | Event::NotesDone
                     | Event::RewindRefused { .. } => None,
                 })
                 .collect();
@@ -2461,6 +2462,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
             | Event::RewindPreview { .. }
             | Event::RewindDifferences { .. }
             | Event::Changes(_)
+            | Event::NotesDone
             | Event::RewindRefused { .. } => {}
         }
     }
@@ -2494,6 +2496,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. } => {}
             }
         }
