@@ -1,6 +1,6 @@
 # Open models on your machine
 
-Halter can download an open model from Hugging Face and run it itself, so nothing of your project leaves your machine and a call costs nothing. This works on a Mac with Apple silicon and on Linux with an x86-64 processor, where a graphics card is used through Vulkan. Elsewhere, or when you already run Ollama or LM Studio, use [a model server](../README.md#changing-the-model).
+Halter can download an open model from Hugging Face and run it itself. Your conversation with it stays on your machine, and a call costs nothing. This works on a Mac with Apple silicon and on Linux with an x86-64 processor, where a graphics card is used through Vulkan. Elsewhere, or when you already run Ollama or LM Studio, use [a model server](../README.md#changing-the-model).
 
 ## Get one
 
@@ -8,7 +8,7 @@ Type `/model` and pick `Download an open model`.
 
 The first page lists models that were tested with Halter and says whether each one fits your memory. `/` searches Hugging Face, or takes a link that you paste. Only files in the GGUF format are offered, since those hold numbers and settings and no program.
 
-The next page shows what you would get before anything is downloaded: who made and uploaded it, its size, the memory it takes, its context window and its licence. Return starts the download, and you can go on working meanwhile. It leaves 10 GB of your disk free. One that was stopped goes on where it was, from the same page. When a model asks you to accept terms, accept them on its page and add a Hugging Face key, which goes to huggingface.co alone.
+The next page shows what you would get before anything is downloaded: who made and uploaded it, its size, the memory it takes, its context window and its licence. Return starts the download, and you can go on working meanwhile. It leaves 10 GB of your disk free. One that was stopped goes on where it was, from the same page. When a model asks you to accept terms, accept them on its page and add a Hugging Face key. A download sends that key to huggingface.co and to no other server.
 
 The same without the terminal UI:
 
@@ -24,9 +24,9 @@ halter models remove NAME          # deletes a download, and only forgets a file
 
 ## What Halter checks
 
-- **The whole file** has the SHA-256 checksum that its page gave when you said yes. A file that changed since is not used.
+- **The whole file** has the SHA-256 checksum that its page gave when you said yes. A file whose size or date changed later is checked again, and not used when it is another one.
 - **Its header** is read before the download. A file with bytes after the model's data, or with sizes that can't be, is refused.
-- **Its chat template** is the text that a model file puts around each message, so a changed one could give the model orders in your name. Halter uses the template of a file that a known uploader made from a known maker's model, or the maker's own when the page names their model. For any other, you read it first.
+- **Its chat template** is the text that a model file puts around each message, so a changed one could give the model orders in your name. Halter uses the file's own when it comes from a maker or an uploader it knows and was made from a model of one, and the maker's own when the page names their model. For any other, you read it first.
 - **Whether it can call tools**, with a short test after the download that also measures its speed. A model that can't is no use to Halter, and is not started.
 
 A name on Hugging Face proves nothing: `Made by` says what the uploader claims. No check can tell what a model learned, so the sandbox and Halter's questions hold for an open model as for any other.
@@ -39,4 +39,8 @@ A model takes about as much memory as its file, and more for a long conversation
 
 A Mac stays awake while a prompt or a download runs, unless you close the lid. The screen can go dark.
 
-To make sure that no session uses a hosted model, set `local_only = true` under `[rules]` in `~/.halter/policy.toml`, or switch it on in `/settings`.
+## What can still leave your machine
+
+A model of your own keeps the conversation with it here. Other things still send what they need: web search, a hosted model that you chose as the reviewer, MCP servers, and commands that reach a host you approved.
+
+`local_only = true` under `[rules]` in `~/.halter/policy.toml`, or its row in `/settings`, allows only models that run on this machine, for the reviewer too, and switches web search off. Halter can't see whether another server on your machine, such as a proxy, passes the conversation on. MCP servers and commands still reach the hosts you approved.

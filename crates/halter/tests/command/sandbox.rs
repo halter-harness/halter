@@ -988,11 +988,17 @@ fn a_command_reaches_neither_the_stored_keys_nor_a_model_that_halter_runs() {
             tool_call("call_1", "shell", &json!({"command": probe})),
             text("Done."),
         ]);
-        let scratch = Scratch::new(&server.base_url);
+        // On the disk, since on Linux a command sees nothing of `/dev/shm` whatever is hidden.
+        let scratch = Scratch::on_disk(&server.base_url);
         store_a_key_for("http://127.0.0.1:9/v1", &scratch);
-        let runs = scratch.path().join("home/.halter/llama.cpp/run");
+        let home = scratch.path().join("home/.halter");
+        fs::write(home.join("policy.toml"), "[checkpoints]\nenabled = false\n").unwrap();
+        let runs = home.join("llama.cpp/run");
         fs::create_dir_all(&runs).unwrap();
-        let _model = UnixListener::bind(runs.join("model.sock")).unwrap();
+        // Bound under a shorter path first, as macOS takes at most 103 bytes in its address.
+        let short = scratch.path().join("s");
+        let _model = UnixListener::bind(&short).unwrap();
+        fs::rename(&short, runs.join("model.sock")).unwrap();
         let run = output(scratch.run(TASK, &["--sandbox", setting]));
         assert_eq!(run.status.code(), Some(0), "{run:?}");
 
