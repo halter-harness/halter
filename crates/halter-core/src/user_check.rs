@@ -257,13 +257,13 @@ pub(crate) fn check_set_message(command: &str, first: &CheckRun<'_>) -> String {
         .replace("{command}", command)
 }
 
-/// The jobs that were cut off since the check ran to its end the time before last, so that the last
-/// run was the first without them. One whose command was started again since is left out.
-pub(crate) fn cut_off_before_last_run(lines: &[Line]) -> Vec<String> {
+/// The jobs of the conversation as it is now that were cut off and that no message about a failed
+/// check has named yet. A check that passed did without them, and one whose command was started
+/// again runs, so those are left out.
+pub(crate) fn untold_cut_off_jobs(lines: &[Line]) -> Vec<String> {
     let mut commands = BTreeMap::new();
     let mut cut_off = BTreeMap::new();
-    let mut before_last_run = BTreeMap::new();
-    for line in lines {
+    for line in active_path(lines) {
         match &line.entry {
             Entry::JobStarted { job, command, .. } => {
                 commands.insert(*job, command.trim());
@@ -280,13 +280,15 @@ pub(crate) fn cut_off_before_last_run(lines: &[Line]) -> Vec<String> {
             }
             Entry::CheckFinished {
                 status, exit_code, ..
-            } if verdict(*status, *exit_code) != Verdict::NotRun => {
-                before_last_run = std::mem::take(&mut cut_off);
-            }
+            } if verdict(*status, *exit_code) == Verdict::Passed => cut_off.clear(),
+            Entry::GuardMessage {
+                guard: Guard::Check,
+                ..
+            } => cut_off.clear(),
             _ => {}
         }
     }
-    let jobs = before_last_run.into_iter();
+    let jobs = cut_off.into_iter();
     jobs.map(|(job, command)| named(job, command)).collect()
 }
 
@@ -408,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_was_cut_off_is_named_for_the_first_run_after_it() {
+    fn a_job_that_was_cut_off_is_named_until_the_model_was_told_or_the_check_passed() {
         let started = |job: u32, command: &str| {
             json!({"type": "job_started", "job": job, "call_id": "c", "command": command,
                 "ports": [], "output_file": "outputs/job.txt"})
@@ -421,29 +423,36 @@ mod tests {
             json!({"type": "check_finished", "status": "completed", "output": "",
                 "exit_code": code, "duration_ms": 1, "bytes_left_out": 0})
         };
-        let server = [started(1, "npm run dev"), started(2, "make watch")];
+        let told = |guard: &str| json!({"type": "guard_message", "prompt": 1, "guard": guard, "text": "It failed."});
+        let jobs = [started(1, "npm run dev"), started(2, "make watch")];
         let cut = [ended(1, "cut_off"), ended(2, "cut_off")];
         let both = ["job 1 (npm run dev)", "job 2 (make watch)"].as_slice();
         let cases = [
-            (vec![ran(1)], &[][..]),
-            (cut.to_vec(), &[]),
-            ([cut.to_vec(), vec![ran(1)]].concat(), both),
-            // The run before could not start, so it told nobody anything.
-            ([cut.to_vec(), vec![ran(127), ran(1)]].concat(), both),
-            ([cut.to_vec(), vec![ran(1), ran(1)]].concat(), &[]),
+            (vec![], vec![ran(1)], &[][..]),
+            (cut.to_vec(), vec![ran(1)], both),
+            // The model reads of the first run without what it gave.
+            (cut.to_vec(), vec![ran(1), told("check_set"), ran(1)], both),
+            (cut.to_vec(), vec![ran(1), told("check"), ran(1)], &[]),
+            (cut.to_vec(), vec![ran(0), ran(1)], &[]),
             (
-                [cut.to_vec(), vec![started(3, "npm run dev\n"), ran(1)]].concat(),
+                cut.to_vec(),
+                vec![started(3, "npm run dev\n"), ran(1)],
                 &both[1..],
             ),
             (
-                vec![ended(1, "stopped_by_model"), ended(2, "cut_off"), ran(1)],
+                vec![ended(1, "stopped_by_model"), ended(2, "cut_off")],
+                vec![ran(1)],
                 &both[1..],
             ),
         ];
-        for (then, named) in cases {
-            let lines = in_a_prompt(&[server.to_vec(), then].concat());
-            assert_eq!(cut_off_before_last_run(&lines), named, "{lines:?}");
+        for (ends, then, named) in cases {
+            let lines = in_a_prompt(&[jobs.to_vec(), ends, then].concat());
+            assert_eq!(untold_cut_off_jobs(&lines), named, "{lines:?}");
         }
+
+        let mut rewound = in_a_prompt(&[jobs.to_vec(), cut.to_vec(), vec![ran(1)]].concat());
+        rewound.last_mut().unwrap().parent = Some(1);
+        assert_eq!(untold_cut_off_jobs(&rewound), Vec::<String>::new());
     }
 
     #[test]

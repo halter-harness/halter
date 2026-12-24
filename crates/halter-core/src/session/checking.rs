@@ -11,8 +11,8 @@ use crate::event::{CheckSetting, SessionChange};
 use crate::model::ModelClient;
 use crate::user_check::{
     CheckRun, MOST_ROUNDS, Verdict, check_failed_message, check_now, check_set_message,
-    cut_off_before_last_run, left_running_at, may_have_changed_files, rounds, run_after_last_reply,
-    run_since_it_was_set, untold_check,
+    left_running_at, may_have_changed_files, rounds, run_after_last_reply, run_since_it_was_set,
+    untold_check, untold_cut_off_jobs,
 };
 
 /// How long a run of the check may take when the prompt has more time left.
@@ -87,7 +87,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Ok(Some(EndReason::CheckFailed))
                 }
                 Verdict::Failed => {
-                    let cut_off = cut_off_before_last_run(&self.log.lines);
+                    let cut_off = untold_cut_off_jobs(&self.log.lines);
                     let text = check_failed_message(&command, &run, &cut_off);
                     self.tell_of_check(Guard::Check, text).await?;
                     Ok(None)
