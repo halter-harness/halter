@@ -428,6 +428,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn last_words_that_the_file_does_not_get_make_it_incomplete() {
+        for (last, whole) in [("", true), ("the error\n", false)] {
+            let session = Session::new();
+            let mut printer = session.printer(OutputLimits::DEFAULT);
+            let output = printer.output();
+            printer.push(b"up\n").await;
+            printer.push_last(last.as_bytes());
+            printer.finish().await;
+            assert_eq!(output.take_unseen().text, format!("up\n{last}"));
+            assert_eq!(output.incomplete().is_none(), whole, "{last:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_character_that_arrives_in_two_parts_is_shown_whole() {
         let session = Session::new();
         let mut printer = session.printer(OutputLimits::DEFAULT);
