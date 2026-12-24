@@ -7,14 +7,15 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::fd::RawFd;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::fd::{AsFd, RawFd};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::Args;
 use halter_core::sandbox::pause_pipes::{GO_ON, PAUSE, PAUSE_LIMIT, PauseAnswer};
+use nix::errno::Errno;
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
@@ -52,23 +53,75 @@ pub(crate) struct PauseNumbers {
 
 /// The pipes, open in this process alone.
 pub(crate) struct PausePipes {
-    requests: File,
+    requests: Arc<Requests>,
     answers: File,
-    pausing: Pausing,
 }
 
-/// Whether everything else in the sandbox is stopped now, or is being stopped.
-#[derive(Clone, Default)]
-pub(crate) struct Pausing(Arc<AtomicBool>);
+/// What Halter asks for, and how far it is done.
+pub(crate) struct Requests {
+    pipe: File,
+    // Held from the reading of a request until what it changes shows here. So whoever holds it sees
+    // each request either in the pipe or in this.
+    phase: Mutex<Phase>,
+}
 
-impl Pausing {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn is_on(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+/// Where the pauses stand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Everything runs.
+    Off,
+    /// A pause begins or ends.
+    Changing,
+    /// Everything else in the sandbox is stopped.
+    On,
+}
+
+impl Requests {
+    /// Waits for the next request, or gives none once Halter has closed the pipe.
+    fn next(&self) -> Option<u8> {
+        while self.wait(PollTimeout::NONE) == Err(Errno::EINTR) {}
+        let mut phase = self.phase();
+        let mut request = [0];
+        (&self.pipe).read_exact(&mut request).ok()?;
+        if matches!(request[0], PAUSE | GO_ON) {
+            *phase = Phase::Changing;
+        }
+        Some(request[0])
     }
 
-    fn set(&self, is_on: bool) {
-        self.0.store(is_on, Ordering::SeqCst);
+    /// Whether Halter has asked for something that nobody has read, or has closed the pipe.
+    fn is_waiting(&self) -> bool {
+        self.wait(PollTimeout::ZERO) == Ok(true)
+    }
+
+    /// Waits for a request or the end of the pipe, for at most `time`, and says whether one is there.
+    fn wait(&self, time: PollTimeout) -> Result<bool, Errno> {
+        let mut pipe = [PollFd::new(self.pipe.as_fd(), PollFlags::POLLIN)];
+        Ok(poll(&mut pipe, time)? > 0)
+    }
+
+    fn phase(&self) -> MutexGuard<'_, Phase> {
+        // The phase is one value, so one a panicking thread left poisoned is still sound.
+        self.phase.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether everything is paused and Halter has not asked for the end of that. A pause that is
+    /// beginning or ending gets `limit` to do so first.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn keep_everything_paused(&self, limit: Duration) -> bool {
+        // This runs in its own process, outside the clock Halter passes around.
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            let phase = self.phase();
+            match *phase {
+                Phase::Off => return false,
+                Phase::On if !self.is_waiting() => return true,
+                Phase::On | Phase::Changing => {}
+            }
+            drop(phase);
+            thread::sleep(BETWEEN_LOOKS);
+        }
+        false
     }
 }
 
@@ -81,9 +134,11 @@ impl PauseNumbers {
             return Ok(None);
         };
         Ok(Some(PausePipes {
-            requests: take_pipe(requests, OpenOptions::new().read(true))?,
+            requests: Arc::new(Requests {
+                pipe: take_pipe(requests, OpenOptions::new().read(true))?,
+                phase: Mutex::new(Phase::Off),
+            }),
             answers: take_pipe(answers, OpenOptions::new().write(true))?,
-            pausing: Pausing::default(),
         }))
     }
 }
@@ -92,31 +147,30 @@ impl PausePipes {
     /// The numbers of the open files.
     #[cfg(target_os = "linux")]
     pub(crate) fn numbers(&self) -> [RawFd; 2] {
-        [self.requests.as_raw_fd(), self.answers.as_raw_fd()]
+        [self.requests.pipe.as_raw_fd(), self.answers.as_raw_fd()]
     }
 
-    /// Where to see whether a pause is on.
+    /// Where to see how far the pauses are.
     #[cfg(target_os = "macos")]
-    pub(crate) fn pausing(&self) -> Pausing {
-        self.pausing.clone()
+    pub(crate) fn requests(&self) -> Arc<Requests> {
+        Arc::clone(&self.requests)
     }
 
     /// Does what Halter asks for over the pipes until it closes them. Then everything goes on.
     pub(crate) fn serve(mut self) {
         let mut pause: Option<Pause> = None;
-        let mut request = [0];
-        while self.requests.read_exact(&mut request).is_ok() {
-            match request[0] {
+        while let Some(request) = self.requests.next() {
+            match request {
                 PAUSE => {
                     pause.take().into_iter().for_each(Pause::end);
-                    self.pausing.set(true);
-                    let answer = match Pause::begin() {
+                    let answer = match Pause::begin(&self.requests) {
                         Ok(begun) => {
                             pause = Some(begun);
+                            *self.requests.phase() = Phase::On;
                             PauseAnswer::Paused
                         }
                         Err(why_not) => {
-                            self.pausing.set(false);
+                            *self.requests.phase() = Phase::Off;
                             why_not
                         }
                     };
@@ -126,12 +180,13 @@ impl PausePipes {
                 }
                 GO_ON => {
                     pause.take().into_iter().for_each(Pause::end);
-                    self.pausing.set(false);
+                    *self.requests.phase() = Phase::Off;
                 }
                 _ => {}
             }
         }
         pause.take().into_iter().for_each(Pause::end);
+        *self.requests.phase() = Phase::Off;
     }
 }
 
@@ -144,8 +199,8 @@ struct Pause {
 
 impl Pause {
     /// Stops every other process, or fails with the answer for Halter when one did not stop in time
-    /// or can't be held. Then all go on.
-    fn begin() -> Result<Pause, PauseAnswer> {
+    /// or can't be held, and when another of the `requests` waits. Then all go on.
+    fn begin(requests: &Requests) -> Result<Pause, PauseAnswer> {
         // This runs in its own process, outside the clock Halter passes around.
         let end = Instant::now() + PAUSE_LIMIT;
         let seen = others().map_err(|_| PauseAnswer::NotPaused)?;
@@ -154,12 +209,12 @@ impl Pause {
             .filter(|other| other.state == State::Stopped);
         let stopped_before: Vec<Pid> = stopped.map(|other| other.pid).collect();
         let mut time = FIRST_TRY;
-        while Instant::now() < end {
+        while Instant::now() < end && !requests.is_waiting() {
             let mut pause = Pause {
                 stopped_before: stopped_before.clone(),
                 holds: Holds::default(),
             };
-            let stopped = pause.stop_everything(end.min(Instant::now() + time));
+            let stopped = pause.stop_everything(end.min(Instant::now() + time), requests);
             if stopped == PauseAnswer::Paused {
                 return Ok(pause);
             }
@@ -177,11 +232,11 @@ impl Pause {
     }
 
     /// Stops every other process, and gives the answer for Halter: whether they all did before
-    /// `end`, or why not.
-    fn stop_everything(&mut self, end: Instant) -> PauseAnswer {
+    /// `end` and before another of the `requests` came, or why not.
+    fn stop_everything(&mut self, end: Instant, requests: &Requests) -> PauseAnswer {
         let mut seen_still = None;
         let mut answer = PauseAnswer::NotPaused;
-        while Instant::now() < end {
+        while Instant::now() < end && !requests.is_waiting() {
             // One that can't be seen may run.
             let kept = others().map(|now| {
                 if now.iter().any(|other| other.state == State::Running) {

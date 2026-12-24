@@ -77,8 +77,9 @@ impl Holds {
                     }
                     // It is held already when a thread beside it was not.
                     Err(Errno::EPERM) if self.0.contains(&thread) => {}
-                    Err(Errno::EPERM | Errno::ENOSYS) => kept = Kept::Refused,
-                    // It has ended.
+                    Err(Errno::ENOSYS) => kept = Kept::Refused,
+                    Err(Errno::EPERM) if is_free(thread) => kept = Kept::Refused,
+                    // It has ended, or another process holds it.
                     Err(_) => {}
                 }
             }
@@ -105,6 +106,16 @@ impl Holds {
             });
             thread::sleep(BETWEEN_LOOKS);
         }
+    }
+}
+
+/// Whether the thread with this number runs on and nobody holds it, as far as anybody can tell.
+fn is_free(thread: i32) -> bool {
+    match fs::read_to_string(format!("/proc/{thread}/status")) {
+        Ok(status) => {
+            status.lines().any(|line| line == "TracerPid:\t0") && !thread_has_ended(thread)
+        }
+        Err(error) => !has_ended(&error),
     }
 }
 
@@ -180,6 +191,35 @@ mod tests {
         assert!(matches!(kept, Kept::NotYet));
         assert!(was_held);
         assert!(!is_held_still);
+    }
+
+    #[test]
+    fn a_process_that_ended_or_that_another_one_holds_is_not_refused() {
+        let state = State::Stopped;
+        let mut ended = Command::new("true").spawn().unwrap();
+        let ended_pid = Pid::from_raw(i32::try_from(ended.id()).unwrap());
+        while !thread_has_ended(ended_pid.as_raw()) {
+            thread::yield_now();
+        }
+        let mut held = Command::new("sleep").arg("1000").spawn().unwrap();
+        let held_pid = Pid::from_raw(i32::try_from(held.id()).unwrap());
+        let mut other = Holds::default();
+        other.keep_stopped(&[Other {
+            pid: held_pid,
+            state,
+        }]);
+
+        // Each thread holds for itself, so this one finds the other's process held.
+        let kept = thread::spawn(move || {
+            [ended_pid, held_pid].map(|pid| Holds::default().keep_stopped(&[Other { pid, state }]))
+        })
+        .join()
+        .unwrap();
+        held.kill().unwrap();
+        held.wait().unwrap();
+        ended.wait().unwrap();
+
+        assert!(kept.iter().all(|kept| matches!(kept, Kept::NotYet)));
     }
 
     #[test]
