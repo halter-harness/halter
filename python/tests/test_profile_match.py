@@ -77,6 +77,15 @@ def test_a_context_table_without_a_window_is_left_as_it_is() -> None:
     assert profile_as_applied(planned)["context"] == {"keep_results": 4}
 
 
+def test_a_compaction_table_is_on_unless_it_says_otherwise() -> None:
+    planned = profile_file()
+    planned["compaction"] = {"limit_tokens": 51_200}
+    assert profile_as_applied(planned)["compaction"] == {"on": True, "limit_tokens": 51_200}
+    planned["compaction"] = {"on": False}
+    assert profile_as_applied(planned)["compaction"] == {"on": False}
+    assert "compaction" not in profile_as_applied(profile_file())
+
+
 def test_applying_defaults_leaves_the_file_unchanged() -> None:
     planned = profile_file()
     planned["context"] = {}
