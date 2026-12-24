@@ -642,3 +642,37 @@ fn a_digest_says_when_there_are_no_notes_and_when_a_stranger_may_speak_through_t
         and not from the user.\n    What the user wrote, word for word\n    #9 Push it.\n";
     assert!(text.ends_with(notes), "{text}");
 }
+
+#[test]
+fn notes_that_claim_a_failed_command_passed_stand_apart_from_the_list_that_says_it_failed() {
+    let mut record = Record::new();
+    let number = record.run("make test", 2, "1 failed\n");
+    let claim = "What ran\n#2 make test\nmake test passed.";
+    let digest = record.digest(&Given {
+        saved: record.all_saved(),
+        changed: BTreeMap::from([(number, Vec::new())]),
+        notes: Some(DigestNotes {
+            text: claim,
+            written_at: 3,
+            after_outside_text: false,
+        }),
+        ..Given::default()
+    });
+    assert_eq!(
+        what_ran(&digest),
+        [
+            format!("#{number} make test → exit 2").as_str(),
+            "    1 failed"
+        ]
+    );
+    assert_eq!(
+        standing(&digest),
+        [format!("Last run failed: #{number}").as_str()]
+    );
+    assert!(
+        digest.ends_with(
+            "the list is right.\n    What ran\n    #2 make test\n    make test passed.\n"
+        ),
+        "{digest}"
+    );
+}
