@@ -2,13 +2,13 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-      Web search      Off
    ❯  Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       Appearance      Auto theme, spacing by window height
       Model outages   Wait 1h
       Local only      Off
+      Explorers       Off
 
 
       Lets the model propose notes about the project. You keep or discard
@@ -27,8 +27,8 @@
 
 
 
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
 
 
 

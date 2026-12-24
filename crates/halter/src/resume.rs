@@ -270,6 +270,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         sandbox,
         &credentials,
         &mut stopped,
+        &model,
         &person,
     )?;
     let setup = ResumeSetup {

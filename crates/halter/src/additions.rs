@@ -1,8 +1,7 @@
-//! What an open session can be given though it started without it: the web search, proposed notes
-//! or an MCP server.
+//! What an open session can be given though it started without it: the web search, proposed notes,
+//! explorers or an MCP server.
 
 use crate::adapter::{Adapter, ForSession};
-use halter_core::changed_profile::profile_now;
 use halter_core::reviewer::Reviewer;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -21,6 +20,7 @@ use halter_core::session::SessionError;
 
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::explorer_setup::explorer;
 use crate::mcp_servers::servers_to_add;
 use crate::note_proposals::note_proposals;
 use crate::os_sandbox::remove_session_temp;
@@ -39,6 +39,8 @@ pub(crate) enum Addition {
     WebSearch,
     /// The tool with which the model proposes notes.
     ProposedNotes,
+    /// The tool with which the model asks explorers.
+    Explorers,
     /// The MCP server of this name.
     Server(String),
 }
@@ -49,6 +51,7 @@ impl Addition {
         match self {
             Addition::WebSearch => "the web search",
             Addition::ProposedNotes => "proposed notes",
+            Addition::Explorers => "explorers",
             Addition::Server(name) => name,
         }
     }
@@ -88,19 +91,20 @@ pub(crate) fn check(
         when_asked,
         |policy, sandbox, reviewer| {
             let person = &PersonAt::Terminal;
-            if let Some(now) = profile_now(&lines) {
-                let session = ForSession::of(session_id, setting_of(sandbox));
-                Adapter::for_a_person(&now.model, &session, person)
-                    .map_err(Outcome::CannotRun)?
-                    .share_with(reviewer)?;
-            }
+            let session = ForSession::of(session_id, setting_of(sandbox));
+            let model = Adapter::for_a_person(&manifest.profile.model, &session, person)
+                .map_err(Outcome::CannotRun)?;
+            model.share_with(reviewer)?;
             added(
                 additions,
                 policy,
                 sandbox,
                 &credentials,
-                &manifest,
-                &lines,
+                &OpenedAgain {
+                    manifest: &manifest,
+                    lines: &lines,
+                    model: &model,
+                },
                 person,
             )
             .map(|_| ())
@@ -158,7 +162,7 @@ pub(crate) struct Added {
     pub(crate) notices: Vec<String>,
 }
 
-/// Gives the closed session `stopped` what it gets for `additions`, so that its model is told of it
+/// Gives the closed session `stopped`, which calls `model`, what it gets for `additions`, so that its model is told of it
 /// with the next prompt.
 ///
 /// Fails with the reason when one of them can't be used, and then none is given.
@@ -168,28 +172,33 @@ pub(crate) fn given(
     sandbox: Option<&SessionSandbox>,
     credentials: &Credentials,
     stopped: &mut StoppedSession,
+    model: &Adapter,
     person: &PersonAt,
 ) -> Result<Added, Outcome> {
-    let (manifest, lines) = (stopped.manifest(), stopped.lines());
-    let added = added(
-        additions,
-        policy,
-        sandbox,
-        credentials,
-        manifest,
-        lines,
-        person,
-    )?;
+    let opened = OpenedAgain {
+        manifest: stopped.manifest(),
+        lines: stopped.lines(),
+        model,
+    };
+    let added = added(additions, policy, sandbox, credentials, &opened, person)?;
     if !added.tools.is_empty() {
         stopped.offer(added.more.clone(), SystemClock.now())?;
     }
     Ok(added)
 }
 
-/// What a session that is as `manifest` says and has these `lines` gets for `additions`, by the
-/// policy as it is now. An
-/// addition that the model was told of already brings nothing here, since each session that is
-/// opened again gets it back.
+/// A session that is opened again.
+struct OpenedAgain<'a> {
+    /// What it is now, with the profile that it goes by.
+    manifest: &'a Manifest,
+    lines: &'a [Line],
+    /// The model it calls.
+    model: &'a Adapter,
+}
+
+/// What the session `opened` gets for `additions`, by the policy as it is now. An addition that the
+/// model was told of already brings nothing here, since each session that is opened again gets it
+/// back.
 ///
 /// Fails with the reason when one of them can't be used, and then none is given.
 fn added(
@@ -197,10 +206,14 @@ fn added(
     policy: &Policy,
     sandbox: Option<&SessionSandbox>,
     credentials: &Credentials,
-    manifest: &Manifest,
-    lines: &[Line],
+    opened: &OpenedAgain<'_>,
     person: &PersonAt,
 ) -> Result<Added, Outcome> {
+    let &OpenedAgain {
+        manifest,
+        lines,
+        model,
+    } = opened;
     let is_told_of = |tool: &AddedTool| {
         let mut told_of = manifest.tools.iter();
         told_of.any(|spec| spec.name == tool.spec.name)
@@ -237,6 +250,16 @@ fn added(
                     .tools
                     .extend(Some(tool).filter(|tool| !is_told_of(tool)));
             }
+            Addition::Explorers => {
+                let session = ForSession::of(&manifest.session_id, setting_of(sandbox));
+                let profile = &manifest.profile;
+                let tool = explorer(policy, profile, model, sandbox, &session, person)?;
+                let off = || Outcome::CannotRun("explorers are off".to_owned());
+                let tool = tool.ok_or_else(off)?;
+                added
+                    .tools
+                    .extend(Some(tool).filter(|tool| !is_told_of(tool)));
+            }
             Addition::Server(name) => {
                 let servers =
                     servers_to_add(policy, sandbox, credentials, name, manifest, &added.tools);
@@ -259,6 +282,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::held_prompts::HeldPrompts;
     use crate::ui::sample::{line, session_started};
     use crate::ui::settings_page::tests::in_force;
     use crate::ui::settings_page::words_for_the_search;
@@ -288,14 +312,21 @@ mod tests {
         };
         let additions = [Addition::ProposedNotes].into();
         let policy = Policy::default();
+        let model = Adapter::Missing(HeldPrompts::DoesNotRun {
+            model: "made-up".to_owned(),
+            why: "it is made up".to_owned(),
+        });
         let why_not = |lines: &[Line]| {
             let added = added(
                 &additions,
                 &policy,
                 None,
                 &Credentials::default(),
-                manifest,
-                lines,
+                &OpenedAgain {
+                    manifest,
+                    lines,
+                    model: &model,
+                },
                 &PersonAt::Terminal,
             );
             added.unwrap_err().status_and_last_line().1

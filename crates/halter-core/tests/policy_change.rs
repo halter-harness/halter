@@ -240,6 +240,16 @@ async fn a_value_is_changed_in_its_place_in_every_layout() {
             "[notes]\npropose = false # at most three\n",
         ),
         (
+            "[notes]\npropose = true\n",
+            PolicyChange::Explorers(true),
+            "[notes]\npropose = true\n\n[explore]\nenabled = true\n",
+        ),
+        (
+            "[explore] # helpers\n",
+            PolicyChange::Explorers(false),
+            "[explore] # helpers\nenabled = false\n",
+        ),
+        (
             "[rules] # mine\nask = []\n",
             PolicyChange::OnlyLocal(true),
             "[rules] # mine\nask = []\nlocal_only = true\n",

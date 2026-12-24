@@ -1,14 +1,17 @@
 //! The page /status shows in place of the conversation: the meter's row for every model call
 //! in the session, their totals, and whether the cache held.
 
+use halter_core::helper_run::HelperRole;
 use halter_core::meter::{CallOutcome, MeterRow};
 use halter_core::web_tools::MOST_CALLS_IN_A_SESSION;
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::ui::item_lines::{MARGIN, TEXT_START, display_width, dollars, token_count, wrap};
+use crate::ui::listed_helpers::role_name;
 use crate::ui::reply_text::COPY_ICON;
 use crate::ui::screen::{percent, window_percent};
 use crate::ui::short_id::short_id;
@@ -47,6 +50,8 @@ pub(crate) struct Session<'a> {
     pub(crate) pages_asked_for: usize,
     /// What there is to say about the session's checkpoints, a paragraph each.
     pub(crate) checkpoints: &'a [String],
+    /// Each helper that has ended, by the `seq` of its row.
+    pub(crate) helpers: &'a BTreeMap<u64, HelperRole>,
 }
 
 /// The status page for a window `width` columns wide, and the lines a click copies the
@@ -91,7 +96,7 @@ pub(crate) fn status_page_lines(
         )]));
     }
     lines.push(Line::default());
-    lines.extend(table_lines(rows, &numbers, shown, theme));
+    lines.extend(table_lines(rows, &numbers, session.helpers, shown, theme));
     lines.push(Line::default());
     lines.push(Line::default());
     lines.extend(cache_note(rows, width, theme));
@@ -102,6 +107,12 @@ pub(crate) fn status_page_lines(
     if let Some(text) = web_calls(session) {
         lines.push(Line::default());
         lines.extend(paragraph(&text, words, faint));
+    }
+    if !session.helpers.is_empty() {
+        let text = "A helper's row adds up all its model calls. /helpers has its model and what it \
+                    was asked.";
+        lines.push(Line::default());
+        lines.extend(paragraph(text, words, faint));
     }
     lines.push(Line::default());
     for told in session.checkpoints {
@@ -204,10 +215,11 @@ fn web_calls(session: &Session) -> Option<String> {
 }
 
 /// The table of the calls in `rows`, whose turns have these `numbers`, with its first `shown`
-/// columns.
+/// columns. A helper goes by the role that `helpers` has for it.
 fn table_lines(
     rows: &[MeterRow],
     numbers: &[usize],
+    helpers: &BTreeMap<u64, HelperRole>,
     shown: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -224,7 +236,7 @@ fn table_lines(
             earlier.outcome != CallOutcome::Review
                 && earlier.cache_read_share.is_some_and(|share| share > 0.0)
         });
-        let cells = cells(row, cache_read_before, theme);
+        let cells = cells(row, helpers, cache_read_before, theme);
         lines.push(table_row(
             &(number.to_string(), Style::new().fg(theme.quiet)),
             &cells,
@@ -271,7 +283,12 @@ fn turn_numbers(rows: &[MeterRow]) -> Vec<usize> {
 }
 
 /// A row's cells, in the order of `COLUMNS`. What the record doesn't have stays empty.
-fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String, Style)> {
+fn cells(
+    row: &MeterRow,
+    helpers: &BTreeMap<u64, HelperRole>,
+    cache_read_before: bool,
+    theme: &Theme,
+) -> Vec<(String, Style)> {
     let quiet = Style::new().fg(theme.quiet);
     let empty = || (String::new(), quiet);
     // A call that didn't end in a reply says so in place of its cache share, so a retried
@@ -281,7 +298,12 @@ fn cells(row: &MeterRow, cache_read_before: bool, theme: &Theme) -> Vec<(String,
         (CallOutcome::Stopped, _) => ("stopped".to_owned(), quiet),
         (CallOutcome::Review, _) => ("review".to_owned(), quiet),
         (CallOutcome::Notes, _) => ("notes".to_owned(), quiet),
-        (CallOutcome::Helper, _) => ("helper".to_owned(), quiet),
+        (CallOutcome::Helper, _) => {
+            let role = helpers
+                .get(&row.seq)
+                .map_or("helper", |role| role_name(*role));
+            (role.to_owned(), quiet)
+        }
         (CallOutcome::Reply, None) => empty(),
         (CallOutcome::Reply, Some(share)) => match row.cold {
             Some(_) => (
@@ -426,6 +448,7 @@ mod tests {
         searches: 0,
         pages_asked_for: 0,
         checkpoints: &[],
+        helpers: &BTreeMap::new(),
     };
 
     fn row(prompt: u32, turn: u32, request: u32, cache_read: u32) -> MeterRow {
@@ -564,9 +587,16 @@ mod tests {
 
         let mut rows = rows;
         rows[1].outcome = CallOutcome::Helper;
-        let lines = text(&status_page_lines(&SESSION, &rows, 100, &DARK).0);
+        rows[1].seq = 7;
+        let session = Session {
+            helpers: &[(7, HelperRole::Explorer)].into(),
+            ..SESSION
+        };
+        let lines = text(&status_page_lines(&session, &rows, 100, &DARK).0);
         assert_eq!(turn_numbers(&rows), [1, 1, 2]);
-        assert!(lines[6].contains(" helper "), "{}", lines[6]);
+        assert!(lines[6].contains(" explorer "), "{}", lines[6]);
+        let tells = |line: &String| line.contains("/helpers has its model");
+        assert!(lines.iter().any(tells), "{lines:?}");
     }
 
     #[test]
@@ -751,6 +781,7 @@ mod tests {
         let unpriced = Session {
             prices_known: false,
             checkpoints: &[],
+            helpers: &BTreeMap::new(),
             ..SESSION
         };
         let priced = text(&status_page_lines(&SESSION, &session_rows(), 100, &DARK).0);
