@@ -10,6 +10,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::job_numbers::job_numbers;
 use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, plain, wrap};
 use crate::ui::key_hints::KeyHint;
@@ -75,7 +76,11 @@ enum Known {
     /// What it would do to the files and the conversation.
     Would(Box<Receipt>),
     /// That it can't be done, and why.
-    Cannot(RewindRefused),
+    Cannot {
+        why: RewindRefused,
+        /// The background jobs that run, which a rewind of the conversation alone stops too.
+        jobs: Vec<u32>,
+    },
     /// Nothing more: the user chose it, and it is being done.
     Underway,
 }
@@ -112,7 +117,7 @@ impl RewindPage {
             && preview.differences != Differences::Reading
         {
             match preview.known {
-                Known::Would(_) | Known::Cannot(_) => {
+                Known::Would(_) | Known::Cannot { .. } => {
                     preview.shown_at.get_or_insert(now);
                 }
                 Known::Awaited | Known::Underway => {}
@@ -244,13 +249,14 @@ impl RewindPage {
         }
     }
 
-    /// Takes why the rewind `to` can't be done, whether it was asked about or underway.
-    pub(crate) fn cannot(&mut self, to: RewindTo, why: RewindRefused) {
+    /// Takes why the rewind `to` can't be done, whether it was asked about or underway, while
+    /// these background `jobs` run.
+    pub(crate) fn cannot(&mut self, to: RewindTo, why: RewindRefused, jobs: Vec<u32>) {
         if let Some(preview) = &mut self.preview
             && preview.to == to
             && matches!(preview.known, Known::Awaited | Known::Underway)
         {
-            preview.known = Known::Cannot(why);
+            preview.known = Known::Cannot { why, jobs };
         }
     }
 
@@ -320,7 +326,14 @@ impl RewindPage {
                 lines.extend(said("Working out what this would change …", theme.quiet));
             }
             Known::Underway => lines.extend(said("Rewinding …", theme.quiet)),
-            Known::Cannot(why) => lines.extend(said(&format!("{}.", sentence(why)), theme.amber)),
+            Known::Cannot { why, jobs } => {
+                lines.extend(said(&format!("{}.", sentence(why)), theme.amber));
+                if !jobs.is_empty() && preview.can_take_back_the_conversation() {
+                    let jobs = job_numbers(jobs);
+                    let stops = format!("A rewind of the conversation stops {jobs} first.");
+                    lines.extend(said(&stops, theme.text));
+                }
+            }
             Known::Would(receipt) => {
                 if receipt.restored.is_empty() && receipt.files_untouched.is_none() {
                     lines.extend(said("There are no files to restore.", theme.text));
@@ -475,8 +488,15 @@ impl Preview {
 
     fn can_take_back_the_conversation(&self) -> bool {
         match &self.known {
-            Known::Would(_) | Known::Cannot(RewindRefused::Files(_)) => true,
-            Known::Cannot(RewindRefused::NotATarget(_) | RewindRefused::OlderRecord)
+            Known::Would(_)
+            | Known::Cannot {
+                why: RewindRefused::Files(_),
+                ..
+            } => true,
+            Known::Cannot {
+                why: RewindRefused::NotATarget(_) | RewindRefused::OlderRecord,
+                ..
+            }
             | Known::Awaited
             | Known::Underway => false,
         }
@@ -771,10 +791,23 @@ mod tests {
     fn why_the_files_stay_is_said_and_the_conversation_can_still_go_back() {
         let mut page = page();
         let to = asked(&mut page);
-        page.cannot(to, RewindRefused::Files(FilesUntouched::SnapshotGone));
+        page.cannot(
+            to,
+            RewindRefused::Files(FilesUntouched::SnapshotGone),
+            Vec::new(),
+        );
         assert_eq!(
             said(&page),
             "The files can't be restored: the checkpoint store no longer has the snapshots."
+        );
+        // The conversation alone stops the running jobs too.
+        page.preview.as_mut().unwrap().known = Known::Awaited;
+        let gone = RewindRefused::Files(FilesUntouched::SnapshotGone);
+        page.cannot(to, gone, vec![1, 3]);
+        assert!(
+            said(&page).ends_with("\nA rewind of the conversation stops jobs 1 and 3 first."),
+            "{}",
+            said(&page)
         );
         assert_eq!(
             page.keys(&MAC),
@@ -800,7 +833,7 @@ mod tests {
     fn a_place_that_is_gone_offers_nothing_but_the_way_back() {
         let mut page = page();
         let to = asked(&mut page);
-        page.cannot(to, RewindRefused::NotATarget(to.target));
+        page.cannot(to, RewindRefused::NotATarget(to.target), vec![1]);
         assert_eq!(page.keys(&MAC), []);
         assert_eq!(page.short_keys(&MAC), []);
         for key in [KeyCode::Enter, KeyCode::Char('c'), KeyCode::Char('i')] {

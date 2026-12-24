@@ -43,6 +43,7 @@ mod reply_text;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;
+mod running_jobs;
 #[cfg(test)]
 pub(crate) mod sample;
 mod screen;

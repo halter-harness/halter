@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 
+use crate::approval::Question;
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::event::{Entry, Line};
 use crate::job_ending::JobEnding;
@@ -17,8 +18,8 @@ pub(super) struct DiskHistory {
     /// The first snapshot after the target and the one of now. They are the same one when the
     /// session has taken none in between.
     pub(super) overall: SnapshotPair,
-    /// How many calls that could write ran without a snapshot on both sides. What they changed counts as
-    /// someone else's.
+    /// How many calls that could write ran without a snapshot on both sides. What they changed
+    /// counts as someone else's.
     pub(super) calls_without_checkpoint: u32,
     /// When each of those calls ran, and each rewind of files with no snapshot after it.
     pub(super) without_both: Vec<Span>,
@@ -47,7 +48,7 @@ pub(super) enum Whose {
     /// later process took its second snapshot.
     CutOff(Span),
     /// Those of a background job of the session and of anyone else, which nobody can tell apart.
-    /// No call of the session ran, and a job did for the whole time.
+    /// A job ran for the whole time, and no call of the session with a snapshot before it.
     BesideJobs(Span),
     /// Those of anyone else.
     Others,
@@ -121,6 +122,8 @@ impl DiskHistory {
     pub(super) fn since(lines: &[Line], target: u64, now: &str) -> DiskHistory {
         let mut reader = Reader::default();
         let mut last_line = None;
+        // Lines about jobs that ended after the second snapshot of the call that has not ended.
+        let mut after_the_call = Vec::new();
         for line in lines {
             // The first snapshot of a call is taken before the call's line is written and after
             // the line before that.
@@ -128,11 +131,21 @@ impl DiskHistory {
             if line.seq > target {
                 reader.read(line, line_before);
             }
-            // A job that was running at the target changes files after it too.
-            reader.follow_jobs(line, line_before, line.seq > target);
+            let after_target = line.seq > target;
+            if reader.asks_after_the_call && matches!(line.entry, Entry::JobEnded { .. }) {
+                after_the_call.push((line, line_before, after_target));
+            } else {
+                if !reader.asks_after_the_call {
+                    reader.follow_later(&mut after_the_call);
+                }
+                // A job that was running at the target changes files after it too.
+                reader.follow_jobs(line, line_before, after_target);
+            }
             last_line = Some(line.ts);
         }
         let last_line = last_line.unwrap_or(Timestamp::MAX);
+        // The snapshot of a call that never ended is `now`, which comes after theirs.
+        reader.follow_later(&mut after_the_call);
         let unfinished = reader.unfinished.take();
         let began = unfinished.as_ref().map(|begun| begun.began);
         if let Some(begun) = unfinished {
@@ -205,6 +218,9 @@ struct Reader {
     calls_without_checkpoint: u32,
     without_both: Vec<Span>,
     unfinished: Option<Begun>,
+    /// Whether the call that has not ended took its second snapshot already. It has when it asks
+    /// about the hosts its command was refused, while its own line still has to come.
+    asks_after_the_call: bool,
     /// The jobs that are running, by number.
     running: BTreeMap<u32, StartedJob>,
     /// Those that ran at some moment since the latest snapshot.
@@ -225,6 +241,12 @@ struct Latest {
 impl Reader {
     fn read(&mut self, line: &Line, line_before: Timestamp) {
         match &line.entry {
+            Entry::ApprovalRequested {
+                question: Question::Hosts { .. },
+                ..
+            } => self.asks_after_the_call = self.unfinished.is_some(),
+            // The snapshot that no line names is lost, and the call gets a later one.
+            Entry::SessionResumed { .. } => self.asks_after_the_call = false,
             // Nothing changed on the disk, so the call is no part of its history.
             Entry::ToolCallStarted {
                 cannot_write_workspace: true,
@@ -276,6 +298,7 @@ impl Reader {
     }
 
     fn end(&mut self, begun: &Begun, after: Option<&str>, closed_late: bool, ended: Timestamp) {
+        self.asks_after_the_call = false;
         let span = Span {
             began: begun.began,
             began_by: begun.began_by,
@@ -298,15 +321,24 @@ impl Reader {
         }
     }
 
+    /// Takes in the lines about jobs that were kept until the call had ended.
+    fn follow_later(&mut self, kept: &mut Vec<(&Line, Timestamp, bool)>) {
+        for (line, line_before, after_target) in kept.drain(..) {
+            self.follow_jobs(line, line_before, after_target);
+        }
+    }
+
     /// Takes in what `line` says about background jobs. Its snapshot counts when the line is
     /// `after_target`.
     fn follow_jobs(&mut self, line: &Line, line_before: Timestamp, after_target: bool) {
         let add = |reader: &mut Reader, snapshot: Option<&String>| match snapshot {
             // What changed while a call of the session ran counts as the call's, whatever a job
             // did meanwhile.
-            _ if !after_target || reader.in_a_call() => {}
-            Some(snapshot) => reader.add(snapshot, Whose::Others, (line_before, line.ts)),
-            None => reader.had_no_job |= reader.running.is_empty(),
+            Some(snapshot) if after_target && !reader.in_a_call() => {
+                reader.add(snapshot, Whose::Others, (line_before, line.ts));
+            }
+            // The call may get no second snapshot, and then the next stretch goes on from here.
+            Some(_) | None => reader.had_no_job |= reader.running.is_empty(),
         };
         match &line.entry {
             Entry::JobStarted {

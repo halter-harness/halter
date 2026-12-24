@@ -2,6 +2,7 @@
 //! the jobs, of the files and of what the model knows.
 
 use std::fs;
+use std::path::PathBuf;
 
 use halter_core::checkpoint_store::git_program::find_git;
 use halter_core::checkpoint_store::serve_job::StorePaths;
@@ -10,18 +11,19 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry};
 use halter_core::job_ending::JobEnding;
-use halter_core::policy::{CheckpointSettings, Policy};
+use halter_core::policy::{CheckpointSettings, Policy, PolicyRule, SourcedRule};
 use halter_core::receipt::{FilesUntouched, LeftAloneReason, Receipt, RewindKind, StoppedJob};
 use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind_plan::Include;
 use halter_core::session::{Command, Event, SessionSetup};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 
+use super::pause::allow;
 use super::{LASTING, Open, Reply, endings, exited, shell, start_job, stop, told, with_jobs};
 use crate::failed_snapshot::{failing_store, failures};
 use crate::host_question::{Scratch, clock, done, send};
 use crate::store::halter;
-use crate::support::within_3_seconds;
+use crate::support::{within_3_seconds, write_program};
 
 /// A job that changes the file `log.txt`, prints `up` and runs until it is stopped.
 const CHANGES_A_FILE: &str = "echo job > log.txt; echo up; exec sleep 1000";
@@ -37,6 +39,11 @@ const ALL: RewindTo = RewindTo {
 
 /// A setup with jobs whose checkpoints go into a real store.
 async fn with_checkpoints(scratch: &Scratch) -> SessionSetup<ManualClock> {
+    with_checkpoints_by(scratch, halter().to_owned()).await
+}
+
+/// The same, with a store that `program` keeps in the place of Halter.
+async fn with_checkpoints_by(scratch: &Scratch, program: PathBuf) -> SessionSetup<ManualClock> {
     let store = scratch.0.join("store");
     fs::create_dir_all(&store).expect("the scratch folder is writable");
     let paths = StorePaths {
@@ -44,7 +51,7 @@ async fn with_checkpoints(scratch: &Scratch) -> SessionSetup<ManualClock> {
         store,
         workspace: scratch.0.join("work"),
     };
-    let jobs = StoreJobs::new(StorePlace::Outside(halter().to_owned()), paths);
+    let jobs = StoreJobs::new(StorePlace::Outside(program), paths);
     let settings = CheckpointSettings::default();
     let clock = clock();
     let store = CheckpointStore::open(jobs, "work-1".to_owned(), &settings, &clock);
@@ -424,4 +431,53 @@ async fn the_diff_page_keeps_what_changed_beside_a_job_apart() {
     assert_eq!(left, ["log.txt"]);
     assert_eq!(endings(&scratch), []);
     open.close().await;
+}
+
+#[tokio::test]
+async fn an_allowed_command_does_not_wait_for_the_snapshot_after_a_job() {
+    let scratch = Scratch::new();
+    let program = scratch.0.join("snapshots");
+    // The job goes on until the third snapshot, the one before the command. The one after the job
+    // is ready only once the command has begun.
+    write_program(
+        &program,
+        r#"#!/bin/sh
+case $(cat) in
+*'"job":"open"'*) echo '{"answer":{"Ok":"2.43.0"}}' ;;
+*'"job":"snapshot"'*)
+    echo taken >> count
+    number=$(($(wc -l < count)))
+    if [ "$number" = 3 ]; then
+        : > ../work/go
+        until [ -e ../work/gone ]; do :; done
+    elif [ "$number" -gt 3 ]; then
+        until [ -e ../work/begun ]; do :; done
+    fi
+    echo "{\"answer\":{\"Ok\":\"snapshot $number\"}}"
+    ;;
+*) echo '{"answer":{"Err":{"kind":"stopped"}}}' ;;
+esac
+"#,
+    );
+    let mut setup = with_checkpoints_by(&scratch, program).await;
+    setup.policy.rules = vec![SourcedRule {
+        rule: PolicyRule::Ask(vec!["echo".to_owned(), "deploy".to_owned()]),
+        from: "/home/example/policy.toml".into(),
+    }];
+    let replies = vec![
+        start_job("echo up; until [ -e go ]; do :; done; echo > gone"),
+        shell("echo deploy"),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup, replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    allow(&mut open).await;
+    open.line(|entry| matches!(entry, Entry::ToolCallStarted { name, .. } if name == "shell"))
+        .await;
+    write(&scratch, "begun", "");
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+    assert_eq!(endings(&scratch), [(1, exited(0))]);
 }

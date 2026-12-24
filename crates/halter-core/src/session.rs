@@ -1921,6 +1921,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     ControlFlow::Continue(before) => before,
                     ControlFlow::Break(ends) => return Ok(ends),
                 };
+                let before = self.checkpoints.newest_before(before);
                 let line = started(&call.id, call.name.clone(), input.clone(), None, before);
                 self.write(line).await?;
                 self.shell.grant_next(self.grants.variables_for(&grants));
@@ -2778,6 +2779,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Before::Ended(end) => return self.end_before(call_id, end).await,
         };
         let hashes = Some((before_sha256.clone(), after_sha256.clone()));
+        let before = self.checkpoints.newest_before(before);
         let line = started(&call_id, name.clone(), input.clone(), hashes, before);
         self.write(line).await?;
         let mut made = self

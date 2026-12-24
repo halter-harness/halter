@@ -588,6 +588,10 @@ mod tests {
         JobEnds(u32, Option<&'static str>),
         /// A job turns out not to have started.
         JobFailsToStart(u32),
+        /// The call that has begun asks about the hosts its command was refused.
+        AsksAboutHosts,
+        /// The call that has begun ends.
+        CallEnds(Option<&'static str>),
         /// A process that takes the session over writes that a job was cut off.
         JobWasCutOff(u32, Option<&'static str>),
     }
@@ -681,6 +685,12 @@ mod tests {
                 ended["reason"] = json!("no bash");
                 [prompt.clone(), ended]
             }
+            Did::AsksAboutHosts => [
+                prompt.clone(),
+                json!({"type": "approval_requested", "call_id": "c", "input_sha256": "00",
+                    "question": {"kind": "hosts", "hosts": ["a.example"]}}),
+            ],
+            Did::CallEnds(after) => [prompt.clone(), finished(after, false)],
             Did::JobWasCutOff(job, after) => [resumed.clone(), job_ended(job, "cut_off", after)],
         });
         let lines = std::iter::once(prompt.clone()).chain(entries).zip(0..);
@@ -1124,6 +1134,71 @@ mod tests {
                 left("y", beside(&[1, 2])),
                 left("z", beside(&[2])),
             ]
+        );
+    }
+
+    #[test]
+    fn a_job_that_ended_while_its_call_asked_about_hosts_keeps_its_last_changes() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("x", "1"), ("y", "1")]),
+            ("after the call", &[("x", "2"), ("y", "1")]),
+            ("after the job", &[("x", "3"), ("y", "1")]),
+            ("now", &[("x", "3"), ("y", "2")]),
+        ];
+        let mut story = Story::new(
+            disk,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::CallThatNeverEnded("a"),
+                Did::AsksAboutHosts,
+                Did::JobEnds(1, Some("after the job")),
+                Did::CallEnds(Some("after the call")),
+            ],
+        );
+        let plan = story.plan("now");
+        assert_eq!(restored(&plan), []);
+        // The user changed `y` alone, after the job had ended.
+        let beside = LeftAloneReason::ChangedBesideJobs { jobs: vec![1] };
+        assert_eq!(left_alone(&plan), [left("x", beside)]);
+        story.include.job_changes = true;
+        assert_eq!(restored(&story.plan("now")), [put_back("x", "3", "1")]);
+
+        // Without its last line the call goes on until now, and holds the job's end.
+        story.did.pop();
+        story.include = Include::default();
+        let cut_off = left_alone(&story.plan("now"));
+        let whole = LeftAloneReason::CutOff;
+        assert_eq!(cut_off, [left("x", whole.clone()), left("y", whole)]);
+        // So does one that a later process closed.
+        story.did.push(Did::JobWasCutOff(2, None));
+        story.did.push(Did::CallEnds(Some("after the job")));
+        let closed = story.plan("now");
+        assert_eq!(restored(&closed), [put_back("x", "3", "1")]);
+    }
+
+    #[test]
+    fn nothing_is_beside_a_job_that_ended_in_a_call_without_a_second_snapshot() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("x", "1")]),
+            ("job", &[("x", "1")]),
+            ("b", &[("x", "2")]),
+            ("c", &[("x", "3")]),
+        ];
+        let story = Story::new(
+            disk,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::CallThatNeverEnded("a"),
+                Did::JobEnds(1, Some("job")),
+                Did::CallEnds(None),
+                Did::Call("b", "c"),
+            ],
+        );
+        let plan = story.plan("c");
+        assert_eq!(restored(&plan), []);
+        assert_eq!(
+            left_alone(&plan),
+            [left("x", LeftAloneReason::ChangedOutsideHalter)]
         );
     }
 

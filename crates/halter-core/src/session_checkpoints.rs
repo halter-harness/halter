@@ -321,6 +321,14 @@ impl SessionCheckpoints {
         self.snapshots.as_ref()
     }
 
+    /// The snapshot for the line of a call that starts now, when `taken` was taken for it. A job
+    /// that has ended since took a later one, which is as good for the call. The line about that
+    /// job can be in the record already, and no line names an older snapshot than those above it.
+    pub(crate) fn newest_before(&self, taken: Option<String>) -> Option<String> {
+        let newest = self.snapshots.as_ref().and_then(Snapshots::newest);
+        taken.map(|taken| newest.unwrap_or(taken))
+    }
+
     /// Why no more snapshots are taken, or none while they are, or were never to be.
     pub(crate) fn ended(&self) -> Option<CheckpointFailure> {
         self.snapshots.as_ref()?.known().ended.clone()
@@ -468,5 +476,53 @@ impl CheckpointStore {
         self.jobs
             .snapshot(session, &self.limits, clock, &mut progress)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checkpoint_store::serve_job::StorePaths;
+    use crate::checkpoint_store::store_jobs::StorePlace;
+
+    /// Checkpoints whose last snapshot was `newest`, in a store that is never asked for anything.
+    fn checkpoints(newest: &str) -> SessionCheckpoints {
+        let paths = StorePaths {
+            git: "/no/git".into(),
+            store: "/no/store".into(),
+            workspace: "/no/workspace".into(),
+        };
+        let store = CheckpointStore {
+            jobs: StoreJobs::new(StorePlace::Outside("/no/halter".into()), paths),
+            name: "work-1".to_owned(),
+            git_version: "2.43.0".to_owned(),
+            limits: SnapshotLimits::DEFAULT,
+            keep_days: 1,
+        };
+        let snapshots = Snapshots {
+            store,
+            session: "s1".to_owned(),
+            turn: Arc::default(),
+            known: Arc::default(),
+            told: watch::channel(None).0,
+            events: mpsc::channel(1).0,
+        };
+        snapshots.known().newest = Some(newest.to_owned());
+        SessionCheckpoints {
+            snapshots: Some(snapshots),
+            asks_before_loss: true,
+            first: None,
+            background: JoinSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_call_begins_with_the_snapshot_a_job_took_after_its_own() {
+        let taken = || Some("before the call".to_owned());
+        let after_the_job = checkpoints("after the job");
+        let newest = after_the_job.newest_before(taken());
+        assert_eq!(newest.as_deref(), Some("after the job"));
+        // A call whose own snapshot failed has none, so nobody takes it for one that has.
+        assert_eq!(after_the_job.newest_before(None), None);
     }
 }

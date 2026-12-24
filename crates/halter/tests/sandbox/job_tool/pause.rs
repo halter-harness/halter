@@ -41,7 +41,7 @@ fn setup(scratch: &Scratch) -> SessionSetup<ManualClock> {
 }
 
 /// Allows the next command that is asked about.
-async fn allow(open: &mut Open) {
+pub(super) async fn allow(open: &mut Open) {
     let asked = open
         .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
         .await;

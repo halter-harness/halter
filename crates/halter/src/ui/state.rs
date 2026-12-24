@@ -92,6 +92,7 @@ use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
+use crate::ui::running_jobs::running_jobs;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::settings_page::{
@@ -923,7 +924,7 @@ impl State {
                     .is_some();
                 let keeps_model = chosen && self.after_the_rewind.take().is_some();
                 match &mut self.page {
-                    Some(Page::Rewind(page)) => page.cannot(to, why),
+                    Some(Page::Rewind(page)) => page.cannot(to, why, running_jobs(&self.lines)),
                     Some(Page::Switch(page)) => page.cannot(to, why),
                     Some(
                         Page::Keys

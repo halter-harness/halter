@@ -67,6 +67,8 @@ struct RunningJob {
     /// Over which it is paused, or none when that did not work before.
     pause: Option<PauseLine>,
     is_paused: bool,
+    /// Whether none of its processes is left, though its snapshot may not be taken yet.
+    is_over: watch::Receiver<bool>,
     /// Sends how the job is to count as ended. None once it was asked to stop.
     stop: Option<oneshot::Sender<JobEnding>>,
 }
@@ -171,12 +173,16 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     ///
     /// Fails with the running jobs when there are [`MOST_AT_ONCE`].
     pub fn check_room(&self) -> Result<(), TooManyJobs> {
-        if self.running.len() < MOST_AT_ONCE {
+        let running = self.running.iter();
+        let running: Vec<_> = running
+            .filter(|(_, running)| !*running.is_over.borrow())
+            .collect();
+        if running.len() < MOST_AT_ONCE {
             return Ok(());
         }
-        let running = self.running.iter();
         Err(TooManyJobs {
             running: running
+                .into_iter()
                 .map(|(job, running)| (*job, running.command.clone()))
                 .collect(),
         })
@@ -201,6 +207,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             JobPrinter::new(job, self.outputs.clone(), shell.fresh_mask(), clock.clone());
         let output = printer.output();
         let (stop, stopped) = oneshot::channel();
+        let (over, is_over) = watch::channel(false);
         let (pause, pause_inside) = {
             // The lock guards no data, so one a panicking thread left poisoned is still sound.
             let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -215,6 +222,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             network: shell.network_so_far(),
             pause,
             is_paused: false,
+            is_over,
             stop: Some(stop),
         };
         self.running.insert(job, running);
@@ -234,6 +242,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 .run_job(&command, &clock, stop, pause_inside, &mut printer)
                 .await;
             printer.finish().await;
+            over.send_replace(true);
             let JobRun {
                 ending,
                 ran,
@@ -315,7 +324,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 });
             }
         }
-        // One that ended meanwhile is no longer there to pause.
+        // One that ended meanwhile has nothing left to pause.
         Ok(self.paused().collect())
     }
 
@@ -326,7 +335,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         job: u32,
         time: &mut (impl Future<Output = ()> + Unpin),
     ) -> Result<(), Obstacle> {
-        while let Some(running) = self.running.get_mut(&job) {
+        if let Some(running) = self.running.get_mut(&job) {
             let Some(line) = &mut running.pause else {
                 return Err(Obstacle::TooSlow);
             };
@@ -343,17 +352,17 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 Some(PauseAnswer::Paused) => return Ok(()),
                 Some(PauseAnswer::NotPaused) => return Err(Obstacle::TooSlow),
                 Some(PauseAnswer::CannotBeHeld) => return Err(Obstacle::CannotBeHeld),
-                // The program inside has ended, and the job ends with it.
+                // The program inside has ended, and nothing of the job is left soon after. The
+                // snapshot that follows can take longer than a pause may.
                 None => {
-                    let joined = tokio::select! {
+                    let over = tokio::select! {
                         biased;
-                        joined = self.tasks.join_next() => joined,
-                        () = &mut *time => return Err(Obstacle::TooSlow),
+                        // It fails when the task is gone, which has told of the end by then.
+                        _ = running.is_over.wait_for(|over| *over) => Ok(()),
+                        () = &mut *time => Err(Obstacle::TooSlow),
                     };
-                    if let Some(joined) = joined {
-                        let ended = self.ended(joined);
-                        self.untold.push_back(ended);
-                    }
+                    running.is_paused = false;
+                    return over;
                 }
             }
         }
