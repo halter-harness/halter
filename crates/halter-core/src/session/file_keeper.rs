@@ -118,16 +118,19 @@ impl FileKeeper {
         if let Some(picture) = &told.picture {
             *held = held.and_one_of(picture.bytes);
         }
-        // Only a model that reads pictures and has the tool for them can look closer.
+        // Only a model that reads pictures and has the tool for them can look closer. A picture from
+        // the clipboard is in no other file, so without this one its message would name a path that
+        // leads nowhere.
         let can_look_closer = self.can_view
             && self.reads_pictures == Some(true)
             && (told.is_shown || no_picture.is_some());
-        let original = (can_look_closer && size <= LARGEST_ORIGINAL)
+        let is_needed = can_look_closer || place.is_none();
+        let original = (is_needed && size <= LARGEST_ORIGINAL)
             .then(|| self.save(ending, &bytes).ok())
             .flatten();
         let mut text = self.mask.text(&told.text);
-        if let Some(original) = &original {
-            let original = for_the_model(original);
+        let original_name = original.as_deref().map(for_the_model);
+        if let Some(original) = original_name.as_deref().filter(|_| can_look_closer) {
             text = match pages {
                 None => {
                     let line = if told.is_shown {
@@ -135,15 +138,18 @@ impl FileKeeper {
                     } else {
                         VIEW_LINE
                     };
-                    format!("{text}\n{}", line.replace("{file}", &original))
+                    format!("{text}\n{}", line.replace("{file}", original))
                 }
                 // The text of a short PDF ends the rest, so this goes before it.
-                Some(_) => format!("{}\n{text}", PAGE_LINE.replace("{file}", &original)),
+                Some(_) => format!("{}\n{text}", PAGE_LINE.replace("{file}", original)),
             };
         }
         let attached = Attached {
             name: name.clone(),
-            uri: place.to_string_lossy().into_owned(),
+            uri: match place {
+                Some(place) => place.to_string_lossy().into_owned(),
+                None => original_name.unwrap_or_else(|| "the clipboard".to_owned()),
+            },
             text: Some(text),
         };
         let file = MessageFile {
