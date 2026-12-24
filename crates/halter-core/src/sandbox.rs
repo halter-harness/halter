@@ -11,6 +11,7 @@ pub(crate) mod extension_files;
 pub mod file_rules;
 pub(crate) mod first_process;
 pub mod hidden_paths;
+mod home_folder;
 pub(crate) mod kept_output;
 mod process_filter;
 mod program_run;

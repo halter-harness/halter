@@ -3,9 +3,11 @@
 use std::path::{Path, PathBuf};
 
 use crate::policy::{Policy, PolicyRule, USER_POLICY_FILE};
+use crate::sandbox::bare_repository::HEAD;
 use crate::sandbox::changeable_link::{
     follow_fixed_links, follow_links_outside, follow_unchangeable,
 };
+use crate::sandbox::extension_files::has_repository;
 use crate::sandbox::hidden_paths::built_in_hidden;
 use crate::sandbox::stand_in::is_left_stand_in;
 
@@ -436,6 +438,26 @@ impl FileRules {
             protected: Vec::new(),
             hidden: self.hidden.clone(),
         }
+    }
+
+    /// These rules for a command that runs for hours beside other work: all of `.git` is protected
+    /// and not only what is in it. A program outside can replace a file in there meanwhile, as
+    /// `git config` does, and the new one is as closed as the old one.
+    ///
+    /// In a workspace with no repository of its own, `HEAD` is protected too. Git run there looks at
+    /// the workspace itself next, and takes it for a repository only with that file in it.
+    #[must_use]
+    pub(crate) fn for_job(&self) -> FileRules {
+        let mut rules = self.clone();
+        if self.workspace_access == WorkspaceAccess::Writable {
+            let git = self.workspace.join(".git");
+            rules.protected.retain(|path| !path.starts_with(&git));
+            rules.protected.push(git);
+            if !has_repository(&self.workspace) {
+                rules.protected.push(self.workspace.join(HEAD));
+            }
+        }
+        rules
     }
 
     /// Fails when a protected path, or a folder between it and the workspace, is a link.
@@ -1020,6 +1042,49 @@ mod tests {
             [PathBuf::from("/no-such-home/someone/.secret")]
         );
         assert_eq!(paths.frozen, [PathBuf::from("Makefile")]);
+    }
+
+    #[test]
+    fn a_job_may_write_no_part_of_git_s_folder() {
+        let rules = FileRules {
+            protected: protected_paths(Path::new("/work"), &["pins.txt".into()]),
+            workspace: "/work".into(),
+            ..rules()
+        };
+        let mut protected = rules.for_job().protected;
+        protected.sort();
+        let expected = [
+            "/work/.git",
+            "/work/.halter",
+            "/work/HEAD",
+            "/work/pins.txt",
+        ];
+        assert_eq!(protected, expected.map(PathBuf::from));
+
+        let read_only = FileRules {
+            workspace_access: WorkspaceAccess::ReadOnly,
+            protected: Vec::new(),
+            ..rules
+        };
+        assert_eq!(read_only.for_job(), read_only);
+    }
+
+    #[test]
+    fn a_job_may_make_a_head_beside_a_repository() {
+        let workspace =
+            std::env::temp_dir().join(format!("halter-rules-job-head-{}", std::process::id()));
+        for folder in ["objects", "refs"] {
+            fs::create_dir_all(workspace.join(".git").join(folder)).unwrap();
+        }
+        fs::write(workspace.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let rules = FileRules {
+            protected: Vec::new(),
+            workspace: workspace.clone(),
+            ..rules()
+        };
+        let protected = rules.for_job().protected;
+        fs::remove_dir_all(&workspace).unwrap();
+        assert_eq!(protected, [workspace.join(".git")]);
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::sha256::sha256_hex;
 
 /// The places in a workspace where an empty file nobody may write is always a stand-in, and where
 /// one left behind would break Git and the project's rules. Elsewhere it could be the user's own.
-const NEVER_THE_USERS: [&str; 2] = [".git", ".halter"];
+const NEVER_THE_USERS: [&str; 3] = [".git", ".halter", "HEAD"];
 
 /// The lock every sandbox in one workspace holds while its stand-ins are in use.
 ///
@@ -118,7 +118,8 @@ impl HeldStandIns {
 /// sandbox there may be using them.
 ///
 /// Call it before a session reads anything of the workspace. A stand-in that cannot be removed
-/// stays, and the policy and the sandbox's rules treat one at `.git` or `.halter` as missing.
+/// stays, and the policy and the sandbox's rules treat one at `.git`, `.halter` or `HEAD` as
+/// missing.
 pub fn remove_left_stand_ins(halter_home: &Path, workspace: &Path) {
     // The list outlives this process, so it holds no path that depends on the current folder.
     let Ok(workspace) = workspace.canonicalize() else {
@@ -197,18 +198,34 @@ pub(crate) fn open_parent_to_owner(path: &Path) {
     }
 }
 
-/// Removes `path` when it is a stand-in, and leaves any other file alone. A folder a command
-/// locked around it is opened to its owner again.
+/// Makes an empty folder at the missing `git`, the `.git` of a workspace, for a sandbox that closes
+/// all of it. Git passes over such a folder, and `git init` fills it, where an empty file would stop
+/// both for as long as the sandbox runs. Returns whether it made one.
+///
+/// List `git` first, so that it is removed with the stand-ins if nothing was put in it.
+pub(crate) fn make_git_folder(git: &Path) -> io::Result<bool> {
+    match fs::create_dir(git) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes `path` when it is a stand-in or a `.git` folder with nothing in it, and leaves anything
+/// else alone. A folder a command locked around it is opened to its owner again.
 pub(crate) fn remove_stand_in(path: &Path) {
     open_parent_to_owner(path);
     if is_stand_in(path) {
         // One that cannot be removed stays, and its path still counts as missing.
         let _ = fs::remove_file(path);
+    } else if path.ends_with(".git") {
+        // It fails, and is meant to, when there is anything in the folder.
+        let _ = fs::remove_dir(path);
     }
 }
 
-/// Whether `path` is a stand-in at the workspace's own `.git` or `.halter`, where it counts as
-/// missing.
+/// Whether `path` is a stand-in at the workspace's own `.git`, `.halter` or `HEAD`, where it counts
+/// as missing.
 pub(crate) fn is_left_stand_in(workspace: &Path, path: &Path) -> bool {
     NEVER_THE_USERS
         .iter()
@@ -280,12 +297,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stand_in_counts_as_missing_at_the_workspaces_git_and_halter_only() {
+    fn a_stand_in_counts_as_missing_at_the_workspaces_git_halter_and_head_only() {
         let scratch = Scratch::new("where");
         fs::create_dir_all(scratch.0.join("inside")).unwrap();
         for (name, is_left) in [
             (".git", true),
             (".halter", true),
+            ("HEAD", true),
             ("Makefile", false),
             ("inside/.git", false),
         ] {
@@ -379,6 +397,22 @@ mod tests {
         let mode = fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         assert!(!left.exists());
+    }
+
+    #[test]
+    fn a_git_folder_that_was_made_goes_unless_somebody_filled_it() {
+        let scratch = Scratch::new("folder");
+        let git = scratch.0.join(".git");
+        assert!(make_git_folder(&git).unwrap());
+        assert!(!make_git_folder(&git).unwrap());
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        remove_stand_in(&git);
+        assert!(git.join("HEAD").exists());
+
+        fs::remove_file(git.join("HEAD")).unwrap();
+        remove_stand_in(&git);
+        assert!(!git.exists());
+        assert!(make_git_folder(&scratch.0.join("missing/.git")).is_err());
     }
 
     #[test]

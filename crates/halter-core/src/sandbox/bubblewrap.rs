@@ -12,8 +12,10 @@ use crate::sandbox::closed_paths::{ClosedPaths, is_missing};
 use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
+use crate::sandbox::home_folder::{HomeFolder, without_hidden};
 use crate::sandbox::stand_in::{
-    HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
+    HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, open_parent_to_owner,
+    remove_stand_in,
 };
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -146,6 +148,8 @@ pub struct Bubblewrap {
     // Boxed, since a Seatbelt profile is far smaller where one of the two is held.
     rules: Box<FileRules>,
     view: View,
+    /// The user's home folder, when it is put together without its hidden files.
+    home: Option<PathBuf>,
     as_root: bool,
     proxy_socket: Option<PathBuf>,
     stand_in_lock: Option<StandInLock>,
@@ -171,6 +175,7 @@ impl Bubblewrap {
             entry,
             rules: Box::new(rules.clone()),
             view: View::WholeMachine,
+            home: None,
             as_root: nix::unistd::geteuid().is_root(),
             proxy_socket: None,
             stand_in_lock: None,
@@ -213,6 +218,23 @@ impl Bubblewrap {
         if !files.rules.protected.is_empty() {
             bubblewrap.stand_in_lock.clone_from(&self.stand_in_lock);
         }
+        bubblewrap
+    }
+
+    /// The same sandbox for a command that runs for hours beside other work, with a way out through
+    /// the proxy's socket at `socket`.
+    ///
+    /// A program outside can save a file as a new one meanwhile, and a mount closes only the old
+    /// one. So all of `.git` is read-only, and the hidden files in the user's `home` folder are
+    /// missing, also those that are made later. Where [`without_hidden`] gives no such folder they
+    /// are closed as they are for a command. `BubblewrapStart::first_opened` tells of every path
+    /// that is still closed by a mount.
+    #[must_use]
+    pub(crate) fn for_job(&self, home: PathBuf, socket: PathBuf) -> Bubblewrap {
+        let mut bubblewrap = self.clone();
+        bubblewrap.rules = Box::new(self.rules.for_job());
+        bubblewrap.home = Some(home);
+        bubblewrap.proxy_socket = Some(socket);
         bubblewrap
     }
 
@@ -348,10 +370,13 @@ impl Bubblewrap {
     fn refuse_moved_folders(&self) -> Result<(), String> {
         let rules = &self.rules;
         let writable = rules.all_writable().map(Path::to_owned);
-        let above_protected = rules
-            .protected
-            .iter()
-            .flat_map(|path| rules.folders_between(path));
+        // A protected path itself too: bubblewrap would show the file that a link there leads to.
+        let protected = rules.protected.iter().cloned().chain(
+            rules
+                .protected
+                .iter()
+                .flat_map(|path| rules.folders_between(path)),
+        );
         let above_hidden = rules
             .hidden
             .iter()
@@ -360,7 +385,7 @@ impl Bubblewrap {
             .map(Path::to_owned);
         let mut folders: Vec<PathBuf> = writable
             .chain([rules.workspace.clone()])
-            .chain(above_protected)
+            .chain(protected)
             .chain(above_hidden)
             .collect();
         // Parents first, so that the link itself is named and not a folder below it.
@@ -423,13 +448,38 @@ impl Bubblewrap {
             .map(StandInLock::hold)
             .transpose()
             .map_err(cannot_lock)?;
-        let mounts = mounts(&self.rules);
+        let home = self
+            .home
+            .as_ref()
+            .and_then(|home| without_hidden(home, &self.rules))
+            .unwrap_or_default();
+        let git = self.rules.workspace.join(".git");
+        let closes_git = self.rules.protected.contains(&git);
+        let made_git = (closes_git && !git.exists()).then_some(git);
+        let held = match held {
+            Some(held) => Some(held.list(made_git.as_slice()).map_err(cannot_lock)?),
+            None => None,
+        };
+        if let Some(git) = &made_git {
+            make_git_folder(git)
+                .map_err(|error| format!("{} cannot be made: {error}", git.display()))?;
+        }
+        let mut mounts = mounts(&self.rules);
+        mounts.retain(|mount| !home.left_out.iter().any(|path| path == mount.path()));
+        let still_there: Vec<PathBuf> = self
+            .rules
+            .hidden
+            .iter()
+            .filter(|path| !home.left_out.contains(path))
+            .cloned()
+            .collect();
         let leftovers: Vec<PathBuf> = mounts
             .iter()
             .filter_map(|mount| match mount {
                 Mount::Blocked(path) => Some(path.clone()),
                 _ => None,
             })
+            .chain(made_git)
             .collect();
         let undone = mounts
             .iter()
@@ -444,11 +494,11 @@ impl Bubblewrap {
             None => None,
         };
         Ok(BubblewrapStart {
-            arguments: layout(&self.rules, &self.view, &mounts, self.as_root),
+            arguments: layout(&self.rules, &self.view, &home, &mounts, self.as_root),
             held,
             leftovers,
             undone,
-            closed: closed_paths(&mounts, &self.rules.hidden),
+            closed: closed_paths(&mounts, &still_there),
         })
     }
 }
@@ -546,7 +596,13 @@ pub(super) fn isolation(as_root: bool) -> Vec<OsString> {
 }
 
 /// Every flag before the binary that runs inside, in the order bubblewrap needs them.
-fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Vec<OsString> {
+fn layout(
+    rules: &FileRules,
+    view: &View,
+    home: &HomeFolder,
+    mounts: &[Mount],
+    as_root: bool,
+) -> Vec<OsString> {
     let mut layout = isolation(as_root);
     match view {
         View::WholeMachine => layout.extend(["--ro-bind", "/", "/"].map(OsString::from)),
@@ -560,6 +616,7 @@ fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Ve
         rules.temp.clone().into_os_string(),
         "/tmp".into(),
     ]);
+    layout.extend(home.arguments.iter().cloned());
     for mount in mounts {
         layout.extend(mount.arguments());
     }
@@ -570,10 +627,12 @@ fn layout(rules: &FileRules, view: &View, mounts: &[Mount], as_root: bool) -> Ve
         // Nothing can be left at the top, where it would look like a file of the machine.
         layout.extend(["--remount-ro".into(), "/".into()]);
     }
-    for mount in mounts {
-        if let Mount::HiddenFolder(path) = mount {
-            layout.extend(["--remount-ro".into(), path.clone().into_os_string()]);
-        }
+    let hidden_folders = mounts.iter().filter_map(|mount| match mount {
+        Mount::HiddenFolder(path) => Some(path),
+        _ => None,
+    });
+    for path in home.made.iter().chain(hidden_folders) {
+        layout.extend(["--remount-ro".into(), path.clone().into_os_string()]);
     }
     layout.push("--chdir".into());
     layout.push(match view {
@@ -949,8 +1008,9 @@ mod tests {
     #[test]
     fn as_root_the_command_runs_as_another_user() {
         let rules = rules(Path::new("/work"));
-        let as_root = layout(&rules, &View::WholeMachine, &[], true);
-        let as_user = layout(&rules, &View::WholeMachine, &[], false);
+        let home = HomeFolder::default();
+        let as_root = layout(&rules, &View::WholeMachine, &home, &[], true);
+        let as_user = layout(&rules, &View::WholeMachine, &home, &[], false);
         assert!(
             as_root
                 .windows(2)

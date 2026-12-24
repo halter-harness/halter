@@ -2428,7 +2428,8 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
             | Ending::Exited(_)
             | Ending::Signalled(_)
             | Ending::CouldNotStart(_)
-            | Ending::Abandoned(_) => None,
+            | Ending::Abandoned(_)
+            | Ending::ClosedFileOpened(_) => None,
         };
         let has_run = !matches!(run.ending, Ending::CouldNotStart(_));
         if ends.is_none() && has_run {

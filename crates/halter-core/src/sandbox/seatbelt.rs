@@ -194,7 +194,13 @@ impl Seatbelt {
     /// The profile for the same halter binary under `rules`, with no network.
     #[must_use]
     pub fn under(&self, rules: &FileRules) -> Seatbelt {
-        Seatbelt::new(rules, &self.entry, Network::NONE)
+        self.with_network(rules, Network::NONE)
+    }
+
+    /// The profile for the same halter binary under `rules` and `network`.
+    #[must_use]
+    pub(crate) fn with_network(&self, rules: &FileRules, network: Network) -> Seatbelt {
+        Seatbelt::new(rules, &self.entry, network)
     }
 
     /// The arguments to `sandbox-exec` before bash's own: the profile, its paths, and the
