@@ -293,7 +293,7 @@ mod tests {
         assert!(slow.contains("and job 2 (make) did not stop within 2 seconds."));
         assert!(slow.ends_with("Stop that job first, or try again."));
         let refused = not_paused_text("job 2 (make)", Obstacle::CannotBeHeld);
-        assert!(refused.contains("and job 2 (make) has a process that this system lets nobody"));
+        assert!(refused.contains("and job 2 (make) has a process that it can't hold still."));
         assert!(refused.ends_with("Stop that job first."));
     }
 
