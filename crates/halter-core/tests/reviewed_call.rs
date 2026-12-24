@@ -166,6 +166,7 @@ fn setup(
         added_tools: Vec::new(),
         hooks: Vec::new(),
         person: PersonAt::Terminal,
+        job_tool: false,
     }
 }
 
