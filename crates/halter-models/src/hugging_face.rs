@@ -18,7 +18,6 @@ use crate::client::client_for;
 use crate::limited_body::{BodyError, limited_body};
 use crate::setup_error::SetupError;
 
-pub(crate) use files::FileRefusal;
 pub use files::HubFiles;
 pub use link::{ModelLink, SearchText};
 pub use versions::{ModelVersion, RepositoryFile};
