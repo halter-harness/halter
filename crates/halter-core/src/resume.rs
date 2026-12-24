@@ -13,7 +13,7 @@ use crate::approval::{DecidedBy, Decision, Question, need_a_certain_person};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
-use crate::changed_profile::{ChangedProfile, is_same_model, key_variables};
+use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clock::Clock;
 use crate::compaction::can_shorten;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
@@ -154,11 +154,7 @@ impl StoppedSession {
             let prompt = last_prompt_number(self.lines());
             return Err(SessionError::PromptUnfinished { prompt });
         }
-        let change = if is_same_model(&self.manifest.profile, &change.settings) {
-            change.clone()
-        } else {
-            change.fitted()
-        };
+        let change = change.applied_over(&self.manifest.profile);
         let written = SessionChange {
             profile: Some(Box::new(change.clone())),
             ..SessionChange::default()
