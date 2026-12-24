@@ -63,6 +63,7 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
         &asked.call_id,
         &asked.question,
         &asked.called_with,
+        asked.job_ports.as_deref(),
         asked.boundary.as_deref(),
     );
     let (allow, refuse) = question.answers();

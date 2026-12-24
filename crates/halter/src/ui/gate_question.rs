@@ -114,10 +114,12 @@ pub(crate) struct GateQuestion {
 impl GateQuestion {
     /// The question an `approval_requested` line asks about the call of `command`, under the
     /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON.
+    /// `job_ports` are those that a command serves which starts as a background job.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
         command: &str,
+        job_ports: Option<&[u16]>,
         boundary: Option<&Boundary>,
     ) -> GateQuestion {
         let (findings, script_files, changed_beside, more_changed_beside, runs_unshown_code) =
@@ -154,7 +156,7 @@ impl GateQuestion {
             command: with_unseen_written_out(command),
             hanging: 0,
             finding: format!("It {}.", with_unseen_written_out(&findings_text(findings))),
-            reach: reach(boundary),
+            reach: reach(boundary) + &job_ports.map_or_default(runs_on),
             script_files: code_lines(
                 script_files,
                 changed_beside,
@@ -167,24 +169,6 @@ impl GateQuestion {
             seen_all: false,
             scrolls: false,
         }
-    }
-
-    /// The same about a command that starts as a background job and serves these `ports`.
-    pub(crate) fn of_a_job(mut self, ports: &[u64]) -> GateQuestion {
-        self.reach
-            .push_str(" It runs on in the background until it ends or this session closes");
-        let named: Vec<String> = ports.iter().map(u64::to_string).collect();
-        let serves = match named.as_slice() {
-            [] => String::new(),
-            [port] => format!(", and your browser can open what it serves on port {port}"),
-            [first @ .., last] => format!(
-                ", and your browser can open what it serves on ports {} and {last}",
-                first.join(", ")
-            ),
-        };
-        self.reach.push_str(&serves);
-        self.reach.push('.');
-        self
     }
 
     /// What a yes does and what a no does, in a few words each.
@@ -290,6 +274,21 @@ pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
         text.push('\n');
     }
     text
+}
+
+/// What sets a background job that serves `ports` apart from a command: how long it runs, and who
+/// else reaches it.
+fn runs_on(ports: &[u16]) -> String {
+    let until = " It runs on in the background until it ends or this session closes";
+    let named: Vec<String> = ports.iter().map(u16::to_string).collect();
+    match named.as_slice() {
+        [] => format!("{until}."),
+        [port] => format!("{until}, and your browser can open what it serves on port {port}."),
+        [first @ .., last] => format!(
+            "{until}, and your browser can open what it serves on ports {} and {last}.",
+            first.join(", ")
+        ),
+    }
 }
 
 /// What the command can reach if it runs: in the sandbox, the folders it can write, the hosts
@@ -398,7 +397,7 @@ mod tests {
     }
 
     fn asked(command: &str, boundary: Option<&Boundary>) -> GateQuestion {
-        GateQuestion::new("call_1", &teardown(), command, boundary)
+        GateQuestion::new("call_1", &teardown(), command, None, boundary)
     }
 
     #[test]
@@ -431,7 +430,7 @@ mod tests {
         let hosts = Question::Hosts {
             hosts: vec!["pypi.org".to_owned(), "files.example:8443".to_owned()],
         };
-        let question = GateQuestion::new("call_1", &hosts, "pip install x", None);
+        let question = GateQuestion::new("call_1", &hosts, "pip install x", None, None);
         assert_eq!(question.asking, Asking::Hosts);
         assert_eq!(question.first_line, HOSTS_REFUSED);
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
@@ -469,7 +468,7 @@ mod tests {
             more_changed_beside: 0,
             runs_unshown_code: false,
         };
-        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None);
+        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None, None);
         assert!(!question.command.contains('\u{1b}'));
         assert!(!question.finding.contains('\u{1b}'));
         assert!(
@@ -509,7 +508,7 @@ mod tests {
                 more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
-            GateQuestion::new("call_1", &question, "./a.sh", None)
+            GateQuestion::new("call_1", &question, "./a.sh", None, None)
         };
         let four = vec![
             script("a.sh"),
@@ -634,7 +633,8 @@ mod tests {
                 "closes, and your browser can open what it serves on ports 5173, 6006 and 8080.",
             ),
         ] {
-            let question = asked("npm run dev", None).of_a_job(ports);
+            let question =
+                GateQuestion::new("call_1", &teardown(), "npm run dev", Some(ports), None);
             assert_eq!(
                 question.reach,
                 format!(

@@ -82,6 +82,14 @@ pub fn asked_for(input: &Value) -> Option<String> {
     Some(words)
 }
 
+/// The ports that a call of `tool` with `input` has a new job serve. None when it starts no job.
+pub fn ports_of_a_start(tool: &str, input: &Value) -> Option<Vec<u16>> {
+    match JobInput::read(input) {
+        Ok(JobInput::Start { ports, .. }) if tool == JOB => Some(ports),
+        Ok(JobInput::Start { .. } | JobInput::Wait { .. } | JobInput::Stop { .. }) | Err(_) => None,
+    }
+}
+
 /// What a call asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JobInput {

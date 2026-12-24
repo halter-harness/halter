@@ -13,7 +13,7 @@ use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
-use halter_core::job_input::JOB;
+use halter_core::job_input::{JOB, ports_of_a_start};
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::picture::SavedPicture;
@@ -99,6 +99,8 @@ pub(crate) struct EventUpdates {
     hosts_asked: Vec<String>,
     /// What each call of the last reply was made with, by the id the model gave it.
     called_with: HashMap<String, String>,
+    /// The ports of each call of the last reply that starts a background job, by the same id.
+    job_ports: HashMap<String, Vec<u16>>,
 }
 
 #[derive(Debug)]
@@ -130,6 +132,7 @@ impl EventUpdates {
             left_open: None,
             hosts_asked: Vec::new(),
             called_with: HashMap::new(),
+            job_ports: HashMap::new(),
         }
     }
 
@@ -383,6 +386,7 @@ impl EventUpdates {
         let mut words = String::new();
         let mut calls = Vec::new();
         self.called_with.clear();
+        self.job_ports.clear();
         for block in blocks {
             let call = match block {
                 Block::Text { text } => {
@@ -394,6 +398,9 @@ impl EventUpdates {
                     let command = input["command"].as_str().filter(|_| is_run);
                     let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
                     self.called_with.insert(id.clone(), called_with);
+                    if let Some(ports) = ports_of_a_start(&name, &input) {
+                        self.job_ports.insert(id.clone(), ports);
+                    }
                     asked(&self.shown_id(&id), &name, &input, &self.workspace)
                 }
                 Block::MalformedToolCall {
@@ -455,6 +462,7 @@ impl EventUpdates {
             Told::Question(Box::new(AskedQuestion {
                 shown_id: self.shown_id(&call_id),
                 called_with: self.called_with.get(&call_id).cloned().unwrap_or_default(),
+                job_ports: self.job_ports.get(&call_id).cloned(),
                 call_id,
                 question,
                 boundary,
@@ -1059,7 +1067,7 @@ mod tests {
         };
         let start = call(
             "call_1",
-            json!({"action": "start", "command": "npm run dev"}),
+            json!({"action": "start", "command": "npm run dev", "ports": [5173]}),
         );
         let stop = call("call_2", json!({"action": "stop", "job": 1}));
         let told = updates.of(replied(ReplyStop::ToolUse, vec![start, stop]));
@@ -1080,6 +1088,7 @@ mod tests {
             panic!("the editor is asked: {told:?}");
         };
         assert_eq!(asked.called_with, "npm run dev");
+        assert_eq!(asked.job_ports, Some(vec![5173]));
     }
 
     #[test]

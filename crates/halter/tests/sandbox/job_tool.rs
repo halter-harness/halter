@@ -30,6 +30,7 @@ use crate::support::within_3_seconds;
 mod killed;
 mod pause;
 pub(crate) mod ports;
+mod reviewed;
 mod rewind;
 
 use self::killed::kill_before_an_end;

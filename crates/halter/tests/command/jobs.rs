@@ -8,6 +8,7 @@ use halter_core::event::Entry;
 use halter_core::job_ending::JobEnding;
 use serde_json::json;
 
+use crate::acp::Editor;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::{Scratch, last_error_line, output};
 use crate::screen::{Last, OnTerminal, PROMPT_END_MARK};
@@ -126,4 +127,30 @@ fn on_the_screen_a_job_runs_on_after_the_prompt_until_the_user_stops_it() {
 
     assert_eq!(ended.status.code(), Some(0), "{written:?}");
     assert_eq!(endings(&scratch), [JobEnding::StoppedByUser]);
+}
+
+#[test]
+fn the_question_in_an_editor_says_that_a_job_runs_on_and_names_its_port() {
+    let port = free_port();
+    let start = json!({"action": "start", "command": "echo deploy", "ports": [port]});
+    let model = ModelServer::start(vec![tool_call("c1", "job", &start), text("It is up.")]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_policy(
+        &scratch,
+        "[rules]\nask = [[\"echo\", \"deploy\"]]\n[search]\nenabled = false",
+    );
+    let mut editor = Editor::start(&scratch, &[]);
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "Deploy it.");
+    let (questions, _, answer) = editor.answer_choosing("allow");
+    editor.wait();
+
+    assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    let words = &questions[0]["toolCall"]["content"][0]["content"]["text"];
+    let says = format!(
+        " It runs on in the background until it ends or this session closes, and your browser can \
+         open what it serves on port {port}."
+    );
+    assert!(words.as_str().unwrap().contains(&says), "{words}");
 }

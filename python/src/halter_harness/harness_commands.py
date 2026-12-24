@@ -205,7 +205,9 @@ class Halter:
     def resume(self, prompt: str, said: str) -> list[str]:
         # Halter goes on with a prompt that was cut off, and takes no new one until it has ended.
         session, record = read_session(self._place.home)
-        new = [prompt] if record and record[-1]["type"] == "prompt_ended" else []
+        # A background job that still ran is stopped, and has its line, after the prompt's end.
+        of_prompts = [line["type"] for line in record if line["type"] != "job_ended"]
+        new = [prompt] if of_prompts[-1:] == ["prompt_ended"] else []
         return [self._place.program, "resume", session, *new]
 
     def last_message(self, said: str) -> str:

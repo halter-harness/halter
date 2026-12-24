@@ -60,6 +60,7 @@ use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
 use crate::job_ending::JobEnding;
+use crate::job_input::ports_of_a_start;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line, unknown_ports_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
@@ -2110,11 +2111,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         allowed: Option<Shown>,
     ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
         let GatedCommand {
-            input,
             for_hooks,
             command,
             grants,
             starts,
+            ..
         } = gated;
         let earlier = Earlier::of(&self.log.lines);
         let mut findings = match self.gate.check(command, grants, &earlier) {
@@ -2150,7 +2151,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
-            let shown = match self.ask(call_id, input, command, findings).await? {
+            let shown = match self.ask(call_id, gated, findings).await? {
                 Answer::Allowed(shown) => shown,
                 Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
             };
@@ -2273,9 +2274,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                             self.wait_for_person(&call.id).await?
                         }
                         Checked::Shell { input, .. } | Checked::Job { input, .. } => {
+                            let ports = ports_of_a_start(&call.name, input);
                             self.reviewed_or_fallback(
                                 &call.id,
                                 input,
+                                ports
+                                    .as_deref()
+                                    .map_or(Starts::Command, |serves| Starts::Job { serves }),
                                 &findings,
                                 &script_files,
                                 reviewed,
@@ -2305,7 +2310,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Writes the question about a call that runs `command`, with the script files it runs,
+    /// Writes the question about a call that runs a `gated` command, with the script files it runs,
     /// gets the answer the session's setting gives, and writes the decision. A refused call
     /// gets its result here, and so does one whose script files can't be read, which is asked
     /// nothing. The prompt's time does not run while the question is open. Under `wait` the
@@ -2314,10 +2319,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn ask(
         &mut self,
         call_id: &str,
-        input: &serde_json::Value,
-        command: &str,
+        gated: GatedCommand<'_>,
         findings: Vec<Finding>,
     ) -> Result<Answer, SessionError> {
+        let GatedCommand {
+            input,
+            command,
+            starts,
+            ..
+        } = gated;
         let ScriptsSeen {
             files: script_files,
             changed_beside,
@@ -2358,7 +2368,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             }
             WhenAsked::Ask => self.wait_for_person(call_id).await?,
             WhenAsked::Review => {
-                self.reviewed_or_fallback(call_id, input, &findings, &script_files, None)
+                self.reviewed_or_fallback(call_id, input, starts, &findings, &script_files, None)
                     .await?
             }
         };
@@ -2444,6 +2454,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
+        starts: Starts<'_>,
         findings: &[Finding],
         script_files: &[ScriptFile],
         reviewed: Option<ReviewAnswer>,
@@ -2452,7 +2463,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             Some(answer) => answer,
             None if reviewer_retired(&self.log.lines) => no_answer(NoAnswerReason::NotAnAnswer),
             None => match self
-                .review_once(call_id, input, findings, script_files)
+                .review_once(call_id, input, starts, findings, script_files)
                 .await?
             {
                 Reviewed::Answer(answer) => answer,
@@ -2495,6 +2506,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         &mut self,
         call_id: &str,
         input: &serde_json::Value,
+        starts: Starts<'_>,
         findings: &[Finding],
         script_files: &[ScriptFile],
     ) -> Result<Reviewed, SessionError> {
@@ -2514,6 +2526,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             folder: &folder,
             findings,
             allowed_hosts: reachable_hosts.as_deref(),
+            job_ports: match starts {
+                Starts::Job { serves } => Some(serves),
+                Starts::Command => None,
+            },
             script_files: &scripts,
         };
         let request = review_request(&review.reviewer.profile, &self.log.lines, &facts);

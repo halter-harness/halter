@@ -31,7 +31,7 @@ use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
-use halter_core::job_input::{self, JOB};
+use halter_core::job_input::{self, ports_of_a_start};
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -836,13 +836,6 @@ struct Call {
     command: Option<String>,
     // The file an edit names, kept for an edit that fails before it starts.
     path: Option<String>,
-}
-
-/// The ports that the `input` of a job's start names.
-fn ports_in(input: &str) -> Vec<u64> {
-    let input: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
-    let ports = input["ports"].as_array().into_iter().flatten();
-    ports.filter_map(serde_json::Value::as_u64).collect()
 }
 
 /// What the end of a prompt says about the one note that the model proposed in it.
@@ -2889,13 +2882,17 @@ impl State {
                 .extend(recorded_allowed_hosts(record));
             boundary
         });
-        let asked = GateQuestion::new(call_id, question, &command, boundary.as_ref());
-        self.question = Some(match (question, call) {
-            (Question::Command { .. }, Some(call)) if call.name == JOB => {
-                asked.of_a_job(&ports_in(&call.input))
-            }
-            _ => asked,
+        let job_ports = call.and_then(|call| {
+            let input = serde_json::from_str(&call.input).ok()?;
+            ports_of_a_start(&call.name, &input)
         });
+        self.question = Some(GateQuestion::new(
+            call_id,
+            question,
+            &command,
+            job_ports.as_deref(),
+            boundary.as_ref(),
+        ));
         self.page = None;
         if self.waits_for_the_user(record, question) {
             self.ring();
