@@ -18,6 +18,8 @@ use halter_mcp::{
 };
 use uuid::Uuid;
 
+use crate::credentials::Credentials;
+
 /// A server the user approved, with all it takes to start it.
 #[derive(Debug)]
 pub(crate) struct SandboxedServer {
@@ -31,6 +33,8 @@ pub(crate) struct SandboxedServer {
     pub(crate) policy: Arc<Policy>,
     /// The session's sandbox, from which the server's is made.
     pub(crate) sandbox: SessionSandbox,
+    /// The session's credentials, some of which are the server's.
+    pub(crate) credentials: Credentials,
 }
 
 impl StartServer for SandboxedServer {
@@ -76,9 +80,10 @@ impl SandboxedServer {
             // 122 of its bits are drawn from the system's source for secrets.
             password: ProxyPassword::new(Uuid::new_v4().into_bytes()),
         };
+        let environment = self.credentials.environment(&self.settings.credentials);
         let sandbox = self
             .sandbox
-            .for_server(program, &self.policy, std::env::vars_os())
+            .for_server(program, &self.policy, environment)
             .map_err(|error| error.to_string())?;
         let (running, pipes) = sandbox.start()?;
         Ok(StartedServer::Program {

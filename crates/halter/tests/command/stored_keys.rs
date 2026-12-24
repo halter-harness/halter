@@ -51,6 +51,41 @@ fn a_stored_key_is_used_only_when_the_variable_holds_none() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_server_gets_its_stored_credential_and_nothing_else_shows_it() {
+    use serde_json::json;
+
+    use crate::mcp_servers::{ALL_TOOLS, TOKEN, TOKEN_NAME, approve, results, set_up};
+    use crate::model_server::tool_call;
+
+    let command = format!("echo \"[${TOKEN_NAME}]\"; cat ~/.halter/keys.json");
+    let model = ModelServer::start(vec![
+        tool_call("c1", "shell", &json!({ "command": command })),
+        tool_call("c2", "tracker__look", &json!({})),
+        text("Done."),
+    ]);
+    let scratch = Scratch::on_disk(&model.base_url);
+    set_up(&scratch, "");
+    approve(&scratch, &ALL_TOOLS);
+    let owner = KeyOwner::Name(TOKEN_NAME.to_owned());
+    KeyStore::in_a_file(&scratch.path().join("home/.halter"))
+        .add(&owner, TOKEN)
+        .unwrap();
+
+    let done = output(scratch.run("Look at the tracker.", &["--sandbox", "os"]));
+
+    assert_eq!(done.status.code(), Some(0), "{}", last_error_line(&done));
+    let requests = model.requests();
+    let read = results(&requests[2].body);
+    assert!(read[0].contains("[]\n"), "{}", read[0]);
+    // It has the credential, whose value is hidden in what it answers.
+    let looked = format!("The MCP server tracker answered:\nthe key is [{TOKEN_NAME}]");
+    assert!(read[1].starts_with(&looked), "{}", read[1]);
+    let all = [scratch.record().into_bytes(), done.stdout, done.stderr].concat();
+    assert!(!String::from_utf8_lossy(&all).contains(TOKEN));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_profile_that_names_another_address_gets_no_stored_key() {
     let scratch = Scratch::new("http://127.0.0.1:9/v1");
     store_a_key_for("http://127.0.0.1:10/v1", &scratch);
