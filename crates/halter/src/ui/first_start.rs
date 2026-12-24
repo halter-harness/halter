@@ -295,6 +295,20 @@ mod tests {
         ));
         assert!(screen.contains("OPENAI_API_KEY"), "{screen}");
         assert!(!screen.contains("see its models"), "{screen}");
+        assert!(!screen.contains("choose a provider"), "{screen}");
+        let mut with_every_key = found();
+        with_every_key.keys_to_add.providers.clear();
+        let screen = text(&drawn(&mut started(with_every_key), 100, 30, at(0)));
+        assert!(screen.contains("see its models"), "{screen}");
+        // The narrowest window with room for whole sentences.
+        for (width, is_whole) in [(75, false), (76, true)] {
+            let screen = text(&drawn(&mut started(found()), width, 30, at(0)));
+            assert_eq!(
+                screen.contains("show what Halter looked at"),
+                is_whole,
+                "{screen}"
+            );
+        }
         let screen = text(&drawn(&mut started(found()), 39, 12, at(0)));
         assert!(screen.contains("Make the window bigger"), "{screen}");
     }
@@ -467,6 +481,10 @@ mod tests {
         start.page.take_paste("made-up-key");
         // As the send key does, with the answer here already.
         start.page.take_key(KeyCode::Enter);
+        // A key that does nothing there leaves the test running.
+        start.key_test = Some(KeyTest::that_never_ends(runtime.handle()));
+        assert_eq!(press(&mut start, &machine, &[KeyCode::Up]), None);
+        assert!(start.key_test.is_some());
         start.key_test = Some(KeyTest::accepted(&runtime, &KNOWN_PROVIDERS[1]));
         assert!(start.take_tested_key(&machine));
         let screen = text(&drawn(&mut start, 100, 30, at(5)));
