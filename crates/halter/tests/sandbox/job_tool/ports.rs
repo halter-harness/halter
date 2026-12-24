@@ -5,10 +5,13 @@ use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 /// A server that sends back all it got, with `page ` before it. It takes its address and its port,
 /// and how many clients it serves before it ends, if not all.
 const SERVER: &str = "\
-import socket, sys, threading
+import os, socket, sys, threading
 address, port = sys.argv[1], int(sys.argv[2])
 kind = socket.AF_INET6 if ':' in address else socket.AF_INET
 server = socket.socket(kind)
@@ -22,7 +25,7 @@ def answer(client):
 if len(sys.argv) > 3:
     for _ in range(int(sys.argv[3])):
         answer(server.accept()[0])
-    sys.exit()
+    os._exit(0)
 while True:
     threading.Thread(target=answer, args=server.accept()[:1]).start()
 ";
@@ -73,6 +76,29 @@ fn says_that_it_answers(result: &str, port: u16) -> bool {
     result.contains(&answers)
 }
 
+/// Waits for `done`. On macOS Halter looks for a job's server again and again, so the clock moves on
+/// whenever it waits for the next look.
+#[cfg(target_os = "macos")]
+async fn while_halter_looks<T>(clock: &ManualClock, done: impl Future<Output = T>) -> T {
+    let looks = async {
+        loop {
+            clock
+                .advance_through_sleep(Duration::from_millis(200))
+                .await;
+        }
+    };
+    tokio::select! {
+        done = done => done,
+        () = looks => unreachable!("it looks on"),
+    }
+}
+
+/// Waits for `done`. On Linux a job's server is heard of without a look.
+#[cfg(target_os = "linux")]
+async fn while_halter_looks<T>(_clock: &ManualClock, done: impl Future<Output = T>) -> T {
+    done.await
+}
+
 impl Open {
     /// Runs a prompt whose jobs all serve ports, and says how it ended.
     async fn serving(&mut self) -> EndReason {
@@ -80,26 +106,16 @@ impl Open {
         self.served().await
     }
 
-    /// Reads events until the prompt ends, and says how it did. On macOS Halter looks for a job's
-    /// server again and again, so the clock moves on whenever it waits for the next look.
+    /// Reads events until the prompt ends, and says how it did.
     async fn served(&mut self) -> EndReason {
-        #[cfg(target_os = "macos")]
-        {
-            let clock = self.clock.clone();
-            let looks = async move {
-                loop {
-                    clock
-                        .advance_through_sleep(Duration::from_millis(200))
-                        .await;
-                }
-            };
-            tokio::select! {
-                end = self.end() => end,
-                () = looks => unreachable!("it looks on"),
-            }
-        }
-        #[cfg(target_os = "linux")]
-        self.end().await
+        let clock = self.clock.clone();
+        while_halter_looks(&clock, self.end()).await
+    }
+
+    /// Allows the next command that is asked about.
+    async fn allow(&mut self) {
+        let clock = self.clock.clone();
+        while_halter_looks(&clock, super::pause::allow(self)).await;
     }
 }
 
@@ -230,6 +246,45 @@ async fn a_server_for_one_client_is_not_used_up_by_a_look_at_its_port() {
 }
 
 #[tokio::test]
+async fn what_a_server_sends_last_arrives_though_its_job_ends_then() {
+    let scratch = scratch();
+    let port = port();
+    let command = format!("{} 1", serve("127.0.0.1", port));
+    let replies = vec![start_serving(&command, &[port]), done()];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.serving().await, EndReason::Completed);
+    let sent = vec![7; 3_000_000];
+    let got = ask_from_outside(port, &sent);
+    assert_eq!(got.len(), sent.len() + "page ".len());
+    open.close().await;
+}
+
+#[tokio::test]
+async fn what_a_command_sends_last_arrives_though_it_ends_then() {
+    let scratch = scratch();
+    let port = port();
+    let counts = format!(
+        "python3 -c \"import socket; s = socket.create_server(('127.0.0.1', {port})); \
+         c = s.accept()[0]; print(sum(map(len, iter(lambda: c.recv(65536), b''))))\""
+    );
+    let sends = format!(
+        "python3 -c \"import socket; c = socket.create_connection(('localhost', {port})); \
+         c.sendall(bytes(1000000))\""
+    );
+    let replies = vec![
+        start_serving(&counts, &[port]),
+        shell(&sends),
+        wait(1),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.serving().await, EndReason::Completed);
+    open.close().await;
+    let results = completed(&scratch);
+    assert!(results[2].ends_with("\n1000000\n"), "{}", results[2]);
+}
+
+#[tokio::test]
 async fn many_clients_at_once_get_all_that_is_theirs() {
     let scratch = scratch();
     let port = port();
@@ -316,7 +371,7 @@ async fn a_command_that_pauses_the_jobs_does_not_reach_their_ports() {
     ];
     let mut open = Open::with(super::pause::setup(&scratch), replies);
     open.ask("do it").await;
-    super::pause::allow(&mut open).await;
+    open.allow().await;
     assert_eq!(open.served().await, EndReason::Completed);
     open.close().await;
     let results = completed(&scratch);
@@ -375,5 +430,26 @@ async fn no_command_is_led_to_another_program_that_listens_on_the_port_too() {
     open.close().await;
     let results = completed(&scratch);
     assert_eq!(results[1], "exit code 1\n(no output)");
+    assert_eq!(results[2], "exit code 0\npage hi\n");
+}
+
+#[tokio::test]
+async fn a_job_whose_start_pauses_the_others_reaches_their_ports_only_after_that() {
+    let scratch = scratch();
+    let port = port();
+    let asks = format!("echo deploy; {} || echo refused", ask(port));
+    let replies = vec![
+        start_serving(&serve("127.0.0.1", port), &[port]),
+        start_job(&asks),
+        shell(&ask(port)),
+        done(),
+    ];
+    let mut open = Open::with(super::pause::setup(&scratch), replies);
+    open.ask("do it").await;
+    open.allow().await;
+    assert_eq!(open.served().await, EndReason::Completed);
+    open.close().await;
+    let results = completed(&scratch);
+    assert!(results[1].contains("\ndeploy\nrefused\n"), "{}", results[1]);
     assert_eq!(results[2], "exit code 0\npage hi\n");
 }

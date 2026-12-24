@@ -183,7 +183,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// since it can't answer.
     pub(super) async fn ports_to_open(&self) -> Vec<u16> {
         let mut open = Vec::new();
-        if self.has_paused() {
+        if self.jobs.paused().next().is_some() {
             return open;
         }
         for job in self.running() {
@@ -194,11 +194,6 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             }
         }
         open
-    }
-
-    /// Whether a job is paused.
-    pub(super) fn has_paused(&self) -> bool {
-        self.jobs.paused().next().is_some()
     }
 
     /// Whether the job with the number `job` runs.
@@ -212,9 +207,16 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     }
 
     /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
-    /// way, and then every job goes on.
+    /// way, and then every job goes on. Their ports are closed to commands meanwhile, since a paused
+    /// server takes connections and doesn't answer.
     pub(super) async fn pause(&mut self) -> Result<(), NotPaused> {
-        self.jobs.pause().await.map(|_| ())
+        let paused = self.jobs.pause().await?;
+        if !paused.is_empty()
+            && let Some(sandbox) = &self.sandbox
+        {
+            sandbox.close_job_ports();
+        }
+        Ok(())
     }
 
     /// Waits until something in a paused job moves all the same, and gives the job's number.
@@ -240,6 +242,10 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     pub(super) fn go_on(&mut self) -> Vec<u32> {
         self.moved_too_late = None;
         let paused = self.jobs.paused().collect();
+        // First the ports, so that a job that goes on finds those of the others.
+        if let Some(sandbox) = &self.sandbox {
+            sandbox.open_job_ports();
+        }
         self.jobs.go_on();
         paused
     }

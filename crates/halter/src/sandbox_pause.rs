@@ -32,9 +32,9 @@ mod macos;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Processes;
 #[cfg(target_os = "linux")]
-use linux::{Holds, Watch, are_all};
+use linux::{Holds, Watch};
 #[cfg(target_os = "macos")]
-use macos::{Holds, Watch, are_all};
+use macos::{Holds, Watch};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{ListNumbers, Processes};
 
@@ -76,7 +76,7 @@ pub(crate) struct Line {
 
 /// Where the pauses stand.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     /// Everything runs.
     Off,
     /// A pause begins or ends.
@@ -116,6 +116,15 @@ impl Line {
     /// Waits for a request or the end of the pipe, for at most `time`, and says whether one is there.
     fn wait_for_request(&self, time: PollTimeout) -> Result<bool, Errno> {
         Ok(poll(&mut [self.request_to_poll()], time)? > 0)
+    }
+
+    /// Does `look` while everything runs, and gives nothing when it is paused or this process ends
+    /// since bash did. No pause begins or ends before `look` is over. It never waits for one.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn while_all_runs<T>(&self, look: impl FnOnce() -> T) -> Option<T> {
+        // It is held for good while this process ends.
+        let phase = self.phase.try_lock().ok()?;
+        (*phase == Phase::Off).then(look)
     }
 
     fn request_to_poll(&self) -> PollFd<'_> {
@@ -376,7 +385,7 @@ impl Pause {
                 // look has to see the same ones.
                 Ok((Kept::All, now)) => {
                     // Another process may have woken one while the rest were looked at.
-                    if seen_still.as_ref() == Some(&now) && are_all(&now) && !self.has_moved() {
+                    if seen_still.as_ref() == Some(&now) && !self.has_moved() {
                         self.stopped = now;
                         return PauseAnswer::Paused;
                     }
@@ -480,7 +489,7 @@ fn signal(pid: Pid, signal: Signal) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{self, PipeReader, PipeWriter};
     use std::os::fd::OwnedFd;
     use std::process::Command;
@@ -491,13 +500,13 @@ mod tests {
     const LONG: Duration = Duration::from_secs(1000);
 
     /// A pause in which bash is stopped with the rest.
-    const HELD: Phase = Phase::On {
+    pub(crate) const HELD: Phase = Phase::On {
         bash_was_held: true,
         move_is_told: false,
     };
 
     /// A line in this phase, and Halter's ends of its pipes.
-    pub(super) fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
+    pub(crate) fn line(phase: Phase) -> (Line, PipeWriter, PipeReader) {
         let (requests, halter) = io::pipe().unwrap();
         let (answers, inside) = io::pipe().unwrap();
         let line = Line {
@@ -539,6 +548,20 @@ mod tests {
         assert!(look(&line, Some(&pause)));
         assert!(look(&line, None));
         assert_eq!(told(line, answers), [MOVED, LOOKED, LOOKED]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_look_while_all_runs_is_over_before_a_pause_begins() {
+        let (runs, mut halter, _answers) = line(Phase::Off);
+        halter.write_all(&[PAUSE]).unwrap();
+        let has_begun = || runs.phase.try_lock().is_ok();
+
+        assert_eq!(runs.while_all_runs(has_begun), Some(false));
+        assert_eq!(runs.next(), Some(PAUSE));
+        assert_eq!(runs.while_all_runs(has_begun), None);
+        let (paused, _halter, _answers) = line(HELD);
+        assert_eq!(paused.while_all_runs(|| ()), None);
     }
 
     #[test]

@@ -115,7 +115,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             if !can_write {
                 break None;
             }
-            let before = match self.checkpoint_before(&call_id).await? {
+            let before = match self.checkpoint_before(Some(&call_id)).await? {
                 Before::Ready(snapshot) => snapshot,
                 Before::Ended(end) => return self.end_before(call_id, end).await,
             };
@@ -165,7 +165,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
         let mut after = None;
         if can_write {
-            let taken = self.checkpoint_after(&call_id).await?;
+            let taken = self.checkpoint_after(Some(&call_id)).await?;
             after = taken.snapshot;
             if taken.stopped {
                 ends = Some(EndReason::Cancelled);

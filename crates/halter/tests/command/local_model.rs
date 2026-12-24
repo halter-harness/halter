@@ -26,6 +26,7 @@ fn know_of(scratch: &Scratch, ids: &[&str]) {
         list.local.push(LocalModel {
             id: (*id).to_owned(),
             files: vec![LocalFile::at(path, sha256_hex(id.as_bytes())).unwrap()],
+            template: None,
         });
     }
     fs::create_dir_all(home(scratch)).unwrap();

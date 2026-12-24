@@ -51,6 +51,9 @@ pub struct LocalModel {
     /// Its files, the first part first. The checksum of the first is the one in a profile, and no
     /// two models in the list share it.
     pub files: Vec<LocalFile>,
+    /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
 }
 
 /// A file of a model, as it was when Halter last read all of it.
@@ -134,6 +137,10 @@ pub enum ModelListError {
     /// a checksum. Nothing was written.
     #[error("the model {0} needs a file with its whole path and its SHA-256 checksum")]
     BadLocalModel(String),
+    /// A model on this machine has an empty chat template, for which llama.cpp would take the one in
+    /// its file. Nothing was written.
+    #[error("the chat template of the model {0} is empty")]
+    EmptyTemplate(String),
     /// The file could not be read.
     #[error("cannot read {}: {source}", .path.display())]
     Unreadable {
@@ -194,8 +201,8 @@ impl ModelList {
         Ok(list)
     }
 
-    /// Checks that no key stands where the name of its variable belongs, and that each model on this
-    /// machine can be told from any other file.
+    /// Checks that no key stands where the name of its variable belongs, that each model on this
+    /// machine can be told from any other file, and that a template has text.
     fn check(&self) -> Result<(), ModelListError> {
         let of_servers = self.servers.iter().map(|server| &server.api_key_env);
         let of_models = self.used.iter().map(|model| &model.api_key_env);
@@ -207,14 +214,16 @@ impl ModelList {
             return Err(ModelListError::BadKeyVariable);
         }
         let is_known = |file: &LocalFile| file.path.is_absolute() && is_sha256_hex(&file.sha256);
-        match self
-            .local
-            .iter()
-            .find(|model| model.files.is_empty() || !model.files.iter().all(is_known))
-        {
-            Some(model) => Err(ModelListError::BadLocalModel(model.id.clone())),
-            None => Ok(()),
+        for model in &self.local {
+            if model.files.is_empty() || !model.files.iter().all(is_known) {
+                return Err(ModelListError::BadLocalModel(model.id.clone()));
+            }
+            let template = model.template.as_deref();
+            if template.is_some_and(|template| template.trim().is_empty()) {
+                return Err(ModelListError::EmptyTemplate(model.id.clone()));
+            }
         }
+        Ok(())
     }
 
     /// The model on this machine whose first file has the checksum `file_sha256`.
@@ -242,6 +251,28 @@ impl ModelList {
             {
                 Some(old) => *old = model,
                 None => list.local.push(model),
+            }
+        })
+        .await
+    }
+
+    /// Notes the new dates of `files`, which Halter has read all of and found unchanged, at each
+    /// model in the list in `home` that has these files. The rest of the list stays as it is now.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn note_dates(
+        home: &Path,
+        files: &[LocalFile],
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        let known_by = |file: &LocalFile| (file.path.clone(), file.sha256.clone());
+        change(home, clock, |list| {
+            for model in &mut list.local {
+                let known = model.files.iter().map(known_by);
+                if known.eq(files.iter().map(known_by)) {
+                    model.files = files.to_vec();
+                }
             }
         })
         .await

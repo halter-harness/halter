@@ -241,9 +241,6 @@ pub struct Shell {
     watched: Option<Vec<PathBuf>>,
     /// The ports that a job in this shell serves, until it starts.
     ports: Option<JobPorts>,
-    /// Whether the next command, and only that one, doesn't reach the ports of background jobs on
-    /// Linux.
-    job_ports_closed_next: bool,
     /// The ports of background jobs that the next command, and only that one, reaches on macOS.
     job_ports_open_next: Vec<u16>,
 }
@@ -275,7 +272,6 @@ impl fmt::Debug for Shell {
             .field("writable", &self.writable)
             .field("watched", &self.watched)
             .field("ports", &self.ports)
-            .field("job_ports_closed_next", &self.job_ports_closed_next)
             .field("job_ports_open_next", &self.job_ports_open_next)
             .finish()
     }
@@ -319,7 +315,6 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
-            job_ports_closed_next: false,
             job_ports_open_next: Vec::new(),
         }
     }
@@ -348,7 +343,6 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
-            job_ports_closed_next: false,
             job_ports_open_next: Vec::new(),
         }
     }
@@ -370,12 +364,6 @@ impl Shell {
     /// jobs serve on macOS. On Linux a command reaches them without this.
     pub(crate) fn open_job_ports_next(&mut self, ports: Vec<u16>) {
         self.job_ports_open_next = ports;
-    }
-
-    /// Keeps the next command that `run` starts, and no later one, from the ports that background
-    /// jobs serve on Linux. On macOS it reaches none without [`Shell::open_job_ports_next`].
-    pub(crate) fn close_job_ports_next(&mut self) {
-        self.job_ports_closed_next = true;
     }
 
     /// This shell, for a job that serves `ports`.
@@ -491,7 +479,6 @@ impl Shell {
             writable: None,
             watched: None,
             ports: None,
-            job_ports_closed_next: false,
             job_ports_open_next: Vec::new(),
         }
     }
@@ -615,7 +602,6 @@ impl Shell {
             proxy.start_command();
         }
         let granted = std::mem::take(&mut self.granted_next);
-        let job_ports_closed = std::mem::take(&mut self.job_ports_closed_next);
         let job_ports = std::mem::take(&mut self.job_ports_open_next);
         let ending = match &self.launch {
             // Bubblewrap makes this check itself, against its rules' workspace.
@@ -651,13 +637,6 @@ impl Shell {
             } => {
                 let environment: Vec<(OsString, OsString)> =
                     environment.iter().chain(&granted).cloned().collect();
-                let closed;
-                let bubblewrap: &Bubblewrap = if job_ports_closed {
-                    closed = bubblewrap.closed_to_job_ports();
-                    &closed
-                } else {
-                    bubblewrap
-                };
                 let sandboxed = bubblewrap_run::Sandboxed {
                     bubblewrap,
                     environment: &environment,

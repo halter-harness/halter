@@ -1,5 +1,7 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
+#[path = "session/checking.rs"]
+mod checking;
 #[path = "session/compacting.rs"]
 mod compacting;
 
@@ -138,6 +140,7 @@ fn setup(scratch: &Scratch, limits: Limits, clock: &ManualClock) -> SessionSetup
         hooks: Vec::new(),
         person: PersonAt::Terminal,
         job_tool: false,
+        check: None,
     }
 }
 
@@ -2191,6 +2194,7 @@ fn resume_setup(limits: Limits) -> ResumeSetup<ManualClock> {
         skills: None,
         person: PersonAt::Terminal,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     }

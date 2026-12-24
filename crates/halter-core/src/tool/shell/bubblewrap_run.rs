@@ -234,6 +234,7 @@ impl Running {
                     ending
                 }
                 Ok(ending) => {
+                    let ending = stopped_with(ending, self.sandbox.reported_end());
                     self.sandbox.stop(clock).await;
                     ending
                 }
@@ -289,8 +290,7 @@ impl Sandbox {
         let mut report = String::from_utf8_lossy(&self.reported).into_owned();
         report.push_str(&read_all(&mut self.status, clock).await);
         match EntryReport::read(&report) {
-            EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
-            EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
+            EntryReport::Ended(status) => ended_with(status),
             EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
             EntryReport::Started => abandoned(),
             // Nothing inside ever ran, so what bubblewrap wrote says why.
@@ -301,6 +301,15 @@ impl Sandbox {
                     message => Ending::CouldNotStart(message.to_owned()),
                 }
             }
+        }
+    }
+
+    /// How the command ended, when the sandbox has said that by now.
+    fn reported_end(&mut self) -> Option<Ending> {
+        while matches!(self.status.try_read_buf(&mut self.reported), Ok(1..)) {}
+        match EntryReport::read(&String::from_utf8_lossy(&self.reported)) {
+            EntryReport::Ended(status) => Some(ended_with(status)),
+            EntryReport::NotStarted | EntryReport::Started | EntryReport::Failed(_) => None,
         }
     }
 
@@ -325,6 +334,28 @@ impl Sandbox {
     }
 }
 
+/// How a command ended whose sandbox was stopped with `ending`, when it had `ended` before that. The
+/// sandbox can last a moment longer than its command.
+fn stopped_with(ending: Ending, ended: Option<Ending>) -> Ending {
+    match ending {
+        // Something went wrong while the command ran, so its own end doesn't tell all.
+        Ending::Abandoned(_) => ending,
+        Ending::Cancelled
+        | Ending::TimedOut(_)
+        | Ending::Exited(_)
+        | Ending::Signalled(_)
+        | Ending::CouldNotStart(_)
+        | Ending::ClosedFileOpened(_) => ended.unwrap_or(ending),
+    }
+}
+
+fn ended_with(status: EntryStatus) -> Ending {
+    match status {
+        EntryStatus::Exited(code) => Ending::Exited(code),
+        EntryStatus::Signalled(signal) => Ending::Signalled(signal),
+    }
+}
+
 /// Reads `pipe` until every writer has closed it, for at most `DRAIN`.
 pub(crate) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String {
     let mut bytes = Vec::new();
@@ -334,4 +365,19 @@ pub(crate) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String 
         () = clock.sleep(DRAIN) => {}
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_that_came_after_the_end_counts_only_when_something_went_wrong() {
+        let went_wrong = Ending::Abandoned("a paused job moved".into());
+        let ended = || Some(Ending::Exited(0));
+
+        assert_eq!(stopped_with(Ending::Cancelled, ended()), Ending::Exited(0));
+        assert_eq!(stopped_with(Ending::Cancelled, None), Ending::Cancelled);
+        assert_eq!(stopped_with(went_wrong.clone(), ended()), went_wrong);
+    }
 }

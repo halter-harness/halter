@@ -15,6 +15,8 @@ use std::time::Instant;
 
 use halter_core::sandbox::bubblewrap::PORTS_INSIDE;
 
+use crate::pass_on::{WayOut, pass_on};
+use crate::sandbox_pause::Line;
 use crate::served_ports::{LOOK_PAUSE, lead, wait_for_a_client};
 
 /// The ports of jobs that are open in this sandbox.
@@ -31,13 +33,13 @@ impl ShownPorts {
             own,
             open: BTreeMap::new(),
         };
-        shown.look();
+        shown.show_only(answering());
         shown
     }
 
     /// Leads each connection to its job, and opens and closes ports as jobs begin and stop to
-    /// answer.
-    pub(crate) fn serve(mut self) {
+    /// answer. While `line` says that this sandbox is paused, none is opened or closed.
+    pub(crate) fn serve(mut self, way_out: &WayOut, line: Option<&Line>) {
         // This runs in its own process, outside the clock Halter passes around.
         let mut next_look = Instant::now() + LOOK_PAUSE;
         loop {
@@ -46,18 +48,38 @@ impl ShownPorts {
                 let socket = Path::new(PORTS_INSIDE).join(port.to_string());
                 for listener in listeners {
                     let socket = socket.clone();
-                    lead(listener.accept(), move || UnixStream::connect(socket));
+                    lead(
+                        || listener.accept(),
+                        move |client, on_its_way| {
+                            pass_on(client, UnixStream::connect(socket)?, on_its_way);
+                            Ok(())
+                        },
+                        way_out,
+                    );
                 }
             }
             if Instant::now() >= next_look {
                 next_look = Instant::now() + LOOK_PAUSE;
-                self.look();
+                self.look(line, answering);
             }
         }
     }
 
-    fn look(&mut self) {
-        let answering: BTreeSet<u16> = answering().difference(&self.own).copied().collect();
+    /// Opens and closes ports as `answering` finds them, but not in a pause.
+    fn look(&mut self, line: Option<&Line>, answering: impl FnOnce() -> BTreeSet<u16>) {
+        // In a pause Halter shows no port to a sandbox that starts then. The programs in this one
+        // need theirs as soon as they go on.
+        let found = match line {
+            Some(line) => line.while_all_runs(answering),
+            None => Some(answering()),
+        };
+        if let Some(answering) = found {
+            self.show_only(answering);
+        }
+    }
+
+    fn show_only(&mut self, mut answering: BTreeSet<u16>) {
+        answering.retain(|port| !self.own.contains(port));
         self.open.retain(|port, _| answering.contains(port));
         for port in answering {
             if !self.open.contains_key(&port)
@@ -96,4 +118,44 @@ fn listen_on(port: u16) -> io::Result<Vec<TcpListener>> {
         listener.set_nonblocking(true)?;
     }
     Ok(listeners)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpStream;
+
+    use super::*;
+    use crate::sandbox_pause::Phase;
+    use crate::sandbox_pause::tests::{HELD, line};
+
+    #[test]
+    fn a_port_stays_open_in_a_paused_sandbox_and_closes_after_the_pause() {
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let reaches = || TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok();
+        let mut shown = ShownPorts {
+            own: BTreeSet::new(),
+            open: BTreeMap::new(),
+        };
+        shown.look(None, || BTreeSet::from([port]));
+        assert!(reaches());
+
+        let (paused, _halter, _answers) = line(HELD);
+        shown.look(Some(&paused), BTreeSet::new);
+        assert!(reaches());
+        let (goes_on, _halter, _answers) = line(Phase::Off);
+        shown.look(Some(&goes_on), BTreeSet::new);
+        assert!(!reaches());
+    }
+
+    #[test]
+    fn a_job_is_not_led_to_its_own_ports() {
+        let mut shown = ShownPorts {
+            own: BTreeSet::from([5173]),
+            open: BTreeMap::new(),
+        };
+        shown.look(None, || BTreeSet::from([5173]));
+        assert!(shown.open.is_empty());
+    }
 }
