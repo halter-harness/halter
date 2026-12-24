@@ -74,12 +74,8 @@ impl LlamaSetup {
         let known = &self.model;
         let files = still_the_same(&known.files).await.map_err(stopped)?;
         if files != known.files {
-            let now = LocalModel {
-                files,
-                ..known.clone()
-            };
             // Safe to drop: with the old dates the next start only reads the files again.
-            let _ = ModelList::add_local_model(&self.home, now, clock).await;
+            let _ = ModelList::note_dates(&self.home, &files, clock).await;
         }
         Ok(())
     }

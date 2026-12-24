@@ -51,7 +51,7 @@ pub struct LocalModel {
     /// Its files, the first part first. The checksum of the first is the one in a profile, and no
     /// two models in the list share it.
     pub files: Vec<LocalFile>,
-    /// The chat template to run it with, or none for the one in its file.
+    /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
 }
@@ -251,6 +251,28 @@ impl ModelList {
             {
                 Some(old) => *old = model,
                 None => list.local.push(model),
+            }
+        })
+        .await
+    }
+
+    /// Notes the new dates of `files`, which Halter has read all of and found unchanged, at each
+    /// model in the list in `home` that has these files. The rest of the list stays as it is now.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn note_dates(
+        home: &Path,
+        files: &[LocalFile],
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        let known_by = |file: &LocalFile| (file.path.clone(), file.sha256.clone());
+        change(home, clock, |list| {
+            for model in &mut list.local {
+                let known = model.files.iter().map(known_by);
+                if known.eq(files.iter().map(known_by)) {
+                    model.files = files.to_vec();
+                }
             }
         })
         .await

@@ -425,6 +425,9 @@ async fn a_file_with_only_another_date_is_used_and_its_date_is_noted() {
     let clock = clock();
     let setup = set_up(&scratch, "serve");
     let known = setup.model.clone();
+    ModelList::add_local_model(&home(&scratch), known.clone(), &clock)
+        .await
+        .unwrap();
     write_later(&known.files[0].path, MODEL);
     let model = LlamaModel::new(setup, clock.clone());
     ask(&model, &clock, &scratch).await.unwrap();

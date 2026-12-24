@@ -235,6 +235,35 @@ async fn a_local_model_keeps_its_template_and_never_an_empty_one() {
     assert!(kept.unwrap().contains("\"\"\"{{ message }}\n"));
 }
 
+#[tokio::test]
+async fn new_dates_change_nothing_else_in_the_list() {
+    let home = Home::new();
+    let mut model = local(&home, "example", &["a", "b"]);
+    let other = local(&home, "other", &["b"]);
+    let mut dated = model.files.clone();
+    dated[1].changed = Timestamp::from_second(1_700_000_000).unwrap();
+    // Another session gave it a template since the files were read.
+    model.template = Some("{{ messages }}".to_owned());
+    for model in [model.clone(), other.clone()] {
+        ModelList::add_local_model(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    ModelList::note_dates(home.path(), &dated, &clock())
+        .await
+        .unwrap();
+    model.files.clone_from(&dated);
+    let expected = [model, other];
+    assert_eq!(ModelList::read(home.path()).unwrap().local, expected);
+
+    dated[0].path = home.path().join("elsewhere.gguf");
+    dated[1].changed = Timestamp::from_second(1_800_000_000).unwrap();
+    ModelList::note_dates(home.path(), &dated, &clock())
+        .await
+        .unwrap();
+    assert_eq!(ModelList::read(home.path()).unwrap().local, expected);
+}
+
 #[test]
 fn a_local_file_has_the_size_and_the_date_it_has_on_the_disk() {
     let home = Home::new();

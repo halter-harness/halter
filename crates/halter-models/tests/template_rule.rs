@@ -111,11 +111,24 @@ fn of_the_maker(text: &str, differs: bool) -> TemplateRule {
 
 #[tokio::test]
 async fn a_file_of_a_publisher_that_halter_knows_keeps_its_template() {
-    for id in ["Qwen/Example-8B-GGUF", "unsloth/Example-8B-GGUF"] {
-        let (rule, asked) = rule_on(answers(), &page_of(id, &[ORIGINAL])).await;
-        assert_eq!(rule, Ok(TemplateRule::OfTheFile));
+    let copy = "unsloth/Example-8B-GGUF";
+    for (id, made_from) in [
+        ("Qwen/Example-8B-GGUF", &[][..]),
+        (copy, &[ORIGINAL]),
+        (copy, &["someone/Example-8B", "unsloth/Example-8B"]),
+    ] {
+        let (rule, asked) = rule_on(answers(), &page_of(id, made_from)).await;
+        assert_eq!(rule, Ok(TemplateRule::OfTheFile), "{made_from:?}");
         assert_eq!(asked, Vec::<String>::new());
     }
+}
+
+#[tokio::test]
+async fn a_known_uploader_does_not_vouch_for_the_model_of_a_stranger() {
+    let page = page_of("unsloth/Example-8B-GGUF", &["someone/Example-8B"]);
+    let (rule, _) = rule_on(answers(), &page).await;
+    let to_read = TemplateRule::AfterReading(WhyReading::NoKnownMaker);
+    assert_eq!(rule, Ok(to_read));
 }
 
 #[tokio::test]
@@ -145,7 +158,8 @@ async fn a_copy_gets_the_template_of_the_maker_it_names() {
 async fn the_template_for_tools_comes_first_and_an_empty_one_never_counts() {
     let named = |name: &str| json!({"name": name, "template": format!("{{{{ {name} }}}}")});
     let both = json!({"chat_template": [named("default"), named("tool_use")]}).to_string();
-    let one = json!({"chat_template": [named("rag"), named("default")]}).to_string();
+    let blank = json!({"name": "tool_use", "template": ""});
+    let one = json!({"chat_template": [blank, named("rag"), named("default")]}).to_string();
     let text = json!({"chat_template": "{{ settings }}"}).to_string();
     let empty = json!({"chat_template": " "}).to_string();
     let null = json!({"chat_template": null}).to_string();
@@ -199,7 +213,12 @@ async fn a_template_without_a_known_original_is_for_the_user_to_read() {
     }
     let no_original = WhyReading::NoOriginal(ORIGINAL.to_owned());
     assert_eq!(rule_with(&[]).await, to_read(no_original));
-    let terms = [("additional_chat_templates/tool_use.jinja", 403, "")];
+    let refused = ("additional_chat_templates/tool_use.jinja", 403, "");
+    // An open model is refused for the key that was sent, and the original can still be had.
+    assert_eq!(rule_with(&[refused]).await, Err(HubError::NotAllowed));
+    let mut gated = page_answer(ORIGINAL, &[]);
+    gated["gated"] = json!("manual");
+    let terms = [refused, (&*path_of(ORIGINAL), 200, &*gated.to_string())];
     let needs_terms = WhyReading::NeedsTerms(ORIGINAL.to_owned());
     assert_eq!(rule_with(&terms).await, to_read(needs_terms));
 }
@@ -256,6 +275,19 @@ fn the_template_for_tools_is_the_one_that_is_used() {
     );
     assert_eq!(template_in(&file_with(&[other, plain])), Some("plain"));
     assert_eq!(template_in(&file_with(&[other])), None);
+    // llama.cpp passes over an empty one as well.
+    let empty = (Some("tool_use"), "");
+    assert_eq!(template_in(&file_with(&[plain, empty])), Some("plain"));
+}
+
+#[test]
+fn only_the_template_that_was_read_or_the_makers_is_run() {
+    let file = file_with(&[(None, "never shown"), (Some("tool_use"), "read")]);
+    let after_reading = TemplateRule::AfterReading(WhyReading::NoKnownMaker);
+    assert_eq!(after_reading.template(&file).as_deref(), Some("read"));
+    let original = of_the_maker("original", true);
+    assert_eq!(original.template(&file).as_deref(), Some("original"));
+    assert_eq!(TemplateRule::OfTheFile.template(&file), None);
 }
 
 fn repository_file(path: &str, bytes: u64) -> RepositoryFile {
