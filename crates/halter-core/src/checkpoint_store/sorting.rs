@@ -1,7 +1,7 @@
 //! Decides for each listed path whether a snapshot stores it, drops it or leaves it out.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -95,8 +95,9 @@ enum Found {
 /// holds.
 ///
 /// Fails when the store holds nothing yet and the workspace is over the limits on files or
-/// bytes. Half as many files again as the limit, by their names, are refused without a look at them,
-/// so files that are too big or can't be read count too. A store that has files already takes what fits, and the rest is left out.
+/// bytes. Half as many files again as the limit, by their names, are refused without a look at
+/// them, so files that are too big or can't be read count too. A store that has files already
+/// takes what fits, and the rest is left out.
 pub(crate) fn sort_paths(
     workspace: &Path,
     listing: Listing,
@@ -270,10 +271,7 @@ impl Sorting<'_> {
             Found::File {
                 bytes: found.len(),
                 mode: found.permissions().mode() & 0o777,
-                modified: found
-                    .mtime()
-                    .saturating_mul(1_000_000_000)
-                    .saturating_add(found.mtime_nsec()),
+                modified: modified(&found),
             }
         } else {
             Found::Unreadable
@@ -291,6 +289,12 @@ impl Sorting<'_> {
         self.real_folders.insert(folder, is_real);
         is_real
     }
+}
+
+/// When a file's contents last changed, in nanoseconds since 1970.
+pub(crate) fn modified(file: &Metadata) -> i64 {
+    let seconds = file.mtime().saturating_mul(1_000_000_000);
+    seconds.saturating_add(file.mtime_nsec())
 }
 
 /// Whether the file can be read. A file that vanished since it was looked at counts as one that

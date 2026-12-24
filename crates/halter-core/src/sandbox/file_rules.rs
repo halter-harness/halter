@@ -8,7 +8,7 @@ use crate::sandbox::changeable_link::{
     follow_fixed_links, follow_links_outside, follow_unchangeable,
 };
 use crate::sandbox::extension_files::has_repository;
-use crate::sandbox::hidden_paths::built_in_hidden;
+use crate::sandbox::hidden_paths::{built_in_hidden, readable_programs};
 use crate::sandbox::stand_in::is_left_stand_in;
 
 /// The paths inside a workspace that are always protected. A Git hook or a Git setting written
@@ -323,6 +323,7 @@ impl FileRules {
             writable,
             readable: std::iter::once(paths.outputs.clone())
                 .chain(paths.skills.clone())
+                .chain(readable_programs(&paths.home))
                 .collect(),
             protected,
             hidden,
@@ -905,6 +906,36 @@ mod tests {
         let hidden = rules.unwrap().hidden;
         assert!(hidden.contains(&home.join(".ssh")), "{hidden:?}");
         assert!(hidden.contains(&home.join("dotfiles/ssh")), "{hidden:?}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn programs_in_a_hidden_folder_are_readable_only_from_a_real_folder() {
+        let home = std::env::temp_dir().join(format!("halter-rules-rd-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".rd")).unwrap();
+        std::fs::create_dir(home.join(".ssh")).unwrap();
+        let home = home.canonicalize().unwrap();
+        let paths = SessionPaths {
+            home: home.clone(),
+            ..session_paths()
+        };
+        let programs = home.join(".rd/bin");
+        let are_readable = || {
+            FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable)
+                .unwrap()
+                .readable
+                .contains(&programs)
+        };
+
+        let missing = are_readable();
+        std::os::unix::fs::symlink("../.ssh", &programs).unwrap();
+        let linked = are_readable();
+        std::fs::remove_file(&programs).unwrap();
+        std::fs::create_dir(&programs).unwrap();
+        let real = are_readable();
+
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!([missing, linked, real], [false, false, true]);
     }
 
     #[test]

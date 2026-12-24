@@ -109,7 +109,8 @@ pub(crate) fn in_bubblewrap(
     }
     arguments.extend(bound("--bind", &run.folder, &run.folder));
     arguments.extend(bound("--ro-bind", entry, Path::new(ENTRY_INSIDE)));
-    arguments.extend(["--remount-ro", "/", "--chdir", "/", "--", ENTRY_INSIDE].map(OsString::from));
+    arguments.extend(["--remount-ro", "/", "--chdir"].map(OsString::from));
+    arguments.extend([run.folder.clone().into(), "--".into(), ENTRY_INSIDE.into()]);
     let mut command = Command::new(bubblewrap);
     command
         .args(arguments)
@@ -184,7 +185,7 @@ pub(crate) fn under_seatbelt(
         .arg(entry)
         .args(mode_arguments(run, attempts, &status))
         .preserved_fds(vec![OwnedFd::from(status)])
-        .current_dir("/");
+        .current_dir(&run.folder);
     command
 }
 

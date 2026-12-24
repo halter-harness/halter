@@ -55,7 +55,9 @@ pub const FIRST_VERSION_WITH_CHECKPOINTS: u32 = 3;
 pub enum Guard {
     /// Asks the model to check its work once, when a prompt would end as completed.
     FinishCheck,
-    /// Sends the model the output of the user's check when that failed.
+    /// Tells the model once of the user's check, after Halter ran it before the work.
+    CheckSet,
+    /// Sends the model the output of the user's check when that failed on its work.
     Check,
     /// Tells the model once in a prompt that it would end while jobs are still running.
     RunningJobs,

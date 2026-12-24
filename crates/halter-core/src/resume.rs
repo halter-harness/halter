@@ -13,7 +13,7 @@ use crate::approval::{DecidedBy, Decision, Question, need_a_certain_person};
 use crate::boundary::Boundary;
 use crate::call_gate::CallGate;
 use crate::call_gate::findings_text;
-use crate::changed_profile::{ChangedProfile, is_same_model, key_variables};
+use crate::changed_profile::{ChangedProfile, key_variables};
 use crate::clock::Clock;
 use crate::compaction::can_shorten;
 use crate::event::{EndReason, Entry, FIRST_VERSION_WITH_CHECKPOINTS, Line, SessionChange};
@@ -97,6 +97,9 @@ pub struct ResumeSetup<C> {
     /// The person's answer to the question the record waits on, if one was given. Only `resume`
     /// uses it.
     pub decision: Option<ResumeDecision>,
+    /// The command that tells good work from bad from here on, if the user named one now. The
+    /// session keeps the one it has without it. Only `resume` uses it.
+    pub check: Option<String>,
 }
 
 /// A person's answer, given to a resume, to the question a waiting session stopped on.
@@ -154,11 +157,7 @@ impl StoppedSession {
             let prompt = last_prompt_number(self.lines());
             return Err(SessionError::PromptUnfinished { prompt });
         }
-        let change = if is_same_model(&self.manifest.profile, &change.settings) {
-            change.clone()
-        } else {
-            change.fitted()
-        };
+        let change = change.applied_over(&self.manifest.profile);
         let written = SessionChange {
             profile: Some(Box::new(change.clone())),
             ..SessionChange::default()
@@ -222,6 +221,7 @@ where
     M: ModelClient + Send + Sync + 'static,
 {
     let decision = setup.decision.take();
+    let check = setup.check.take();
     let step = next_step(stopped.lines(), prompt).and_then(|mut step| {
         answer_open_question(&mut step, decision, setup.when_asked)?;
         let in_doubt = call_in_doubt(&step);
@@ -229,7 +229,7 @@ where
     });
     let (parts, resumed, step) = take_over(stopped, setup, step, model, reviewer)?;
     Ok(spawn(parts, move |mut session| async move {
-        let ended = session.resume(resumed, step).await;
+        let ended = session.resume(resumed, step, check).await;
         session.close_jobs(ended).await
     }))
 }
