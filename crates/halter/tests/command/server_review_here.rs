@@ -12,7 +12,7 @@ use crate::mcp_servers::{
 };
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::Scratch;
-use crate::screen::{Last, OnTerminal, PAGER_READY, saving_pager};
+use crate::screen::{CLEAR_SCREEN, Last, OnTerminal, PAGER_READY, saving_pager};
 
 pub(crate) const FIRST_STEP: &str = "step 1 of 2";
 pub(crate) const SECOND_STEP: &str = "step 2 of 2";
@@ -203,7 +203,10 @@ fn the_second_step_says_what_the_model_does_not_get_and_which_key_can_not_be_hid
     halter.written.wait_for(PAGER_READY);
     let shown = fs::read_to_string(scratch.path().join("shown.txt")).unwrap();
     assert!(shown.contains("Looks with [key]."), "{shown}");
+    let after_the_pager = halter.written.seen.len();
     halter.press("\r");
+    // Until Halter has the terminal back, a key goes to the pager.
+    halter.written.wait_for_after(CLEAR_SCREEN, after_the_pager);
     halter.written.wait_for_a_row(approves);
     leave(halter, &scratch);
 }

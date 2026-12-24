@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use halter_core::changed_profile::{ChangedProfile, profiles_so_far};
+use halter_core::changed_profile::{ChangedProfile, profile_now, profiles_so_far};
 use halter_core::clearing::conversation_tokens;
 use halter_core::clock::Clock;
 use halter_core::event::SessionChange;
@@ -21,7 +21,9 @@ use halter_core::extensions::OfferedSkill;
 use halter_core::hook::Hook;
 use halter_core::key_store::KeyStore;
 use halter_core::notes::NoteAnswer;
-use halter_core::policy::{ChangeOutcome, Policy, PolicyChange, PolicyError, offered_tool_name};
+use halter_core::policy::{
+    ChangeOutcome, OnlyLocal, Policy, PolicyChange, PolicyError, offered_tool_name,
+};
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::saved_model::Saved;
@@ -52,6 +54,7 @@ use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
 use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
+use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -81,7 +84,9 @@ use crate::ui::settings_page::{
     search_switched_here, server_switched_here, set_here, skill_not_shown, skill_not_switched,
     skill_switched_here, taken_back, words_for_proposals, words_for_the_search,
 };
-use crate::ui::state::{Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State};
+use crate::ui::state::{
+    Action, Focus, ModelsAsk, NotesAsk, ScreenAction, SettingsAsk, State, Taken,
+};
 use crate::ui::terminal::{self, Mouse, Screen};
 use crate::ui::{editor, pager, settings, with_home_as_tilde};
 use crate::web_search_setup::search_problem;
@@ -147,6 +152,22 @@ pub(crate) enum News {
         /// The files.
         files: Vec<ListedFile>,
     },
+    /// The paths that were pasted lead to the files with these names, or not all of them to files.
+    DroppedFound {
+        /// The number of the arrival that asked for them.
+        arrival: u64,
+        /// The names, if they are all there.
+        names: Option<Vec<String>>,
+    },
+    /// What was on the clipboard was taken, or there was no picture.
+    PictureTaken {
+        /// The number of the arrival that asked for it.
+        arrival: u64,
+        /// What it was, or what the user is told.
+        taken: Result<Taken, String>,
+    },
+    /// A picture was opened in the user's viewer, or the user is told this.
+    PictureOpened(Result<(), String>),
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -192,6 +213,14 @@ pub(crate) fn run_screen(
                         News::FilesListed { folder, files } => {
                             state.files_listed(folder.as_deref(), files);
                         }
+                        News::DroppedFound { arrival, names } => {
+                            state.dropped_found(arrival, names);
+                        }
+                        News::PictureTaken { arrival, taken } => {
+                            state.picture_taken(arrival, taken);
+                        }
+                        News::PictureOpened(Ok(())) => {}
+                        News::PictureOpened(Err(why)) => state.picture_not_opened(why),
                     }
                     changed = true;
                     do_screen_action(screen, state, facts, handover, clock, actions)?;
@@ -200,6 +229,7 @@ pub(crate) fn run_screen(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
+        changed |= state.time_passed(clock.now());
         if let Some(action) = state.due() {
             changed = true;
             // As for a key, below.
@@ -263,6 +293,7 @@ fn do_screen_action(
             let everything = Layout {
                 view: View::Full,
                 spacing: Spacing::Roomy,
+                picture_hint: None,
             };
             let conversation = conversation_lines(
                 &state.items,
@@ -321,7 +352,8 @@ fn do_screen_action(
             },
         },
         ScreenAction::Models(ask) => {
-            do_with_models(screen, state, facts, handover, clock.now(), ask)?;
+            let asked = do_with_models(screen, state, facts, handover, clock.now(), ask)?;
+            ask_the_session(actions, asked);
         }
         ScreenAction::KeepAnswer(choice) => {
             state.notice(keep_answer(handover.policy.as_ref(), &choice, clock));
@@ -329,10 +361,7 @@ fn do_screen_action(
         ScreenAction::Settings(ask) => match &handover.policy {
             Some(policy) => {
                 let changed = do_with_settings(screen, state, facts, handover, policy, clock, ask)?;
-                if let Some(action) = changed {
-                    // The send fails only once the session has ended, as in `run_screen`.
-                    let _ = actions.blocking_send(action);
-                }
+                ask_the_session(actions, changed);
             }
             None => {
                 state.note = Some(
@@ -356,7 +385,16 @@ fn do_screen_action(
     Ok(())
 }
 
-/// Does what a key asked of the models that Halter can work with.
+/// Asks `action` of the session, if there is one to ask.
+fn ask_the_session(actions: &Sender<Action>, action: Option<Action>) {
+    if let Some(action) = action {
+        // The send fails only once the session has ended, as in `run_screen`.
+        let _ = actions.blocking_send(action);
+    }
+}
+
+/// Does what a key asked of the models that Halter can work with, and returns what the session is
+/// asked for it, if anything.
 fn do_with_models(
     screen: &mut Screen,
     state: &mut State,
@@ -364,7 +402,7 @@ fn do_with_models(
     handover: &Handover,
     now: Timestamp,
     ask: ModelsAsk,
-) -> io::Result<()> {
+) -> io::Result<Option<Action>> {
     match ask {
         ModelsAsk::Show(name) => find_models(state, facts, handover, now, name.as_deref()),
         ModelsAsk::Keep => state.note = Some(kept_for_new_sessions(state, handover)),
@@ -380,8 +418,13 @@ fn do_with_models(
         ModelsAsk::TestKey(of, key) => {
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
+        ModelsAsk::LookAgain => {
+            let only_local = in_force_now(state, facts, handover).only_local;
+            let why = why_this_one_waits(only_local, state);
+            return Ok(state.looked_again(why));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Stores the key that its provider has answered about, when it takes it, and shows that
@@ -417,9 +460,15 @@ fn find_models(
         state.show_models(ModelChoices::default(), name);
         return;
     }
-    let setting = facts.in_force.sandbox;
-    let place = handover.profile.as_ref().ok();
-    let (choices, problem) = models_here(&handover.runtime, state.lines(), setting, place, now);
+    let in_force = in_force_now(state, facts, handover);
+    let (choices, problem) = models_here(
+        &handover.runtime,
+        state.lines(),
+        in_force.sandbox,
+        handover.profile.as_ref().ok(),
+        in_force.only_local,
+        now,
+    );
     state.show_models(choices, name);
     if problem.is_some() {
         state.note = problem;
@@ -585,7 +634,7 @@ fn do_with_settings(
             said = show_from_the_page(screen, state, handover, ask)?;
         }
         SettingsAsk::Change(shown, change) => {
-            let answer = settings.change(&shown, &change, clock);
+            let answer = settings.change_here(&shown, &change, in_force.reviewer.as_ref(), clock);
             let outcome = after_a_change(&change, answer, state, facts, handover);
             (said, changed, policy) = (Some(outcome.said), outcome.told, outcome.policy);
             in_force = in_force_now(state, facts, handover);
@@ -1293,6 +1342,7 @@ fn switch_here(
             SwitchedHere::told_if(is_here, || state.give_words([(name, *word)].into()))
         }
         PolicyChange::Search(on) => switch_search_here(*on, state, in_force),
+        PolicyChange::OnlyLocal(on) => keep_to_local_models(*on, state, in_force),
         PolicyChange::NoteProposals(on) => switch_proposals_here(*on, state, in_force),
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
@@ -1362,6 +1412,32 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
     join(Addition::WebSearch, on, state, in_force)
 }
 
+/// Why the session's own model may take no prompt while `only_local` holds, as the end of a sentence.
+fn why_this_one_waits(only_local: OnlyLocal, state: &State) -> Option<String> {
+    match profile_now(state.lines()) {
+        Some(now) => why_prompts_wait(only_local, &now.model),
+        // The session's first line comes a moment after its screen does.
+        None => only_local
+            .is_on()
+            .then(|| "the session is still starting".to_owned()),
+    }
+}
+
+/// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
+/// with it, and on a hosted model it takes no prompt until another is picked.
+fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
+    let only_local = OnlyLocal {
+        by_user: on,
+        ..in_force.only_local
+    };
+    state.keep_to_local_models(on, why_this_one_waits(only_local, state));
+    if on {
+        switch_search_here(false, state, in_force)
+    } else {
+        SwitchedHere::Not
+    }
+}
+
 /// Switches proposed notes in the open session, which gets them with its next prompt where it runs
 /// without them.
 fn switch_proposals_here(on: bool, state: &mut State, in_force: &InForce) -> SwitchedHere {
@@ -1392,6 +1468,7 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         PolicyChange::Tool { word, .. } => (*word == ToolWord::Off).then_some("Off"),
         PolicyChange::Hook { on, .. } => Some(if *on { "On" } else { "Off" }),
         PolicyChange::WhenAsked(_)
+        | PolicyChange::OnlyLocal(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
         | PolicyChange::NewServer { .. }
@@ -1406,6 +1483,7 @@ fn in_force_now(state: &State, facts: &Facts, handover: &Handover) -> InForce {
     in_force.servers_off = state.servers_off();
     in_force.approved_anew.clone_from(state.servers_approved());
     in_force.has_outside_text = state.has_outside_text();
+    in_force.only_local.by_user = state.keeps_to_local(in_force.only_local.by_user);
     in_force.joining.clone_from(state.joining());
     in_force.uncached_once = uncached_once(state, state.model(&facts.model).price_of_a_cache_miss);
     for hook in &mut in_force.hooks {
@@ -1885,5 +1963,82 @@ mod tests {
             .write_all(b"x\n")
             .expect("the terminal takes input");
         assert!(wait_for_the_terminal(pty.slave.as_fd(), Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn a_session_on_a_hosted_model_takes_no_prompt_while_only_local_ones_are_allowed() {
+        let press = |state: &mut State, code| {
+            state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
+        };
+        let mut hosted = crate::model_choices::new_profile();
+        hosted.model.id = "example-hosted".to_owned();
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(crate::ui::sample::changed_to(1, "00:00.000", &hosted));
+        let mut session = in_force();
+        session.tools = words_for_the_search(true);
+
+        let switched = switch_here(&PolicyChange::OnlyLocal(true), &mut state, &session, None);
+        let Some(Action::Change(change)) = switched.into_action() else {
+            panic!("the search goes off");
+        };
+        assert_eq!(change.tools, words_for_the_search(false));
+        assert!(state.keeps_to_local(false));
+        press(&mut state, KeyCode::Char('a'));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        let note = "Only local models are allowed, and example-hosted runs elsewhere. /model picks \
+                    another.";
+        assert_eq!(state.note.as_deref(), Some(note));
+
+        // The project's own file still asks for it.
+        session.only_local.by_project = true;
+        switch_here(&PolicyChange::OnlyLocal(false), &mut state, &session, None);
+        assert!(!state.keeps_to_local(true));
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        session.only_local.by_project = false;
+        let nothing = switch_here(&PolicyChange::OnlyLocal(false), &mut state, &session, None);
+        assert_eq!(nothing, SwitchedHere::Not);
+        let sent = press(&mut state, KeyCode::Enter);
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+    }
+
+    #[test]
+    fn a_prompt_that_was_held_back_goes_once_the_model_is_known_to_run_here() {
+        let press = |state: &mut State, code| {
+            state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
+        };
+        let ask = Some(ScreenAction::Models(ModelsAsk::LookAgain));
+        let why = |why: &str| Some(why.to_owned());
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.hold_prompts(why("no server answers on port 8000"));
+        let page = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+        assert_eq!(state.screen_action.take(), page);
+        press(&mut state, KeyCode::Char('a'));
+
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        assert_eq!(state.screen_action.take(), ask);
+        assert_eq!(state.looked_again(why("example runs elsewhere")), None);
+        let note =
+            "Only local models are allowed, and example runs elsewhere. /model picks another.";
+        assert_eq!(state.note.as_deref(), Some(note));
+        assert_eq!(state.screen_action.take(), None);
+
+        assert_eq!(press(&mut state, KeyCode::Enter), None);
+        assert_eq!(state.screen_action.take(), ask);
+        let sent = state.looked_again(None);
+        assert_eq!(sent, Some(Action::Send("a".to_owned())));
+        assert_eq!(state.note, None);
+    }
+
+    #[test]
+    fn nothing_is_sent_before_the_session_says_which_model_it_has() {
+        let only_local = OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let state = State::new();
+        assert!(why_this_one_waits(only_local, &state).is_some());
+        assert_eq!(why_this_one_waits(OnlyLocal::default(), &state), None);
     }
 }

@@ -5,11 +5,13 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use futures_util::stream;
+use halter_core::server_url::ServerUrl;
 use halter_core::unseen_characters::is_unseen;
+use reqwest::Url;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use crate::client::plain_local_client;
+use crate::client::{client_for, plain_local_client};
 use crate::limited_body::limited_body;
 use crate::setup_error::SetupError;
 
@@ -114,6 +116,8 @@ pub async fn local_servers(ports: &[u16], wait: Duration) -> Result<Vec<LocalSer
         let asker = Asker {
             client: client.clone(),
             port: *port,
+            // Not `localhost`, which another program could answer on the other kind of address.
+            root: format!("http://127.0.0.1:{port}"),
             until,
         };
         async move { asker.server().await }
@@ -121,10 +125,37 @@ pub async fn local_servers(ports: &[u16], wait: Duration) -> Result<Vec<LocalSer
     Ok(join_all(looks).await.into_iter().flatten().collect())
 }
 
-/// Asks one port, until one moment.
+/// Asks the server on this machine that `address` leads to what it runs, at that very address, or
+/// returns none when nothing answers there. One that answers and lists no models, as when it wants a
+/// key, is returned with none.
+///
+/// It keeps what [`local_servers`] says of the time, the key and the proxy. An error means that
+/// nothing was asked, as for an address that leads to another machine.
+pub async fn local_server_at(
+    address: &ServerUrl,
+    wait: Duration,
+) -> Result<Option<LocalServer>, SetupError> {
+    let port = address.loopback_port().ok_or(SetupError::InvalidBaseUrl)?;
+    let url = Url::parse(address.as_str()).map_err(|_| SetupError::InvalidBaseUrl)?;
+    let asker = Asker {
+        client: client_for(&url)?,
+        port,
+        root: url.origin().ascii_serialization(),
+        until: Instant::now() + wait,
+    };
+    if let Some(server) = asker.server().await {
+        return Ok(Some(server));
+    }
+    let answers = asker.answers().await;
+    Ok(answers.then(|| asker.found(None, "v1", Vec::new())))
+}
+
+/// Asks one server, until one moment.
 struct Asker {
     client: reqwest::Client,
     port: u16,
+    /// Its address without a path.
+    root: String,
     until: Instant,
 }
 
@@ -153,7 +184,11 @@ impl Asker {
             if owner == Some(LocalServerKind::LlamaCpp) {
                 self.add_llama_cpp_facts(&mut models).await;
             }
-            return Some(self.found(owner, "v1", models));
+            let kind = owner.or(is_ollama.then_some(LocalServerKind::Ollama));
+            return Some(self.found(kind, "v1", models));
+        }
+        if is_ollama {
+            return Some(self.found(Some(LocalServerKind::Ollama), "v1", Vec::new()));
         }
         let list = self.get("engines/v1/models").await?;
         let docker = Some(LocalServerKind::Docker);
@@ -173,7 +208,7 @@ impl Asker {
         LocalServer {
             kind,
             port: self.port,
-            base_url: format!("{}/{path}", self.root()),
+            base_url: format!("{}/{path}", self.root),
             models,
         }
     }
@@ -271,6 +306,13 @@ impl Asker {
             .await
     }
 
+    /// Whether anything answers here in HTTP, whatever it says.
+    async fn answers(&self) -> bool {
+        let asking = self.client.get(self.url("v1/models")).send();
+        let answer = tokio::time::timeout_at(self.until, asking).await;
+        answer.is_ok_and(|answer| answer.is_ok())
+    }
+
     /// The JSON a request is answered with, or none when no such answer comes in time.
     async fn answer(&self, request: reqwest::RequestBuilder) -> Option<Value> {
         let asking = async {
@@ -287,13 +329,8 @@ impl Asker {
             .flatten()
     }
 
-    fn root(&self) -> String {
-        // Not `localhost`, which another program could answer on the other kind of address.
-        format!("http://127.0.0.1:{}", self.port)
-    }
-
     fn url(&self, path: &str) -> String {
-        format!("{}/{path}", self.root())
+        format!("{}/{path}", self.root)
     }
 }
 

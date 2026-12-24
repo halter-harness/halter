@@ -6,6 +6,7 @@ use halter_core::changed_profile::profiles_so_far;
 use halter_core::event::Line;
 use halter_core::key_store::KeyOwner;
 use halter_core::model_list::{AddedServer, ModelList};
+use halter_core::policy::OnlyLocal;
 use halter_core::profile::Profile;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{KNOWN_PROVIDERS, KnownProvider, LocalServer, USUAL_PORTS, local_servers};
@@ -65,6 +66,7 @@ pub(crate) fn models_here(
     lines: &[Line],
     setting: SandboxSetting,
     profile: Option<&ProfilePlace>,
+    only_local: OnlyLocal,
     now: Timestamp,
 ) -> (ModelChoices, Option<String>) {
     let mut problem = None;
@@ -136,7 +138,7 @@ pub(crate) fn models_here(
         let model = of_new_sessions.map(|profile| profile.model);
         choices.of_new_sessions = OfNewSessions::Saved(model);
     }
-    (choices, problem)
+    (choices.kept_to(only_local), problem)
 }
 
 /// What a screen calls this machine.

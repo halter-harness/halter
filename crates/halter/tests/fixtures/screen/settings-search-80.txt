@@ -2,13 +2,13 @@
    ◆ halter   ~/code/dates  on branch main               model deepseek-flash
 
 
-
       All projects    Now
    ❯  Web search      Off
       Notes           Off here. On in new sessions.
       Checkpoints     On, kept for 30 days
       Approvals       Ask me. New sessions refuse the call.
       Appearance      Auto theme, spacing by window height
+      Local only      Off
 
 
       Gives the model web_search and web_fetch. Searches and page addresses
@@ -28,8 +28,8 @@
 
 
 
-
 hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
 
 
 

@@ -1,5 +1,7 @@
 //! Finds and reads the files that the message being written names, for one session.
 
+use std::collections::BTreeSet;
+use std::env::consts::OS;
 use std::future::pending;
 use std::panic::resume_unwind;
 use std::path::{Component, Path, PathBuf};
@@ -7,16 +9,20 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use halter_core::clock::SystemClock;
-use halter_core::picked_file::{FilePicker, PickedFile};
+use halter_core::picked_file::{FilePicker, NotPicked, PickedFile};
+use halter_core::picture::SavedPicture;
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::{FileKeeper, KeptMessage};
 use tokio::task::JoinSet;
 
 use crate::exit::Outcome;
+use crate::ui::clipboard_picture::{Clipboard, NoPicture, OnClipboard};
 use crate::ui::driver::News;
+use crate::ui::dropped_files::name_of;
 use crate::ui::file_list::{folder_files, path_of, project_files};
 use crate::ui::named_files::{Answer, NamedFile, meant_by};
-use crate::ui::state::Action;
+use crate::ui::picture_viewer::PictureViewer;
+use crate::ui::state::{Action, Taken};
 
 /// Finds and reads the files of one session off the screen's thread.
 #[derive(Debug, Clone)]
@@ -24,6 +30,9 @@ pub(crate) struct FileAnswers {
     picker: Arc<FilePicker<SystemClock>>,
     workspace: PathBuf,
     home: Option<PathBuf>,
+    session_folder: PathBuf,
+    clipboard: Clipboard,
+    viewer: PictureViewer,
 }
 
 impl FileAnswers {
@@ -46,6 +55,12 @@ impl FileAnswers {
             picker: Arc::new(picker),
             workspace: links_followed(workspace.to_path_buf()),
             home: std::env::var_os("HOME").map(|home| links_followed(PathBuf::from(home))),
+            // The viewer starts in another folder. This one stays as it is when the one that Halter
+            // runs in is gone.
+            session_folder: std::path::absolute(session_folder)
+                .unwrap_or_else(|_| session_folder.to_path_buf()),
+            clipboard: Clipboard::for_this_machine(OS, |name| std::env::var(name).ok()),
+            viewer: PictureViewer::for_this_machine(OS, |name| std::env::var(name).ok()),
         })
     }
 
@@ -73,6 +88,83 @@ impl FileAnswers {
         });
     }
 
+    /// Whether a picture can be opened in a viewer here.
+    pub(crate) fn has_viewer(&self) -> bool {
+        self.viewer.is_here()
+    }
+
+    /// Starts to look for the files that were dropped, in `tasks`, which end with what the screen is
+    /// told.
+    fn find_dropped(&self, arrival: u64, readings: Vec<Vec<PathBuf>>, tasks: &mut JoinSet<News>) {
+        let files = self.clone();
+        tasks.spawn(async move {
+            for paths in readings {
+                if files.are_all_there(&paths).await {
+                    let names = paths.iter().map(|path| files.name_of(path)).collect();
+                    let names = Some(names);
+                    return News::DroppedFound { arrival, names };
+                }
+            }
+            let names = None;
+            News::DroppedFound { arrival, names }
+        });
+    }
+
+    fn name_of(&self, path: &Path) -> String {
+        name_of(path, &self.workspace, self.home.as_deref())
+    }
+
+    async fn are_all_there(&self, paths: &[PathBuf]) -> bool {
+        for path in paths {
+            // A disk that doesn't answer leaves the paste as text.
+            if self.picker.finds(path).await != Ok(true) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Starts to take the picture on the clipboard, in `tasks`, which end with what the screen is
+    /// told. It gets a name that is not in `taken`, and that no file in the project has.
+    fn take_picture(&self, arrival: u64, taken: BTreeSet<String>, tasks: &mut JoinSet<News>) {
+        let files = self.clone();
+        tasks.spawn(async move {
+            let taken = files.on_the_clipboard(&taken).await;
+            News::PictureTaken { arrival, taken }
+        });
+    }
+
+    async fn on_the_clipboard(&self, taken: &BTreeSet<String>) -> Result<Taken, String> {
+        let found = self.clipboard.take(&SystemClock).await;
+        let bytes = match found.map_err(NoPicture::said)? {
+            OnClipboard::File(path) => return Ok(Taken::File(self.name_of(&path))),
+            OnClipboard::Picture(bytes) => bytes,
+        };
+        let is_free = |name: &String| {
+            !taken.contains(name) && self.workspace.join(name).symlink_metadata().is_err()
+        };
+        let mut names = (1..).map(|number: u64| format!("clipboard-{number}.png"));
+        let name = names.find(is_free).unwrap_or_default();
+        let picked = self.picker.pick_from_memory(&name, bytes).await;
+        let picture = picked.map_err(|why| match why {
+            NotPicked::AnotherKind(_) => NoPicture::HoldsNone.said(),
+            NotPicked::Hidden(_) | NotPicked::NotRead(_) => {
+                format!("The picture on the clipboard can't be read: {why}.")
+            }
+        })?;
+        Ok(Taken::Picture(Box::new(picture)))
+    }
+
+    /// Starts to open `picture` in the user's viewer, in `tasks`, which end with what the screen is
+    /// told, if anything.
+    fn open_picture(&self, picture: SavedPicture, tasks: &mut JoinSet<News>) {
+        let files = self.clone();
+        tasks.spawn(async move {
+            let opened = files.viewer.open(&files.session_folder, &picture).await;
+            News::PictureOpened(opened)
+        });
+    }
+
     async fn answer(&self, typed: &str) -> Answer {
         for name in meant_by(typed) {
             let path = self.path_of(name);
@@ -84,7 +176,7 @@ impl FileAnswers {
             let leads_to = read
                 .as_ref()
                 .ok()
-                .map(PickedFile::place)
+                .and_then(PickedFile::place)
                 .filter(|place| *place != without_dots(&path));
             return Answer::File(Box::new(NamedFile {
                 name: name.to_owned(),
@@ -140,6 +232,16 @@ impl MessageFiles {
         match action.take() {
             Some(Action::ReadFile(typed)) => self.answers.read(typed, &mut self.looking),
             Some(Action::ListFiles(folder)) => self.answers.list(folder, &mut self.looking),
+            Some(Action::FindDropped { arrival, readings }) => {
+                self.answers
+                    .find_dropped(arrival, readings, &mut self.looking);
+            }
+            Some(Action::TakePicture { arrival, taken }) => {
+                self.answers.take_picture(arrival, taken, &mut self.looking);
+            }
+            Some(Action::OpenPicture(picture)) => {
+                self.answers.open_picture(picture, &mut self.looking);
+            }
             Some(Action::SendWithFiles(text, picked)) => {
                 let keeper = keeper.clone();
                 self.keeping = Some(Box::pin(async move { keeper.keep(text, picked).await }));

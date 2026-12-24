@@ -9,7 +9,7 @@ use halter_core::picked_file::{NotPicked, PickedFile};
 const CLOSING: [char; 11] = ['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\''];
 
 /// What can stand right before the `@` of a name.
-const OPENING: [char; 5] = ['(', '[', '{', '"', '\''];
+pub(crate) const OPENING: [char; 5] = ['(', '[', '{', '"', '\''];
 
 /// A file that the message names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +73,11 @@ impl NamedFiles {
         self.folders.insert(name);
     }
 
+    /// Whether the user picked `name` whole.
+    pub(crate) fn is_picked(&self, name: &str) -> bool {
+        self.whole.contains(name)
+    }
+
     /// Whether `name` is known to name a file.
     pub(crate) fn is_known(&self, name: &str) -> bool {
         self.whole.contains(name) || matches!(self.read.get(name), Some(Some(Answer::File(_))))
@@ -111,11 +116,11 @@ impl NamedFiles {
         named.find(|name| !matches!(self.read.get(name), Some(Some(_))))
     }
 
-    /// Leaves out of the message each file in `text` that is not read yet.
-    pub(crate) fn leave_out_unread(&mut self, text: &str) {
-        while let Some(name) = self.unread_in(text) {
-            self.read.insert(name, Some(Answer::LeftOut));
-        }
+    /// Leaves out of the message the first file in `text` that is not read yet, and gives its name.
+    pub(crate) fn leave_out_unread(&mut self, text: &str) -> Option<String> {
+        let name = self.unread_in(text)?;
+        self.read.insert(name.clone(), Some(Answer::LeftOut));
+        Some(name)
     }
 
     /// The files that `text` names and that were read, each once, in the order of the text.
@@ -309,10 +314,10 @@ mod tests {
         let text = "@a.png @b.png";
         assert_eq!(files.next_to_read(text, None).as_deref(), Some("a.png"));
 
-        files.leave_out_unread(text);
+        assert_eq!(files.leave_out_unread(text).as_deref(), Some("a.png"));
         files.answered("a.png", text_file("a.png"));
 
-        assert_eq!(files.unread_in(text), None);
+        assert_eq!(files.unread_in(text).as_deref(), Some("b.png"));
         assert_eq!(files.files(text), Vec::<&NamedFile>::new());
     }
 

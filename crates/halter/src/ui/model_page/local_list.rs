@@ -41,6 +41,7 @@ pub(super) fn row(choice: &ModelChoice, here: &OnThisMachine, theme: &Theme) -> 
             theme.quiet,
         ),
         Some(WhyNot::NotLoaded) => (format!("no, load it in {program} first"), theme.quiet),
+        Some(WhyNot::OnlyLocal) => (format!("no, it runs on {program}'s servers"), theme.quiet),
         Some(WhyNot::AskedEachTime) => ("no, not to start with".to_owned(), theme.quiet),
     };
     let window = choice.window_tokens.map_or_else(String::new, window_words);
@@ -74,6 +75,9 @@ pub(super) fn says(choice: &ModelChoice, here: &OnThisMachine) -> Vec<String> {
         Some(WhyNot::NotLoaded) => says.push(format!(
             "{program} says how large the context window of {id} is only once the model is loaded. \
              Halter needs at least {smallest}, so load it in {program}. Then go back, and w and r look again."
+        )),
+        Some(WhyNot::OnlyLocal) => says.push(format!(
+            "{id} runs on {program}'s servers, and only local models are allowed."
         )),
         Some(WhyNot::AskedEachTime) => says.push(format!(
             "Halter asks each time before a conversation goes to {id}, so new sessions can't start \

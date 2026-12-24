@@ -569,6 +569,9 @@ impl ModelPage {
             return self.what_was_found();
         };
         let mut says = self.which_models(&now.model);
+        if self.choices.only_local.is_on() {
+            says = format!("{} {says}", self.only_local());
+        }
         if self.on().is_some_and(|choice| {
             is_one_model(&choice.profile.model, &now.model)
                 && choice.profile.model.effort != now.model.effort
@@ -578,8 +581,28 @@ impl ModelPage {
         says
     }
 
+    /// That only local models are allowed, and which file says so.
+    fn only_local(&self) -> &'static str {
+        if self.choices.only_local.by_project {
+            "This project's policy file allows only local models, so hosted ones are hidden and web \
+             search is off."
+        } else {
+            "Your policy file allows only local models, so hosted ones are hidden and web search is \
+             off. /settings changes that."
+        }
+    }
+
     /// What there is to start with, and what to do when there is nothing.
     fn what_was_found(&self) -> String {
+        if self.choices.only_local.is_on() {
+            let found = if self.choices.all().is_empty() {
+                "Halter found none that is ready. Start a model server, or load a model in it, \
+                 and look again."
+            } else {
+                "These are ready to use."
+            };
+            return format!("{} {found}", self.only_local());
+        }
         let looked = "Halter looked for API keys and local model servers.";
         if !self.choices.all().is_empty() {
             return format!("{looked} These are ready to use.");
@@ -969,6 +992,7 @@ fn filled(mut line: Line<'static>, width: usize) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use halter_core::model::Effort;
+    use halter_core::policy::OnlyLocal;
     use halter_models::KNOWN_PROVIDERS;
 
     use super::*;
@@ -1688,5 +1712,47 @@ mod tests {
         assert!(!page(&choices).contains("ew ones"));
         let says = "started with --profile, so a change holds in this session only.";
         assert!(page(&choices.with_nothing_saved("--profile")).contains(says));
+    }
+
+    #[test]
+    fn hosted_models_are_hidden_where_only_local_ones_are_allowed() {
+        let only_local = OnlyLocal {
+            by_user: false,
+            by_project: true,
+        };
+        let shown = |page: &ModelPage| {
+            let words = shown(page);
+            words.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let choices = made_up_choices_with_servers().kept_to(only_local);
+        let now = choices.providers[0].models[0].profile.clone();
+        let page = ModelPage::new(now.clone(), choices.clone());
+        let screen = shown(&page);
+        let says = "This project's policy file allows only local models, so hosted ones are hidden \
+                    and web search is off.";
+        assert!(screen.contains(says), "{screen}");
+        assert!(screen.contains("Ollama on this Mac"), "{screen}");
+        for hosted in ["Anthropic", "DeepSeek", "Add an API key"] {
+            assert!(!screen.contains(hosted), "{screen}");
+        }
+        let everything = made_up_choices_with_servers().kept_to(OnlyLocal::default());
+        assert!(shown(&ModelPage::new(now, everything)).contains("Anthropic"));
+
+        // One that Ollama runs in its cloud stays in the list, and says why it can't be picked.
+        let cloud = choices.providers[0].models.iter();
+        let cannot: Vec<_> = cloud.filter_map(ModelChoice::cannot).collect();
+        assert!(cannot.contains(&WhyNot::OnlyLocal), "{cannot:?}");
+
+        let first = shown(&ModelPage::before_the_first_session(choices.clone()));
+        assert!(first.contains(says), "{first}");
+        assert!(first.contains("These are ready to use."), "{first}");
+        let none = ModelChoices {
+            providers: Vec::new(),
+            used: Vec::new(),
+            ..choices
+        };
+        let first = shown(&ModelPage::before_the_first_session(none));
+        assert!(first.contains("Start a model server"), "{first}");
+        assert!(!first.contains("OPENAI_API_KEY"), "{first}");
     }
 }
