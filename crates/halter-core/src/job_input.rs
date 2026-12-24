@@ -169,12 +169,17 @@ mod tests {
         let start = JobInput::Start {
             command: "make".to_owned(),
         };
+        let longest = "x".repeat(LONGEST_UNTIL);
         for (input, asked) in [
             (json!({"action": "start", "command": "make"}), start),
             (json!({"action": "wait", "job": 2}), wait(None, 240)),
             (
                 json!({"action": "wait", "job": 2, "until": "ready", "seconds": 1}),
                 wait(Some("ready"), 1),
+            ),
+            (
+                json!({"action": "wait", "job": 2, "until": longest}),
+                wait(Some(&longest), 240),
             ),
             (
                 json!({"action": "stop", "job": 2}),

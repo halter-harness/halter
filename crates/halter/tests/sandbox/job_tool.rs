@@ -17,12 +17,14 @@ use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason,
 };
 use halter_core::policy::{Policy, PolicyRule, SourcedRule};
+use halter_core::resume::{StoppedSession, resume};
 use halter_core::scripted_model::ScriptedModel;
 use halter_core::session::{Command, Event, OpenSessionHandle, SessionSetup, open, start};
+use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
-use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, send};
+use crate::host_question::{SESSION, Scratch, done, port, prompt_end, reply, resume_setup, send};
 use crate::support::within_3_seconds;
 
 /// How long a start waits for a job that runs on.
@@ -871,6 +873,96 @@ async fn a_host_that_a_job_was_refused_is_asked_about_and_a_yes_counts_for_it_at
         "{}",
         results[4]
     );
+}
+
+#[tokio::test]
+async fn a_job_that_ends_while_the_user_is_asked_about_its_host_has_ended_in_the_result() {
+    let scratch = Scratch::new();
+    let fetch = format!("curl -sS --noproxy '' http://localhost:{}/", port());
+    let command = format!(
+        "mkfifo gate; echo up; read -r word < gate; {fetch}; echo first; read -r word < gate; exit 3"
+    );
+    let replies = vec![
+        start_job(&command),
+        shell("echo go > gate"),
+        wait_until(1, "first"),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    let asked = open
+        .line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    let Entry::ApprovalRequested { call_id, .. } = asked else {
+        panic!("{asked:?}");
+    };
+    fs::write(scratch.0.join("work/gate"), "go\n").unwrap();
+    open.line(|entry| matches!(entry, Entry::JobEnded { .. }))
+        .await;
+    let decision = Decision::Refused;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+
+    let result = &completed(&scratch)[2];
+    assert!(
+        result.contains("ended after 5s with exit code 3."),
+        "{result}"
+    );
+}
+
+/// Resumes the session with a prompt in which the model starts a job, and returns the result.
+async fn job_after_a_resume(scratch: &Scratch) -> (ToolStatus, String) {
+    let stopped = StoppedSession::open(&scratch.sessions(), SESSION).expect("the session opens");
+    let session = resume(
+        stopped,
+        resume_setup(scratch, Policy::default(), WhenAsked::Wait),
+        Some("start it again".to_owned()),
+        ScriptedModel::new(vec![start_job("echo hi"), done()]),
+        None,
+    );
+    let session = session.expect("the session resumes");
+    let ended = within_3_seconds(session.finish()).await;
+    assert_eq!(ended.expect("the prompt runs"), EndReason::Completed);
+    results(scratch).pop().expect("the call has a result")
+}
+
+#[tokio::test]
+async fn a_resumed_session_has_the_job_tool_when_it_had_it_before() {
+    let scratch = Scratch::new();
+    let mut with = Open::new(&scratch, vec![start_job("echo hi"), done()]);
+    assert_eq!(with.prompt(0).await, EndReason::Completed);
+    with.close().await;
+    let (status, text) = job_after_a_resume(&scratch).await;
+    assert_eq!(status, ToolStatus::Completed);
+    assert!(text.starts_with("Job 2 (echo hi) ended"), "{text}");
+
+    let scratch = Scratch::new();
+    let mut without = Open::with(scratch.setup(Policy::default()), vec![done()]);
+    assert_eq!(without.prompt(0).await, EndReason::Completed);
+    without.close().await;
+    let (status, text) = job_after_a_resume(&scratch).await;
+    assert_eq!(status, ToolStatus::Rejected);
+    assert!(text.starts_with("there is no tool named"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_job_whose_proxy_can_not_start_says_only_that() {
+    let scratch = Scratch::new();
+    let mut open = Open::new(&scratch, vec![start_job(LASTING), done()]);
+    // The proxy's socket would be made here.
+    let socket = format!("halter/temp/{SESSION}.job-1.proxy");
+    fs::create_dir_all(scratch.0.join(socket).join("in-the-way")).unwrap();
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+
+    let (status, text) = results(&scratch).remove(0);
+    assert_eq!(status, ToolStatus::Failed);
+    let start = format!("Job 1 ({LASTING}) could not start: its proxy did not start: ");
+    assert!(text.starts_with(&start), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
 }
 
 #[tokio::test]

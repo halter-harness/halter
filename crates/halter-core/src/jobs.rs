@@ -25,8 +25,10 @@ pub const MOST_AT_ONCE: usize = 5;
 ///
 /// - A job runs on beside everything else the session does, in the async runtime that called
 ///   [`Jobs::start`].
-/// - A job that ended has no process left, except where its shell has no sandbox: there a process
-///   that the command left behind runs on.
+/// - A job that ended has no process left, with two exceptions. Where its shell has no sandbox, a
+///   process that the command left behind runs on. In a Seatbelt sandbox, one can leave the job's
+///   group and then kill the process that would stop it. It runs on in the sandbox, without a
+///   proxy.
 /// - Dropping this ends every job as [`Shell::run`] says of a command that is dropped, and nobody
 ///   hears how it ended. The empty files that a job's sandbox keeps in the workspace on Linux then
 ///   stay there, so a session that Halter outlives has to be ended with [`Jobs::close`]. Halter's

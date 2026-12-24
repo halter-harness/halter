@@ -101,6 +101,26 @@ async fn a_job_that_ends_by_itself_tells_how_and_keeps_its_output() {
 }
 
 #[tokio::test]
+async fn whoever_does_not_wait_hears_of_an_end_too() {
+    let place = Place::new();
+    let mut jobs = place.jobs();
+    assert!(jobs.next_ended_already().is_none());
+    place.start(&mut jobs, 1, "exit 4");
+
+    let ended = within_3_seconds(async {
+        loop {
+            match jobs.next_ended_already() {
+                Some(ended) => return ended,
+                None => tokio::task::yield_now().await,
+            }
+        }
+    });
+
+    assert_eq!(ended.await.ending, exited(4));
+    assert!(jobs.next_ended_already().is_none());
+}
+
+#[tokio::test]
 async fn a_job_prints_while_it_runs_and_ends_as_what_stopped_it() {
     let place = Place::new();
     let mut jobs = place.jobs();

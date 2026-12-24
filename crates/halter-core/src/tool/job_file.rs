@@ -17,8 +17,25 @@ pub(crate) fn job_file(job: u32) -> String {
 }
 
 /// The name of the file with the output just before that.
-fn older_job_file(job: u32) -> String {
+pub(crate) fn older_job_file(job: u32) -> String {
     format!("job-{job}.old.txt")
+}
+
+/// Which of a job's output its files hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SavedOutput {
+    /// Whether `job-N.old.txt` holds what came before `job-N.txt`.
+    pub(crate) has_older: bool,
+    /// Whether output from before both is gone.
+    pub(crate) start_is_gone: bool,
+}
+
+/// What the writer tells of a job's files.
+pub(super) enum FileNews {
+    /// They hold this from now on.
+    Saved(SavedOutput),
+    /// The writing has ended early, and this is why.
+    Ended(NotSaved),
 }
 
 /// The files of one job in the session's outputs folder.
@@ -36,12 +53,12 @@ pub(crate) struct JobFile {
 }
 
 impl JobFile {
-    /// Starts writing the files of the job with the number `job` in `folder`. `failed` hears why
-    /// the writing ended early, on the writer's own thread.
-    pub(crate) fn start(
+    /// Starts writing the files of the job with the number `job` in `folder`. `tell` hears the news
+    /// of them on the writer's own thread.
+    pub(super) fn start(
         folder: OutputFolder,
         job: u32,
-        failed: impl FnOnce(NotSaved) + Send + 'static,
+        tell: impl Fn(FileNews) + Send + 'static,
     ) -> io::Result<JobFile> {
         let (queue, pieces) = mpsc::channel(QUEUE_PIECES);
         let (end, ended) = oneshot::channel();
@@ -50,13 +67,13 @@ impl JobFile {
             job,
             newest: None,
             older_bytes: 0,
+            saved: SavedOutput::default(),
+            tell,
         };
         thread::Builder::new()
             .name("halter-job-output".to_owned())
             .spawn(move || {
-                if let Err(why) = writer.write_all(pieces) {
-                    failed(why);
-                }
+                writer.write_all(pieces);
                 // Nobody waits when the job was dropped.
                 let _ = end.send(());
             })?;
@@ -65,7 +82,7 @@ impl JobFile {
 
     /// Hands `bytes` to the writer, and waits while it is behind. Dropping the future drops them.
     pub(crate) async fn push(&self, bytes: Vec<u8>) {
-        // It fails once the writer has stopped, which `failed` was told of.
+        // It fails once the writer has stopped, which `tell` was told of.
         let _ = self.queue.send(bytes).await;
     }
 
@@ -78,12 +95,14 @@ impl JobFile {
 }
 
 /// What the writer's thread works with.
-struct Writer {
+struct Writer<T> {
     folder: OutputFolder,
     job: u32,
     newest: Option<Newest>,
     /// How many bytes `job-N.old.txt` holds.
     older_bytes: u64,
+    saved: SavedOutput,
+    tell: T,
 }
 
 /// The open file with the newest output, and how many bytes it holds.
@@ -92,10 +111,10 @@ struct Newest {
     bytes: u64,
 }
 
-impl Writer {
-    /// Writes each piece until the queue closes. After a failure too, `job-N.txt` is the file with
-    /// the newest output.
-    fn write_all(mut self, mut pieces: mpsc::Receiver<Vec<u8>>) -> Result<(), NotSaved> {
+impl<T: Fn(FileNews)> Writer<T> {
+    /// Writes each piece until the queue closes or a write fails. After a failure too, `job-N.txt`
+    /// is the file with the newest output.
+    fn write_all(mut self, mut pieces: mpsc::Receiver<Vec<u8>>) {
         while let Some(piece) = pieces.blocking_recv() {
             let mut left = piece.as_slice();
             while !left.is_empty() {
@@ -103,24 +122,27 @@ impl Writer {
                     Ok(written) => left = &left[written..],
                     Err(why) => {
                         self.bring_back();
-                        return Err(why);
+                        (self.tell)(FileNews::Ended(why));
+                        return;
                     }
                 }
             }
         }
-        Ok(())
     }
 
     /// Gives the older file the name of the newest when a new one was not begun.
-    fn bring_back(&self) {
+    fn bring_back(&mut self) {
         if self.newest.is_none() && self.older_bytes > 0 {
             let folder = self.folder.path();
-            // Without it the file is there under its older name, and the model is told that the
-            // saving stopped.
-            let _ = fs::rename(
+            let renamed = fs::rename(
                 folder.join(older_job_file(self.job)),
                 folder.join(job_file(self.job)),
             );
+            // Without it the file is there under its older name, as was told.
+            if renamed.is_ok() {
+                self.saved.has_older = false;
+                (self.tell)(FileNews::Saved(self.saved));
+            }
         }
     }
 
@@ -169,6 +191,11 @@ impl Writer {
             folder.join(older_job_file(self.job)),
         )?;
         self.folder.give_back(self.older_bytes);
+        self.saved = SavedOutput {
+            has_older: true,
+            start_is_gone: self.older_bytes > 0,
+        };
+        (self.tell)(FileNews::Saved(self.saved));
         self.older_bytes = newest.bytes;
         Ok(())
     }

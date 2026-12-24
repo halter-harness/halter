@@ -15,7 +15,7 @@ use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
 use crate::sandbox::session_sandbox::SessionSandbox;
-use crate::tool::job_output::{JobOutput, Unseen};
+use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
 
 /// The jobs that this process has started.
@@ -47,6 +47,8 @@ pub(super) struct ForAResult {
     pub(super) output: Unseen,
     /// Which part of all its output that is.
     pub(super) part: Part,
+    /// Where the text that the call waited for was, if it named one.
+    pub(super) found: Option<Found>,
 }
 
 impl<C: Clock + Clone + 'static> SessionJobs<C> {
@@ -120,11 +122,21 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         Some(self.told.get(&job)?.output.clone())
     }
 
-    /// Takes the output that the next result about the job with the number `job` shows, or none
-    /// when another process ran it.
-    pub(super) fn take_for_a_result(&mut self, job: u32) -> Option<ForAResult> {
+    /// Takes the output that the next result about the job with the number `job` shows, and says
+    /// where `until` was in it. Returns none when another process ran the job.
+    pub(super) fn take_for_a_result(
+        &mut self,
+        job: u32,
+        until: Option<&str>,
+    ) -> Option<ForAResult> {
         let told = self.told.get_mut(&job)?;
-        let new = told.output.take_unseen();
+        let (new, found) = match until {
+            Some(until) => {
+                let (new, found) = told.output.take_and_find(until);
+                (new, Some(found))
+            }
+            None => (told.output.take_unseen(), None),
+        };
         let (output, part) = match told.last_shown.take() {
             None => (new, Part::First),
             // A job that has ended prints nothing more, so its last words are shown again.
@@ -134,6 +146,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
                 return Some(ForAResult {
                     output: new,
                     part: Part::SinceTheLast,
+                    found,
                 });
             }
             Some(_) => (new, Part::SinceTheLast),
@@ -141,7 +154,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         if !output.text.is_empty() {
             told.last_shown = Some(output.clone());
         }
-        Some(ForAResult { output, part })
+        Some(ForAResult {
+            output,
+            part,
+            found,
+        })
     }
 
     /// The hosts that the job with the number `job` was refused and no result has named yet. They
