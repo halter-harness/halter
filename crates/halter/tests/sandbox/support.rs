@@ -83,6 +83,11 @@ impl Scratch {
         Scratch(root)
     }
 
+    /// The folder that another process of the test made.
+    pub(crate) fn of_another_process(root: PathBuf) -> Scratch {
+        Scratch(root)
+    }
+
     pub(crate) fn path(&self, inside: &str) -> PathBuf {
         self.0.join(inside)
     }
