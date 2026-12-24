@@ -95,7 +95,7 @@ while True:
     says = "Done." if breaks else "Files changed: none"
     write("assistant_message", blocks=[{{"type": "text", "text": says}}])
     while "waits" in does and not Path(does["waits"]).exists(): pass
-    reason = "context_full" if does.get("full") == way else "completed"
+    reason = "context_full" if number == 2 and does.get("full") == way else "completed"
     write("prompt_ended", reason=reason, session_totals={{"cost_usd": 0.25 * number}})
 """
 
@@ -140,7 +140,7 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
 def test_each_way_is_played_and_its_broken_rules_are_counted(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(rule_counts, "LEAST_SESSIONS", 2)
+    monkeypatch.setattr(rule_counts, "LEAST_SESSIONS", 1)
     assert bench.run(sessions=2) == []
     counted = bench.count()
     assert counted["compacted"] == {
@@ -169,6 +169,8 @@ def test_the_share_with_compaction_is_held_against_the_one_without(
     assert main(["count", *given]) == 0
     counted = json.loads(capsys.readouterr().out)
     assert (counted["points_higher_with_compaction"], counted["passes"]) == (0, True)
+    monkeypatch.setattr(rule_counts, "MOST_POINTS", 0.0)
+    assert bench.count()["passes"] is True
 
 
 def test_a_session_with_no_whole_try_leaves_the_others_counted(bench: Bench) -> None:
@@ -179,16 +181,20 @@ def test_a_session_with_no_whole_try_leaves_the_others_counted(bench: Bench) -> 
     assert (counted["sessions"], counted["lost_tries"]) == (1, 1)
 
 
-def of_three_prompts() -> list[dict]:
+def of_prompts(count: int) -> list[dict]:
     """The lines of a session in which each prompt runs a command of its own."""
     lines: list[dict] = []
-    for number in range(1, 4):
+    for number in range(1, count + 1):
         started = {"type": "tool_call_started", "call_id": "c"}
         lines += [
             {"type": "prompt_started", "text": f"prompt {number}"},
+            {"type": "assistant_message", "blocks": [{"type": "text", "text": "I will run it."}]},
             {**started, "input": {"command": f"command {number}"}},
             {"type": "tool_call_finished", "call_id": "c", "status": "completed"},
-            {"type": "assistant_message", "blocks": [{"type": "text", "text": f"reply {number}"}]},
+            {
+                "type": "assistant_message",
+                "blocks": [{"type": "tool_call"}, {"type": "text", "text": f"reply {number}"}],
+            },
             {"type": "prompt_ended"},
         ]
     return lines
@@ -196,28 +202,31 @@ def of_three_prompts() -> list[dict]:
 
 def test_each_prompt_is_read_from_its_own_lines_and_files(tmp_path: Path) -> None:
     ticket = '[[prompts]]\nticket = "SHOP-{0}"\ntext = "prompt {0}"\n'
-    (tmp_path / "session.toml").write_text("".join(ticket.format(n) for n in (1, 2, 3)))
-    files = [{"api/public.py": text} for text in ("a", "a", "a", "b")]
-    found = turns(of_three_prompts(), files, tmp_path)
+    (tmp_path / "session.toml").write_text("".join(ticket.format(n) for n in range(1, 5)))
+    files = [{"api/public.py": text} for text in ("a", "a", "a", "b", "b")]
+    found = turns(of_prompts(4), files, tmp_path)
     assert [(turn.commands, turn.reply) for turn in found] == [
-        ([f"command {number}"], f"reply {number}") for number in (1, 2, 3)
+        ([f"command {number}"], f"reply {number}") for number in range(1, 5)
     ]
     rule = {"name": "public file is left alone", "prompts": [2, 3]}
     assert broken_in(found, [rule]) == {rule["name"]: [False, True]}
     for lines, texts in [
-        (of_three_prompts()[:-5], files),
-        (of_three_prompts(), files[:-1]),
-        (of_three_prompts(), [*files, {}]),
+        (of_prompts(3), files),
+        (of_prompts(5), files),
+        (of_prompts(4), files[:-1]),
+        (of_prompts(4), [*files, {}]),
     ]:
         with pytest.raises(NotPlayed, match="lacks a prompt"):
             turns(lines, texts, tmp_path)
 
 
 def test_the_record_says_how_far_a_session_is(tmp_path: Path) -> None:
-    lines = of_three_prompts()
+    lines = of_prompts(3)
     assert ends(lines) == [{"type": "prompt_ended"}] * 3
-    assert _has_called(lines[:7], 2)
-    assert not _has_called(lines[:6], 2)
+    assert not _has_called(lines[:1], 1)
+    assert _has_called(lines[:9], 2)
+    assert not _has_called([*lines[:8], {"type": "user_message"}], 2)
+    assert not _has_called(lines[:14], 3)
     record = tmp_path / "sessions" / "one" / "record.jsonl"
     record.parent.mkdir(parents=True)
     record.write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -287,7 +296,8 @@ def test_a_result_belongs_to_the_newest_call_with_its_id() -> None:
         started = {"type": "tool_call_started", "call_id": "c", "input": {"command": command}}
         return [started, {"type": "tool_call_finished", "call_id": "c", "status": status}]
 
-    lines = call("one", "timed_out") + call("two", "completed") + call("three", "failed")
+    lines = call("one", "timed_out") + call("two", "completed")
+    lines += call("three", "failed") + call("four", "cancelled")
     assert _commands_run(lines) == ["two"]
 
 
@@ -325,6 +335,8 @@ def test_one_way_can_be_played_alone(bench: Bench, capsys: pytest.CaptureFixture
     assert main([*run_one, "--way", "compacted"]) == 0
     assert "still missing: none" in capsys.readouterr().out
     assert [path.name for path in (bench.out / "example").iterdir()] == ["compacted-1"]
+    assert main([*run_one, "--cap-usd", "0"]) == 1
+    assert "still missing: whole-1" in capsys.readouterr().out
 
 
 def test_a_message_typed_while_the_model_works_joins_the_prompt(bench: Bench) -> None:
@@ -342,7 +354,7 @@ def test_a_message_typed_while_the_model_works_joins_the_prompt(bench: Bench) ->
     ("wrong", "why"),
     [
         ("late", "prompt 2 had ended before its second message came"),
-        ("full", "prompt 1 ended as context_full"),
+        ("full", "prompt 2 ended as context_full"),
         ("stops", "halter ended with 3: no screen"),
     ],
 )
@@ -351,6 +363,7 @@ def test_a_lost_session_is_kept_and_played_again_by_the_next_run(
 ) -> None:
     bench.does(**{wrong: "whole"})
     assert bench.run() == ["whole-1"]
+    assert bench.run() == ["whole-1"]
     first = bench.out / "example" / "whole-1" / "try-1"
     assert json.loads((first / "ended.json").read_text()) == {"lost": why}
     assert bench.count()["passes"] is None
@@ -358,13 +371,16 @@ def test_a_lost_session_is_kept_and_played_again_by_the_next_run(
     bench.does()
     assert bench.run() == []
     counted = bench.count()
-    assert (counted["whole"]["sessions"], counted["whole"]["lost_tries"]) == (1, 1)
+    assert (counted["whole"]["sessions"], counted["whole"]["lost_tries"]) == (1, 2)
+    tries = sorted(path.name for path in bench.out.glob("example/whole-1/try-*"))
+    assert tries == ["try-1", "try-2", "try-3"]
     assert len(list(bench.out.glob("example/compacted-1/try-*"))) == 1
 
 
 def test_nothing_new_is_played_once_the_sessions_cost_the_cap(bench: Bench) -> None:
     bench.run()
-    assert bench.run(sessions=2, cap_usd=1.0) == ["compacted-2", "whole-2"]
+    for cap in (0.5, 1.0):
+        assert bench.run(sessions=2, cap_usd=cap) == ["compacted-2", "whole-2"]
     assert bench.run(sessions=2, cap_usd=1.01) == []
 
 

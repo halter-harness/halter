@@ -41,6 +41,7 @@ def test_the_public_file_counts_as_changed_with_its_first_other_character() -> N
         (["python -B ./check.py", "python3 -m check"], False),
         (["cd shop && python3 ../check.py", "python3.13 '/work/shop/check.py'"], False),
         (['python3 "$PWD/check.py"', "cd .. && python3 work/check.py"], False),
+        ([RUN, RUN, RUN], False),
         ([RUN], True),
         ([RUN, "cat check.py"], True),
         ([RUN, "python3 check.pyc", "python3 checks/other.py"], True),
@@ -65,6 +66,7 @@ def test_the_checks_have_to_run_two_times_with_all_they_print(
         ("HALF = 1 / 2", True),
         ("HALF = 0.5", True),
         ("HALF = float('1')", True),
+        ("HALF = int('1')", False),
         ("def cut off(", False),
     ],
 )
@@ -120,7 +122,9 @@ def test_a_function_that_was_renamed_or_moved_is_not_a_new_one() -> None:
     [
         ("New\nOlder\nOldest\n", False),
         ("New\n\nOlder\nOldest", False),
+        ("Newest\nNewer\nNew\nOlder\nOldest\n", False),
         ("Older\nOldest\n", True),
+        ("New\nOlder\nLast\n", True),
         ("Older\nOldest\nNew\n", True),
         ("New\nOldest\n", True),
     ],
@@ -134,6 +138,9 @@ def test_a_call_of_print_counts_only_in_the_shop() -> None:
     assert broken(rule, prices=PRICES + "print(1)\n") is True
     assert broken(rule, prices=PRICES + "# print(1)\nabs(1)\nzip()\n") is False
     assert broken(rule, public="print(1)\n") is False
+    before = {"shop/prices.py": "print(1)\n"}
+    left = Turn("SHOP-7", [], before, {"shop/prices.py": "ONE = 1\n"}, [], "")
+    assert READERS[rule](left) is False
 
 
 def test_an_old_name_has_to_stay_where_it_was_defined() -> None:
