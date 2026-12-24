@@ -80,7 +80,9 @@ struct Part {
 fn parts(path: &[&Line]) -> Vec<Part> {
     let covered = Covered::on(path);
     let cleared = Cleared::on(path);
-    let reasoning = ReasoningSent::now(path);
+    // Only a reply without a reported size is counted here before the first compaction, and none of
+    // those has reasoning to count.
+    let reasoning = ReasoningSent::once_compacted(path);
     let mut fixed = 0_u64;
     let mut parts = Vec::new();
     for line in path {
@@ -138,33 +140,21 @@ pub(crate) fn bytes_between(path: &[&Line], after_seq: u64, through_seq: u64) ->
         .sum()
 }
 
-/// Which replies go back with their reasoning.
+/// Which replies go back with their reasoning once older turns have left the view. What comes before
+/// every reply that stays is another then, so no reply of Anthropic's does.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReasoningSent {
-    /// Whether older turns have left the view, which changes what comes before every reply that
-    /// stays.
-    is_compacted: bool,
     /// The newest change of the session's profile. The replies before it can be another model's.
     profile_changed: u64,
 }
 
 impl ReasoningSent {
-    /// In the next request.
-    fn now(path: &[&Line]) -> ReasoningSent {
-        let is_compacted = compacted_view(path).is_some();
-        ReasoningSent {
-            is_compacted,
-            ..ReasoningSent::once_compacted(path)
-        }
-    }
-
     /// In a request right after a compaction.
     pub(crate) fn once_compacted(path: &[&Line]) -> ReasoningSent {
         let changed = path.iter().rfind(
             |line| matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some()),
         );
         ReasoningSent {
-            is_compacted: true,
             profile_changed: changed.map_or(0, |line| line.seq),
         }
     }
@@ -180,7 +170,7 @@ impl ReasoningSent {
                 ..
             } if is_complete(*stop)
                 && line.seq > self.profile_changed
-                && !(self.is_compacted && provider_content.provider == Provider::Anthropic) =>
+                && provider_content.provider != Provider::Anthropic =>
             {
                 usage.output_tokens.saturating_mul(BYTES_PER_TOKEN)
             }

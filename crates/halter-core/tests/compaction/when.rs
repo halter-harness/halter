@@ -235,6 +235,22 @@ fn a_request_that_stays_too_large_names_its_largest_part() {
 }
 
 #[test]
+fn what_halter_wrote_to_the_model_counts_and_can_be_the_largest_part() {
+    let (mut record, [_, through, _]) = three_turns(Some(128_000), &NO_TABLE, 110_000);
+    record.compact(through, "Digest 1.", "");
+    let text = "g".repeat(480_000);
+    let guard = json!({"prompt": 1, "guard": "check", "text": text});
+    let guard = record.add("guard_message", guard);
+    let Some(Due::TooLarge(Some(largest))) = due_before_turn(&record.lines) else {
+        panic!("the request is too large");
+    };
+    assert_eq!(
+        (largest.part, largest.seq, largest.tokens),
+        (RequestPart::HalterMessage, Some(guard), 120_000)
+    );
+}
+
+#[test]
 fn the_lines_that_leave_are_counted_once_and_without_the_first_message() {
     let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
     record.prompt(&"p".repeat(1_000));
