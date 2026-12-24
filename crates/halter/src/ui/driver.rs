@@ -46,6 +46,7 @@ use crate::additions::Addition;
 use crate::credentials::Credentials;
 use crate::halter_home::ProfilePlace;
 use crate::halter_home::home_folder;
+use crate::held_prompts::HeldPrompts;
 use crate::hook_scripts;
 use crate::kept_model::keep_for_new_sessions;
 use crate::key_test::KeyTest;
@@ -54,7 +55,6 @@ use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
 use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
-use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -64,7 +64,7 @@ use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
-use crate::stored_keys::stored_keys;
+use crate::stored_keys::{key_for, stored_keys};
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -419,8 +419,12 @@ fn do_with_models(
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
         ModelsAsk::LookAgain => {
-            let only_local = in_force_now(state, facts, handover).only_local;
-            let why = why_this_one_waits(only_local, state);
+            let in_force = in_force_now(state, facts, handover);
+            if key_came(&in_force, state) {
+                state.takes_new_key();
+                return Ok(None);
+            }
+            let why = why_this_one_waits(in_force.only_local, &in_force, state);
             return Ok(state.looked_again(why));
         }
     }
@@ -461,6 +465,12 @@ fn find_models(
         return;
     }
     let in_force = in_force_now(state, facts, handover);
+    if key_came(&in_force, state) {
+        state.takes_new_key();
+    } else {
+        // What held it back can have been that its first line was not here yet.
+        state.still_held(why_this_one_waits(in_force.only_local, &in_force, state));
+    }
     let (choices, problem) = models_here(
         &handover.runtime,
         state.lines(),
@@ -1412,15 +1422,30 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
     join(Addition::WebSearch, on, state, in_force)
 }
 
-/// Why the session's own model may take no prompt while `only_local` holds, as the end of a sentence.
-fn why_this_one_waits(only_local: OnlyLocal, state: &State) -> Option<String> {
-    match profile_now(state.lines()) {
-        Some(now) => why_prompts_wait(only_local, &now.model),
-        // The session's first line comes a moment after its screen does.
-        None => only_local
-            .is_on()
-            .then(|| "the session is still starting".to_owned()),
+/// Why the open session takes no prompt while `only_local` holds, or none when it does.
+fn why_this_one_waits(
+    only_local: OnlyLocal,
+    in_force: &InForce,
+    state: &State,
+) -> Option<HeldPrompts> {
+    if let Some(key) = &in_force.no_key {
+        return Some(HeldPrompts::NoKey(key.clone()));
     }
+    match profile_now(state.lines()) {
+        Some(now) => HeldPrompts::of(&now.model, None, only_local),
+        // The session's first line comes a moment after its screen does.
+        None => only_local.is_on().then(|| HeldPrompts::NotLocal {
+            why: "the session is still starting".to_owned(),
+        }),
+    }
+}
+
+/// Whether the key that the session had to open without is there by now, as when another Halter
+/// saved it.
+fn key_came(in_force: &InForce, state: &State) -> bool {
+    in_force.no_key.is_some()
+        && profile_now(state.lines())
+            .is_some_and(|now| key_for(&now.model, stored_keys(in_force.sandbox).as_ref()).is_ok())
 }
 
 /// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
@@ -1430,7 +1455,7 @@ fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> Swit
         by_user: on,
         ..in_force.only_local
     };
-    state.keep_to_local_models(on, why_this_one_waits(only_local, state));
+    state.keep_to_local_models(on, why_this_one_waits(only_local, in_force, state));
     if on {
         switch_search_here(false, state, in_force)
     } else {
@@ -1640,6 +1665,9 @@ mod tests {
     use super::*;
     use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
+    use crate::model_choices::tests::made_up_choices;
+    use crate::stored_keys::MissingKey;
+    use crate::ui::sample::changed_to;
     use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
     use crate::ui::settings_page::tests::in_force;
 
@@ -2008,7 +2036,11 @@ mod tests {
             state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
         };
         let ask = Some(ScreenAction::Models(ModelsAsk::LookAgain));
-        let why = |why: &str| Some(why.to_owned());
+        let why = |why: &str| {
+            Some(HeldPrompts::NotLocal {
+                why: why.to_owned(),
+            })
+        };
         let mut state = State::new();
         state.take_event(session_started());
         state.hold_prompts(why("no server answers on port 8000"));
@@ -2038,7 +2070,71 @@ mod tests {
             by_project: true,
         };
         let state = State::new();
-        assert!(why_this_one_waits(only_local, &state).is_some());
-        assert_eq!(why_this_one_waits(OnlyLocal::default(), &state), None);
+        assert!(why_this_one_waits(only_local, &in_force(), &state).is_some());
+        assert_eq!(
+            why_this_one_waits(OnlyLocal::default(), &in_force(), &state),
+            None
+        );
+    }
+
+    fn missing_key(can_be_added: bool) -> MissingKey {
+        MissingKey {
+            model: "example-1".to_owned(),
+            variable: "MADE_UP".to_owned(),
+            why: "the profile's key variable MADE_UP is not set".to_owned(),
+            can_be_added,
+        }
+    }
+
+    #[test]
+    fn a_session_without_its_key_takes_no_prompt_and_says_what_helps() {
+        let mut session = in_force();
+        for (can_be_added, note, page) in [
+            (
+                true,
+                "example-1 has no key. /model adds one or picks another.",
+                "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Add a \
+                 key or pick another model.",
+            ),
+            (
+                false,
+                "example-1 has no key. /model picks another model.",
+                "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Pick \
+                 another model, or set MADE_UP and start Halter again.",
+            ),
+        ] {
+            session.no_key = Some(missing_key(can_be_added));
+            // Also before the session's first line is here.
+            let held = why_this_one_waits(OnlyLocal::default(), &session, &State::new()).unwrap();
+            assert_eq!(held.note(), note);
+            assert_eq!(held.on_the_page(), page);
+        }
+        session.no_key = None;
+        let mut state = State::new();
+        state.take_event(session_started());
+        assert_eq!(
+            why_this_one_waits(OnlyLocal::default(), &session, &state),
+            None
+        );
+    }
+
+    #[test]
+    fn a_key_came_only_to_a_session_that_opened_without_it() {
+        let state = |variable: &str| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            let mut profile = made_up_choices().used[0].profile.clone();
+            profile.model.api_key_env = Some(variable.to_owned());
+            state.take_event(changed_to(1, "00:00.000", &profile));
+            state
+        };
+        let mut session = in_force();
+        session.sandbox = SandboxSetting::Outside;
+        // Every process of a test has this one.
+        assert!(!key_came(&session, &state("PATH")));
+        session.no_key = Some(missing_key(true));
+        assert!(key_came(&session, &state("PATH")));
+        assert!(!key_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
+        assert!(!key_came(&session, &State::new()));
     }
 }

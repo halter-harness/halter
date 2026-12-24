@@ -1,5 +1,5 @@
 //! What becomes of the processes of background jobs in their sandboxes when they are stopped, when
-//! their session closes and when Halter is killed.
+//! their session closes or is dropped and when Halter is killed.
 //!
 //! Each process holds a named pipe open, whose reader sees its end once the last one is gone.
 
@@ -147,4 +147,22 @@ async fn no_process_of_a_job_is_left_once_it_was_stopped_or_its_session_closed()
         .collect();
     assert_eq!(closed, [(2, JobEnding::SessionClosed)]);
     nothing_holds_it(&lines);
+}
+
+#[tokio::test]
+async fn no_process_of_a_job_is_left_once_the_jobs_were_dropped() {
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let jobs = jobs_in(&place);
+    let lines = tokio::task::spawn_blocking(|| {
+        both_hold_it(&lines);
+        lines
+    });
+    let lines = lines.await.unwrap();
+
+    drop(jobs);
+
+    // The jobs end on this thread, so the pipe is read on another one.
+    let gone = tokio::task::spawn_blocking(move || nothing_holds_it(&lines));
+    gone.await.unwrap();
 }

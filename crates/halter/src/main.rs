@@ -20,6 +20,7 @@ mod gate_environment;
 mod gate_verdicts;
 mod grant_warning;
 mod halter_home;
+mod held_prompts;
 mod hook_page;
 mod hook_scripts;
 mod hooks;

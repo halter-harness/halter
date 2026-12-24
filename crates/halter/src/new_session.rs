@@ -112,7 +112,8 @@ fn ready_as(
     )?;
     check_unless_at_the_terminal(policy.only_local, &profile.model, &person)?;
     let stored = stored_keys(sandbox);
-    let model = Adapter::new(&profile.model, stored.as_ref()).map_err(Outcome::CannotRun)?;
+    let model = Adapter::for_a_person(&profile.model, stored.as_ref(), &person)
+        .map_err(Outcome::CannotRun)?;
     let who_answers = when_asked_setting(when_asked, &policy, &person)?;
     let reviewer = reviewer(
         who_answers,

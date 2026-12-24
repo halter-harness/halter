@@ -468,7 +468,9 @@ impl Shell {
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
-    ///   group again, which reaches a process forked as the first kill came, and exits.
+    ///   group again, which reaches a process forked as the first kill came, and exits. In a
+    ///   Seatbelt sandbox the group is stopped as when Halter dies, since what has left it is
+    ///   stopped from inside.
     /// - The output keeps its first and last `KEPT_BYTES`, never splits a character, and shows
     ///   bytes that are not UTF-8 as U+FFFD.
     /// - An output longer than that is also written whole to `<seq>.txt` in the outputs folder,
@@ -919,6 +921,10 @@ impl Shell {
         let mut group = Group {
             command: group_of(&bash_process),
             watchdog: None,
+            when_dropped: match self.launch {
+                Launch::Seatbelt { .. } => WhenDropped::Ask,
+                Launch::Plain | Launch::Bubblewrap { .. } => WhenDropped::Kill,
+            },
         };
         match Watchdog::start(group.command) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
@@ -1244,11 +1250,22 @@ fn group_of(child: &Child) -> Pid {
     Pid::from_raw(id)
 }
 
-/// The command's process group and its watchdog. Dropping it kills the group, and has the
-/// watchdog kill it again and exit.
+/// The command's process group and its watchdog. Dropping it while the command may be running does
+/// what `when_dropped` says.
 struct Group {
     command: Pid,
     watchdog: Option<Watchdog>,
+    when_dropped: WhenDropped,
+}
+
+/// What becomes of a group that is dropped while its command may be running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenDropped {
+    /// It is killed at once, and the watchdog kills it again and exits.
+    Kill,
+    /// It is asked to end, and the watchdog kills it a moment later. That is for a group whose first
+    /// process then stops also what has left the group, which nobody could after a kill.
+    Ask,
 }
 
 impl Group {
@@ -1256,6 +1273,11 @@ impl Group {
         for &signal in signals {
             send(self.command, signal);
         }
+    }
+
+    fn ask_to_end(&self) {
+        // A paused process cannot act on SIGTERM until it is woken.
+        self.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
     }
 
     fn kill(&self) {
@@ -1273,8 +1295,17 @@ impl Drop for Group {
     fn drop(&mut self) {
         if let Some(mut watchdog) = self.watchdog.take() {
             // Still set only when the run was dropped part way, so the command may be running.
-            self.kill();
-            watchdog.kill_again();
+            match self.when_dropped {
+                WhenDropped::Kill => {
+                    self.kill();
+                    watchdog.kill_again();
+                }
+                WhenDropped::Ask => {
+                    self.ask_to_end();
+                    // It acts as if Halter had died: it asks once more, and then kills the group.
+                    drop(watchdog);
+                }
+            }
         }
     }
 }
@@ -1283,8 +1314,8 @@ impl Drop for Group {
 ///
 /// Its standard input is a pipe whose other end only Halter holds. When Halter dies for any
 /// reason, the kernel closes that end, the script's `read` returns, and the script stops the
-/// group. When the run is dropped, Halter writes a line to it instead, and the script kills the
-/// group at once. It runs in a group of its own, so stopping the command's group leaves it alone.
+/// group. Dropping this does the same. When Halter writes a line to it instead, the script kills
+/// the group at once. It runs in a group of its own, so stopping the command's group leaves it alone.
 struct Watchdog {
     process: Child,
     group: Pid,
