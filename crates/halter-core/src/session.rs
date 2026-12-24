@@ -11,6 +11,7 @@ mod hooks_after;
 mod hooks_before;
 mod inspecting;
 mod job_call;
+mod kept_work;
 mod masked_line;
 mod rewinding;
 mod session_jobs;
@@ -407,7 +408,10 @@ pub enum SessionError {
         why: String,
     },
     /// The session was an inspection. The work it was about can be inspected again.
-    #[error("the session was an inspection, which can't be carried on; start it again")]
+    #[error(
+        "the session was an inspection, which can't be carried on; start it again. If it was cut \
+         off, files that it changed may still be changed"
+    )]
     WasInspection,
     /// A gated call waits for a person who answers later. The question is the record's last
     /// line and the prompt has not ended, so a resume that carries the decision goes on.
@@ -548,7 +552,7 @@ where
     M: ModelClient + Send + Sync + 'static,
 {
     let check = setup.check.take();
-    let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
+    let (parts, first_line) = create(setup, Mode::Headless, model, reviewer, &[])?;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
         let ended = session.run_first_prompt(prompt, check).await;
@@ -582,7 +586,7 @@ where
     C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
-    let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer)?;
+    let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer, &[])?;
     Ok(spawn_open(parts, move |mut session| async move {
         session.announce(first_line).await;
         let ended = session.serve().await;
@@ -590,12 +594,14 @@ where
     }))
 }
 
-/// Checks a new session's setup and creates its folder and line 0, in the given mode.
+/// Checks a new session's setup and creates its folder and line 0, in the given mode. No command sees
+/// the variables in `other_keys`, nor the keys the session itself knows of.
 fn create<C: Clock, M>(
     setup: SessionSetup<C>,
     mode: Mode,
     model: M,
     reviewer: Option<Reviewer<M>>,
+    other_keys: &[String],
 ) -> Result<(Parts<C, M>, Line), SessionError> {
     let workspace = workspace_folder(&setup.workspace)?;
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
@@ -612,8 +618,9 @@ fn create<C: Clock, M>(
     })?;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
-    let own_key = setup.profile.model.api_key_env.iter().cloned().collect();
-    let hidden_env = hidden_keys(own_key, review.as_ref(), &added_tools);
+    let own_key = setup.profile.model.api_key_env.iter();
+    let keys = own_key.chain(other_keys).cloned().collect();
+    let hidden_env = hidden_keys(keys, review.as_ref(), &added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
@@ -636,14 +643,13 @@ fn create<C: Clock, M>(
     manifest.checkpoints = Some(setup.checkpoints.recorded());
     let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?
         .map(|sandbox| sandbox.holding_back(&hidden_env));
-    let gate = CallGate {
-        sandbox: setup.sandbox,
-        when_asked: setup.when_asked,
-        refuses_unreadable: false,
-        rules: setup.policy.rules.clone(),
-        environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
-        grants: granted_uses(sandbox.as_ref()),
-    };
+    let settings = (setup.sandbox, setup.when_asked);
+    let gate = session_gate(
+        settings,
+        &setup.policy,
+        setup.gate_environment,
+        sandbox.as_ref(),
+    );
     let mut boundary = boundary_with_sandbox(
         session_boundary(
             setup.sandbox,
@@ -693,6 +699,7 @@ fn create<C: Clock, M>(
         added_tools,
         hooks: hooks_in(setup.sandbox, setup.hooks),
         allowed_hosts: Some(Vec::new()),
+        started_by: None,
     };
     Ok((parts, first_line))
 }
@@ -744,6 +751,24 @@ pub(crate) fn review_setup<M>(
             WhenAsked::Ask | WhenAsked::Wait | WhenAsked::Refuse | WhenAsked::Allow,
             Some(_) | None,
         ) => Ok(None),
+    }
+}
+
+/// The gate of a session that runs under this policy and these two settings.
+pub(crate) fn session_gate(
+    (setting, when_asked): (SandboxSetting, WhenAsked),
+    policy: &Policy,
+    environment: GateEnvironment,
+    sandbox: Option<&SessionSandbox>,
+) -> CallGate {
+    CallGate {
+        sandbox: setting,
+        when_asked,
+        refuses_unreadable: false,
+        rules: policy.rules.clone(),
+        environment: gate_environment(environment, sandbox),
+        grants: granted_uses(sandbox),
+        keeps_repository_of: None,
     }
 }
 
@@ -848,6 +873,17 @@ pub(crate) struct Parts<C, M> {
     /// The hosts that the user allowed by the record. None for a helper's session, which has those
     /// of the session that started it.
     pub(crate) allowed_hosts: Option<Vec<String>>,
+    /// The session that started this one, for a helper's session.
+    pub(crate) started_by: Option<StartedBy>,
+}
+
+/// The session that started a helper's.
+#[derive(Debug, Clone)]
+pub(crate) struct StartedBy {
+    /// Its id.
+    pub(crate) id: String,
+    /// The folder that holds its record and those of the other sessions.
+    pub(crate) sessions_dir: PathBuf,
 }
 
 /// A session's reviewer and what it is told a command can reach.
@@ -1005,6 +1041,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             hook_changes: Vec::new(),
         },
         id: parts.id,
+        started_by: parts.started_by,
         grants: sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
@@ -1198,6 +1235,8 @@ pub(crate) struct Session<C, M> {
     previewed: Option<(RewindTo, Box<PlannedFiles>)>,
     log: Log,
     id: String,
+    /// The session that started this one, for a helper's session.
+    started_by: Option<StartedBy>,
     shell: Shell,
     /// The sandbox that a helper's is made from, or none in the `outside` setting. The shell's reaches
     /// the ports of background jobs besides, in a session that has them.

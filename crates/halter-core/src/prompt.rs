@@ -184,6 +184,7 @@ mod tests {
         SKILLS_CHANGED_CLOSE, SKILLS_CHANGED_OPEN, SKILLS_NOW_OFF, SKILLS_NOW_ON,
     };
     use crate::skills::{SKILLS_CLOSE, SKILLS_OPEN};
+    use crate::tool::error_lines::{ERROR_LINES_LINE, GOES_ON_LINE};
     use crate::tool::output_file::NotSaved;
     use crate::tool::shell::{
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
@@ -191,7 +192,8 @@ mod tests {
     use crate::tool::{tool_specs, tool_specs_with_jobs};
     use crate::user_check::check_now;
     use crate::user_check::{
-        CHECK_FAILED_TEXT, CHECK_SET_TEXT, FIRST_RUN_FAILED_TEXT, FIRST_RUN_PASSED_TEXT,
+        CHECK_FAILED_TEXT, CHECK_SET_TEXT, CUT_OFF_BEFORE_IT_TEXT, FIRST_RUN_FAILED_TEXT,
+        FIRST_RUN_PASSED_TEXT,
     };
     use crate::user_words::user_words;
     use crate::viewed::{
@@ -206,6 +208,22 @@ mod tests {
     /// The changelog of the prompt, the tool specs and the left-out lines, newest entry first.
     const CHANGELOG: &str = include_str!("prompt/CHANGELOG.md");
 
+    /// The lines in the middle of an output that is too long.
+    fn cut_output_lines() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            ("Line for output saved whole", LEFT_OUT_SAVED_LINE),
+            ("Line for output saved in part", LEFT_OUT_PART_SAVED_LINE),
+            ("Line for output not saved", LEFT_OUT_NOT_SAVED_LINE),
+            (
+                "Line before the error lines of a cut output",
+                ERROR_LINES_LINE,
+            ),
+            ("Line after them", GOES_ON_LINE),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
+    }
+
     /// The fixed texts the changelog tracks, by the name it gives each, as bytes.
     fn fixed_texts() -> Vec<(&'static str, Vec<u8>)> {
         let mut texts = vec![
@@ -215,18 +233,9 @@ mod tests {
                 serde_json::to_vec(&tool_specs(SandboxSetting::Outside))
                     .expect("the specs convert to JSON"),
             ),
-            (
-                "Line for output saved whole",
-                LEFT_OUT_SAVED_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line for output saved in part",
-                LEFT_OUT_PART_SAVED_LINE.as_bytes().to_vec(),
-            ),
-            (
-                "Line for output not saved",
-                LEFT_OUT_NOT_SAVED_LINE.as_bytes().to_vec(),
-            ),
+        ];
+        texts.extend(cut_output_lines());
+        texts.extend([
             (
                 "Reason for a full outputs folder",
                 NotSaved::SessionLimitReached.reason().as_bytes().to_vec(),
@@ -267,7 +276,7 @@ mod tests {
                 serde_json::to_vec(&tool_specs(SandboxSetting::Os))
                     .expect("the specs convert to JSON"),
             ),
-        ];
+        ]);
         texts.extend(picture_lines());
         texts.extend(own_tool_specs());
         texts.extend(refusal_texts());
@@ -321,6 +330,10 @@ mod tests {
                 FIRST_RUN_PASSED_TEXT,
             ),
             ("Message when the check failed", CHECK_FAILED_TEXT),
+            (
+                "What it says of jobs that were cut off",
+                CUT_OFF_BEFORE_IT_TEXT,
+            ),
         ]
         .into_iter()
         .map(|(name, text)| (name, text.as_bytes().to_vec()))

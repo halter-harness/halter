@@ -90,7 +90,9 @@ pub fn untouched_text(reason: &FilesUntouched) -> String {
 pub(crate) struct RewoundSession<'a> {
     /// Its whole record.
     pub(crate) lines: &'a [Line],
+    /// Its id in `sessions_dir`, or for a helper's session that of the one that started it.
     pub(crate) id: &'a str,
+    /// The folder of every session.
     pub(crate) sessions_dir: &'a Path,
     /// The workspace, a path with its links followed.
     pub(crate) workspace: &'a Path,

@@ -16,6 +16,7 @@ mod hook;
 mod host_question;
 mod job;
 mod job_tool;
+mod kept_work;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -28,6 +29,7 @@ mod macos;
 mod model;
 mod reader;
 mod restore;
+mod rewind_on_a_copy;
 mod rewind_plan;
 mod scratch_folder;
 mod scripts;

@@ -3,6 +3,7 @@
 
 mod arriving_files;
 mod background_jobs;
+mod helpers;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -27,6 +28,7 @@ use halter_core::event::{
     CalledServer, CheckSetting, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook,
     SwitchedSkill, ToolStatus, Totals,
 };
+use halter_core::explorer::EXPLORE;
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
@@ -54,6 +56,7 @@ use halter_core::session::{
 };
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
+use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
@@ -96,6 +99,7 @@ use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
+use crate::ui::helpers_page::HelpersPage;
 use crate::ui::item_lines::{plain, token_count};
 use crate::ui::job_words::job_words;
 use crate::ui::jobs_page::JobsPage;
@@ -388,6 +392,8 @@ pub(crate) enum ScreenAction {
         /// The files.
         differences: Box<FileDifferences>,
     },
+    /// Show the conversation of the helper with this number, in the user's pager.
+    ReadHelper(u32),
     /// Put this text on the system clipboard.
     Copy(String),
     /// Put the command that prints the session's meter on the system clipboard.
@@ -490,8 +496,8 @@ pub(crate) enum SettingsAsk {
     SetToolHere(String, ToolWord),
     /// Turn the web search on or off in the open session, and leave the file as it is.
     SwitchSearch(bool),
-    /// Lets the model propose notes or not in the open session alone, as the policy file has it.
-    SwitchProposals(bool),
+    /// Make this change in the open session alone, since the policy file has it that way already.
+    SwitchHere(PolicyChange),
     /// Open the user's file in their editor, at this line where one is wrong.
     OpenFile(Option<usize>),
 }
@@ -551,6 +557,8 @@ pub(crate) enum Page {
     Changes(Box<ChangesPage>),
     /// The session's background jobs, or what one of them printed.
     Jobs(Box<JobsPage>),
+    /// The helpers that the session has asked.
+    Helpers(Box<HelpersPage>),
     /// Whether the session may close, though jobs run.
     Closing(Box<ClosingPage>),
     /// What happened in the session.
@@ -834,6 +842,8 @@ struct Call {
     input: String,
     // The command a shell call runs, kept for the gate's question about it.
     command: Option<String>,
+    // The ports that a job serves, when the call starts one.
+    serves: Vec<u16>,
     // The file an edit names, kept for an edit that fails before it starts.
     path: Option<String>,
 }
@@ -1066,6 +1076,7 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
+                | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_),
             )
@@ -1088,6 +1099,7 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
+                | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_),
             )
@@ -1314,6 +1326,7 @@ impl State {
         lines.push(line);
         self.lines = lines;
         self.job_recorded();
+        self.helper_recorded();
         if changes_model {
             self.changed_model = profile_now(&self.lines).map(ModelFacts::of);
         }
@@ -1810,6 +1823,7 @@ impl State {
                         job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
                     }
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
+                    EXPLORE => format!("{name} {}", text("question")),
                     VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
                 },
@@ -2012,6 +2026,7 @@ impl State {
             | Page::Switch(_)
             | Page::Settings(_)
             | Page::Jobs(_)
+            | Page::Helpers(_)
             | Page::Closing(_)
             | Page::Report(_),
         ) = &self.page
@@ -2113,6 +2128,10 @@ impl State {
             Some(Page::Switch(_)) => self.key_in_switch(code),
             Some(Page::Settings(_)) => self.key_in_settings(code),
             Some(Page::Jobs(_)) => self.key_in_jobs(code),
+            Some(Page::Helpers(_)) => {
+                self.key_in_helpers(code);
+                None
+            }
             Some(Page::Closing(_)) => self.key_in_closing(code),
             Some(Page::Report(_)) => {
                 self.key_in_report(code);
@@ -2207,6 +2226,7 @@ impl State {
                 | Page::Settings(_)
                 | Page::Changes(_)
                 | Page::Jobs(_)
+                | Page::Helpers(_)
                 | Page::Closing(_)
                 | Page::Report(_),
             )
@@ -2554,7 +2574,7 @@ impl State {
             settings_page::Asked::ShowScript(command) => SettingsAsk::ShowScript(command),
             settings_page::Asked::SetToolHere(name, word) => SettingsAsk::SetToolHere(name, word),
             settings_page::Asked::SwitchSearch(on) => SettingsAsk::SwitchSearch(on),
-            settings_page::Asked::SwitchProposals(on) => SettingsAsk::SwitchProposals(on),
+            settings_page::Asked::SwitchHere(change) => SettingsAsk::SwitchHere(change),
             settings_page::Asked::OpenFile(line) => SettingsAsk::OpenFile(line),
         };
         self.screen_action = Some(ScreenAction::Settings(ask));
@@ -2870,17 +2890,13 @@ impl State {
     /// proxy refused, in the session `record`. An open page closes, since it would hide the
     /// question that now takes the keys.
     fn ask(&mut self, record: &[Line], call_id: &str, question: &Question) {
-        let command = self
-            .calls
-            .iter()
-            .find(|call| call.id == call_id)
-            .map_or_else(String::new, |call| match (question, &call.command) {
-                // Another tool may have an argument that is called `command` too.
-                (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => {
-                    command.clone()
-                }
-                _ => call.input.clone(),
-            });
+        let call = self.calls.iter().find(|call| call.id == call_id);
+        let serves = call.map_or_else(Vec::new, |call| call.serves.clone());
+        let command = call.map_or_else(String::new, |call| match (question, &call.command) {
+            // Another tool may have an argument that is called `command` too.
+            (Question::Command { .. } | Question::Hosts { .. }, Some(command)) => command.clone(),
+            _ => call.input.clone(),
+        });
         let boundary = self.boundary.clone().map(|mut boundary| {
             boundary
                 .allowed_hosts
@@ -2891,6 +2907,7 @@ impl State {
             call_id,
             question,
             &command,
+            &serves,
             boundary.as_ref(),
         ));
         self.page = None;
@@ -3253,6 +3270,7 @@ impl State {
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Jobs => self.open_jobs(),
+            SlashCommand::Helpers => self.open_helpers(),
             SlashCommand::Rewind => self.open_rewind(),
             SlashCommand::Compact(keep) => self.compact_next(keep),
             SlashCommand::Diff => {
@@ -4223,7 +4241,8 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 name: name.clone(),
                 input: input.to_string(),
                 command: input["command"].as_str().map(str::to_owned),
-                path: input["path"].as_str().map(str::to_owned),
+                serves: job_input::served_ports(name, input),
+                path: named_file(input),
             }),
             Block::MalformedToolCall {
                 id,
@@ -4235,6 +4254,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 name: name.clone(),
                 input: arguments.replace('\n', " "),
                 command: None,
+                serves: Vec::new(),
                 path: None,
             }),
         })
@@ -5780,7 +5800,7 @@ mod tests {
     #[test]
     fn an_edit_refused_before_it_starts_is_a_failed_edit() {
         let mut state = working();
-        let edit = serde_json::json!({"path": "src/dates.py", "old_text": "gone", "new_text": "x"});
+        let edit = serde_json::json!({"file_path": "src/dates.py", "old_string": "gone", "new_string": "x"});
         state.take_event(crate::ui::sample::reply_with_calls(
             3,
             "00:01.000",
@@ -6038,7 +6058,7 @@ mod tests {
         state.take_event(inspected(&[]));
         assert_eq!(state.items.len(), before);
         state.take_event(inspected(&["a\u{1b}.db"]));
-        let expected = "The inspection changed these files, and Halter could not put them back: \
+        let expected = "The inspection changed these, and Halter could not put them back: \
                         a\\u{1b}.db.";
         assert!(
             matches!(state.items.last(), Some(Item::Notice { text }) if text == expected),
@@ -7477,6 +7497,43 @@ mod tests {
         ));
 
         assert_eq!(state.question.unwrap().command, "git push --force");
+    }
+
+    #[test]
+    fn a_question_about_the_start_of_a_job_names_its_command_and_its_ports() {
+        let mut state = working();
+        let input = serde_json::json!({
+            "action": "start", "command": "npm run dev", "ports": [5173],
+        });
+        let calls = [("call_1", "job", input)];
+        state.take_event(crate::ui::sample::reply_with_calls(
+            3,
+            "00:01.000",
+            "",
+            &calls,
+        ));
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "approval_requested",
+            serde_json::json!({
+                "call_id": "call_1",
+                "input_sha256": "a".repeat(64),
+                "question": {
+                    "kind": "command",
+                    "findings": [{"finding": "ask_rule", "words": ["npm"], "from": "policy.toml"}],
+                    "script_files": []
+                }
+            }),
+        ));
+
+        let question = state.question.unwrap();
+        assert_eq!(question.command, "npm run dev");
+        assert!(
+            question.reach.contains("It serves port 5173 on localhost."),
+            "{}",
+            question.reach
+        );
     }
 
     #[test]

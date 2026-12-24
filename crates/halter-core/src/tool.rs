@@ -10,6 +10,7 @@ use crate::sandbox_setting::SandboxSetting;
 mod answered_files;
 pub mod edit;
 pub mod edit_step;
+pub(crate) mod error_lines;
 pub mod file_read;
 pub(crate) mod job_file;
 pub mod job_output;
@@ -32,7 +33,10 @@ pub struct ToolSpec {
 }
 
 /// The names of the tools every session has.
-pub(crate) const BUILT_IN_TOOLS: [&str; 2] = ["shell", "edit"];
+pub(crate) const BUILT_IN_TOOLS: [&str; 2] = ["shell", EDIT_TOOL];
+
+/// The one that changes one file.
+pub(crate) const EDIT_TOOL: &str = "edit";
 
 /// The start of the shell tool's description, the same in every setting.
 const SHELL_START: &str = "Run a command with bash in the project's root folder and return its \
@@ -123,7 +127,7 @@ fn shell_spec_in_sandbox(about_jobs: &str) -> ToolSpec {
 
 fn edit_spec() -> ToolSpec {
     ToolSpec {
-        name: "edit".to_owned(),
+        name: EDIT_TOOL.to_owned(),
         description: "Replace one exact piece of text in a file. old_text must appear in the \
             file exactly once, so include enough surrounding lines to make it unique. To create \
             a file, give a path that does not exist and leave old_text empty."

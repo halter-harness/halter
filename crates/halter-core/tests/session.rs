@@ -1027,6 +1027,28 @@ async fn an_edit_that_cannot_be_made_fails_without_an_intent_line() {
 }
 
 #[tokio::test]
+async fn an_edit_without_old_text_creates_the_file_under_any_common_field_names() {
+    let write = json!({"file_path": "notes/new.md", "content": "one line\n"});
+    let script = vec![
+        reply(StopReason::ToolUse, vec![call("call_1", "edit", write)]),
+        done("made it"),
+    ];
+    let (ended, scratch) = run(script, limits()).await;
+
+    assert_eq!(ended.results()[0].1, ToolStatus::Completed);
+    assert_eq!(
+        fs::read_to_string(scratch.workspace().join("notes/new.md")).unwrap(),
+        "one line\n"
+    );
+    let own = json!({"path": "notes/new.md", "old_text": "", "new_text": "one line\n"});
+    assert!(
+        ended.lines.iter().any(
+            |line| matches!(&line.entry, Entry::ToolCallStarted { input, .. } if **input == own)
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_failed_call_is_tried_again_after_its_wait() {
     let scratch = Scratch::new();
     let clock = clock();

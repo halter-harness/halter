@@ -10,7 +10,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::checkpoint_store::StoreError;
-use crate::checkpoint_store::difference::{Difference, PathChange, SnapshotPair};
+use crate::checkpoint_store::difference::{Difference, PathChange, SnapshotPair, Untold};
 use crate::checkpoint_store::not_known::NotKnown;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
@@ -147,6 +147,8 @@ impl CheckpointSetup {
 pub(crate) struct Compared {
     /// The paths that differ.
     pub(crate) changes: Vec<PathChange>,
+    /// Where a change can't be told.
+    pub(crate) untold: Untold,
     /// The note of the earlier one.
     pub(crate) before: SnapshotNote,
     /// The note of the later one.
@@ -366,6 +368,7 @@ impl SessionCheckpoints {
             .zip(before.zip(after))
             .map(|(difference, (before, after))| Compared {
                 changes: difference.changes,
+                untold: difference.untold,
                 before,
                 after,
             }))
@@ -373,8 +376,8 @@ impl SessionCheckpoints {
 
     /// The paths that changed between the two snapshots of each of `around`, by the number it comes
     /// with. A pair that the store can't compare any more is left out, and so are the pairs from a
-    /// comparison that fails on. One is left out too when no change is known and a part of the
-    /// workspace was not.
+    /// comparison that fails on. One is left out too when no change is known and there can be
+    /// one that nobody could tell.
     ///
     /// Dropping the future stops the comparison.
     pub(crate) async fn changed_in(
@@ -393,10 +396,13 @@ impl SessionCheckpoints {
             };
             let numbers = some.iter().map(|(number, _)| *number);
             for (number, differences) in numbers.zip(compared) {
-                let Some(Difference { changes, not_known }) = differences else {
+                let Some(Difference {
+                    changes, untold, ..
+                }) = differences
+                else {
                     continue;
                 };
-                if !changes.is_empty() || not_known.is_empty() {
+                if !changes.is_empty() || untold.is_empty() {
                     let paths = changes.into_iter().map(|change| change.path);
                     changed.insert(number, paths.collect());
                 }
@@ -458,6 +464,11 @@ impl Snapshots {
             }
         }
         Some(taken)
+    }
+
+    /// The setup of another session that takes its snapshots into the same store.
+    pub(crate) fn setup(&self) -> CheckpointSetup {
+        CheckpointSetup::On(Box::new(self.store.clone()))
     }
 
     /// The id of the last snapshot that [`Snapshots::take`] took, or none when it took none.

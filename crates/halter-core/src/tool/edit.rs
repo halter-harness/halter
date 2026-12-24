@@ -11,16 +11,34 @@ use serde::{Deserialize, Serialize};
 use crate::sha256::sha256_hex;
 
 /// What the model asks the edit tool to do.
+///
+/// Each field is also read under the names that other harnesses give it, since models use those
+/// from habit. It is written under Halter's own name only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditInput {
     /// The file, relative to the workspace or absolute.
+    #[serde(alias = "file_path", alias = "filePath")]
     pub path: String,
-    /// The text to replace, which must appear exactly once. Empty to create a file, or to fill
-    /// one that is empty.
+    /// The text to replace, which must appear exactly once. Empty or not given to create a file,
+    /// or to fill one that is empty.
+    #[serde(default, alias = "old_string", alias = "old_str", alias = "oldString")]
     pub old_text: String,
     /// The text to put in its place.
+    #[serde(
+        alias = "new_string",
+        alias = "new_str",
+        alias = "newString",
+        alias = "content",
+        alias = "file_text"
+    )]
     pub new_text: String,
+}
+
+/// The file that a call to the edit tool names, also when the rest of its input does not fit.
+pub fn named_file(input: &serde_json::Value) -> Option<String> {
+    let given = input["path"].as_str().map(str::to_owned);
+    given.or_else(|| Some(EditInput::deserialize(input).ok()?.path))
 }
 
 /// Why an edit was refused or failed. Its text is what the model is shown.
@@ -39,7 +57,7 @@ pub enum EditError {
         path: String,
     },
     /// The edit is a create, and the file already has content.
-    #[error("old_text is empty, which creates a file, but {path} already exists")]
+    #[error("old_text is empty or missing, which creates a file, but {path} already exists")]
     AlreadyExists {
         /// The path as the model gave it.
         path: String,

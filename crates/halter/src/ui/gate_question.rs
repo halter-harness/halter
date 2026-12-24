@@ -113,11 +113,13 @@ pub(crate) struct GateQuestion {
 
 impl GateQuestion {
     /// The question an `approval_requested` line asks about the call of `command`, under the
-    /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON.
+    /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON. A
+    /// call that starts a job `serves` these ports.
     pub(crate) fn new(
         call_id: &str,
         question: &Question,
         command: &str,
+        serves: &[u16],
         boundary: Option<&Boundary>,
     ) -> GateQuestion {
         let (findings, script_files, changed_beside, more_changed_beside, runs_unshown_code) =
@@ -154,7 +156,7 @@ impl GateQuestion {
             command: with_unseen_written_out(command),
             hanging: 0,
             finding: format!("It {}.", with_unseen_written_out(&findings_text(findings))),
-            reach: reach(boundary),
+            reach: reach(boundary) + &served(serves),
             script_files: code_lines(
                 script_files,
                 changed_beside,
@@ -307,6 +309,18 @@ fn reach(boundary: Option<&Boundary>) -> String {
     }
 }
 
+/// What serving `ports` opens, as a sentence that follows another. Empty when there are none.
+fn served(ports: &[u16]) -> String {
+    let named: Vec<String> = ports.iter().map(u16::to_string).collect();
+    let (noun, them) = match named.as_slice() {
+        [] => return String::new(),
+        [_] => ("port", "it"),
+        _ => ("ports", "them"),
+    };
+    let named = named.join(", ");
+    format!(" It serves {noun} {named} on localhost. Later commands and your browser reach {them}.")
+}
+
 /// The lines about the code a command runs.
 fn code_lines(
     files: &[ScriptFile],
@@ -380,7 +394,7 @@ mod tests {
     }
 
     fn asked(command: &str, boundary: Option<&Boundary>) -> GateQuestion {
-        GateQuestion::new("call_1", &teardown(), command, boundary)
+        GateQuestion::new("call_1", &teardown(), command, &[], boundary)
     }
 
     #[test]
@@ -413,7 +427,7 @@ mod tests {
         let hosts = Question::Hosts {
             hosts: vec!["pypi.org".to_owned(), "files.example:8443".to_owned()],
         };
-        let question = GateQuestion::new("call_1", &hosts, "pip install x", None);
+        let question = GateQuestion::new("call_1", &hosts, "pip install x", &[], None);
         assert_eq!(question.asking, Asking::Hosts);
         assert_eq!(question.first_line, HOSTS_REFUSED);
         assert_eq!(question.command, "pypi.org\nfiles.example:8443");
@@ -451,7 +465,7 @@ mod tests {
             more_changed_beside: 0,
             runs_unshown_code: false,
         };
-        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", None);
+        let question = GateQuestion::new("call_1", &question, "make deploy\u{1b}[2J", &[], None);
         assert!(!question.command.contains('\u{1b}'));
         assert!(!question.finding.contains('\u{1b}'));
         assert!(
@@ -491,7 +505,7 @@ mod tests {
                 more_changed_beside: if unshown { 3 } else { 0 },
                 runs_unshown_code: unshown,
             };
-            GateQuestion::new("call_1", &question, "./a.sh", None)
+            GateQuestion::new("call_1", &question, "./a.sh", &[], None)
         };
         let four = vec![
             script("a.sh"),
@@ -634,5 +648,27 @@ mod tests {
             )),
             "There is no sandbox, so it can do anything you can on this machine."
         );
+    }
+
+    #[test]
+    fn a_question_about_the_start_of_a_job_names_the_ports_it_serves() {
+        let reach = |ports: &[u16]| {
+            GateQuestion::new("call_1", &teardown(), "npm run dev", ports, None).reach
+        };
+        let outside = "There is no sandbox, so it can do anything you can on this machine.";
+        for (ports, more) in [
+            ([].as_slice(), ""),
+            (
+                &[5173],
+                " It serves port 5173 on localhost. Later commands and your browser reach it.",
+            ),
+            (
+                &[5173, 6006],
+                " It serves ports 5173, 6006 on localhost. Later commands and your browser reach \
+                 them.",
+            ),
+        ] {
+            assert_eq!(reach(ports), format!("{outside}{more}"));
+        }
     }
 }

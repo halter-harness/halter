@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use super::helper_call::{HelperRun, Said};
-use super::{Mode, Session, SessionError, SessionHandle, SessionSetup, create, spawn};
+use super::kept_work::{Left, WorkspaceState};
+use super::{Before, Mode, Session, SessionError, SessionHandle, SessionSetup, create, spawn};
 use crate::added_tool::{CallEnding, ToolAnswer};
 use crate::clock::Clock;
 use crate::context::last_words;
@@ -23,7 +24,9 @@ use crate::when_asked::WhenAsked;
 /// - Everything `start` promises of the record, the events and a cancel holds here too. The prompt's
 ///   text is what the user wrote to the agent whose work it is.
 /// - The inspector goes by the profile of `setup`, so its client must be for that profile's model:
-///   that model's key is the one no command sees. The session's own model is never called.
+///   that model's key is one no command sees. The session's own model is never called.
+/// - No command sees the variables in `other_keys` either, such as the key of a reviewer that the
+///   policy names and an inspection never asks.
 /// - Nobody is asked anything. What `setup` would ask about is refused, a command Halter can't read
 ///   included.
 /// - A message that comes meanwhile is written, and no model reads it.
@@ -43,6 +46,7 @@ pub fn inspect<C>(
     setup: SessionSetup<C>,
     inspector: Helper,
     work: ToInspect,
+    other_keys: &[String],
 ) -> Result<SessionHandle, SessionError>
 where
     C: Clock + Clone + 'static,
@@ -57,7 +61,7 @@ where
         ..setup
     };
     let model = inspector.model.clone();
-    let (mut parts, first_line) = create(setup, Mode::Inspection, model, None)?;
+    let (mut parts, first_line) = create(setup, Mode::Inspection, model, None, other_keys)?;
     parts.gate.refuses_unreadable = asks;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
@@ -87,33 +91,53 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         work: ToInspect,
     ) -> Result<EndReason, SessionError> {
         let work = Arc::new(work);
+        let before = match self.checkpoint_before(None, &[]).await? {
+            Before::Ready { snapshot, .. } => snapshot,
+            Before::Ended(end) => return Ok(end),
+        };
         let limit = LIMIT.min(self.limits.time_left(self.prompt_time()));
-        let start = self
+        let mut start = self
             .prepared(inspector, Said::Work(Arc::clone(&work)), limit, 1)
             .map_err(|why| SessionError::InspectorNotStarted { why })?;
+        start.workspace_before = before;
         let helper = start.number;
+        let untouched = WorkspaceState::of(&self.workspace).await;
         let (HelperRun { end, lines }, _) = self.run_helper(inspector, None, start).await?;
+        let left = Left::by(&lines, &untouched, &self.workspace).await;
+        let after = self.checkpoint_after(None).await?;
         let (findings, dropped) = faults_in(&lines, &work);
         self.write(Entry::Inspected {
             helper,
             points: points_of(&lines),
             findings,
             dropped,
-            put_back: Vec::new(),
-            not_put_back: Vec::new(),
-            repository_moved: false,
-            workspace_after: None,
+            put_back: left.put_back,
+            not_put_back: left.not_put_back,
+            repository_moved: left.repository_moved,
+            workspace_after: after.snapshot,
         })
         .await?;
+        Ok(if after.stopped {
+            EndReason::Cancelled
+        } else {
+            end
+        })
+    }
+
+    /// Goes through an inspection of `work` as the inspector, and puts back what it changed in the
+    /// workspace, whatever ended it. Only once its record can't be written do its changes stay.
+    pub(super) async fn inspect_and_put_back(
+        &mut self,
+        work: &Arc<ToInspect>,
+    ) -> Result<EndReason, SessionError> {
+        let end = self.inspect_as_told(work).await?;
+        self.put_files_back().await?;
         Ok(end)
     }
 
     /// Goes through an inspection of `work` as the inspector: lists what the work must do with no
     /// tool and no sight of the work, then tries it. Both count against the same limits.
-    pub(super) async fn inspect_as_told(
-        &mut self,
-        work: &Arc<ToInspect>,
-    ) -> Result<EndReason, SessionError> {
+    async fn inspect_as_told(&mut self, work: &Arc<ToInspect>) -> Result<EndReason, SessionError> {
         let end = self.run_prompt(1, work.first_message().into()).await?;
         if end != EndReason::Completed {
             return Ok(end);

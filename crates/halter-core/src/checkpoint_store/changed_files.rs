@@ -17,7 +17,7 @@ use crate::checkpoint_store::index_update::next_batch;
 use crate::checkpoint_store::letter_case::same_file;
 use crate::checkpoint_store::listing::Listing;
 use crate::checkpoint_store::names_alike::loose_spelling;
-use crate::checkpoint_store::not_known::NotKnown;
+use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::repository_state::repository_state;
 use crate::checkpoint_store::snapshot::{
@@ -47,6 +47,10 @@ pub struct ToSnapshot {
     /// Files that the snapshot tells of even where nobody has looked yet, such as one that is
     /// about to be edited. One that is not there is known to be missing. A folder is passed over.
     pub wanted: Vec<WorkspacePath>,
+    /// Where something may have changed since the session's own last snapshot. None when that
+    /// cannot be told, as when it is from another run of Halter. It decides only what the snapshot
+    /// says of places that its last one did not know.
+    pub since_last: Option<Vec<WorkspacePath>>,
 }
 
 /// Takes a snapshot for the session `session` that holds what `base` holds, except at the changed
@@ -58,6 +62,9 @@ pub struct ToSnapshot {
 /// A folder that `base` does not know stays not known, except for the wanted files in it. Later
 /// snapshots on this one go on to know those, and look at them again when they or a folder above
 /// them changed.
+///
+/// Its note also tells where something may have changed since the session's last snapshot in what
+/// that one did not know.
 ///
 /// It costs time for what is at the paths and not for the rest of the workspace, which it does not
 /// look at. So a change at a path that is not among them is missed. Only the other names of a file
@@ -85,6 +92,7 @@ pub fn take_snapshot_of_changes(
         changed,
         permissions,
         wanted,
+        since_last,
     }: &ToSnapshot,
     coverage: &Coverage,
     now: Timestamp,
@@ -106,14 +114,23 @@ pub fn take_snapshot_of_changes(
     let note = base.note()?;
     let cannot = |error| failure(&format!("keeping the names of files failed: {error}"));
     let mut file_names = FileNames::new(store);
+    // One whose note cannot be read can be compared with no other, so nothing is told of it.
+    let last_note = last.as_ref().and_then(|last| last.note().ok());
+    let not_known_last = last_note.map_or_default(|last| last.not_known);
+    // Another session's snapshot can have taken in some of what this session has not seen yet.
+    let since = since_last.iter().flatten();
+    let since = since.filter(|_| !not_known_last.is_empty());
+    let with_names: Vec<_> = changed.iter().chain(since).cloned().collect();
     let Beside { others, linked } = file_names
-        .beside(git, changed, &note.not_known)
+        .beside(git, &with_names, &note.not_known)
         .map_err(cannot)?;
     let told = changed.iter().chain(&others);
     let Some(paths_changed) = all_that_changes(git, told, permissions, &note) else {
         return Ok(None);
     };
     let mut stored = StoredTree::new(&mut reader, &base.tree);
+    let since_last = since_last.as_ref().map(|paths| paths.iter().chain(&others));
+    let changed_unknown = changed_unknown(git, not_known_last, since_last, &mut stored)?;
     let hidden = &coverage.hidden;
     let ToLookAt {
         mut paths,
@@ -131,12 +148,11 @@ pub fn take_snapshot_of_changes(
         !not_known.holds(path) || !folder.is_some_and(|folder| not_known.holds(&folder))
     });
     paths.extend(to_add);
-    let below = list_below(git, &paths, &not_known, &mut stored)?;
     let BelowPaths {
         roots,
         listing,
         not_known,
-    } = below;
+    } = list_below(git, &paths, &not_known, &mut stored)?;
     let sorted = sort_listed(git, listing, coverage)?;
     if objects_at_most(&roots, &sorted.store) > OBJECTS_FOR_A_PACK {
         note_packing(store).map_err(|error| cannot_pack(&error))?;
@@ -158,6 +174,7 @@ pub fn take_snapshot_of_changes(
         };
         let mut note = changed_note(note, is_looked_at, left_out, &stored.modes, git.workspace());
         note.not_known = not_known;
+        note.changed_unknown = changed_unknown;
         let message = serde_json::to_string(&note)?;
         let written = import.write(&NewSnapshot {
             reference: &reference,
@@ -171,6 +188,8 @@ pub fn take_snapshot_of_changes(
         if let Some(last) = last
             && last.tree == written.tree
             && last.message == message
+            // Such a snapshot tells of the time before it, so it cannot also stand for later.
+            && note.changed_unknown.is_empty()
             && now.duration_since(last.taken) < REUSED_FOR
         {
             import.go_back(&reference, &last.id)?;
@@ -178,6 +197,45 @@ pub fn take_snapshot_of_changes(
         }
         Ok(Some(written.id))
     })
+}
+
+/// How many places a note names as changed before anyone knew them. Of more it names the folders
+/// that were not known instead.
+const NAMED_CHANGED: usize = 1_000;
+
+/// Where something may have changed since the session's last snapshot, in what that one did not
+/// know, which is `not_known`. `changed` are the changes since then, or none when nobody can tell
+/// them.
+fn changed_unknown<'a>(
+    git: &WorkspaceGit,
+    not_known: NotKnown,
+    changed: Option<impl Iterator<Item = &'a WorkspacePath>>,
+    stored: &mut StoredTree<'_, '_>,
+) -> Result<NotKnown, CheckpointFailure> {
+    let Some(changed) = changed.filter(|_| !not_known.is_empty()) else {
+        return Ok(not_known);
+    };
+    let mut told = BTreeSet::new();
+    for path in changed {
+        if git.ignores_letter_case() {
+            told.extend(stored.spelled_as_stored(path, git.workspace())?);
+        } else {
+            told.insert(path.clone());
+        }
+    }
+    // A change of a folder can be one of all that is in it.
+    let places = not_known
+        .places()
+        .iter()
+        .filter(|place| lies_in(place, &told));
+    let inside = told.iter().filter(|path| not_known.holds(path));
+    let found = NotKnown::new(places.chain(inside), not_known.known());
+    if found.places().len() <= NAMED_CHANGED {
+        return Ok(found);
+    }
+    let place_of = |path| lies_at_or_in(path, not_known.places());
+    let places: BTreeSet<_> = found.places().iter().filter_map(place_of).collect();
+    Ok(NotKnown::new(places, not_known.known()))
 }
 
 /// Decides what is stored of the files that a look at a part of the workspace listed.
@@ -468,6 +526,8 @@ pub(crate) fn changed_note(
         left_out,
         unnamed: new + note.unnamed.max(maybe_counted),
         not_known: note.not_known,
+        // It is about the snapshot that the note comes from.
+        changed_unknown: NotKnown::default(),
         modes,
         repository: repository_state(workspace),
         outside_rules: note.outside_rules,
@@ -532,6 +592,7 @@ mod tests {
             left_out: left_out.into(),
             unnamed: 0,
             not_known: NotKnown::default(),
+            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,
@@ -562,6 +623,7 @@ mod tests {
             left_out: Vec::new(),
             unnamed: 0,
             not_known: NotKnown::default(),
+            changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
             outside_rules: None,

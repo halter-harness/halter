@@ -1,13 +1,11 @@
 //! The files that a session changed, by name.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use crate::digest::in_workspace;
 use crate::event::{Line, ToolStatus};
 use crate::model::Block;
 use crate::past_calls::past_calls;
-use crate::receipt::NotTracked;
 use crate::rewind::session_changes::SessionChanges;
 use crate::test_file::is_test_file;
 use crate::tool_call::{Checked, check};
@@ -55,7 +53,7 @@ pub(super) fn changed_files(lines: &[Line], changes: Option<&SessionChanges>) ->
     };
     let mut files: BTreeSet<String> = edited
         .into_iter()
-        .filter(|file| !is_in_snapshots(file, &changes.not_tracked))
+        .filter(|file| is_outside(file) || changes.not_tracked.place_of(file).is_some())
         .collect();
     files.extend(changes.files.files.iter().map(|file| file.path.clone()));
     files.extend(changes.no_difference.iter().map(|file| file.path.clone()));
@@ -68,30 +66,9 @@ pub(super) fn changed_files(lines: &[Line], changes: Option<&SessionChanges>) ->
     }
 }
 
-/// Whether the snapshots cover `file`, when they leave out what lies outside the workspace and in
-/// the places of `not_tracked`.
-fn is_in_snapshots(file: &str, not_tracked: &NotTracked) -> bool {
-    let NotTracked {
-        ignored_folders,
-        changed_large_files,
-        unreadable_files,
-        nested_repositories,
-        outside_folders: _,
-        not_known,
-        more_paths: _,
-    } = not_tracked;
-    let is_outside = file.starts_with('/') || file.starts_with("../");
-    let is_left_out = [
-        ignored_folders,
-        changed_large_files,
-        unreadable_files,
-        nested_repositories,
-        not_known,
-    ]
-    .into_iter()
-    .flatten()
-    .any(|place| Path::new(file).starts_with(place));
-    !is_outside && !is_left_out
+/// Whether the path `file` leads out of the workspace, where no snapshot looks.
+fn is_outside(file: &str) -> bool {
+    file.starts_with('/') || file.starts_with("../")
 }
 
 /// The files of the edits that worked, on a branch that a rewind left too.
@@ -109,19 +86,4 @@ fn edited_files(lines: &[Line]) -> BTreeSet<String> {
         }
     });
     edits.collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_where_nobody_had_looked_is_not_in_the_snapshots() {
-        let not_tracked = NotTracked {
-            not_known: vec!["src".to_owned()],
-            ..NotTracked::default()
-        };
-        assert!(!is_in_snapshots("src/dates.py", &not_tracked));
-        assert!(is_in_snapshots("tests/test_dates.py", &not_tracked));
-    }
 }

@@ -1,6 +1,6 @@
 //! Rewinding a session while its task runs: the two lines of a rewind and what lies between.
 
-use super::{Event, Session, SessionError, send};
+use super::{Event, Session, SessionError, StartedBy, send};
 use crate::checkpoint_store::store_jobs::LONG_SNAPSHOT_LIMIT;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
@@ -323,10 +323,15 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     fn rewound_session(&self) -> RewoundSession<'_> {
+        // The sessions beside a helper's are those beside the one that started it, which only waits.
+        let (id, sessions_dir) = match &self.started_by {
+            Some(StartedBy { id, sessions_dir }) => (id, sessions_dir.as_path()),
+            None => (&self.id, self.log.record.sessions_dir()),
+        };
         RewoundSession {
             lines: &self.log.lines,
-            id: &self.id,
-            sessions_dir: self.log.record.sessions_dir(),
+            id,
+            sessions_dir,
             workspace: &self.workspace,
             jobs: self.checkpoints.jobs(),
             mask: &self.mask,

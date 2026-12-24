@@ -149,7 +149,7 @@ pub(crate) fn verb_rules_out(program: &str, arguments: &[Word]) -> bool {
 }
 
 /// The git verbs that only read the repository and take no option that runs a command.
-const GIT_READING_VERBS: [&str; 18] = [
+pub(crate) const GIT_READING_VERBS: [&str; 18] = [
     "show",
     "log",
     "diff",

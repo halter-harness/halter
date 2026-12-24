@@ -39,6 +39,8 @@ pub enum PolicyChange {
     Search(bool),
     /// Whether the model may propose notes about the project.
     NoteProposals(bool),
+    /// Whether the model may ask explorers about the code.
+    Explorers(bool),
     /// Whether the user's file allows only models that run on this machine.
     OnlyLocal(bool),
     /// A new server under a name that the file doesn't use yet. No project has it on and none of its
@@ -133,6 +135,7 @@ impl PolicyChange {
             PolicyChange::NoteProposals(_) => {
                 Some(PolicyChange::NoteProposals(extensions.notes.propose))
             }
+            PolicyChange::Explorers(_) => Some(PolicyChange::Explorers(policy.explore)),
             PolicyChange::OnlyLocal(_) => Some(PolicyChange::OnlyLocal(policy.only_local.by_user)),
             PolicyChange::NewServer { name, .. } => {
                 let server = extensions.servers.get(name)?;
