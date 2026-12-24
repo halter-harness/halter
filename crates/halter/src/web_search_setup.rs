@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use halter_core::added_tool::{AddedTool, OwnTool, RunTool};
+use halter_core::added_tool::{AddedTool, OwnTool, RunTool, ToolRunner};
 use halter_core::clock::SystemClock;
 use halter_core::extensions::{Extensions, SearchService};
 use halter_core::grant::SHORTEST_MASKED;
@@ -231,7 +231,7 @@ fn web_tools(
         word: ToolWord::Read,
         writes_workspace: false,
         limit: CALL_LIMIT,
-        runner: Arc::clone(&runner),
+        runner: ToolRunner::Tool(Arc::clone(&runner)),
     });
     Ok(WebTools {
         service: Some(service),

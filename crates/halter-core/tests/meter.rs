@@ -621,6 +621,7 @@ fn a_helper_gets_one_row_for_all_its_calls_and_no_share_of_the_sessions_window()
             cost_usd: Some(0.25),
         },
         outside_text: false,
+        network: None,
     });
     record.turn(2);
     record.reply(2, Some(usage(100, 8_000, 0, 50)), Some(0.125));

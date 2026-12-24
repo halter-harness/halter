@@ -60,11 +60,35 @@ pub(crate) fn system_prompt(sandbox: SandboxSetting, facts: &PromptFacts) -> Pro
     }
 }
 
-/// The prompt in the `os` setting: the sandbox paragraph for a writable or a read-only
+/// The system prompt for a helper with `instructions` in `sandbox`: these, and in the `os` setting
+/// what a session is told of the sandbox and `facts` too.
+pub(crate) fn helper_prompt(
+    instructions: &str,
+    sandbox: SandboxSetting,
+    facts: &PromptFacts,
+) -> PromptCopy {
+    let about_sandbox = match sandbox {
+        SandboxSetting::Os => format!("\n{}", sandbox_words(PLATFORM_LINE, facts)),
+        SandboxSetting::Outside => String::new(),
+    };
+    let text = format!("{}\n{about_sandbox}", instructions.trim_end());
+    PromptCopy {
+        version: VERSION,
+        sha256: sha256_hex(text.as_bytes()),
+        text,
+    }
+}
+
+/// The prompt in the `os` setting: the base text and what it says of the sandbox.
+fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
+    format!("{TEXT}{}", sandbox_words(platform_line, facts))
+}
+
+/// What the prompt in the `os` setting says beyond the base text: the sandbox paragraph for a writable or a read-only
 /// workspace, the line for the platform it runs on, the line that names the grants when there
 /// are any, the paragraph about the job tool when the session has it, and the paragraph about
 /// added tools when there are any.
-fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
+fn sandbox_words(platform_line: &str, facts: &PromptFacts) -> String {
     let paragraph = match facts.workspace_access {
         WorkspaceAccess::Writable => SANDBOX_TEXT,
         WorkspaceAccess::ReadOnly => SANDBOX_READ_ONLY_TEXT,
@@ -80,7 +104,7 @@ fn sandbox_prompt(platform_line: &str, facts: &PromptFacts) -> String {
         ""
     };
     let jobs = if facts.has_job_tool { JOBS_TEXT } else { "" };
-    format!("{TEXT}{paragraph}{platform_line}{grants_line}{jobs}{added_tools}")
+    format!("{paragraph}{platform_line}{grants_line}{jobs}{added_tools}")
 }
 
 #[cfg(test)]

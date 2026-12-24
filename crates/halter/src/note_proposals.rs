@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use halter_core::added_tool::{
-    AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer,
+    AddedTool, CallEnding, OwnTool, RunTool, RunningCall, StopCall, ToolAnswer, ToolRunner,
 };
 use halter_core::clock::{Clock, SystemClock};
 use halter_core::manifest::Manifest;
@@ -76,7 +76,7 @@ fn tool<C: Clock + Debug + 'static>(proposals: NoteProposals<C>) -> AddedTool {
         word: ToolWord::Read,
         writes_workspace: false,
         limit: CALL_LIMIT,
-        runner: Arc::new(proposals),
+        runner: ToolRunner::Tool(Arc::new(proposals)),
     }
 }
 

@@ -5,6 +5,7 @@ mod added_call;
 mod checking;
 mod compacting;
 mod file_keeper;
+mod helper_call;
 mod hook_run;
 mod hooks_after;
 mod hooks_before;
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::mpsc::{self, Receiver, Sender, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -30,7 +31,7 @@ pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
 use self::session_jobs::{SessionJobs, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
-    AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT,
+    AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT, ToolRunner,
 };
 use crate::approval::{
     DecidedBy, Decision, Finding, NoAnswerReason, Question, ReviewAnswer, ScriptFile,
@@ -592,19 +593,14 @@ fn create<C: Clock, M>(
         public_hosts,
         reviewer,
     )?;
-    let Some(workspace_text) = workspace.to_str() else {
-        return Err(SessionError::Workspace {
-            path: setup.workspace,
-            problem: "its path is not valid UTF-8".to_owned(),
-        });
-    };
-    let workspace_text = workspace_text.to_owned();
+    let workspace_text = workspace.to_str().ok_or_else(|| SessionError::Workspace {
+        path: setup.workspace,
+        problem: "its path is not valid UTF-8".to_owned(),
+    })?;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
-    let hidden_env = hidden_keys(
-        setup.profile.model.api_key_env.iter().cloned().collect(),
-        review.as_ref(),
-    );
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
+    let own_key = setup.profile.model.api_key_env.iter().cloned().collect();
+    let hidden_env = hidden_keys(own_key, review.as_ref(), &added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
@@ -617,7 +613,7 @@ fn create<C: Clock, M>(
         setup.halter,
         setup.profile,
         setup.limits,
-        workspace_text,
+        workspace_text.to_owned(),
         setup.sandbox,
         &facts,
     )?;
@@ -625,10 +621,12 @@ fn create<C: Clock, M>(
     manifest.project_instructions = project_instructions::read(&workspace);
     manifest.profile_defaults = setup.profile_defaults;
     manifest.checkpoints = Some(setup.checkpoints.recorded());
-    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?;
+    let sandbox = os_sandbox(setup.sandbox, setup.os_sandbox)?
+        .map(|sandbox| sandbox.holding_back(&hidden_env));
     let gate = CallGate {
         sandbox: setup.sandbox,
         when_asked: setup.when_asked,
+        refuses_unreadable: false,
         rules: setup.policy.rules.clone(),
         environment: gate_environment(setup.gate_environment, sandbox.as_ref()),
         grants: granted_uses(sandbox.as_ref()),
@@ -681,6 +679,7 @@ fn create<C: Clock, M>(
         checkpoints: setup.checkpoints,
         added_tools,
         hooks: hooks_in(setup.sandbox, setup.hooks),
+        allowed_hosts: Some(Vec::new()),
     };
     Ok((parts, first_line))
 }
@@ -690,10 +689,23 @@ pub(crate) fn checks_finish(profile: &Profile) -> bool {
     profile.guards.is_some_and(|guards| guards.finish_check)
 }
 
-/// The key variables no command may see: the session's own and the reviewer's.
-pub(crate) fn hidden_keys<M>(session_keys: Vec<String>, review: Option<&Review<M>>) -> Vec<String> {
-    let reviewer_key = review.and_then(|review| review.reviewer.profile.model.api_key_env.clone());
-    session_keys.into_iter().chain(reviewer_key).collect()
+/// The key variables no command may see: the session's own, the reviewer's and those of the helpers
+/// that a tool in `added_tools` asks.
+pub(crate) fn hidden_keys<M>(
+    session_keys: Vec<String>,
+    review: Option<&Review<M>>,
+    added_tools: &[AddedTool],
+) -> Vec<String> {
+    let reviewer = review.map(|review| &review.reviewer.profile);
+    let helpers = added_tools.iter().filter_map(|tool| match &tool.runner {
+        ToolRunner::Helper(helper) => Some(&helper.profile),
+        ToolRunner::Tool(_) => None,
+    });
+    let others = reviewer.into_iter().chain(helpers);
+    session_keys
+        .into_iter()
+        .chain(others.filter_map(|profile| profile.model.api_key_env.clone()))
+        .collect()
 }
 
 /// The session's reviewer with what it is told a command can reach. A session set to `review`
@@ -741,14 +753,14 @@ pub(crate) fn os_sandbox(
 }
 
 /// The tools beyond the two that a session in `setting` has: `given` in the `os` setting, and
-/// only the one that shows files in the `outside` setting.
+/// only the one that shows files and those that ask a helper in the `outside` setting.
 pub(crate) fn added_tools_in(setting: SandboxSetting, given: Vec<AddedTool>) -> Vec<AddedTool> {
     match setting {
         SandboxSetting::Os => given,
         SandboxSetting::Outside => {
             let given = given.into_iter();
             given
-                .filter(|tool| tool.own == Some(OwnTool::View))
+                .filter(|tool| matches!(tool.own, Some(OwnTool::View | OwnTool::Helper)))
                 .collect()
         }
     }
@@ -820,6 +832,9 @@ pub(crate) struct Parts<C, M> {
     pub(crate) added_tools: Vec<AddedTool>,
     /// The hooks, in the order they run.
     pub(crate) hooks: Vec<Hook>,
+    /// The hosts that the user allowed by the record. None for a helper's session, which has those
+    /// of the session that started it.
+    pub(crate) allowed_hosts: Option<Vec<String>>,
 }
 
 /// A session's reviewer and what it is told a command can reach.
@@ -967,6 +982,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             lines: parts.lines,
             events,
             unsent: VecDeque::new(),
+            hook_changes: None,
         },
         id: parts.id,
         grants: parts
@@ -977,8 +993,14 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         files,
         shell: match &parts.sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
-            None => Shell::new(parts.workspace.clone(), parts.hidden_env, outputs.clone()),
+            None => Shell::new(
+                parts.workspace.clone(),
+                parts.hidden_env.clone(),
+                outputs.clone(),
+            ),
         },
+        hidden_env: parts.hidden_env,
+        sandbox: parts.sandbox.clone(),
         gate: parts.gate,
         limits: parts.limits,
         model: parts.model,
@@ -1013,7 +1035,9 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         added_tools: parts.added_tools,
         hooks: parts.hooks,
     };
-    session.allow_recorded_hosts();
+    if let Some(hosts) = parts.allowed_hosts {
+        session.shell.allow_only_hosts(&hosts);
+    }
     (session, events_receiver, commands_sender)
 }
 
@@ -1156,6 +1180,11 @@ pub(crate) struct Session<C, M> {
     log: Log,
     id: String,
     shell: Shell,
+    /// The sandbox the shell was made from, which a helper's is made from too, or none in the
+    /// `outside` setting.
+    sandbox: Option<SessionSandbox>,
+    /// Variables taken out of every command's environment.
+    hidden_env: Vec<String>,
     workspace: PathBuf,
     gate: CallGate,
     limits: Limits,
@@ -1195,6 +1224,8 @@ struct Log {
     /// Events not yet passed to the client, oldest first. A step that runs while the client
     /// is behind leaves its events here, so a slow client never holds up a command or a cancel.
     unsent: VecDeque<Event>,
+    /// Where to tell of each hook the user switches while a helper runs, which has them too.
+    hook_changes: Option<UnboundedSender<Vec<SwitchedHook>>>,
 }
 
 impl Log {
@@ -1208,6 +1239,12 @@ impl Log {
     /// Writes a line to the record and queues its event, without waiting for the client.
     fn write_now(&mut self, clock: &impl Clock, entry: Entry) -> Result<(), SessionError> {
         let line = self.record.append(clock.now(), entry)?;
+        if let (Some(helper), Entry::SessionChanged(change)) = (&self.hook_changes, &line.entry)
+            && !change.hooks.is_empty()
+        {
+            // It fails only once the helper has ended.
+            let _ = helper.send(change.hooks.clone());
+        }
         self.lines.push(line.clone());
         self.unsent.push_back(Event::Recorded(line));
         Ok(())
@@ -1424,6 +1461,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<EndReason, SessionError> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
+        self.write_cut_off_helpers().await?;
         self.set_check(check).await?;
         // A rewind begins between two prompts, so the step stands whatever the rewind takes back.
         self.finish_cut_off_rewind().await?;
@@ -1440,6 +1478,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     ) -> Result<(), SessionError> {
         self.write(resumed).await?;
         self.write_cut_off_jobs().await?;
+        self.write_cut_off_helpers().await?;
         self.finish_cut_off_rewind().await?;
         if let Some(step) = cut_off {
             let choice = self.next_choice().await?;
@@ -2006,6 +2045,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             return Ok(ends);
         }
         match call.checked {
+            Checked::Shell { .. } | Checked::Edit { .. } if !self.offers(&call.name) => {
+                let text = self.no_such_tool(&call.name);
+                self.write(finished(call.id, ToolStatus::Rejected, text))
+                    .await?;
+                Ok(None)
+            }
             Checked::Rejected(reason) => {
                 self.write(finished(call.id, ToolStatus::Rejected, reason))
                     .await?;
