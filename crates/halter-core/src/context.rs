@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::active_path::active_path;
 use crate::changed_profile::{RepliesNow, profile_now};
-use crate::compacted_view::{CompactedView, compacted_view};
+use crate::compacted_view::{CompactedView, compacted_view, is_message};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::JOB;
@@ -154,7 +154,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
 
 /// What goes at the top of the first user message: the project instructions, the list of skills
 /// and the notes, in the order of how seldom each changes.
-fn opening(manifest: &Manifest) -> String {
+pub(crate) fn opening(manifest: &Manifest) -> String {
     let instructions = manifest
         .project_instructions
         .as_ref()
@@ -335,14 +335,14 @@ impl Messages<'_> {
         covered: &[&Line],
         view: &CompactedView<'_>,
     ) -> Result<(), ContextError> {
-        let first = covered.iter().find(|line| {
-            matches!(
-                line.entry,
-                Entry::PromptStarted { .. } | Entry::UserMessage { .. }
-            )
-        });
-        if let Some(first) = first {
+        if let Some(first) = covered.iter().find(|line| is_message(line)) {
             self.add(first)?;
+        }
+        // The end of a job that is still running comes after the digest, and names its command.
+        for line in covered {
+            if let Entry::JobStarted { job, command, .. } = &line.entry {
+                self.job_commands.insert(*job, command.clone());
+            }
         }
         for digest in &view.digests {
             self.push_user(digest, Vec::new());
@@ -398,7 +398,7 @@ impl Messages<'_> {
                 ..
             } => {
                 self.close_reply()?;
-                if is_complete(*stop) && !blocks.is_empty() {
+                if goes_back(*stop, blocks) {
                     self.add_reply(line.seq, blocks, provider_content);
                 }
                 if self.open.is_empty() {
@@ -691,6 +691,12 @@ fn cleared_line(output_file: Option<&str>) -> String {
         || CLEARED_NOT_SAVED_LINE.to_owned(),
         |name| CLEARED_SAVED_LINE.replace("{file}", name),
     )
+}
+
+/// Whether a reply goes back to the model: it was not cut off and holds a text or a call. One with
+/// nothing but reasoning does not.
+pub(crate) fn goes_back(stop: StopReason, blocks: &[Block]) -> bool {
+    is_complete(stop) && !blocks.is_empty()
 }
 
 /// Whether a reply was finished, so its tool calls run and it is sent back on later turns.
