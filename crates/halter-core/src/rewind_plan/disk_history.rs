@@ -395,17 +395,13 @@ impl Reader {
             }
             Entry::JobEnded {
                 job,
-                ending,
                 workspace_after,
                 ..
             } => {
                 let Some(started) = self.running.remove(job) else {
                     return;
                 };
-                // Nobody saw when it was killed, so what changed up to the next snapshot may be its.
-                if *ending != JobEnding::CutOff {
-                    add(self, workspace_after.as_ref());
-                }
+                add(self, workspace_after.as_ref());
                 if after_target {
                     let (ended, end) = match started.cut_off_at {
                         Some(cut_off_at) => (cut_off_at, RunEnd::CutOff),

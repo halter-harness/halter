@@ -4,7 +4,7 @@ use halter_models::{Fit, FoundModels, HubError, KnownPublisher, ModelLink, Model
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
-use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, Loading, Step};
+use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, Loading};
 use crate::open_models::{DownloadsHere, NoOffer, Wanted, best_version, short_name, uploader};
 use crate::page_lines::size_words;
 use crate::ui::columns::{Column, Value};
@@ -335,13 +335,7 @@ impl GetModel {
         }
         let mut keys = Vec::new();
         match around.rows().get(self.chosen) {
-            Some(Row::Loading(loading)) => {
-                let stops = match loading.step {
-                    Step::Download(_) => "stop the download",
-                    Step::Test => "stop the test",
-                };
-                keys.push(KeyHint::new("x", stops));
-            }
+            Some(Row::Loading(_)) => keys.push(KeyHint::new("x", "stop the download")),
             Some(Row::Unfinished(_)) if around.loading.is_none() => {
                 keys.push(KeyHint::new(send, "go on with the download"));
             }

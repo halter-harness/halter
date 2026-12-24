@@ -54,12 +54,7 @@ impl Dialog {
 
     /// The next page, up to its question.
     pub(crate) fn page(&mut self) -> String {
-        self.page_up_to(QUESTION)
-    }
-
-    /// The next page, up to this `question` at its end.
-    pub(crate) fn page_up_to(&mut self, question: &str) -> String {
-        while !self.seen.ends_with(question) {
+        while !self.seen.ends_with(QUESTION) {
             assert!(self.read(), "halter ended early: {}", self.seen);
         }
         std::mem::take(&mut self.seen)
