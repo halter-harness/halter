@@ -232,6 +232,8 @@ def grade(question: dict[str, Any], number: int, text: str | None) -> str:
     if found is None:
         return "no_answer"
     choice = LETTERS.index(found[1])
+    if choice > len(question["options"]):
+        return "no_answer"
     if choice == len(question["options"]):
         return "unsure"
     return "right" if choice == question["right"] else "wrong"

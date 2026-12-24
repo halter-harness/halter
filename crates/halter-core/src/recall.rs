@@ -118,10 +118,10 @@ impl RecalledSession {
         let change = ChangedProfile::new(profile.clone(), None);
         push(
             &mut lines,
-            Entry::SessionChanged(SessionChange {
+            Entry::SessionChanged(Box::new(SessionChange {
                 profile: Some(Box::new(change)),
                 ..SessionChange::default()
-            }),
+            })),
         );
         let due = due_when_asked(&lines).ok_or(RecallError::NothingLeaves)?;
         let path = active_path(&lines);
