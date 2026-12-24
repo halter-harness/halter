@@ -23,6 +23,7 @@ mod gate_verdicts;
 mod given_more;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod hooks;
+mod inspect;
 mod instructions;
 mod keep_awake;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

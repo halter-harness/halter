@@ -28,6 +28,7 @@ mod hooks;
 mod hosted_servers;
 mod hub_work;
 mod inherited_files;
+mod inspect;
 mod install_facts;
 mod job_numbers;
 mod keep_awake;
@@ -281,6 +282,10 @@ enum Command {
     /// calls the model.
     #[command(hide = true)]
     RecallAnswers(RecallAnswersArgs),
+    /// Try finished work against what its user asked for, and write what is wrong with it to a
+    /// session record. For measuring the inspector; it calls the model.
+    #[command(hide = true)]
+    Inspect(InspectArgs),
     /// Take one step of an edit inside the session's sandbox. Halter starts this; a person
     /// never does.
     #[command(hide = true)]
@@ -364,6 +369,57 @@ struct RecallAnswersArgs {
     /// saved there.
     #[arg(long, value_name = "FOLDER")]
     sessions: PathBuf,
+}
+
+/// What the hidden mode that measures the inspector takes.
+#[derive(Args)]
+struct InspectArgs {
+    #[command(flatten)]
+    work: WorkArgs,
+    /// The folder with the work in it.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    workspace: PathBuf,
+    /// The inspector's profile.
+    #[arg(long, value_name = "FILE")]
+    profile: PathBuf,
+    /// Replace the profile's endpoint.
+    #[arg(long, value_name = "URL")]
+    base_url: Option<String>,
+    /// The inspector's instructions, in place of Halter's own.
+    #[arg(long, value_name = "FILE")]
+    instructions: Option<PathBuf>,
+    /// Which sandbox holds the commands [default: the policy file's `sandbox`, or `os`]
+    #[arg(long, value_enum, value_name = "SANDBOX")]
+    sandbox: Option<SandboxChoice>,
+    /// Who would answer for a command that the gate stops. Nobody is asked here and it is refused.
+    /// Only with refuse and no sandbox does a command run that Halter can't read [default: the
+    /// policy file's `when_asked`, or wait]
+    #[arg(long, value_enum, value_name = "WHO")]
+    when_asked: Option<WhenAskedChoice>,
+    /// Take no checkpoints, so what the inspector changes is named and not put back
+    #[arg(long)]
+    no_checkpoints: bool,
+    /// Where session folders go [default: `$HALTER_HOME/sessions`, or `~/.halter/sessions`]
+    #[arg(long, value_name = "DIR")]
+    session_dir: Option<PathBuf>,
+    /// A plain log for a person, or one JSON event per line.
+    #[arg(long, value_enum, default_value_t = OutputForm::Text)]
+    output: OutputForm,
+    #[command(flatten)]
+    caps: CapArgs,
+}
+
+/// The files that tell what finished work was about.
+#[derive(Debug, Args)]
+struct WorkArgs {
+    /// The record of the session that did the work.
+    record: PathBuf,
+    /// What that session changed, as a diff.
+    #[arg(long, value_name = "FILE")]
+    changes: PathBuf,
+    /// The files that were there before it, one path from the folder per line.
+    #[arg(long, value_name = "FILE")]
+    files_before: PathBuf,
 }
 
 /// What the hidden sandbox mode takes.
@@ -748,6 +804,7 @@ fn main() -> ExitCode {
             Some(Command::RecallAnswers(args)) => {
                 recall_answers::recall_answers(&args.profile, &args.sessions)
             }
+            Some(Command::Inspect(args)) => inspect::inspect(args),
             Some(Command::EditEntry) => {
                 Outcome::Bug("the edit mode is handled before this".to_owned())
             }
