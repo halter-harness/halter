@@ -41,6 +41,7 @@ pub(super) fn row(choice: &ModelChoice, here: &OnThisMachine, theme: &Theme) -> 
             theme.quiet,
         ),
         Some(WhyNot::NotLoaded) => (format!("no, load it in {program} first"), theme.quiet),
+        Some(WhyNot::AskedEachTime) => ("no, not to start with".to_owned(), theme.quiet),
     };
     let window = choice.window_tokens.map_or_else(String::new, window_words);
     vec![
@@ -72,7 +73,11 @@ pub(super) fn says(choice: &ModelChoice, here: &OnThisMachine) -> Vec<String> {
         )),
         Some(WhyNot::NotLoaded) => says.push(format!(
             "{program} says how large the context window of {id} is only once the model is loaded. \
-             Halter needs at least {smallest}, so load it in {program} and open /model again."
+             Halter needs at least {smallest}, so load it in {program}. Then go back, and w and r look again."
+        )),
+        Some(WhyNot::AskedEachTime) => says.push(format!(
+            "Halter asks each time before a conversation goes to {id}, so new sessions can't start \
+             with it. Start with another model, and /model changes to this one."
         )),
     }
     if here.leaves != Some(true) {

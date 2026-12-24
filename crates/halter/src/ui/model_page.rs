@@ -8,7 +8,7 @@ pub(crate) mod switch;
 
 use std::ops::Range;
 
-use halter_core::profile::{Prices, Profile};
+use halter_core::profile::{ModelSettings, Prices, Profile};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::crossterm::event::KeyCode;
@@ -16,6 +16,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::key_test::KeyToAdd;
+use crate::local_models::{Asks, WhyNot};
 use crate::model_choices::{
     KeyPlace, LastUsed, ModelChoice, ModelChoices, OfNewSessions, Picked, PickedFor,
     ProviderChoice, is_one_model,
@@ -39,8 +40,8 @@ const EFFORT_COSTS: &str = "Another reasoning effort can empty the prompt cache,
 /// The models to choose from, and the row the user is on.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelPage {
-    /// The profile that the session goes by.
-    now: Profile,
+    /// The profile that the session goes by, or none before the first session.
+    now: Option<Profile>,
     choices: ModelChoices,
     /// The row the keys act on: a model used before, a provider below those, or the way to another
     /// one at the end.
@@ -113,6 +114,24 @@ pub(crate) enum Named {
 impl ModelPage {
     /// The page for a session that goes by the profile `now`, on the row of its model.
     pub(crate) fn new(now: Profile, choices: ModelChoices) -> ModelPage {
+        ModelPage::of(Some(now), choices)
+    }
+
+    /// The page before the first session, whose model becomes that of new sessions.
+    /// A model that the user is asked about each time can't be that one.
+    pub(crate) fn before_the_first_session(mut choices: ModelChoices) -> ModelPage {
+        let listed = choices.providers.iter_mut().flat_map(|it| &mut it.models);
+        for choice in choices.used.iter_mut().chain(listed) {
+            if let Some(here) = &mut choice.on_this_machine
+                && here.asks == Asks::EachTime
+            {
+                here.cannot = here.cannot.or(Some(WhyNot::AskedEachTime));
+            }
+        }
+        ModelPage::of(None, choices)
+    }
+
+    fn of(now: Option<Profile>, choices: ModelChoices) -> ModelPage {
         ModelPage {
             now,
             choices,
@@ -144,7 +163,7 @@ impl ModelPage {
             .collect();
         let part: Vec<_> = all.iter().filter(|choice| has(choice, name)).collect();
         if let ([one], _) | (_, [one]) = (&exact[..], &part[..]) {
-            self.question = Question::about(one, &self.now, self.by_return());
+            self.question = Question::about(one, self.now.as_ref(), self.by_return());
             if self.question.is_none() {
                 return Named::One(Box::new(one.picked(self.by_return())));
             }
@@ -212,6 +231,12 @@ impl ModelPage {
         Asked::Nothing
     }
 
+    /// Whether there is anything to choose.
+    fn has_rows(&self) -> bool {
+        let choices = &self.choices;
+        self.can_add_a_key() || !(choices.used.is_empty() && choices.providers.is_empty())
+    }
+
     fn can_add_a_key(&self) -> bool {
         !self.choices.keys_to_add.providers.is_empty()
     }
@@ -233,14 +258,14 @@ impl ModelPage {
         }
     }
 
-    /// Whether a change can be saved for new sessions.
+    /// Whether the user can choose between this session alone and new ones too.
     fn saves(&self) -> bool {
-        matches!(self.choices.of_new_sessions, OfNewSessions::Saved(_))
+        self.now.is_some() && matches!(self.choices.of_new_sessions, OfNewSessions::Saved(_))
     }
 
     /// Where a model that is picked with the return key counts.
     fn by_return(&self) -> PickedFor {
-        if self.saves() {
+        if self.saves() || self.now.is_none() {
             PickedFor::NewSessionsToo
         } else {
             PickedFor::ThisSession
@@ -295,7 +320,7 @@ impl ModelPage {
             return Asked::Nothing;
         };
         let picked = choice.picked(counts);
-        self.question = Question::about(choice, &self.now, counts);
+        self.question = Question::about(choice, self.now.as_ref(), counts);
         if self.question.is_some() {
             return Asked::Nothing;
         }
@@ -401,6 +426,7 @@ impl ModelPage {
         let on = self.on();
         if on.is_some_and(|choice| choice.cannot().is_none()) {
             let uses = match (self.saves(), narrow) {
+                _ if self.now.is_none() => "start with this model",
                 (true, false) => "use this model, here and in new sessions",
                 (true, true) => "use it",
                 (false, false) => "use this model in this session",
@@ -408,7 +434,7 @@ impl ModelPage {
             };
             keys.push(KeyHint::new(send, uses));
             keys.extend(self.key_for_this_session(narrow));
-        } else if on.is_none() && self.search.is_none() {
+        } else if on.is_none() && self.search.is_none() && self.has_rows() {
             let opens = if self.on_add_a_key() {
                 "choose a provider"
             } else {
@@ -472,6 +498,7 @@ impl ModelPage {
         match &self.search {
             Some(search) if !search.typed.is_empty() => "clear the search",
             Some(_) => "go back",
+            None if self.now.is_none() => "leave Halter",
             None => "close",
         }
     }
@@ -519,10 +546,10 @@ impl ModelPage {
     }
 
     /// Which model this session uses and which one new sessions do.
-    fn which_models(&self) -> String {
-        let now = plain(&self.now.model.id);
+    fn which_models(&self, session: &ModelSettings) -> String {
+        let now = plain(&session.id);
         match &self.choices.of_new_sessions {
-            OfNewSessions::Saved(Some(new)) if is_one_model(new, &self.now.model) => {
+            OfNewSessions::Saved(Some(new)) if is_one_model(new, session) => {
                 format!("This session uses {now}, and so do new ones.")
             }
             OfNewSessions::Saved(Some(new)) => {
@@ -536,17 +563,49 @@ impl ModelPage {
         }
     }
 
-    fn draw_list(&self, now: Timestamp, time_zone: &TimeZone, page: &mut Drawn) {
-        let theme = page.theme;
-        page.title("Choose a model");
-        let mut says = self.which_models();
+    /// What the page says under its title.
+    fn says(&self) -> String {
+        let Some(now) = &self.now else {
+            return self.what_was_found();
+        };
+        let mut says = self.which_models(&now.model);
         if self.on().is_some_and(|choice| {
-            is_one_model(&choice.profile.model, &self.now.model)
-                && choice.profile.model.effort != self.now.model.effort
+            is_one_model(&choice.profile.model, &now.model)
+                && choice.profile.model.effort != now.model.effort
         }) {
             says = format!("{says} {EFFORT_COSTS}");
         }
-        page.sentence(&says);
+        says
+    }
+
+    /// What there is to start with, and what to do when there is nothing.
+    fn what_was_found(&self) -> String {
+        let looked = "Halter looked for API keys and local model servers.";
+        if !self.choices.all().is_empty() {
+            return format!("{looked} These are ready to use.");
+        }
+        let found = if self.choices.providers.is_empty() {
+            "It found none."
+        } else {
+            "It found no model that can be used yet, and a server's list says why."
+        };
+        if self.can_add_a_key() {
+            format!("{looked} {found} Add an API key, or start a model server and look again.")
+        } else {
+            format!(
+                "{looked} {found} Set an environment variable such as OPENAI_API_KEY and start \
+                 Halter again, or start a model server and look again."
+            )
+        }
+    }
+
+    fn draw_list(&self, now: Timestamp, time_zone: &TimeZone, page: &mut Drawn) {
+        let theme = page.theme;
+        page.title(match &self.now {
+            Some(_) => "Choose a model",
+            None => "Choose a model to start with",
+        });
+        page.sentence(&self.says());
         let on = self.on();
         if let Some((choice, here)) = on.and_then(|on| Some((on, on.on_this_machine.as_ref()?)))
             && choice.cannot().is_some()
@@ -554,7 +613,6 @@ impl ModelPage {
             page.gap(1);
             page.sentence(&local_list::says(choice, here)[0]);
         }
-        page.gap(1);
         let rows: Vec<Vec<Value>> = self
             .choices
             .used
@@ -575,9 +633,12 @@ impl ModelPage {
             CONTEXT,
             column("Last used", 5),
         ];
-        page.table(&columns, &rows, Some(self.chosen));
+        if !rows.is_empty() {
+            page.gap(1);
+            page.table(&columns, &rows, Some(self.chosen));
+        }
         if !self.choices.providers.is_empty() {
-            page.gap(2);
+            page.gap(if rows.is_empty() { 1 } else { 2 });
             let rows: Vec<Vec<Value>> = self
                 .choices
                 .providers
@@ -1158,10 +1219,13 @@ mod tests {
         assert_eq!(press(&mut page, &[Enter, Char('n'), Down]), Asked::Nothing);
         page.drawn_at(at(0), false);
         assert_eq!(page.take_key(Char('y')), Asked::NotInSight);
-        page.drawn_at(at(0), true);
-        assert!(!page.takes_key_at(Char('y'), at(0)));
-        assert!(page.takes_key_at(Esc, at(0)));
-        assert!(page.takes_key_at(Char('y'), at(1)));
+        // The time to read it starts when all of it is in sight.
+        page.drawn_at(at(10), true);
+        page.drawn_at(at(10), true);
+        assert!(!page.takes_key_at(Char('y'), at(10)));
+        assert!(page.takes_key_at(Esc, at(10)));
+        page.drawn_at(at(11), true);
+        assert!(page.takes_key_at(Char('y'), at(11)));
         let Asked::Use(picked) = page.take_key(Char('y')) else {
             panic!("a yes uses the model");
         };
@@ -1330,6 +1394,27 @@ mod tests {
         assert_eq!(words(&new[..3]), three);
         let stored: Vec<_> = keys.into_iter().filter(|of| of.is_stored).collect();
         assert_eq!(words(&stored), "In place of one that Halter saved.");
+    }
+
+    #[test]
+    fn before_the_first_session_a_model_can_only_be_the_one_of_new_sessions() {
+        let mut page = ModelPage::before_the_first_session(made_up_choices());
+        assert!(shown(&page).contains("Choose a model to start with"));
+        assert!(!shown(&page).contains("This session"));
+        assert_eq!(page.escape(), "leave Halter");
+        let hints = page.keys("return", false);
+        assert!(hints.contains(&KeyHint::new("return", "start with this model")));
+        assert!(
+            !hints
+                .iter()
+                .any(|hint| *hint == KeyHint::new("s", "use it in this session only"))
+        );
+        assert_eq!(page.take_key(Char('s')), Asked::Nothing);
+        assert_eq!(page.take_key(Char('e')), Asked::Nothing);
+        let Asked::Use(picked) = page.take_key(Enter) else {
+            panic!("a model was picked");
+        };
+        assert_eq!(picked.counts, PickedFor::NewSessionsToo);
     }
 
     #[test]
