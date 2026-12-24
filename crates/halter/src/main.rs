@@ -47,6 +47,7 @@ mod model_catalog;
 mod model_change;
 mod model_choices;
 mod model_entry;
+mod models_command;
 mod models_here;
 mod new_session;
 mod note_proposals;
@@ -119,6 +120,7 @@ use halter_core::manifest::BuildInfo;
 use halter_core::profile::ModelSettings;
 
 use crate::exit::Outcome;
+use crate::models_command::ModelsCommand;
 use crate::output::OutputForm;
 use crate::sandbox_choice::SandboxChoice;
 use crate::when_asked_choice::WhenAskedChoice;
@@ -236,6 +238,8 @@ enum Command {
     /// List your notes about a project: the ones that wait for your yes and the kept ones, which
     /// new sessions in it are sent.
     Notes(NotesArgs),
+    /// List the models that are ready, pick the one of new sessions, get an open model or delete one.
+    Models(ModelsArgs),
     /// List the MCP servers in your policy file, and look at one before you approve it.
     Mcp(McpArgs),
     /// List the hooks in your policy file, and look at each script before you approve it.
@@ -353,6 +357,13 @@ struct NotesArgs {
     /// The project's folder.
     #[arg(long, value_name = "DIR", default_value = ".")]
     workspace: PathBuf,
+}
+
+/// What `halter models` takes: nothing to list the models, or what to do with one.
+#[derive(Args)]
+struct ModelsArgs {
+    #[command(subcommand)]
+    command: Option<ModelsCommand>,
 }
 
 /// What `halter mcp` takes: nothing to list the servers, or a server to look at.
@@ -597,6 +608,7 @@ fn main() -> ExitCode {
             Some(Command::Mcp(McpArgs {
                 command: Some(McpCommand::Review { name }),
             })) => mcp::mcp_review(&name),
+            Some(Command::Models(ModelsArgs { command })) => models_command::models(command),
             Some(Command::Hooks) => hooks::hooks(),
             Some(Command::Skills(args)) => match args.command {
                 None => skills_list::list_skills(&args.workspace),

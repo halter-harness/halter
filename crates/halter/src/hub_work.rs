@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use halter_core::clock::SystemClock;
+use halter_core::clock::{Clock, SystemClock};
 use halter_core::model::ModelFailure;
 use halter_core::model_list::{ModelList, ModelTest, ToolCalls, UnfinishedModel};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -61,6 +61,9 @@ pub(crate) enum HubAnswer {
     Looked(Result<Box<Offer>, NoOffer>),
 }
 
+/// How often a command that waits for a download says how far it is.
+const TOLD_EVERY: Duration = Duration::from_millis(500);
+
 /// What runs. Dropping it stops all of it, and a download can be gone on with later.
 pub(crate) struct HubWork {
     asked: Option<Running<HubAnswer>>,
@@ -70,8 +73,8 @@ pub(crate) struct HubWork {
 /// A task that ends when this is dropped.
 struct Running<T>(JoinHandle<T>);
 
-/// A download beside the screen.
-struct Download {
+/// A download beside the screen. Dropping it stops it.
+pub(crate) struct Download {
     model: UnfinishedModel,
     progress: watch::Receiver<DownloadProgress>,
     /// Whether the test has begun.
@@ -259,7 +262,8 @@ impl<T> Drop for Running<T> {
 }
 
 impl Download {
-    fn begin(runtime: &Handle, models: OpenModels, model: UnfinishedModel) -> Download {
+    /// Begins the download of `model` on `runtime`, with its test after it.
+    pub(crate) fn begin(runtime: &Handle, models: OpenModels, model: UnfinishedModel) -> Download {
         let (tell, progress) = watch::channel(DownloadProgress {
             done: 0,
             total: model.files.iter().map(|file| file.bytes).sum(),
@@ -271,7 +275,7 @@ impl Download {
             models.get(&wanted, &SystemClock, &tell).await?;
             begins.send_replace(true);
             Ok(Came {
-                test: tested(&wanted).await,
+                test: tested(wanted.file_sha256().unwrap_or_default()).await,
                 id: wanted.id,
             })
         });
@@ -281,6 +285,26 @@ impl Download {
             tests,
             task: Running(task),
             noted: Vec::new(),
+        }
+    }
+
+    /// Waits for its end and `tells` how far it is until then, about twice a second.
+    pub(crate) async fn watched(
+        &mut self,
+        clock: &impl Clock,
+        mut tells: impl FnMut(&Loading),
+    ) -> Result<Came, String> {
+        loop {
+            tells(&self.loading(clock.now()));
+            tokio::select! {
+                ended = &mut self.task.0 => {
+                    let id = &self.model.id;
+                    return ended.unwrap_or_else(|why| {
+                        Err(format!("The download of {id} stopped: {why}."))
+                    });
+                }
+                () = clock.sleep(TOLD_EVERY) => {}
+            }
         }
     }
 
@@ -317,11 +341,10 @@ impl Download {
     }
 }
 
-/// Runs `model`, which has come, for its test. It fails while another session runs a model, and then the
+/// Runs the model whose first file is `file_sha256`, which has come, for its test. It fails while another session runs a model, and then the
 /// test waits until the model is first used.
-async fn tested(model: &UnfinishedModel) -> Result<ModelTest, String> {
-    let file = model.file_sha256().unwrap_or_default();
-    let runs = model_to_test(file)?;
+pub(crate) async fn tested(file_sha256: &str) -> Result<ModelTest, String> {
+    let runs = model_to_test(file_sha256)?;
     let test = runs.test().await;
     test.map_err(|why| match why {
         ModelFailure::LocalModelStopped { message } => plain(&message),
@@ -373,13 +396,13 @@ fn looked(offer: Result<Offer, NoOffer>) -> HubAnswer {
 }
 
 /// Hugging Face, with the user's `key` for it when one may be needed.
-fn models_of(key: Option<&PastedKey>) -> Result<OpenModels, String> {
+pub(crate) fn models_of(key: Option<&PastedKey>) -> Result<OpenModels, String> {
     let home = halter_home().map_err(|why| format!("Halter can't download here: {why}."))?;
     OpenModels::new(&home, key).map_err(|why| format!("Halter can't reach Hugging Face: {why}."))
 }
 
 /// The user's key for Hugging Face, from its variable or from Halter's store.
-fn hub_key(setting: SandboxSetting) -> Option<PastedKey> {
+pub(crate) fn hub_key(setting: SandboxSetting) -> Option<PastedKey> {
     let mut known = KNOWN_PROVIDERS.iter();
     let provider = known.find(|provider| provider.catalog_id == "huggingface")?;
     let mut named = provider.key_names.iter();

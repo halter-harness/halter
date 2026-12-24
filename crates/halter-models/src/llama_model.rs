@@ -36,6 +36,9 @@ const LOAD_LIMIT: Duration = Duration::from_mins(10);
 /// How long a program that dropped its connection has to end, before it counts as running.
 const END_LIMIT: Duration = Duration::from_secs(1);
 
+/// The folder of the running program, among those of llama.cpp.
+const RUN: &str = "run";
+
 /// How often a start looks whether the test of another model has ended.
 const TEST_ENDED_EVERY: Duration = Duration::from_secs(1);
 
@@ -69,12 +72,12 @@ impl LlamaSetup {
     pub const TESTER: &str = "that tests a new model";
     /// The folder with llama.cpp and all that belongs to it.
     fn programs(&self) -> PathBuf {
-        self.home.join("llama.cpp")
+        programs_in(&self.home)
     }
 
     /// The one folder the program may write to. It holds nothing else: each start empties it.
     fn folder(&self) -> PathBuf {
-        self.programs().join("run")
+        self.programs().join(RUN)
     }
 
     /// Checks that the model's files are still the same, and notes their dates when they have others
@@ -94,17 +97,14 @@ impl LlamaSetup {
     async fn start(&self, clock: &impl Clock) -> Result<Running, ModelFailure> {
         let folder = &self.folder();
         let failed = |error: io::Error| stopped(error.to_string());
-        let holder = folder.with_added_extension("session");
         if let Some(parent) = folder.parent() {
             make_folder(parent).map_err(failed)?;
         }
         let lock = loop {
-            let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
-            if let Some(lock) = lock {
-                break lock;
-            }
-            // It can be missing for the moment before its session has written it.
-            let session = fs::read_to_string(&holder).unwrap_or_default();
+            let session = match take_turn(folder).map_err(failed)? {
+                Ok(lock) => break lock,
+                Err(session) => session,
+            };
             if session != LlamaSetup::TESTER {
                 return Err(stopped(format!(
                     "session {session} runs a model, and one runs at a time"
@@ -112,7 +112,7 @@ impl LlamaSetup {
             }
             clock.sleep(TEST_ENDED_EVERY).await;
         };
-        fs::write(&holder, &self.session).map_err(failed)?;
+        fs::write(holder(folder), &self.session).map_err(failed)?;
         let program = self.program.get(&self.programs(), clock).await;
         let program = program.map_err(|error| stopped(format!("no llama.cpp: {error}")))?;
         // Last, so that as little time as possible lies between this and their use.
@@ -456,6 +456,33 @@ impl<C: Clock + Clone + 'static> Drop for Held<'_, C> {
 
 fn stopped(message: String) -> ModelFailure {
     ModelFailure::LocalModelStopped { message }
+}
+
+/// Where a session that runs a model in `folder` says who it is.
+fn holder(folder: &Path) -> PathBuf {
+    folder.with_added_extension("session")
+}
+
+/// Takes the lock that every model runs under in `folder`, or gives the session that has it.
+fn take_turn(folder: &Path) -> io::Result<Result<FileLock, String>> {
+    let lock = FileLock::try_take(&folder.with_added_extension("lock"))?;
+    // It can be missing for the moment before its session has written it.
+    Ok(lock.ok_or_else(|| fs::read_to_string(holder(folder)).unwrap_or_default()))
+}
+
+/// Runs `work` while no session of the Halter whose home folder is `home` runs a model, and none can
+/// start one. Fails with the id of the session that does.
+pub fn while_no_model_runs<T>(
+    home: &Path,
+    work: impl FnOnce() -> T,
+) -> io::Result<Result<T, String>> {
+    let programs = programs_in(home);
+    make_folder(&programs)?;
+    Ok(take_turn(&programs.join(RUN))?.map(|_lock| work()))
+}
+
+fn programs_in(home: &Path) -> PathBuf {
+    home.join("llama.cpp")
 }
 
 fn make_folder(path: &Path) -> io::Result<()> {

@@ -583,3 +583,38 @@ async fn what_a_test_told_is_noted_at_its_model_alone() {
     let list = ModelList::read(home.path()).unwrap();
     assert_eq!(list.local, [models[0].clone(), tested]);
 }
+
+#[tokio::test]
+async fn a_model_that_is_forgotten_takes_its_uses_and_its_download_along() {
+    let home = Home::new();
+    let models = [
+        local(&home, "first", &["a"]),
+        local(&home, "second", &["b"]),
+    ];
+    for model in models.clone() {
+        ModelList::add_local_model(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    ModelList::add_unfinished(home.path(), unfinished("begun", "c"), &clock())
+        .await
+        .unwrap();
+    for digit in ["a", "b"] {
+        let used = UsedModel {
+            provider: Provider::Local,
+            file_sha256: Some(digit.repeat(64)),
+            ..model("example-8b", None, 1)
+        };
+        note(home.path(), used).await;
+    }
+    for digit in ["a", "c", "d"] {
+        ModelList::forget_model(home.path(), &digit.repeat(64), &clock())
+            .await
+            .unwrap();
+    }
+    let list = ModelList::read(home.path()).unwrap();
+    assert_eq!(list.local, [models[1].clone()]);
+    assert_eq!(list.unfinished, []);
+    let used: Vec<_> = list.used.iter().map(|it| it.file_sha256.clone()).collect();
+    assert_eq!(used, [Some("b".repeat(64))]);
+}

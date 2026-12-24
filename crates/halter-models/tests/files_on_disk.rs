@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_models::{
-    FileProblem, ModelFileError, ModelOnDisk, folders_of_models, header_of, models_on_disk,
+    FileProblem, ModelFileError, ModelOnDisk, folders_of_models, header_of, model_at,
+    models_on_disk,
 };
 
 /// A folder that goes away with the test.
@@ -222,4 +223,22 @@ fn folders_that_hold_no_models_are_not_searched() {
         &model_file(""),
     );
     assert_eq!(scratch.paths(), [vec![deep]]);
+}
+
+#[test]
+fn a_file_stands_for_all_parts_of_its_model() {
+    let scratch = Scratch::new();
+    let part = |index| part_of_model("{{ messages }}", index, 2);
+    let first = scratch.keep("a-00001-of-00002.gguf", &part(0));
+    let alone = scratch.keep("b.gguf", &model_file("{{ messages }}"));
+    assert_eq!(
+        model_at(&first).headers,
+        Err(header_of(&scratch.0.join("a-00002-of-00002.gguf")).unwrap_err())
+    );
+    let second = scratch.keep("a-00002-of-00002.gguf", &part(1));
+    let whole = model_at(&second);
+    assert_eq!(whole.files, [first, second]);
+    assert_eq!(whole.bytes, 2 * part(0).len() as u64);
+    assert_eq!(whole.headers.unwrap().len(), 2);
+    assert_eq!(model_at(&alone).files, [alone]);
 }

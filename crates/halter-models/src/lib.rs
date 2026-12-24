@@ -36,14 +36,16 @@ mod turn_requests;
 
 pub use anthropic::{ANTHROPIC_BASE_URL, AnthropicModel};
 pub use download::{DownloadError, download_text};
-pub use files_on_disk::{FileProblem, ModelOnDisk, folders_of_models, header_of, models_on_disk};
+pub use files_on_disk::{
+    FileProblem, ModelOnDisk, folders_of_models, header_of, model_at, models_on_disk,
+};
 pub use hugging_face::{
     FoundModels, HeaderError, HubError, HubFiles, HuggingFace, ModelLink, ModelPage, ModelVersion,
     RepositoryFile, SearchText,
 };
 pub use key_check::{KeyCheck, KeyCheckKind, KeyVerdict, check_key};
 pub use known_publishers::KnownPublisher;
-pub use llama_model::{LlamaModel, LlamaSetup, NO_TOOL_CALLS};
+pub use llama_model::{LlamaModel, LlamaSetup, NO_TOOL_CALLS, while_no_model_runs};
 pub use llama_program::{ProgramArchive, ProgramError, ProgramSource};
 pub use local_servers::{
     CannotUse, LocalModel, LocalServer, LocalServerKind, SMALLEST_WINDOW, USUAL_PORTS,
@@ -51,7 +53,7 @@ pub use local_servers::{
 };
 pub use model_download::{
     DownloadProgress, DownloadStage, KEPT_FREE, ModelDownloadError, ModelFolder, WantedModel,
-    free_space,
+    checksum, free_space,
 };
 pub use model_file::{
     ChatTemplate, ConversationMemory, MOST_HEADER_BYTES, ModelFile, ModelFileError, ModelPart,
