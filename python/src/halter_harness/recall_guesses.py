@@ -156,8 +156,8 @@ def reply_of(profile: dict[str, Any], text: str) -> tuple[str, float]:
 
 
 def chosen(written: Written, lines: Sequence[dict[str, Any]]) -> dict[str, list[int]]:
-    """The places of each session's five questions that are guessed right least often before the last
-    round. Between equals, the one whose right option stands out least by its length goes first."""
+    """The places of each session's five questions that are guessed right least often, with the last
+    round left out. Of equals, the one whose right option is least long for its question wins."""
     counted = rates([line for line in lines if line["round"] < ROUNDS - 1])
     return {
         session: sorted(

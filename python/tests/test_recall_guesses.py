@@ -119,9 +119,9 @@ def test_the_questions_that_are_guessed_least_are_kept_and_the_last_round_counts
 
 
 def test_guesses_that_are_there_are_not_paid_for_again(tmp_path: Path, model: Model) -> None:
-    assert run(tmp_path, model, cap_usd=0.1) == 1
+    assert run(tmp_path, model, cap_usd=0.01) == 1
     begun = len(model.asked)
-    assert 5 <= begun < 12
+    assert 1 <= begun <= 8
     assert not (tmp_path / "decisions.jsonl").exists()
     assert run(tmp_path, model) == 0
     assert len(model.asked) == 12
