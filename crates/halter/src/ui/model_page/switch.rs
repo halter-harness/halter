@@ -6,6 +6,7 @@ use std::ops::Range;
 use halter_core::active_path::active_path;
 use halter_core::changed_profile::profile_now;
 use halter_core::clearing::batch_after_too_long;
+use halter_core::duration_words::duration;
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::request_estimate::conversation_tokens;
@@ -21,8 +22,8 @@ use crate::model_choices::Picked;
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::{MARGIN, TEXT_START, cost_of, dollars, plain, token_count, wrap};
 use crate::ui::key_hints::KeyHint;
+use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_page::{Drawn, filled};
-use crate::ui::running_jobs::running_jobs;
 use crate::ui::theme::{Theme, marks};
 
 /// The bytes of old output that count as one token, as Halter estimates when it clears some.
@@ -331,8 +332,18 @@ impl SwitchPage {
             );
         }
         let next = match (self.price(), self.sent()) {
-            (Some(price), _) if price <= 0.0 => {
-                ", so the next request takes longer. It costs nothing".to_owned()
+            (Some(price), tokens) if price <= 0.0 => {
+                let reads = self
+                    .picked
+                    .speed
+                    .map(|speed| speed.prompt_processing.max(1));
+                match tokens.zip(reads) {
+                    Some((tokens, reads)) => format!(
+                        ", so the next request takes about {} longer. It costs nothing",
+                        duration(tokens.div_ceil(reads))
+                    ),
+                    None => ", so the next request takes longer. It costs nothing".to_owned(),
+                }
             }
             (Some(price), Some(tokens)) => format!(
                 ", so the next request costs about {}",
@@ -520,6 +531,7 @@ fn fits(tokens: u64, picked: &Picked, lines: &[RecordLine]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::model_list::ModelSpeed;
     use halter_core::profile::{ContextSettings, Prices};
     use halter_core::receipt::FilesUntouched;
     use halter_core::session::Event;
@@ -796,6 +808,17 @@ mod tests {
             );
             assert!(words.contains(says), "{words}");
         }
+        // 9,820 tokens and the last reply at 290 tokens/s, rounded up.
+        picked.prices = prices(0.0, 0.0);
+        picked.speed = Some(ModelSpeed {
+            prompt_processing: 290,
+            generation: 38,
+        });
+        let words = page(picked.clone(), &record(9_820)).length();
+        assert!(
+            words.contains("takes about 35s longer. It costs nothing."),
+            "{words}"
+        );
         // No reply says how long a conversation is that never got one.
         picked.prices = prices(1.0, 0.0);
         let words = page(picked, &record(0)[..3]).length();

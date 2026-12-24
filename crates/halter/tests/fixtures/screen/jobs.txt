@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Jobs
+
+      Job   Command                State                  Time      Port   Output
+   ❯  1     npm run dev            running                42m 10s   5173   17 KB
+      2     make test              exit code 1            3m 12s           204 KB
+      3     cargo watch -x check   stopped by the model   12m 4s           1.0 MB
+      4     cd api …               running                39m 10s   8000   32 bytes
+
+
+      The page runs in your browser, which can reach any site.
+      Job 1 is at http://localhost:5173
+      Job 4 is at http://localhost:8000
+
+
+
+
+
+
+
+
+
+      return   open the job's output
+      s        stop the job
+      esc      back to the conversation
+
+   esc go back                            2 jobs   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

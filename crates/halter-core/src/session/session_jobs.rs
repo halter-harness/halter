@@ -1,7 +1,7 @@
 //! The background jobs of an open session: which run, what the model was told of each, and the
 //! record's line for each end.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
 use std::path::PathBuf;
 
@@ -33,6 +33,8 @@ pub(super) struct SessionJobs<C> {
     snapshots: Option<Snapshots>,
     /// The lines about snapshots that failed, for which the lines of their jobs are there already.
     failed_snapshots: VecDeque<Entry>,
+    /// The jobs that the user stopped while they were paused.
+    to_stop: Vec<u32>,
     /// The paused job that moved too late to stop the command for it.
     moved_too_late: Option<u32>,
 }
@@ -79,6 +81,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
             told: BTreeMap::new(),
             snapshots,
             failed_snapshots: VecDeque::new(),
+            to_stop: Vec::new(),
             moved_too_late: None,
         }
     }
@@ -168,12 +171,25 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.moved_too_late = None;
         let paused = self.jobs.paused().collect();
         self.jobs.go_on();
+        for job in std::mem::take(&mut self.to_stop) {
+            self.stop(job, JobEnding::StoppedByUser);
+        }
         paused
     }
 
     /// Asks the job with the number `job` to stop. Its line comes once none of its processes is left.
     pub(super) fn stop(&mut self, job: u32, ending: JobEnding) {
         self.jobs.stop(job, ending);
+    }
+
+    /// Stops the job with the number `job` because the user asked for it. A paused one stands still
+    /// until it goes on, since a signal would let it change files under the command it is paused for.
+    pub(super) fn stop_for_the_user(&mut self, job: u32) {
+        if self.jobs.paused().any(|paused| paused == job) {
+            self.to_stop.push(job);
+        } else {
+            self.stop(job, JobEnding::StoppedByUser);
+        }
     }
 
     /// What the job with the number `job` prints, or none when another process ran it.
@@ -358,6 +374,23 @@ pub(super) fn recorded_job(lines: &[Line], number: u32) -> Option<RecordedJob<'_
         }
     }
     found
+}
+
+/// The numbers of the jobs that have started and have no line about their end, in order.
+pub(super) fn jobs_without_an_end(lines: &[Line]) -> Vec<u32> {
+    let mut without = BTreeSet::new();
+    for line in lines {
+        match &line.entry {
+            Entry::JobStarted { job, .. } => {
+                without.insert(*job);
+            }
+            Entry::JobEnded { job, .. } => {
+                without.remove(job);
+            }
+            _ => {}
+        }
+    }
+    without.into_iter().collect()
 }
 
 /// The number for the next job. No number comes twice in a record, whatever a rewind took back.

@@ -2,6 +2,7 @@
 //! no terminal code, so tests drive it with events and keys alone.
 
 mod arriving_files;
+mod background_jobs;
 mod naming_files;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -27,6 +28,7 @@ use halter_core::event::{
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
 use halter_core::job_ending::JobEnding;
+use halter_core::job_input;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -62,11 +64,12 @@ use serde_json::Value;
 
 use self::arriving_files::Arriving;
 pub(crate) use self::arriving_files::Taken;
+use self::background_jobs::OpeningAgain;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
 use crate::held_prompts::HeldPrompts;
-use crate::hub_work::{DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
+use crate::hub_work::{Came, DownloadAsk, HubAnswer, HubAsk, HubWork, Loading};
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
@@ -80,13 +83,16 @@ use crate::stored_keys::{is_key_of, variable_with_key};
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
+use crate::ui::closing_page::{ClosesFor, ClosingPage};
 use crate::ui::cut_off_bar::{CutOffPrompt, Doing};
 use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{plain, token_count};
 use crate::ui::job_words::job_words;
+use crate::ui::jobs_page::JobsPage;
 use crate::ui::layout::{Spacing, View};
+use crate::ui::listed_jobs::running_jobs;
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
@@ -95,7 +101,6 @@ use crate::ui::notes_page::{self, NotesPage};
 use crate::ui::rewind_menu::RewindMenu;
 use crate::ui::rewind_page::{Asked, RewindPage};
 use crate::ui::rewind_receipt;
-use crate::ui::running_jobs::running_jobs;
 use crate::ui::selection::{ScreenText, Selection, Spot};
 use crate::ui::settings::{Setting, Settings};
 use crate::ui::settings_page::{
@@ -329,6 +334,8 @@ pub(crate) enum Action {
     Change(SessionChange),
     /// Do this rewind.
     Rewind(RewindTo),
+    /// Stop the background job with this number.
+    StopJob(u32),
     /// Compact the older turns before the next turn, and have the model keep this in its notes.
     Compact(Option<String>),
     /// Start a new session, and close this one once that has started.
@@ -523,6 +530,10 @@ pub(crate) enum Page {
     Settings(Box<SettingsPage>),
     /// What Halter changed in the session.
     Changes(Box<ChangesPage>),
+    /// The session's background jobs, or what one of them printed.
+    Jobs(Box<JobsPage>),
+    /// Whether the session may close, though jobs run.
+    Closing(Box<ClosingPage>),
 }
 
 /// What the session is doing, as far as the screen needs to know.
@@ -586,6 +597,8 @@ pub(crate) struct State {
     held: Option<HeldPrompts>,
     /// Whether the session is to open again for a key that came since it read its own.
     has_new_key: bool,
+    // Whether opening again may stop the jobs that run.
+    opening_again: OpeningAgain,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -837,6 +850,7 @@ impl State {
             keeps_to_local: None,
             held: None,
             has_new_key: false,
+            opening_again: OpeningAgain::default(),
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -998,7 +1012,9 @@ impl State {
                 | Page::Notes(_)
                 | Page::Models(_)
                 | Page::Settings(_)
-                | Page::Changes(_),
+                | Page::Changes(_)
+                | Page::Jobs(_)
+                | Page::Closing(_),
             )
             | None
                 if chosen =>
@@ -1017,7 +1033,9 @@ impl State {
                 | Page::Notes(_)
                 | Page::Models(_)
                 | Page::Settings(_)
-                | Page::Changes(_),
+                | Page::Changes(_)
+                | Page::Jobs(_)
+                | Page::Closing(_),
             )
             | None => {}
         }
@@ -1237,6 +1255,7 @@ impl State {
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
         lines.push(line);
         self.lines = lines;
+        self.job_recorded();
         if changes_model {
             self.changed_model = profile_now(&self.lines).map(ModelFacts::of);
         }
@@ -1560,6 +1579,9 @@ impl State {
                 seq,
                 command: match name {
                     "shell" => text("command"),
+                    "job" => {
+                        job_input::asked_for(input).unwrap_or_else(|| format!("{name} {input}"))
+                    }
                     PROPOSE_NOTE => format!("{name} {}", text("text")),
                     VIEW => format!("{name} {}", asked_for(input)),
                     _ => format!("{name} {input}"),
@@ -1701,6 +1723,9 @@ impl State {
     /// Whether something on screen tells the time that has passed, so the screen redraws each
     /// second.
     pub(crate) fn counting(&self) -> bool {
+        if let Some(Page::Jobs(page)) = &self.page {
+            return page.counting();
+        }
         match self.activity {
             Activity::Idle => false,
             Activity::Waiting(..) | Activity::CutOff => true,
@@ -1733,12 +1758,22 @@ impl State {
             return self.key_in_question(key);
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Pressed again over the question whether to quit, they say yes to it.
+        if let Some(Page::Closing(page)) = &self.page
+            && *page.closes_for() == ClosesFor::Leaving
+            && control
+            && matches!(key.code, KeyCode::Char('c' | 'd'))
+        {
+            return self.key_in_closing(KeyCode::Char('y'));
+        }
         if let Some(
             Page::Rewind(_)
             | Page::Notes(_)
             | Page::Models(_)
             | Page::Switch(_)
-            | Page::Settings(_),
+            | Page::Settings(_)
+            | Page::Jobs(_)
+            | Page::Closing(_),
         ) = &self.page
             && !control
         {
@@ -1837,6 +1872,8 @@ impl State {
             }
             Some(Page::Switch(_)) => self.key_in_switch(code),
             Some(Page::Settings(_)) => self.key_in_settings(code),
+            Some(Page::Jobs(_)) => self.key_in_jobs(code),
+            Some(Page::Closing(_)) => self.key_in_closing(code),
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
         }
     }
@@ -1876,7 +1913,9 @@ impl State {
                 | Page::Models(_)
                 | Page::Switch(_)
                 | Page::Settings(_)
-                | Page::Changes(_),
+                | Page::Changes(_)
+                | Page::Jobs(_)
+                | Page::Closing(_),
             )
             | None => {
                 self.open_page(Page::Notes(NotesPage::new(notes)));
@@ -2009,16 +2048,16 @@ impl State {
         self.page = None;
     }
 
-    /// Tells the user that the download `ended`. Returns a note instead when the page of models is
-    /// shown and can be made anew with the model that came.
-    pub(crate) fn download_ended(&mut self, ended: Result<String, String>) -> Option<String> {
+    /// Tells the user that the download `ended`. Returns the model that came instead when the page of
+    /// models is shown and can be made anew with it.
+    pub(crate) fn download_ended(&mut self, ended: Result<Came, String>) -> Option<Came> {
         let is_shown_and_idle = match (&ended, &mut self.page) {
             (Ok(_), Some(Page::Models(page))) => page.a_model_came(),
             _ => false,
         };
         match ended {
-            Ok(id) if is_shown_and_idle => return Some(format!("{id} is ready.")),
-            Ok(id) => self.tell_of_the_download(format!("{id} is ready. /model changes to it.")),
+            Ok(came) if is_shown_and_idle => return Some(came),
+            Ok(came) => self.tell_of_the_download(came.in_full()),
             Err(why) => self.tell_of_the_download(why),
         }
         None
@@ -2086,6 +2125,7 @@ impl State {
             return format!("The key for {name} is saved.");
         }
         self.has_new_key = true;
+        self.opening_again = OpeningAgain::AsksFirst;
         format!("The key for {name} is saved, and this session uses it from its next prompt on.")
     }
 
@@ -2462,7 +2502,8 @@ impl State {
             }
             KeyCode::Esc => self.escape(stop_armed),
             KeyCode::Char('c') if control => self.control_c(quit_armed),
-            KeyCode::Char('d') if control => self.writing.is_empty().then(|| self.quit()),
+            KeyCode::Char('d') if control && self.writing.is_empty() => self.quit(),
+            KeyCode::Char('d') if control => None,
             KeyCode::Char('t') if control => {
                 self.screen_action = Some(ScreenAction::Pager);
                 None
@@ -2597,6 +2638,16 @@ impl State {
             && !page.takes_key_at(key.code, now)
         {
             return None;
+        }
+        if let (None, Some(Page::Closing(page))) = (&self.question, &mut self.page) {
+            let takes = if control {
+                page.takes_control_key_at(now)
+            } else {
+                page.takes_keys_at(now)
+            };
+            if !takes {
+                return None;
+            }
         }
         if let (None, None, None, Some(after)) = (
             &self.question,
@@ -2878,6 +2929,7 @@ impl State {
             }
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
+            SlashCommand::Jobs => self.open_jobs(),
             SlashCommand::Rewind => self.open_rewind(),
             SlashCommand::Compact(keep) => self.compact_next(keep),
             SlashCommand::Diff => {
@@ -2897,7 +2949,7 @@ impl State {
             }
             SlashCommand::New => return self.start_new(),
             SlashCommand::Resume => self.screen_action = Some(ScreenAction::Sessions),
-            SlashCommand::Quit => return Some(self.quit()),
+            SlashCommand::Quit => return self.quit(),
         }
         None
     }
@@ -2934,20 +2986,18 @@ impl State {
             self.note = Some("This session is new already: it has no prompt yet.".to_owned());
             return None;
         }
+        if self.asks_before_it_stops_jobs(ClosesFor::NewSession) {
+            return None;
+        }
         self.wait_for(ReplacedBy::NewSession);
         Some(Action::NewSession)
-    }
-
-    /// Asks for the earlier session that the user picked, in this one's place.
-    pub(crate) fn open_session(&mut self, session_id: String) -> Action {
-        self.wait_for(ReplacedBy::EarlierSession);
-        Action::OpenSession(session_id)
     }
 
     /// Takes in that the session is to get `addition` or no longer, and returns whether that is a
     /// change.
     pub(crate) fn join(&mut self, addition: Addition, on: bool) -> bool {
         if on {
+            self.opening_again = OpeningAgain::AsksFirst;
             self.joining.insert(addition)
         } else {
             self.joining.remove(&addition)
@@ -2994,6 +3044,7 @@ impl State {
     /// came after it looked.
     pub(crate) fn takes_new_key(&mut self) {
         self.has_new_key = true;
+        self.opening_again = OpeningAgain::AsksFirst;
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
     }
 
@@ -3054,9 +3105,13 @@ impl State {
             return None;
         }
         if self.cut_off.is_none() {
-            if !self.joining.is_empty() {
+            if !self.joining.is_empty() && self.jobs_let_it_open_again() {
                 self.wait_for(ReplacedBy::ThisOneWithMore);
                 return Some(Action::GiveMore(self.joining.clone()));
+            }
+            // The user may just have been asked about the jobs.
+            if self.page.is_some() {
+                return None;
             }
             if let Some(picked) = self.picked.take() {
                 let has_notes = std::mem::take(&mut self.has_notes_for_the_next);
@@ -3071,9 +3126,10 @@ impl State {
                 return Some(Action::ChangeModel(picked));
             }
         }
-        if !std::mem::take(&mut self.has_new_key) {
+        if !self.has_new_key || !self.jobs_let_it_open_again() {
             return None;
         }
+        self.has_new_key = false;
         self.wait_for(ReplacedBy::ThisOneWithItsKey);
         Some(Action::UseNewKey)
     }
@@ -3090,16 +3146,11 @@ impl State {
         let next = if self.picked.is_some() && self.cut_off.is_none() {
             Some(ReplacedBy::ThisOneWithAnotherModel)
         } else {
-            self.has_new_key.then_some(ReplacedBy::ThisOneWithItsKey)
+            let opens = self.has_new_key && self.jobs_running() == 0;
+            opens.then_some(ReplacedBy::ThisOneWithItsKey)
         };
         self.replaced_by
             .or_else(|| next.filter(|_| self.can_open_again()))
-    }
-
-    /// Leaves Halter.
-    fn quit(&mut self) -> Action {
-        self.leaving = true;
-        Action::Quit
     }
 
     /// Holds back what would go to this session until `replaced_by` has taken its place.
@@ -3222,6 +3273,9 @@ impl State {
         if self.page.is_some() {
             match mouse.kind {
                 MouseEventKind::ScrollUp => {
+                    if let Some(Page::Jobs(page)) = &mut self.page {
+                        page.scrolled_up();
+                    }
                     self.page_top = self.page_top.saturating_sub(WHEEL_ROWS);
                 }
                 MouseEventKind::ScrollDown => self.page_top += WHEEL_ROWS,
@@ -3436,7 +3490,7 @@ impl State {
             return None;
         }
         if quit_armed {
-            return Some(self.quit());
+            return self.quit();
         }
         self.quit_armed = true;
         None
@@ -4962,8 +5016,10 @@ mod tests {
     fn control_d_quits_only_when_nothing_is_written() {
         let mut state = State::new();
         typed(&mut state, "x");
+        state.take_key(press(KeyCode::Home));
         assert_eq!(state.take_key(control('d')), None);
-        state.take_key(press(KeyCode::Backspace));
+        assert_eq!(written(&state), "x", "the key deletes nothing");
+        state.take_key(press(KeyCode::Delete));
         assert_eq!(state.take_key(control('d')), Some(Action::Quit));
     }
 
@@ -6008,10 +6064,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 12);
+        assert_eq!(choices.len(), 13);
         assert_eq!(chosen, 0);
 
-        for _ in 0..10 {
+        for _ in 0..11 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -6277,10 +6333,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..12 {
+        for _ in 0..13 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 11);
+        assert_eq!(state.command_list().1, 12);
 
         typed(&mut state, "v");
 
@@ -7778,6 +7834,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         }));
         typed(&mut state, "go");
         assert_eq!(state.take_key(enter()), None, "it would go to the old one");
@@ -7841,6 +7898,7 @@ mod tests {
             counts: PickedFor::ThisSession,
             prices: None,
             window_tokens: None,
+            speed: None,
         }));
         assert_eq!(state.due(), None, "the prompt keeps its model");
         state.show_models(made_up_choices(), None);
@@ -8286,7 +8344,7 @@ mod tests {
         assert_eq!(state.screen_action.take(), Some(ScreenAction::Sessions));
 
         let picked = Action::OpenSession("0193f2a1".to_owned());
-        assert_eq!(state.open_session("0193f2a1".to_owned()), picked);
+        assert_eq!(state.open_session("0193f2a1".to_owned()), Some(picked));
         let said = Some("Halter is opening that session.".to_owned());
         assert_eq!(state.note, said);
         typed(&mut state, "go on");

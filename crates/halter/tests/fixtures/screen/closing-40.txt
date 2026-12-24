@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+      2 jobs are running and will be
+      stopped. Close?
+
+      Job 1 runs npm run dev
+
+      y stop the jobs and close
+      esc go back
+
+   esc go back  2 jobs   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+

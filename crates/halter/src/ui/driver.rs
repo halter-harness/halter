@@ -33,6 +33,7 @@ use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
 use halter_core::skills::Skill;
+use halter_core::tool::output_file::OUTPUTS_FOLDER;
 use halter_core::tool_word::ToolWord;
 use jiff::Timestamp;
 use nix::errno::Errno;
@@ -242,6 +243,7 @@ pub(crate) fn run_screen(
             let _ = actions.blocking_send(action);
         }
         changed |= take_tested_key(state, facts, handover, clock.now());
+        changed |= look_at_jobs(state, facts, &handover.sessions, clock.now());
         changed |= take_hub_news(state, facts, handover, clock.now());
         let now = clock.now();
         let since_frame = last_frame.map_or(Duration::MAX, |then| since(then, now));
@@ -278,6 +280,21 @@ pub(crate) fn run_screen(
             }
         }
     }
+}
+
+/// Has the page of background jobs, when it is shown, read what they have printed by `now`. Returns
+/// whether the screen changed.
+fn look_at_jobs(
+    state: &mut State,
+    facts: &Facts,
+    sessions: &Result<PathBuf, String>,
+    now: Timestamp,
+) -> bool {
+    let Ok(sessions) = sessions else {
+        return false;
+    };
+    let outputs = sessions.join(&facts.session_id).join(OUTPUTS_FOLDER);
+    state.look_at_jobs(&outputs, &facts.workspace, now)
 }
 
 /// Does what the last key asked of the screen itself, if anything.
@@ -379,8 +396,7 @@ fn do_screen_action(
         },
         ScreenAction::Sessions => {
             if let Some(session_id) = pick_session(screen, state, facts, handover, clock)? {
-                // The send fails only once the session has ended, as in `run_screen`.
-                let _ = actions.blocking_send(state.open_session(session_id));
+                ask_the_session(actions, state.open_session(session_id));
             }
         }
         ScreenAction::Bell => {
@@ -488,9 +504,13 @@ fn take_hub_news(state: &mut State, facts: &Facts, handover: &Handover, now: Tim
     };
     state.set_loading(None);
     look_at_downloads_again(state);
-    if let Some(note) = state.download_ended(ended) {
+    if let Some(came) = state.download_ended(ended) {
+        let place = state.models_page().map(|page| page.place());
         find_models(state, facts, handover, now, None);
-        state.note.get_or_insert(note);
+        if let Some((page, place)) = state.models_page().zip(place) {
+            page.go_back_to(&place);
+        }
+        state.note.get_or_insert(came.in_short());
     }
     true
 }
@@ -1776,8 +1796,11 @@ mod tests {
     use crate::open_models::tests::{made_up_downloads, made_up_offer};
     use crate::stored_keys::MissingKey;
     use crate::ui::sample::changed_to;
-    use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
+    use crate::ui::sample::{job_started, prompt_started, reply, session_started, turn_started};
+    use crate::ui::screen::tests::facts;
     use crate::ui::settings_page::tests::in_force;
+    use crate::ui::state::Page;
+    use crate::ui::theme::DARK;
 
     fn server(name: &str, on: bool) -> PolicyChange {
         PolicyChange::Server {
@@ -1805,6 +1828,43 @@ mod tests {
     fn hook(program: &str, on: bool) -> PolicyChange {
         let hook = [("command".to_owned(), serde_json::json!([program]))].into();
         PolicyChange::Hook { hook, on }
+    }
+
+    #[test]
+    fn the_page_of_jobs_reads_the_output_from_the_sessions_folder() {
+        let facts = facts();
+        let folder = std::env::temp_dir().join(format!("halter-look-{}", std::process::id()));
+        let sessions = Ok(folder.clone());
+        let outputs = folder.join(&facts.session_id).join("outputs");
+        std::fs::create_dir_all(&outputs).unwrap();
+        std::fs::write(outputs.join("job-1.txt"), "ready\n").unwrap();
+        let now = Timestamp::UNIX_EPOCH;
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(job_started(1, "00:01.000", 1, "npm run dev", &[]));
+        assert!(!look_at_jobs(&mut state, &facts, &sessions, now));
+        for typed in ["/jobs", "\n", "\n"].concat().chars() {
+            let code = if typed == '\n' {
+                KeyCode::Enter
+            } else {
+                KeyCode::Char(typed)
+            };
+            state.take_key_at(KeyEvent::from(code), now);
+        }
+        assert!(!look_at_jobs(
+            &mut state,
+            &facts,
+            &Err("none".to_owned()),
+            now
+        ));
+        assert!(look_at_jobs(&mut state, &facts, &sessions, now));
+        let Some(Page::Jobs(page)) = &mut state.page else {
+            panic!("the page of jobs is open");
+        };
+        let rows = page.lines(now, 80, &DARK).lines;
+        let last = rows.last().map(ToString::to_string);
+        assert_eq!(last.as_deref().map(str::trim), Some("ready"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

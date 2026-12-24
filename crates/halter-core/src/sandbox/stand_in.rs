@@ -243,7 +243,7 @@ fn may_be_stand_in(path: &Path) -> bool {
 
 /// Whether `path` looks like a file bubblewrap made: a plain empty file nobody may write.
 /// bubblewrap makes it with mode 0444, less whatever the user's umask takes away.
-pub(crate) fn is_stand_in(path: &Path) -> bool {
+pub fn is_stand_in(path: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return false;
     };

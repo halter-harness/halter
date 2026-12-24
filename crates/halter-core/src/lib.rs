@@ -71,6 +71,7 @@ pub mod model_socket;
 pub mod more_tools;
 pub mod network_log;
 pub mod network_use;
+pub mod newest_job_output;
 pub mod notes;
 mod outside_actions;
 mod past_calls;

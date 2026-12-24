@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      2 jobs are running and will be stopped. Close?
+
+      Job 1 runs npm run dev
+
+      Job 4 runs cd api …
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      y     stop the jobs and close
+      esc   go back
+
+   esc go back                            2 jobs   context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

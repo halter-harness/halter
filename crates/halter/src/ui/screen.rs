@@ -460,8 +460,39 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
         Some(Page::Settings(page)) => page.drawn_at(now, whole),
         Some(Page::Models(page)) => page.drawn_at(now, whole),
         Some(Page::Switch(page)) => page.drawn_at(now),
-        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_)) | None => {}
+        Some(Page::Closing(page)) => page.drawn_at(now),
+        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_) | Page::Jobs(_))
+        | None => {}
     }
+}
+
+/// Notes that a click on one of the page's `copy_lines`, as they are `shown`, copies the meter's
+/// command, and that no other row takes one.
+fn note_what_a_click_does(state: &mut State, facts: &Facts, copy_lines: Range<usize>, shown: Rect) {
+    let copy_rows = copy_lines
+        .filter_map(|line| {
+            Some(CopyRow {
+                row: shown_row(shown, state.page_top, line)?,
+                column: None,
+                text: facts.meter_command.clone(),
+                what: "the halter meter command",
+            })
+        })
+        .collect();
+    state.set_copy_rows(copy_rows);
+    state.set_picture_rows(Vec::new());
+}
+
+/// Keeps the first line shown of a page at `last_top` or before it, where its end is in sight. The
+/// output of a job stays at its end as more comes, once the user has gone there.
+fn keep_within_the_page(state: &mut State, last_top: usize) {
+    if let Some(Page::Jobs(page)) = &mut state.page {
+        page.drawn(state.page_top >= last_top);
+        if page.follows_the_end() {
+            state.page_top = last_top;
+        }
+    }
+    state.page_top = state.page_top.min(last_top);
 }
 
 /// A page in place of the conversation and the writing area, scrolled where it is too long
@@ -534,6 +565,17 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             let keys = ChangesPage::keys(&look.keys);
             (lines, foot_keys(&keys, area, &look.theme))
         }
+        Some(Page::Jobs(page)) => {
+            let rows = page.lines(now, width, &look.theme);
+            in_sight = rows.chosen;
+            let keys = page.keys(&look.keys);
+            (rows.lines, foot_keys(&keys, area, &look.theme))
+        }
+        Some(Page::Closing(page)) => {
+            page.drawn_at(now);
+            let lines = page.lines(width, &look.theme).into();
+            (lines, foot_keys(&page.keys(&look.keys), area, &look.theme))
+        }
         Some(Page::Status) => {
             let (lines, command) = status_rows(state, facts, now, width, look);
             copy_lines = command;
@@ -548,21 +590,10 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
         (state.page_top, whole) = top_with(&chosen, heading, state.page_top, rows);
         note_page_drawn(state, now, whole && fits);
     }
-    state.page_top = state.page_top.min(lines.len().saturating_sub(rows));
+    keep_within_the_page(state, lines.len().saturating_sub(rows));
     state.page_fits = lines.len() <= rows;
     put_lines(buffer, shown, &lines, state.page_top);
-    let copy_rows = copy_lines
-        .filter_map(|line| {
-            Some(CopyRow {
-                row: shown_row(shown, state.page_top, line)?,
-                column: None,
-                text: facts.meter_command.clone(),
-                what: "the halter meter command",
-            })
-        })
-        .collect();
-    state.set_copy_rows(copy_rows);
-    state.set_picture_rows(Vec::new());
+    note_what_a_click_does(state, facts, copy_lines, shown);
     put_foot(buffer, area, foot);
     let status = status_line(state, facts, width, look);
     put(buffer, area, status_row, &status);
@@ -1472,6 +1503,8 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Settings(page) => (page.escape(), page.is_broken()),
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
+        Page::Jobs(page) => ("go back", page.shows_output()),
+        Page::Closing(_) => ("go back", false),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
     if scrolls && !fits {
@@ -1574,6 +1607,9 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
     let theme = &look.theme;
     let margin = || Span::raw(" ".repeat(MARGIN));
     let mut parts = meter_parts(state.meter.as_ref(), state.model(&facts.model), theme);
+    if let Some(jobs) = jobs_part(state.jobs_running(), theme) {
+        parts.insert(0, jobs);
+    }
     // The columns beside the meter and a gap of two.
     let beside = |parts: &[Vec<Span>]| {
         let spans = parts.join(&Span::raw(METER_GAP));
@@ -1603,7 +1639,13 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
             // The first key is the way out of what is on the screen, so the meter gives way to
             // it too, a part at a time and the cost last.
             while !parts.is_empty() && first_that_fit(&keys, beside(&parts), theme).is_empty() {
-                parts.remove(usize::from(parts.len() == 3));
+                // From the left stand the jobs, the context, the cache and the cost.
+                let has_jobs = usize::from(state.jobs_running() > 0);
+                parts.remove(match parts.len() - has_jobs {
+                    3 => has_jobs + 1,
+                    2 => has_jobs,
+                    _ => 0,
+                });
             }
             spans.extend(first_that_fit(&keys, beside(&parts), theme));
         }
@@ -1618,6 +1660,16 @@ fn status_line(state: &State, facts: &Facts, width: usize, look: &Look) -> Line<
 
 /// What stands between two parts of the meter.
 const METER_GAP: &str = "   ";
+
+/// How many background jobs run, as a part of the status line, or none when none does.
+fn jobs_part(running: usize, theme: &Theme) -> Option<Vec<Span<'static>>> {
+    let words = match running {
+        0 => return None,
+        1 => "1 job".to_owned(),
+        several => format!("{several} jobs"),
+    };
+    Some(vec![Span::styled(words, Style::new().fg(theme.teal))])
+}
 
 /// The parts of the meter: the share of the window in use as a bar and a number, the cache share of the
 /// latest call, and the session's cost. A part that is not known is left out. Before the first
@@ -1722,7 +1774,7 @@ pub(crate) fn percent(share: f64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use halter_core::model::ModelProgress;
     use std::fmt::Write as _;
 
@@ -1739,7 +1791,7 @@ mod tests {
 
     use super::*;
     use crate::held_prompts::HeldPrompts;
-    use crate::hub_work::tests::made_up_loading;
+    use crate::hub_work::tests::{made_up_came, made_up_loading};
     use crate::hub_work::{HubAnswer, HubAsk, HubWork};
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
@@ -1758,9 +1810,9 @@ mod tests {
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started, line,
-        own_call_started, prompt_ended, prompt_started, reply, reply_with_calls, search_started,
-        session_started, session_started_in, turn_started,
+        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started,
+        job_ended, job_exit, job_started, line, own_call_started, prompt_ended, prompt_started,
+        reply, reply_with_calls, search_started, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -1772,6 +1824,7 @@ mod tests {
     use halter_core::checkpoint_store::store_summary::StoreSummary;
     use halter_core::event::Entry;
     use halter_core::file_reader::request::{FileKind, PictureFormat, PixelSize, WrittenPicture};
+    use halter_core::job_ending::JobEnding;
     use halter_core::model_list::ModelList;
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
@@ -1786,7 +1839,7 @@ mod tests {
     use halter_models::{KNOWN_PROVIDERS, ModelFileError};
     use serde_json::json;
 
-    fn facts() -> Facts {
+    pub(crate) fn facts() -> Facts {
         Facts {
             version: "0.2.0".to_owned(),
             model: ModelFacts {
@@ -4230,19 +4283,19 @@ mod tests {
     #[test]
     fn the_end_of_a_download_is_told_where_the_user_is() {
         let mut state = finished();
-        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
+        assert_eq!(state.download_ended(Ok(made_up_came())), None);
         let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
-        let ready = "example-8b is ready. /model changes to it.";
+        let ready = "Example-Coder-30B is ready. It processes 290 tokens/s";
         assert!(screen.contains(ready), "{screen}");
 
         let mut state = on_the_page_of_downloads(choices_with_downloads());
-        let note = state.download_ended(Ok("example-8b".to_owned()));
-        assert_eq!(note.as_deref(), Some("example-8b is ready."));
+        let came = state.download_ended(Ok(made_up_came()));
+        assert_eq!(came, Some(made_up_came()));
         assert_eq!(state.download_ended(Err("It stopped.".to_owned())), None);
         let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
         assert!(screen.contains("It stopped."), "{screen}");
         typed(&mut state, "/coder");
-        assert_eq!(state.download_ended(Ok("example-8b".to_owned())), None);
+        assert_eq!(state.download_ended(Ok(made_up_came())), None);
         let screen = text(&drawn(&mut state, 100, 30, "00:55.000"));
         assert!(screen.contains(ready), "{screen}");
     }
@@ -4472,6 +4525,187 @@ mod tests {
             )))
         );
         assert_eq!(state.note, None);
+    }
+
+    /// A session with jobs that run and jobs that have ended.
+    fn with_jobs() -> State {
+        let mut state = finished();
+        for event in [
+            job_started(5, "01:00.000", 1, "npm run dev", &[5173]),
+            job_started(6, "02:00.000", 2, "make test", &[]),
+            job_started(7, "03:00.000", 3, "cargo watch -x check", &[]),
+            job_started(
+                8,
+                "04:00.000",
+                4,
+                "cd api\npython -m http.server 8000",
+                &[8000],
+            ),
+            job_ended(9, "05:12.000", 2, &job_exit(1), 192_000, 208_900),
+            job_ended(
+                10,
+                "15:04.000",
+                3,
+                &JobEnding::StoppedByModel,
+                724_000,
+                1_150_000,
+            ),
+        ] {
+            state.take_event(event);
+        }
+        state
+    }
+
+    /// A folder for the outputs of jobs that goes away with this.
+    struct Outputs(PathBuf);
+
+    impl Outputs {
+        fn new(name: &str) -> Outputs {
+            let folder =
+                std::env::temp_dir().join(format!("halter-screen-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&folder).expect("the folder is new");
+            Outputs(folder)
+        }
+
+        fn print(&self, job: u32, lines: std::ops::Range<usize>) {
+            let mut text = String::new();
+            for number in lines {
+                let _ = writeln!(text, "GET /page/{number} 200");
+            }
+            let file = self.0.join(format!("job-{job}.txt"));
+            std::fs::write(file, text).expect("the file is writable");
+        }
+    }
+
+    impl Drop for Outputs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_jobs_page_drops_columns_as_the_window_gets_narrow() {
+        let outputs = Outputs::new("jobs");
+        outputs.print(1, 1..1000);
+        outputs.print(4, 1..3);
+        let mut state = with_jobs();
+        typed(&mut state, "/jobs");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert!(state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000")));
+        for (name, width, height) in [
+            ("jobs", 100, 30),
+            ("jobs-80", 80, 24),
+            ("jobs-60", 60, 24),
+            ("jobs-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+    }
+
+    #[test]
+    fn a_jobs_output_stays_at_its_end_until_the_user_scrolls_up() {
+        let outputs = Outputs::new("output");
+        outputs.print(1, 1..100);
+        let mut state = with_jobs();
+        typed(&mut state, "/jobs");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:10.000"));
+        for (name, width, height) in [
+            ("job-output", 100, 30),
+            ("job-output-80", 80, 24),
+            ("job-output-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+
+        outputs.print(1, 1..120);
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:11.000"));
+        let shown = text(&drawn(&mut state, 80, 24, "43:11.000"));
+        assert!(shown.contains("/page/119 "), "{shown}");
+
+        state.take_mouse(
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 5,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            },
+            at("43:11.000"),
+        );
+        outputs.print(1, 1..140);
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:12.000"));
+        let shown = text(&drawn(&mut state, 80, 24, "43:12.000"));
+        assert!(!shown.contains("/page/119 "), "{shown}");
+        assert!(shown.contains("/page/110 "), "{shown}");
+
+        state.take_key(KeyEvent::from(KeyCode::End));
+        state.look_at_jobs(&outputs.0, &outputs.0, at("43:13.000"));
+        let shown = text(&drawn(&mut state, 80, 24, "43:13.000"));
+        assert!(shown.contains("/page/139 "), "{shown}");
+
+        state.take_key(KeyEvent::from(KeyCode::Esc));
+        let list = text(&drawn(&mut state, 80, 24, "43:13.000"));
+        assert!(list.contains("make test"), "{list}");
+    }
+
+    #[test]
+    fn the_question_before_closing_names_the_jobs_that_stop() {
+        let mut state = with_jobs();
+        typed(&mut state, "/quit");
+        assert_eq!(state.take_key(KeyEvent::from(KeyCode::Enter)), None);
+        for (name, width, height) in [
+            ("closing", 100, 30),
+            ("closing-80", 80, 24),
+            ("closing-40", 40, 12),
+        ] {
+            assert_fixture(name, &drawn(&mut state, width, height, "43:10.000"));
+        }
+        let ending = job_exit(0);
+        state.take_event(job_ended(11, "43:11.000", 1, &ending, 1, 1));
+        let shown = text(&drawn(&mut state, 100, 30, "43:11.000"));
+        assert!(shown.contains("1 job is running and will be stopped. Close?"));
+        assert!(shown.contains("stop the job and close"), "{shown}");
+        state.take_event(job_ended(12, "43:11.000", 4, &ending, 1, 1));
+        let shown = text(&drawn(&mut state, 100, 30, "43:11.000"));
+        assert!(
+            shown.contains("No job is running any more. Close?"),
+            "{shown}"
+        );
+        assert!(!shown.contains("stop the job"), "{shown}");
+    }
+
+    #[test]
+    fn the_status_line_counts_the_jobs_and_drops_them_before_the_cost() {
+        let last = |state: &mut State, width: u16| -> String {
+            let shown = text(&drawn(state, width, 24, "43:10.000"));
+            shown.lines().last().unwrap_or_default().to_owned()
+        };
+        let mut state = with_jobs();
+        let whole = last(&mut state, 100);
+        assert!(whole.contains("2 jobs   context "), "{whole}");
+        let mut seen = Vec::new();
+        for width in (SMALLEST.0..100).rev() {
+            let line = last(&mut state, width);
+            let has = ["cache ", "context ", "jobs", "cost "].map(|part| line.contains(part));
+            if seen.last() != Some(&has) {
+                seen.push(has);
+            }
+        }
+        let order = [
+            [true, true, true, true],
+            [false, true, true, true],
+            [false, false, true, true],
+            [false, false, false, true],
+        ];
+        assert!(order.starts_with(&seen), "{seen:?}");
+        assert!(seen.len() >= 2, "{seen:?}");
+
+        let ending = job_exit(0);
+        state.take_event(job_ended(11, "43:11.000", 1, &ending, 1, 1));
+        assert!(last(&mut state, 100).contains("   1 job   "));
+        state.take_event(job_ended(12, "43:11.000", 4, &ending, 1, 1));
+        assert!(!last(&mut state, 100).contains("job"));
     }
 
     #[test]
