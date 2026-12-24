@@ -161,9 +161,14 @@ struct Reader {
 impl Reader {
     fn read(&mut self, line: &Line, line_before: Timestamp) {
         match &line.entry {
-            // Nothing changed on the disk, so the call is no part of its history.
+            // Neither such a call nor a rewind of the conversation alone changes anything on the
+            // disk, so it is no part of its history.
             Entry::ToolCallStarted {
                 cannot_write_workspace: true,
+                ..
+            }
+            | Entry::RewindStarted {
+                workspace_before: None,
                 ..
             } => {}
             Entry::ToolCallStarted {
@@ -226,11 +231,8 @@ impl Reader {
             began_by: begun.began_by,
             ended,
         };
-        // A rewind without a first snapshot is one of the conversation alone.
-        let is_rewind = begun.what == What::Rewind;
-        let changes_files = !is_rewind || begun.before.is_some();
-        if changes_files && (begun.before.is_none() || after.is_none()) {
-            self.calls_without_checkpoint += u32::from(!is_rewind);
+        if begun.before.is_none() || after.is_none() {
+            self.calls_without_checkpoint += u32::from(begun.what != What::Rewind);
             self.without_both.push(span);
         }
         let whose = match (&begun.before, closed_late) {

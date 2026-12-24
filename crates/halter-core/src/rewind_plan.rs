@@ -951,11 +951,13 @@ mod tests {
             assert_eq!(history.calls_without_checkpoint, 0);
             assert_eq!(history.unfinished, None);
         }
-        // A call that can't write neither begins nor ends anything.
-        let did = [Did::CheckThatNeverEnded("a"), Did::CallThatCannotWrite];
-        let history = DiskHistory::since(&record(&did), 0, "b");
-        assert_eq!(history.unfinished, Some(at(0)));
-        assert_eq!(history.calls_without_checkpoint, 0);
+        // Neither a call that can't write nor a rewind of the conversation alone ends it.
+        for between in [Did::CallThatCannotWrite, Did::RewindOfTheConversation(0)] {
+            let did = [Did::CheckThatNeverEnded("a"), between];
+            let history = DiskHistory::since(&record(&did), 0, "b");
+            assert_eq!(history.unfinished, Some(at(0)));
+            assert_eq!(history.calls_without_checkpoint, 0);
+        }
     }
 
     #[test]

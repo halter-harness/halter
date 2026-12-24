@@ -1509,6 +1509,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// whose last step was already written ends the way it would have been carried on to, but a
     /// check that was due does not run.
     async fn stop_at(&mut self, step: Step) -> Result<EndReason, SessionError> {
+        self.wait_for_left_check().await;
         let end = match step {
             Step::EndPrompt { end, .. } => self.end_without_a_run(end),
             Step::NewPrompt { .. } | Step::CallModel { .. } => EndReason::Cancelled,
@@ -1647,6 +1648,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Runs turns from `turn` on until something ends the prompt. A check that the model has not
     /// been told of runs once before the next turn.
     async fn run_turns(&mut self, mut turn: u32) -> Result<EndReason, SessionError> {
+        self.wait_for_left_check().await;
         loop {
             self.rest_servers_off().await;
             // Checked before each turn rather than after, so a cap of 0 allows no turn at all.

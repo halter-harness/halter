@@ -4,6 +4,10 @@
 //! The rules read only the record, so a resumed session decides the same way as the process that
 //! stopped.
 
+use std::collections::BTreeSet;
+
+use jiff::Timestamp;
+
 use crate::active_path::active_path;
 use crate::event::{CheckSetting, Entry, Guard, Line, ToolStatus};
 use crate::finish_check::prompt_lines;
@@ -126,7 +130,9 @@ fn last_run<'a>(lines: &'a [Line], command: &str) -> Option<CheckRun<'a>> {
     let started = lines.iter().rposition(
         |line| matches!(&line.entry, Entry::CheckStarted { command: run, .. } if run == command),
     )?;
-    lines[started..].iter().find_map(|line| match &line.entry {
+    // One that was cut off has no end, and the next end is that of a later run.
+    let its_end = lines[started + 1..].iter().find(|line| is_of_a_run(line))?;
+    match &its_end.entry {
         Entry::CheckFinished {
             status,
             exit_code,
@@ -137,18 +143,29 @@ fn last_run<'a>(lines: &'a [Line], command: &str) -> Option<CheckRun<'a>> {
             output,
         }),
         _ => None,
-    })
+    }
 }
 
-/// Whether the last run of a check has no end in `lines`, as when Halter died while it ran.
-pub(crate) fn was_cut_off(lines: &[Line]) -> bool {
-    let last = lines.iter().rev().find(|line| {
-        matches!(
-            line.entry,
-            Entry::CheckStarted { .. } | Entry::CheckFinished { .. }
-        )
-    });
-    last.is_some_and(|line| matches!(line.entry, Entry::CheckStarted { .. }))
+/// Whether the line starts or ends a run of the check.
+fn is_of_a_run(line: &Line) -> bool {
+    matches!(
+        line.entry,
+        Entry::CheckStarted { .. } | Entry::CheckFinished { .. }
+    )
+}
+
+/// When a process took the session over from one that died as the check ran, if nothing ended that
+/// run since. The process that died had stopped by then.
+pub(crate) fn left_running_at(lines: &[Line]) -> Option<Timestamp> {
+    let last = lines.iter().rposition(is_of_a_run)?;
+    let (last, since) = lines[last..].split_first()?;
+    let is_open = matches!(last.entry, Entry::CheckStarted { .. });
+    let taken_over = |line: &&Line| matches!(line.entry, Entry::SessionResumed { .. });
+    since
+        .iter()
+        .find(taken_over)
+        .filter(|_| is_open)
+        .map(|line| line.ts)
 }
 
 /// How many failures of the check went back to the model in the prompt with this number.
@@ -167,12 +184,18 @@ pub(crate) fn rounds(lines: &[Line], prompt: u32) -> usize {
         .count()
 }
 
-/// Whether a call or a job of the prompt with this number may have changed a file of the workspace.
-/// A call with a snapshot on each side changed one only when the two differ.
+/// Whether a call of the prompt with this number, or a job that ran during it, may have changed a
+/// file of the workspace. A call with a snapshot on each side changed one only when the two differ,
+/// so a change to files that snapshots leave out, such as ignored folders, does not count.
 pub(crate) fn may_have_changed_files(lines: &[Line], prompt: u32) -> bool {
+    let in_prompt = prompt_lines(lines, prompt);
+    let before = &lines[..lines.len() - in_prompt.len()];
+    if a_job_runs_after(before) {
+        return true;
+    }
     // Calls run one at a time, so a result belongs to the call that started last.
     let mut started: Option<Option<&str>> = None;
-    for line in prompt_lines(lines, prompt) {
+    for line in in_prompt {
         match &line.entry {
             Entry::ToolCallStarted {
                 workspace_before,
@@ -193,6 +216,23 @@ pub(crate) fn may_have_changed_files(lines: &[Line], prompt: u32) -> bool {
         }
     }
     started.is_some()
+}
+
+/// Whether a job that started in `lines` has no end there.
+fn a_job_runs_after(lines: &[Line]) -> bool {
+    let mut running = BTreeSet::new();
+    for line in lines {
+        match line.entry {
+            Entry::JobStarted { job, .. } => {
+                running.insert(job);
+            }
+            Entry::JobEnded { job, .. } => {
+                running.remove(&job);
+            }
+            _ => {}
+        }
+    }
+    !running.is_empty()
 }
 
 /// What the model is told of the check `command`, whose run before the work ended as `first`.
@@ -279,6 +319,36 @@ mod tests {
             let lines = in_a_prompt(&entries);
             assert_eq!(may_have_changed_files(&lines, 1), changed, "{entries:?}");
         }
+    }
+
+    #[test]
+    fn a_job_from_an_earlier_prompt_that_runs_on_may_change_files_in_this_one() {
+        let job = |job: u32| {
+            json!({"type": "job_started", "job": job, "call_id": "c", "command": "make",
+                "ports": [], "output_file": "outputs/job.txt"})
+        };
+        let ended = json!({"type": "job_ended", "job": 1, "ran_ms": 1, "output_bytes": 0,
+            "ending": "exited", "exit_code": 0});
+        let next = json!({"type": "prompt_started", "prompt": 2, "text": "Go on"});
+        let changed = |entries: &[Value]| may_have_changed_files(&in_a_prompt(entries), 2);
+        assert!(changed(&[job(1), next.clone()]));
+        assert!(changed(&[job(1), next.clone(), ended.clone()]));
+        assert!(changed(&[job(1), job(2), ended.clone(), next.clone()]));
+        assert!(!changed(&[job(1), ended, next]));
+    }
+
+    #[test]
+    fn a_run_that_was_cut_off_does_not_take_the_end_of_a_later_one() {
+        let reply = json!({"type": "assistant_message", "turn": 1, "stop": "end_turn",
+            "blocks": [], "usage": null, "cost_usd": null, "model": "m",
+            "provider_content": {"provider": "openai-compatible", "message": {}}});
+        let started = |command| json!({"type": "check_started", "command": command});
+        let passed = json!({"type": "check_finished", "status": "completed", "output": "",
+            "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0});
+        let lines = in_a_prompt(&[reply, started("a"), started("b"), passed]);
+        assert_eq!(run_after_last_reply(&lines, "a"), None);
+        let run = run_after_last_reply(&lines, "b");
+        assert_eq!(run.map(|run| run.verdict), Some(Verdict::Passed));
     }
 
     #[test]

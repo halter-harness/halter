@@ -4,15 +4,15 @@ use std::time::Duration;
 
 use super::{
     Before, EndReason, Entry, Guard, LEFT_COMMAND_ENDS_WITHIN, Session, SessionError, changed,
-    in_time, millis, unless_cancelled,
+    millis,
 };
 use crate::clock::Clock;
 use crate::event::{CheckSetting, SessionChange};
 use crate::model::ModelClient;
 use crate::user_check::{
     CheckRun, MOST_ROUNDS, Verdict, check_failed_message, check_now, check_set_message,
-    may_have_changed_files, rounds, run_after_last_reply, run_since_it_was_set, untold_check,
-    was_cut_off,
+    left_running_at, may_have_changed_files, rounds, run_after_last_reply, run_since_it_was_set,
+    untold_check,
 };
 
 /// How long a run of the check may take when the prompt has more time left.
@@ -78,10 +78,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 }
                 continue;
             };
+            let had_its_rounds = rounds(&self.log.lines, self.prompt) >= MOST_ROUNDS;
             return match run.verdict {
                 Verdict::Passed => Ok((!self.message_unseen()).then_some(EndReason::Completed)),
                 Verdict::NotRun => Ok(Some(EndReason::CheckNotRun)),
-                Verdict::Failed if rounds(&self.log.lines, self.prompt) >= MOST_ROUNDS => {
+                // A message that came as the check ran can be what the work needed.
+                Verdict::Failed if had_its_rounds && !self.message_unseen() => {
                     Ok(Some(EndReason::CheckFailed))
                 }
                 Verdict::Failed => {
@@ -138,11 +140,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// prompt ends when a cancel or the end of its time came before or after the run. One that came
     /// during the run is in its last line.
     async fn run_check(&mut self, command: &str) -> Result<Option<EndReason>, SessionError> {
-        if was_cut_off(&self.log.lines)
-            && let Some(end) = self.wait_for_left_check().await?
-        {
-            return Ok(Some(end));
-        }
+        self.wait_for_left_check().await;
         let workspace_before = match self.checkpoint_before(None).await? {
             Before::Ready(snapshot) => snapshot,
             Before::Ended(end) => return Ok(Some(end)),
@@ -169,26 +167,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(after.stopped.then_some(EndReason::Cancelled))
     }
 
-    /// Waits until a run of the check that an earlier process left is gone for certain, so that two
-    /// runs never meet in the workspace. Returns the reason the prompt ends if something ends it
-    /// meanwhile.
-    async fn wait_for_left_check(&mut self) -> Result<Option<EndReason>, SessionError> {
-        let until_gone = LEFT_COMMAND_ENDS_WITHIN.saturating_sub(self.since(self.opened));
-        let left = self.limits.time_left(self.prompt_time());
-        let Session {
-            clock,
-            inbox,
-            log,
-            prompt,
-            ..
-        } = self;
-        let waiting = in_time(clock.sleep(until_gone), left, &*clock);
-        Ok(
-            match unless_cancelled(waiting, inbox, log, &*clock, *prompt).await? {
-                None => Some(EndReason::Cancelled),
-                Some(None) => Some(EndReason::TimeCap),
-                Some(Some(())) => None,
-            },
-        )
+    /// Waits until a run of the check that an earlier process left is gone for certain, so that it
+    /// changes nothing under what comes next. That is a few seconds at most.
+    pub(super) async fn wait_for_left_check(&self) {
+        if let Some(taken_over) = left_running_at(&self.log.lines) {
+            let until_gone = LEFT_COMMAND_ENDS_WITHIN.saturating_sub(self.since(taken_over));
+            self.clock.sleep(until_gone).await;
+        }
     }
 }

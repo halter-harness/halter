@@ -308,6 +308,34 @@ async fn a_message_sent_while_the_check_runs_is_answered_and_the_check_runs_agai
 }
 
 #[tokio::test]
+async fn a_message_sent_while_the_last_check_fails_gives_the_model_one_more_turn() {
+    let scratch = Scratch::new();
+    let mut script = vec![done("Done."); 4];
+    script.push(runs("call_1", "touch fixed"));
+    script.push(done("Fixed."));
+    let model = ScriptedModel::new(script);
+    // It waits for the test once it has run four times.
+    let check = "echo run >> runs; test $(grep -c run runs) -lt 5 || \
+        until test -f go; do sleep 0.01; done; test -f fixed";
+    let mut running = start_checked(&scratch, check, &clock(), &model);
+    for _ in 0..5 {
+        running
+            .line_where(|entry| matches!(entry, Entry::CheckStarted { .. }))
+            .await;
+    }
+    let message = Command::Message("Touch it.".to_owned());
+    running.handle.commands.send(message).await.unwrap();
+    running
+        .line_where(|entry| matches!(entry, Entry::UserMessage { .. }))
+        .await;
+    fs::write(scratch.workspace().join("go"), "").unwrap();
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::Completed);
+    assert_eq!(check_ends(&ended.lines).len(), 6);
+}
+
+#[tokio::test]
 async fn a_cap_after_a_failed_check_is_no_pass_and_the_finish_check_stays_out() {
     let scratch = Scratch::new();
     let limits = Limits {
@@ -409,7 +437,8 @@ async fn a_session_stopped_after_any_line_still_runs_its_check_and_no_command_tw
         let clock = setup.clock.clone();
         let running = resume_with(&scratch, kept, two_tries(), setup);
         let last = types(kept).pop().unwrap();
-        // A run that was cut off is over for certain only 3 seconds later.
+        // A run that was cut off is over for certain only 3 seconds later, and nothing starts
+        // before that.
         if last == "check_started" {
             cut_off_checks += 1;
             within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
@@ -603,12 +632,23 @@ async fn a_check_set_while_another_runs_takes_its_place() {
 
 /// Opens the session again, whose prompt was cut off.
 fn reopened(scratch: &Scratch, script: Vec<Result<ModelReply, ModelFailure>>) -> Opened {
+    reopened_at(scratch, script).0
+}
+
+/// The same, with the clock it goes by.
+fn reopened_at(
+    scratch: &Scratch,
+    script: Vec<Result<ModelReply, ModelFailure>>,
+) -> (Opened, ManualClock) {
     let stopped = StoppedSession::open(&scratch.sessions(), SESSION).unwrap();
     let model = ScriptedModel::new(script);
-    Opened {
-        handle: reopen(stopped, resume_setup(limits()), model, None).unwrap(),
+    let setup = resume_setup(limits());
+    let clock = setup.clock.clone();
+    let opened = Opened {
+        handle: reopen(stopped, setup, model, None).unwrap(),
         lines: Vec::new(),
-    }
+    };
+    (opened, clock)
 }
 
 /// What happened to a cut-off prompt: its lines without `session_resumed`, and its end.
@@ -670,6 +710,24 @@ async fn a_message_joins_a_prompt_whose_check_has_not_run() {
 }
 
 #[tokio::test]
+async fn no_turn_starts_while_a_check_from_before_may_still_run() {
+    let kept = without_the_last(2).await;
+    let scratch = stopped_after(&kept);
+    fs::write(scratch.workspace().join("call_2_ran"), "").unwrap();
+    let (mut session, clock) = reopened_at(&scratch, vec![done("Aliases kept.")]);
+    let message = Command::Message("Keep the aliases.".to_owned());
+    session.send(message).await;
+    session.until("user_message").await;
+    let opened = clock.now();
+    within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+
+    let turn = session.until("turn_started").await;
+
+    assert_eq!(turn.ts.duration_since(opened).as_secs(), 3);
+    session.until("prompt_ended").await;
+}
+
+#[tokio::test]
 async fn a_stopped_prompt_ends_as_its_check_left_it_and_runs_none() {
     let mut all_failed = failed_to_the_end().await;
     // The one command that makes the prompt one that changed a file.
@@ -699,9 +757,16 @@ async fn a_stopped_prompt_ends_as_its_check_left_it_and_runs_none() {
         (all_failed, EndReason::CheckFailed),
     ] {
         let scratch = stopped_after(&kept);
-        let session = reopened(&scratch, Vec::new());
+        let (session, clock) = reopened_at(&scratch, Vec::new());
+        let left_a_check = types(&kept).last().unwrap() == "check_started";
 
-        let (lines, end) = after(session, Command::Cancel).await;
+        let stopped = after(session, Command::Cancel);
+        let gone = async {
+            if left_a_check {
+                within_3_seconds(clock.advance_through_sleep(UNTIL_GONE)).await;
+            }
+        };
+        let ((lines, end), ()) = tokio::join!(stopped, gone);
 
         assert_eq!(end, expected);
         assert_eq!(lines, ["prompt_ended"]);
