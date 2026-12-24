@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use halter_core::clock::{Clock, SystemClock};
+use halter_core::key_store::KeyStore;
 use halter_core::model_list::{ModelList, ModelTest, ToolCalls, UnfinishedModel};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{
@@ -165,7 +166,7 @@ impl HubWork {
     pub(crate) fn ask(&mut self, runtime: &Handle, setting: SandboxSetting, ask: HubAsk) {
         let models = match &ask {
             HubAsk::Search(_) => models_of(None),
-            HubAsk::Look(..) | HubAsk::LookAt(..) => models_of(hub_key(setting).as_ref()),
+            HubAsk::Look(..) | HubAsk::LookAt(..) => models_of(own_hub_key(setting).as_ref()),
         };
         self.asked = Some(Running(runtime.spawn(async move {
             match (ask, models) {
@@ -227,7 +228,7 @@ impl HubWork {
                 offer.to_get(&list)
             }
         };
-        let models = models_of(hub_key(setting).as_ref())?;
+        let models = models_of(own_hub_key(setting).as_ref())?;
         self.download = Some(Download::begin(runtime, models, model));
         Ok(())
     }
@@ -404,16 +405,26 @@ pub(crate) fn models_of(key: Option<&PastedKey>) -> Result<OpenModels, String> {
     OpenModels::new(&home, key).map_err(|why| format!("Halter can't reach Hugging Face: {why}."))
 }
 
-/// The user's key for Hugging Face, from its variable or from Halter's store.
-pub(crate) fn hub_key(setting: SandboxSetting) -> Option<PastedKey> {
+/// The user's key for Hugging Face, where a session with the sandbox `setting` may use a stored one.
+pub(crate) fn own_hub_key(setting: SandboxSetting) -> Option<PastedKey> {
+    hub_key(
+        |name| std::env::var(name).ok(),
+        stored_keys(setting).as_ref(),
+    )
+}
+
+/// The key for Hugging Face, from the environment that `variable` reads or from the `stored` ones.
+fn hub_key(
+    variable: impl Fn(&str) -> Option<String>,
+    stored: Option<&KeyStore>,
+) -> Option<PastedKey> {
     let mut known = KNOWN_PROVIDERS.iter();
     let provider = known.find(|provider| provider.catalog_id == "huggingface")?;
     let mut named = provider.key_names.iter();
-    let set = named.find_map(|name| std::env::var(name).ok().filter(|key| !key.is_empty()));
+    let set = named.find_map(|name| variable(name).filter(|key| !key.is_empty()));
     let stored = || {
-        let store = stored_keys(setting)?;
         // Without the key a model that needs one says so.
-        let key = store.key_of(&owner_of(provider)?).ok().flatten()?;
+        let key = stored?.key_of(&owner_of(provider)?).ok().flatten()?;
         Some(key.expose().to_owned())
     };
     set.or_else(stored).map(|key| PastedKey::pasted(&key))
@@ -454,6 +465,25 @@ pub(crate) mod tests {
         fn is_loading(&self) -> bool {
             self.download.is_some()
         }
+    }
+
+    #[test]
+    fn the_key_of_the_variable_comes_before_the_stored_one() {
+        let home = std::env::temp_dir().join(format!("halter-hub-key-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let store = KeyStore::in_a_file(&home);
+        let key = |variable: Option<&str>| {
+            let of = |name: &str| variable.filter(|_| name == "HF_TOKEN").map(str::to_owned);
+            hub_key(of, Some(&store)).map(|key| key.expose().to_owned())
+        };
+        assert_eq!(key(None), None);
+        let mut known = KNOWN_PROVIDERS.iter();
+        let site = known.find(|it| it.catalog_id == "huggingface").unwrap();
+        store.add(&owner_of(site).unwrap(), "hf_stored").unwrap();
+        assert_eq!(key(None).as_deref(), Some("hf_stored"));
+        assert_eq!(key(Some("")).as_deref(), Some("hf_stored"));
+        assert_eq!(key(Some("hf_variable")).as_deref(), Some("hf_variable"));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

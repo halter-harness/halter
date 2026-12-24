@@ -625,6 +625,8 @@ pub(crate) mod tests {
             file: model_file(65_536, "{{ messages }}"),
             wrong_sha256: None,
             asks_for_terms: false,
+            made_from: None,
+            template: None,
         }
     }
 
@@ -714,6 +716,35 @@ pub(crate) mod tests {
         let (got, list) = scratch.get(&offer, Some(KEY)).await;
         assert_eq!(got, Ok(()));
         assert_eq!(list.local.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_template_of_an_original_that_asks_for_terms_is_read_with_the_key() {
+        const COPY: &str = "someone/Example-8B-GGUF";
+        let copy = Repository {
+            made_from: Some(KNOWN),
+            ..repository(COPY)
+        };
+        let original = Repository {
+            asks_for_terms: true,
+            template: Some("of the maker"),
+            ..repository(KNOWN)
+        };
+        let scratch = Scratch::new("original", &[copy, original]).await;
+        let without = scratch.look(COPY, None).await.unwrap();
+        let needs_terms = WhyReading::NeedsTerms(KNOWN.to_owned());
+        assert_eq!(without.rule, TemplateRule::AfterReading(needs_terms));
+        let with_key = scratch.look(COPY, Some(KEY)).await.unwrap();
+        assert_eq!(with_key.template.as_deref(), Some("of the maker"));
+    }
+
+    #[test]
+    fn a_full_disk_says_how_much_to_free() {
+        let full = ModelDownloadError::NoSpace {
+            missing: 2_000_000_000,
+        };
+        let said = why_stopped("Example-8B", &full);
+        assert!(said.contains("Free 2.0 GB more"), "{said}");
     }
 
     #[tokio::test]
