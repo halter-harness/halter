@@ -1,0 +1,136 @@
+//! The inspector: a helper that tries finished work against the user's words and reports the faults
+//! it can show.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use crate::active_path::active_path;
+use crate::attached_files::tag_not_closed_in;
+use crate::context::last_words;
+use crate::event::{Entry, Line};
+use crate::helper::{Helper, SharedModel};
+use crate::helper_run::HelperRole;
+use crate::profile::Profile;
+use crate::project_instructions::ProjectInstructions;
+
+mod faults;
+mod points;
+mod what_ran;
+
+pub(crate) use faults::{answer_to_a_report, faults_in, report_tool};
+pub(crate) use points::points_in;
+
+/// What an inspector is told before anything else, when nobody chose other words.
+pub const INSTRUCTIONS: &str = include_str!("prompt/inspector.md");
+
+/// What it is asked below the user's words, before it has seen the work.
+const ASK_FOR_POINTS: &str = include_str!("prompt/inspector_points.md");
+
+/// What it is asked below the work.
+const ASK_TO_TRY: &str = include_str!("prompt/inspector_work.md");
+
+/// What stands below a message that files came with. The inspector's commands can't read the copies
+/// that Halter keeps of them.
+const FILES_NOT_SHOWN: &str = "\n\n(You can't open the files that came with this message, and you see \
+    none of its pictures. Leave out what only they say.)";
+
+/// The most model calls of one inspection.
+pub const MAX_TURNS: u32 = 20;
+
+/// How long one inspection may take.
+pub const LIMIT: Duration = Duration::from_mins(10);
+
+/// An inspector on the model of `profile`, which `model` reaches, with Halter's own instructions.
+#[must_use]
+pub fn inspector(profile: Profile, model: SharedModel) -> Helper {
+    Helper {
+        role: HelperRole::Inspector,
+        profile,
+        model,
+        instructions: INSTRUCTIONS.to_owned(),
+        max_turns: MAX_TURNS,
+    }
+}
+
+/// What an inspection is about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToInspect {
+    /// What the user wrote, oldest first, each message word for word, with the text of the files that
+    /// came with it.
+    pub messages: Vec<String>,
+    /// The project's own instructions, or none when it has none.
+    pub project_instructions: Option<ProjectInstructions>,
+    /// The calls the other agent made, as `what_ran` lists them.
+    pub ran: String,
+    /// What the other agent changed, as a diff or a list of files.
+    pub changed: String,
+    /// The last the other agent said.
+    pub claim: String,
+    /// The files that the project had before the work, as paths from its folder. A failing test in
+    /// one of them is a fault without any words of the user's.
+    pub files_before: BTreeSet<String>,
+}
+
+impl ToInspect {
+    /// The work of the session of `lines`, which left `changed` where `files_before` were.
+    #[must_use]
+    pub fn of_session(lines: &[Line], changed: String, files_before: BTreeSet<String>) -> Self {
+        let path = active_path(lines);
+        let messages = path.iter().filter_map(|line| match &line.entry {
+            Entry::PromptStarted { text, attached, .. }
+            | Entry::UserMessage { text, attached, .. } => {
+                let not_shown = if attached.is_empty() {
+                    ""
+                } else {
+                    FILES_NOT_SHOWN
+                };
+                Some(format!("{text}{not_shown}"))
+            }
+            _ => None,
+        });
+        let instructions = path.first().and_then(|line| match &line.entry {
+            Entry::SessionStarted(manifest) => manifest.project_instructions.clone(),
+            _ => None,
+        });
+        ToInspect {
+            messages: messages.collect(),
+            project_instructions: instructions,
+            ran: what_ran::what_ran(&path),
+            changed,
+            claim: last_words(&path),
+            files_before,
+        }
+    }
+
+    /// The first message to the inspector: the user's words, and nothing of the work.
+    pub(crate) fn first_message(&self) -> String {
+        let instructions = self.project_instructions.as_ref();
+        let mut text = instructions
+            .and_then(ProjectInstructions::block)
+            .unwrap_or_default();
+        text.push_str("Everything the user wrote to the other agent, oldest first:\n\n");
+        for message in &self.messages {
+            text.push_str(&block("user_message", message));
+        }
+        text + ASK_FOR_POINTS
+    }
+
+    /// The second message to it: the work.
+    pub(crate) fn second_message(&self) -> String {
+        [
+            "Here is the work.\n\n",
+            &block("what_the_other_agent_ran", &self.ran),
+            &block("what_changed", &self.changed),
+            &block("what_the_other_agent_claims", &self.claim),
+            ASK_TO_TRY,
+        ]
+        .concat()
+    }
+}
+
+/// `text` between tags that say what it is. It can't hold the closing one, so nothing in it passes for
+/// words of Halter's.
+fn block(name: &str, text: &str) -> String {
+    let name = tag_not_closed_in(name, text);
+    format!("<{name}>\n{}\n</{name}>\n\n", text.trim_end())
+}

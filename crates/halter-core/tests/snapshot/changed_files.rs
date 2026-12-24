@@ -36,7 +36,7 @@ impl Project {
     ) -> Result<Option<String>, CheckpointFailure> {
         let paths = ToSnapshot {
             changed: paths.to_vec(),
-            wanted: Vec::new(),
+            ..ToSnapshot::default()
         };
         let git = self.on_work();
         let mut quiet = |_| panic!("only a long snapshot tells how far it is");
@@ -105,6 +105,8 @@ pub(crate) struct Changer<'a> {
     pub(crate) project: &'a Project,
     pub(crate) numbers: Numbers,
     pub(crate) changed: BTreeSet<WorkspacePath>,
+    /// Whether it gives files more names too, and writes through one of them.
+    pub(crate) gives_names: bool,
 }
 
 impl Changer<'_> {
@@ -159,7 +161,7 @@ impl Changer<'_> {
     pub(crate) fn change(&mut self) -> String {
         let (one, other) = (self.any_path(), self.any_path());
         let work = &self.project.work;
-        match self.numbers.below(12) {
+        match self.numbers.below(if self.gives_names { 16 } else { 12 }) {
             0..=4 => {
                 self.make_room(&one);
                 if work.join(&one).is_dir() {
@@ -211,6 +213,29 @@ impl Changer<'_> {
                 self.note(&one.join(".git/HEAD"));
                 format!("make a repository of {}", one.display())
             }
+            12 | 13 => {
+                if one.starts_with(&other) || other.starts_with(&one) || !work.join(&one).is_file()
+                {
+                    return "nothing".to_owned();
+                }
+                self.make_room(&other);
+                self.remove(&other);
+                // The watch tells only of the new name.
+                if fs::hard_link(work.join(&one), work.join(&other)).is_ok() {
+                    self.note(&other);
+                }
+                format!("name {} {} too", one.display(), other.display())
+            }
+            14 | 15 => {
+                let is_file = work.join(&one).symlink_metadata();
+                if !is_file.is_ok_and(|found| found.is_file()) {
+                    return "nothing".to_owned();
+                }
+                let contents = "y".repeat(self.numbers.below(12));
+                self.project.write(&one, contents);
+                self.note(&one);
+                format!("write through {}", one.display())
+            }
             _ => {
                 let rules = ["build/\n*.log\n!keep.log\n", "z\n", "", "/a/z\n"];
                 let folder = one.parent().unwrap_or(Path::new("")).to_owned();
@@ -238,6 +263,7 @@ fn assert_random_changes_are_whole(seed: u64, ignored_file_bytes: Option<u64>) {
         project: &project,
         numbers: Numbers(seed),
         changed: BTreeSet::new(),
+        gives_names: false,
     };
     let mut done = Vec::new();
     for _ in 0..6 {

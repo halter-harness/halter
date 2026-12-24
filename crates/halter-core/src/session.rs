@@ -9,6 +9,7 @@ mod helper_call;
 mod hook_run;
 mod hooks_after;
 mod hooks_before;
+mod inspecting;
 mod job_call;
 mod masked_line;
 mod rewinding;
@@ -28,6 +29,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
+pub use self::inspecting::inspect;
 use self::session_jobs::{SessionJobs, jobs_without_an_end};
 use crate::active_path::active_path;
 use crate::added_tool::{
@@ -396,6 +398,15 @@ pub enum SessionError {
     /// The session is set to `review` and was given no reviewer.
     #[error("the review setting needs a reviewer, and none was set up")]
     NoReviewer,
+    /// The inspector of an inspection could not start. Nothing of it is in the record.
+    #[error("{why}")]
+    InspectorNotStarted {
+        /// Why not, as a sentence.
+        why: String,
+    },
+    /// The session was an inspection. The work it was about can be inspected again.
+    #[error("the session was an inspection, which can't be carried on; start it again")]
+    WasInspection,
     /// A gated call waits for a person who answers later. The question is the record's last
     /// line and the prompt has not ended, so a resume that carries the decision goes on.
     #[error("call {call_id} waits for a decision: it {finding}")]
@@ -673,7 +684,7 @@ fn create<C: Clock, M>(
         stays_open: mode == Mode::Interactive,
         person: match mode {
             Mode::Interactive => setup.person,
-            Mode::Headless => PersonAt::Nowhere,
+            Mode::Headless | Mode::Inspection => PersonAt::Nowhere,
         },
         started: first_line.ts,
         checkpoints: setup.checkpoints,
@@ -699,7 +710,7 @@ pub(crate) fn hidden_keys<M>(
     let reviewer = review.map(|review| &review.reviewer.profile);
     let helpers = added_tools.iter().filter_map(|tool| match &tool.runner {
         ToolRunner::Helper(helper) => Some(&helper.profile),
-        ToolRunner::Tool(_) => None,
+        ToolRunner::Tool(_) | ToolRunner::Report(_) => None,
     });
     let others = reviewer.into_iter().chain(helpers);
     session_keys
@@ -973,6 +984,13 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    // A helper that only reads could change files through a server that a job runs.
+    let sandbox_of_helpers = parts.sandbox.clone();
+    let sandbox = if parts.offers_jobs {
+        parts.sandbox.map(SessionSandbox::with_jobs)
+    } else {
+        parts.sandbox
+    };
     let snapshots = checkpoints.snapshots().cloned();
     let session = Session {
         checkpoints,
@@ -985,13 +1003,12 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             hook_changes: None,
         },
         id: parts.id,
-        grants: parts
-            .sandbox
+        grants: sandbox
             .as_ref()
             .map_or_else(Grants::default, |sandbox| sandbox.grants().clone()),
         mask,
         files,
-        shell: match &parts.sandbox {
+        shell: match &sandbox {
             Some(sandbox) => sandbox.shell(parts.workspace.clone(), outputs.clone()),
             None => Shell::new(
                 parts.workspace.clone(),
@@ -1000,7 +1017,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
             ),
         },
         hidden_env: parts.hidden_env,
-        sandbox: parts.sandbox.clone(),
+        sandbox: sandbox_of_helpers,
         gate: parts.gate,
         limits: parts.limits,
         model: parts.model,
@@ -1010,7 +1027,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         person: parts.person,
         inbox: Inbox {
             jobs: SessionJobs::new(
-                parts.sandbox.filter(|_| parts.offers_jobs),
+                sandbox.filter(|_| parts.offers_jobs),
                 snapshots,
                 parts.workspace.clone(),
                 outputs,
@@ -1180,8 +1197,8 @@ pub(crate) struct Session<C, M> {
     log: Log,
     id: String,
     shell: Shell,
-    /// The sandbox the shell was made from, which a helper's is made from too, or none in the
-    /// `outside` setting.
+    /// The sandbox that a helper's is made from, or none in the `outside` setting. The shell's reaches
+    /// the ports of background jobs besides, in a session that has them.
     sandbox: Option<SessionSandbox>,
     /// Variables taken out of every command's environment.
     hidden_env: Vec<String>,
@@ -1437,6 +1454,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         number: u32,
         kept: KeptMessage,
     ) -> Result<EndReason, SessionError> {
+        self.start_prompt(number, kept).await?;
+        self.run_turns(1).await
+    }
+
+    /// Starts the prompt with this number and writes its first line.
+    async fn start_prompt(&mut self, number: u32, kept: KeptMessage) -> Result<(), SessionError> {
         self.prompt = number;
         self.prompt_started = self.clock.awake();
         // A cancel taken in while the last prompt ran, after its last step, was meant for it.
@@ -1446,8 +1469,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             text: kept.text,
             attached: kept.attached,
         })
-        .await?;
-        self.run_turns(1).await
+        .await
     }
 
     /// Writes the `session_resumed` line and those of the jobs that were cut off, sets the user's check

@@ -38,6 +38,8 @@ pub struct PassedPipes {
     pub info: RawFd,
     /// Over which Halter has everything inside paused, for a sandbox that may be.
     pub pause: Option<PauseNumbers>,
+    /// Whether standard input holds the listeners for ports that the command is to serve.
+    pub serves_ports: bool,
 }
 
 /// The halter binary's hidden mode that starts an extension's program inside a sandbox.
@@ -45,6 +47,16 @@ pub const PROGRAM_MODE: &str = "program-entry";
 
 /// Where the proxy's Unix socket is bound inside the sandbox.
 pub const PROXY_SOCKET_INSIDE: &str = "/run/halter-proxy";
+
+/// Where the folder with the sockets of the ports that background jobs serve is bound inside the
+/// sandbox. Each socket is named after its port.
+pub const PORTS_INSIDE: &str = "/run/halter-ports";
+
+/// The flag that has the halter binary inside listen on those ports.
+const JOB_PORTS_FLAG: &str = "--job-ports";
+
+/// The flag that tells it that its standard input holds the listeners for the job it runs.
+const SERVES_PORTS_FLAG: &str = "--serves-ports";
 
 /// The loopback port inside the sandbox that leads to the proxy. Each sandbox has a network of
 /// its own, so the same port serves every command.
@@ -155,6 +167,8 @@ pub struct Bubblewrap {
     home: Option<PathBuf>,
     as_root: bool,
     proxy_socket: Option<PathBuf>,
+    /// The folder with the sockets of the ports that jobs serve, for a command that may reach them.
+    job_ports: Option<PathBuf>,
     stand_in_lock: Option<StandInLock>,
 }
 
@@ -181,6 +195,7 @@ impl Bubblewrap {
             home: None,
             as_root: nix::unistd::geteuid().is_root(),
             proxy_socket: None,
+            job_ports: None,
             stand_in_lock: None,
         }
     }
@@ -198,6 +213,14 @@ impl Bubblewrap {
     #[must_use]
     pub fn through_proxy(mut self, socket: PathBuf) -> Bubblewrap {
         self.proxy_socket = Some(socket);
+        self
+    }
+
+    /// The same sandbox, in which a command also reaches the ports that background jobs serve, now and
+    /// later. Their sockets are in the folder `sockets` while they answer.
+    #[must_use]
+    pub(crate) fn reaching_job_ports(mut self, sockets: PathBuf) -> Bubblewrap {
+        self.job_ports = Some(sockets);
         self
     }
 
@@ -281,6 +304,12 @@ impl Bubblewrap {
         start.arguments.push("--info-fd".into());
         start.arguments.push(pipes.info.to_string().into());
         self.push_proxy_socket(&mut start);
+        if let Some(sockets) = &self.job_ports {
+            // When the folder could not be made, no job can serve a port.
+            start.arguments.push("--ro-bind-try".into());
+            start.arguments.push(sockets.clone().into_os_string());
+            start.arguments.push(PORTS_INSIDE.into());
+        }
         start.push_entry(&self.entry);
         start.arguments.push("sandbox-entry".into());
         start
@@ -294,6 +323,12 @@ impl Bubblewrap {
             .push(format!("{STOP_FD_FLAG}={}", pipes.stop).into());
         if let Some(pause) = pipes.pause {
             start.arguments.extend(pause.arguments());
+        }
+        if pipes.serves_ports {
+            start.arguments.push(SERVES_PORTS_FLAG.into());
+        }
+        if self.job_ports.is_some() {
+            start.arguments.push(JOB_PORTS_FLAG.into());
         }
         self.push_bridge(&mut start);
         start.arguments.push("--".into());
@@ -836,6 +871,7 @@ mod tests {
 
     /// Made-up file numbers for the pipes, as Halter would pass them.
     const PIPES: PassedPipes = PassedPipes {
+        serves_ports: false,
         status: 17,
         stop: 18,
         info: 19,
@@ -869,6 +905,33 @@ mod tests {
             after.contains(&&OsString::from("--stop-fd=18")),
             "{after:?}"
         );
+    }
+
+    #[test]
+    fn only_a_sandbox_that_may_reach_the_ports_of_jobs_is_shown_their_sockets() {
+        let scratch = Scratch::new("job-ports");
+        let closed = Bubblewrap::new("bwrap".into(), "halter".into(), &rules(&scratch.0));
+        let bubblewrap = closed.clone().reaching_job_ports("/sockets".into());
+        let holds = |start: &BubblewrapStart, wanted: &[&str]| {
+            let arguments = start.arguments();
+            arguments.windows(wanted.len()).any(|some| some == wanted)
+        };
+        let shown = ["--ro-bind-try", "/sockets", PORTS_INSIDE];
+
+        let start = bubblewrap.start(1, PIPES).unwrap();
+        assert!(holds(&start, &shown) && holds(&start, &["--job-ports"]));
+        assert!(!holds(&start, &["--serves-ports"]));
+
+        for start in [closed.start(1, PIPES), bubblewrap.start_program(19, None)] {
+            let start = start.unwrap();
+            assert!(!holds(&start, &shown) && !holds(&start, &["--job-ports"]));
+        }
+        let serves = PassedPipes {
+            serves_ports: true,
+            ..PIPES
+        };
+        let start = closed.start(1, serves).unwrap();
+        assert!(holds(&start, &["--serves-ports"]) && !holds(&start, &["--job-ports"]));
     }
 
     struct Scratch(PathBuf);

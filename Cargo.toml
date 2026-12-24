@@ -46,7 +46,7 @@ ratatui-textarea = { version = "0.9", default-features = false, features = ["cro
 reqwest = { version = "0.13", default-features = false }
 # Waits on a process Halter did not start, through a pidfd, which nix does not offer. It also reads
 # the file system's events (inotify), many at once.
-rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "process"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "net", "process"] }
 # The protocol's own client. It changes often, so a new version is read before it is taken.
 rmcp = { version = "=3.16.0", default-features = false }
 rustls = { version = "0.23", default-features = false }

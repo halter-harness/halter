@@ -206,6 +206,15 @@ pub(crate) fn state_text(name: &str, state: &JobState, returned: Option<Returned
     text
 }
 
+/// The line about one port that a running job serves, which `answers` or not yet.
+pub(crate) fn port_line(port: u16, answers: bool) -> String {
+    if answers {
+        format!("Port {port} answers. Reach it at http://localhost:{port} from shell.")
+    } else {
+        format!("Port {port} doesn't answer now.")
+    }
+}
+
 /// Which output of a job a result shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
@@ -328,6 +337,15 @@ mod tests {
         let refused = not_paused_text("job 2 (make)", Obstacle::CannotBeHeld);
         assert!(refused.contains("and job 2 (make) has a process that it can't hold still."));
         assert!(refused.ends_with("Stop that job first."));
+    }
+
+    #[test]
+    fn a_port_is_told_of_with_its_address_only_once_it_answers() {
+        assert_eq!(
+            port_line(5173, true),
+            "Port 5173 answers. Reach it at http://localhost:5173 from shell."
+        );
+        assert_eq!(port_line(5173, false), "Port 5173 doesn't answer now.");
     }
 
     #[test]

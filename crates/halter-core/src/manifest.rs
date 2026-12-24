@@ -186,6 +186,8 @@ pub enum Mode {
     Headless,
     /// The session stays open and takes prompts one after another, from the terminal or an editor.
     Interactive,
+    /// Its one prompt is an inspection of finished work. It can't be resumed.
+    Inspection,
 }
 
 /// Which build of Halter wrote a line.
