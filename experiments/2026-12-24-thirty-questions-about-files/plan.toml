@@ -1,0 +1,70 @@
+schema_version = 2
+kind = "measurement"
+title = "Thirty questions about pictures and documents, with the tool view and before it"
+hypothesis = """
+The tool view shows the model a picture, a scanned page or the text of a PDF. Before it the model
+had only its shell. Thirty questions on made-up files show whether the whole way works, from the
+file to the answer, with a real model:
+
+- picture, 12 questions: screenshots, a chart, a diagram and a photo that lies on its side.
+- scan, 10 questions: PDFs whose pages are only pictures. Some are tilted, pale or turned.
+- document, 8 questions: PDFs of 60 to 240 pages with one sentence or row that holds the answer.
+
+Each question is a session of its own in a folder with that one file, in the os sandbox, with no
+host allowed. The file's name and the question don't give the answer away, and the questions and
+the answers so far are hidden from the commands. The answer is right when the last line of the
+reply holds it.
+
+Expected: at least 25 of 30 are right with view, and at most 10 with the build before it. That
+build can still read the text of a PDF with a program of the machine, such as pdftotext, or with a
+script of its own in python3, and could do well on the document questions then. Nothing is said about how often a model with view
+is wrong on harder files, and no better benchmark score is claimed.
+
+The run counts as it comes out. A question whose session was lost, because the provider failed or
+the run was stopped, is asked again. One that ended at a cap, or whose
+request the provider refused as malformed or too long, counts as wrong.
+"""
+stop_rule = """
+The sessions have cost the cap, the lost ones too. No question is asked after that, and nothing is counted.
+"""
+cost_cap_usd = 5.0
+
+[[counts]]
+count = "Right answers of each build, by kind of file"
+over = ["questions", "files", "build with view", "build before view", "profile", "machine"]
+answers = "Whether the model sees what is in a file with view, and could not before"
+
+[[counts]]
+count = "Cost of the thirty questions for each build"
+over = ["questions", "build with view", "build before view", "profile"]
+answers = "What a question about a file costs"
+
+[[inputs]]
+name = "questions"
+source = "questions.jsonl in this folder, made up, each with its answer and the sha256 of its file"
+pin = "sha256 b3f3e4ebf94e9489c628f1ec129b8d0490d75601e4bf859e7d97001a98587189"
+
+[[inputs]]
+name = "files"
+source = "The folder files here: 30 made-up files, one for each question"
+pin = "questions.jsonl holds the sha256 of each, and the program checks it before it asks"
+
+[[inputs]]
+name = "build with view"
+source = "halter-harness/halter as of the first commit on main that holds this plan, or a later one that notes.md names, built with: cargo build --release --locked -p halter-harness"
+pin = "answers/with-view.jsonl holds the commit each session recorded"
+
+[[inputs]]
+name = "build before view"
+source = "halter-harness/halter at the last commit without the tool, built in the same way"
+pin = "ed62869cd29f4bd3a8656ecf71d4a6124c207f21"
+
+[[inputs]]
+name = "profile"
+source = "deepseek-flash.toml in this folder: DeepSeek's deepseek-flash at the effort Halter sends by default"
+pin = "notes.md records the model id DeepSeek reports"
+
+[[inputs]]
+name = "machine"
+source = "The owner's Mac, running: cd python && uv run halter-file-questions --experiment ../experiments/2026-12-24-thirty-questions-about-files --with-view NEW-BUILD --before-view OLD-BUILD --out NEW-FOLDER, a folder in no Git repository. No other copy of this folder is on the machine while it runs"
+pin = "notes.md records the system's version and whether pdftotext and python3 are installed"
