@@ -14,6 +14,7 @@ use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::sandbox::stand_in::StandInLock;
 use uuid::Uuid;
 
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::halter_home::{halter_home, profile_path, sessions_dir};
 use crate::os_sandbox::{
@@ -84,6 +85,8 @@ impl ReviewPlace {
             profile: &self.profile,
             workspace_access: WorkspaceAccess::Writable,
             may_have_skills: false,
+            // A review shows nothing of what a command answers, so nothing is hidden for it.
+            credentials: &Credentials::default(),
         };
         session_sandbox(&places, &self.policy, &[])
     }
