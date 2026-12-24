@@ -244,6 +244,12 @@ async fn what_a_job_asks_its_proxy_for_is_counted_for_the_job_alone() {
 
     let (asked, quiet) = tokio::join!(run(&mut first, ask), run(&mut second, "true"));
 
+    let told = asked.output.split("\nasked\n").nth(1);
+    assert!(
+        told.is_some_and(|line| line.contains("uploads.example") && !line.starts_with('\n')),
+        "{}",
+        asked.output
+    );
     let network = asked.network.expect("the job asked for a host");
     assert_eq!(network.refused.len(), 1);
     assert_eq!(network.refused[0].host, "uploads.example");

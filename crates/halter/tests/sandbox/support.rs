@@ -198,6 +198,17 @@ pub(crate) async fn run(shell: &mut Shell, command: &str) -> ShellRun {
     within_3_seconds(shell.run(command, 1, LIMIT, &clock(), pending(), unwatched())).await
 }
 
+/// A command that says "shown" for each way macOS has to tell what the process numbered `process`
+/// started with, its arguments and its environment, when `text` is in there.
+#[cfg(target_os = "macos")]
+pub(crate) fn look_for_in_the_start_of(text: &str, process: &str) -> String {
+    // System call 202 is sysctl, and 38 and 49 are its two numbers for this. The system's own perl
+    // can make system calls, and one from Homebrew can't.
+    format!(
+        r#"/usr/bin/perl -e 'for my $number (38, 49) {{ my $said = "\0" x 1048576; my $size = pack("Q", 1048576); my $asked = pack("i3", 1, $number, $ARGV[1]); my $failed = syscall(202, $asked, 3, $said, $size, 0, 0); print "shown\n" if !$failed && index($said, $ARGV[0]) >= 0 }}' {text} {process}"#
+    )
+}
+
 /// Runs `command` without and then with the sandbox, and returns both outputs. The command
 /// must succeed without the sandbox, so the check means something.
 pub(crate) async fn without_and_with(scratch: &Scratch, command: &str) -> ShellRun {

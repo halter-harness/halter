@@ -197,6 +197,26 @@ mod tests {
     }
 
     #[test]
+    fn a_link_on_the_way_to_a_hidden_path_stays_a_link() {
+        let home = Scratch::new("link");
+        fs::create_dir_all(home.0.join("dotfiles/config/gh")).unwrap();
+        symlink("dotfiles/config", home.0.join(".config")).unwrap();
+        let rules = home.hiding(&[".config/gh", "dotfiles/config/gh"]);
+
+        let folder = without_hidden(&home.0, &rules).unwrap();
+
+        assert_eq!(
+            mounts(&home.0, &folder),
+            [
+                "--symlink dotfiles/config ~/.config",
+                "--tmpfs ~",
+                "--tmpfs ~/dotfiles",
+                "--tmpfs ~/dotfiles/config",
+            ]
+        );
+    }
+
+    #[test]
     fn what_is_hidden_in_a_folder_that_is_shown_is_not_left_out() {
         let home = Scratch::new("shown");
         let rules = home.hiding(&["work/.env", ".halter/outputs/key", ".halter", "/etc/key"]);
