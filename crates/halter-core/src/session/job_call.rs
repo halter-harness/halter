@@ -21,7 +21,7 @@ use crate::job_texts::{
     JobState, Returned, named, not_paused_text, on_a_new_line, output_from_before, output_text,
     paused_line, saved_in, state_text, still_running,
 };
-use crate::jobs::job_output_file;
+use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about, refused_hosts_line};
 use crate::sha256::sha256_hex;
@@ -399,16 +399,28 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Stops everything in the running jobs, so that none of them changes a file under the command of
-    /// `call_id`. [`Session::let_jobs_go_on`] ends that. Returns false when a job was in the way:
-    /// then the call has its result, and its command must not run.
-    pub(super) async fn pause_jobs_for(&mut self, call_id: &str) -> Result<bool, SessionError> {
-        let Err(job) = self.inbox.jobs.pause().await else {
-            return Ok(true);
+    /// `call_id`. [`Session::let_jobs_go_on`] ends that. Breaks with how the prompt goes on when a
+    /// job was in the way or the user stopped the prompt meanwhile: then the call has its result,
+    /// and its command must not run.
+    pub(super) async fn pause_jobs_for(
+        &mut self,
+        call_id: &str,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        let paused = self.inbox.jobs.pause().await;
+        // A pause can take seconds, in which nobody looked at what the user sent.
+        self.write_arrived().await?;
+        if self.inbox.take_cancel() {
+            self.let_jobs_go_on();
+            let over = self.end_before(call_id.to_owned(), EndReason::Cancelled);
+            return Ok(ControlFlow::Break(over.await?));
+        }
+        let Err(NotPaused { job, obstacle }) = paused else {
+            return Ok(ControlFlow::Continue(()));
         };
-        let text = not_paused_text(&self.state_of(job).0);
+        let text = not_paused_text(&self.state_of(job).0, obstacle);
         self.write(finished(call_id.to_owned(), ToolStatus::Failed, text))
             .await?;
-        Ok(false)
+        Ok(ControlFlow::Break(None))
     }
 
     /// Lets the jobs go on that were paused for a command, and returns the line about them for its

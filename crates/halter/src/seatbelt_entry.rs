@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitCode};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use halter_core::sandbox::entry_status::{EntryReport, EntryStatus, STARTED_LINE};
 use nix::errno::Errno;
@@ -22,7 +22,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getppid};
 
 use crate::inherited_files::take_status_pipe;
-use crate::sandbox_pause::{PauseNumbers, PausePipes};
+use crate::sandbox_pause::{PauseNumbers, PausePipes, Pausing};
 
 /// The exit status when the command could not run. bash uses 126 and 127 for its own.
 const COULD_NOT_RUN: u8 = 125;
@@ -34,6 +34,9 @@ const MOST_ROUNDS: usize = 100;
 /// How long a process in the middle of starting a program is given to finish, so the last
 /// kill reaches it. Starting a program takes a few milliseconds.
 const STARTING_PAUSE: Duration = Duration::from_millis(50);
+
+/// How long the end of a pause may take to arrive after a stop that was asked for after it.
+const PAUSE_ENDS: Duration = Duration::from_millis(100);
 
 /// Runs bash with `bash_arguments`, writes how it ended on the status pipe, then ends every
 /// process left in the sandbox and exits as bash did, if the last kill has not ended this
@@ -137,7 +140,8 @@ fn run(
         .args(bash_arguments)
         .spawn()
         .map_err(|error| format!("cannot start bash: {error}"))?;
-    thread::spawn(move || stop_when_asked(stop, grace));
+    let pausing = pause.as_ref().map(PausePipes::pausing);
+    thread::spawn(move || stop_when_asked(stop, grace, pausing.as_ref()));
     if let Some(pause) = pause {
         thread::spawn(move || pause.serve());
     }
@@ -166,11 +170,18 @@ fn check_signals_stay_inside() -> Result<(), String> {
     }
 }
 
-/// Waits for SIGTERM, then stops every process in the sandbox.
+/// Waits for SIGTERM, then stops every process in the sandbox. Those that are paused end without
+/// running again.
 ///
 /// This process exits as soon as bash has ended, which ends this thread with it.
-fn stop_when_asked(stop: StopSignal, grace: Duration) {
+fn stop_when_asked(stop: StopSignal, grace: Duration, pausing: Option<&Pausing>) {
     if !stop.wait() {
+        return;
+    }
+    if let Some(pausing) = pausing
+        && !ends_soon(pausing)
+    {
+        kill_everything();
         return;
     }
     signal_everything(Signal::SIGTERM);
@@ -195,11 +206,30 @@ pub(crate) fn end_everything() {
     signal_everything(Signal::SIGCONT);
     // This runs in its own process, outside the clock Halter passes around.
     thread::sleep(STARTING_PAUSE);
+    kill_everything();
+}
+
+/// Kills every process in the sandbox. On macOS that is this one too, so this may not return.
+fn kill_everything() {
     for _ in 0..MOST_ROUNDS {
         if !signal_everything(Signal::SIGKILL) {
             return;
         }
     }
+}
+
+/// Whether no pause is on, or the one that is ends within [`PAUSE_ENDS`]. Halter ends a pause just
+/// before it asks for a stop that the paused processes are to hear of, and the two come on
+/// different ways.
+fn ends_soon(pausing: &Pausing) -> bool {
+    let end = Instant::now() + PAUSE_ENDS;
+    while pausing.is_on() {
+        if Instant::now() >= end {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    true
 }
 
 /// Sends `signal` to every process in the sandbox, this one too on macOS, and says whether any

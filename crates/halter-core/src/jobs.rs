@@ -105,6 +105,24 @@ impl fmt::Display for TooManyJobs {
 
 impl std::error::Error for TooManyJobs {}
 
+/// Why a job could not be paused. No job is paused then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotPaused {
+    /// The number of the job in the way.
+    pub job: u32,
+    /// What was in the way.
+    pub obstacle: Obstacle,
+}
+
+/// What kept a job from being paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    /// A process in it did not stop in time.
+    TooSlow,
+    /// The system lets nobody hold a process in it still, so trying again is of no use.
+    CannotBeHeld,
+}
+
 impl RunningJob {
     /// Lets it go on if it is paused.
     fn go_on(&mut self) {
@@ -243,8 +261,8 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     ///
     /// # Errors
     ///
-    /// Fails with the number of the job in the way, and then every job goes on.
-    pub async fn pause(&mut self) -> Result<Vec<u32>, u32> {
+    /// Fails when a job is in the way, and then every job goes on.
+    pub async fn pause(&mut self) -> Result<Vec<u32>, NotPaused> {
         let jobs: Vec<u32> = self.running().collect();
         for running in self.running.values_mut() {
             running.is_paused = true;
@@ -254,9 +272,12 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         let clock = self.clock.clone();
         let mut time = pin!(clock.sleep(PAUSE_LIMIT + ANSWER_TIME));
         for job in &jobs {
-            if !self.is_paused_in(*job, &mut time).await {
+            if let Err(obstacle) = self.is_paused_in(*job, &mut time).await {
                 self.go_on();
-                return Err(*job);
+                return Err(NotPaused {
+                    job: *job,
+                    obstacle,
+                });
             }
         }
         // One that ended meanwhile is no longer there to pause.
@@ -264,15 +285,15 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     }
 
     /// Waits until the job with the number `job`, which was asked to pause, has done so or has
-    /// ended. Returns false when it does neither before `time` is up.
+    /// ended. Fails when it does neither before `time` is up.
     async fn is_paused_in(
         &mut self,
         job: u32,
         time: &mut (impl Future<Output = ()> + Unpin),
-    ) -> bool {
+    ) -> Result<(), Obstacle> {
         while let Some(running) = self.running.get_mut(&job) {
             let Some(line) = &mut running.pause else {
-                return false;
+                return Err(Obstacle::TooSlow);
             };
             let answer = tokio::select! {
                 biased;
@@ -280,18 +301,19 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 () = &mut *time => {
                     // Its answer may still come. Closing the line lets everything in it go on.
                     running.pause = None;
-                    return false;
+                    return Err(Obstacle::TooSlow);
                 }
             };
             match answer {
-                Some(PauseAnswer::Paused) => return true,
-                Some(PauseAnswer::NotPaused) => return false,
+                Some(PauseAnswer::Paused) => return Ok(()),
+                Some(PauseAnswer::NotPaused) => return Err(Obstacle::TooSlow),
+                Some(PauseAnswer::CannotBeHeld) => return Err(Obstacle::CannotBeHeld),
                 // The program inside has ended, and the job ends with it.
                 None => {
                     let joined = tokio::select! {
                         biased;
                         joined = self.tasks.join_next() => joined,
-                        () = &mut *time => return false,
+                        () = &mut *time => return Err(Obstacle::TooSlow),
                     };
                     if let Some(joined) = joined {
                         let ended = self.ended(joined);
@@ -300,7 +322,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 }
             }
         }
-        true
+        Ok(())
     }
 
     /// Lets every paused job go on.

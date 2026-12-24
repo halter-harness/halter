@@ -1994,8 +1994,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         // From here until the command has ended, no job may change a file that somebody looked at
         // or that a command with a credential reads. Under `allow` nobody looked.
         let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
-        if (was_judged || !grants.is_empty()) && !self.pause_jobs_for(call_id).await? {
-            return Ok(ControlFlow::Break(None));
+        if was_judged || !grants.is_empty() {
+            let paused = self.pause_jobs_for(call_id).await?;
+            if let ControlFlow::Break(over) = paused {
+                return Ok(ControlFlow::Break(over));
+            }
         }
         // An answer covers the script files as the question showed them, so each is
         // read again just before the call starts.

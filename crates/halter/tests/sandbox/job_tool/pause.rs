@@ -201,6 +201,34 @@ fn signal_all(signal: &str, word: &str) {
 }
 
 #[tokio::test]
+async fn a_cancel_during_the_pause_keeps_the_command_from_running() {
+    let scratch = Scratch::new();
+    // The word is in the command lines of the job's own processes and of no other test's.
+    let word = format!("slow-{}", std::process::id());
+    let command = format!("echo up; while :; do echo {word} >> log; done");
+    let replies = vec![start_job(&command), shell("echo deploy; touch ran")];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    open.line(|entry| matches!(entry, Entry::ApprovalRequested { .. }))
+        .await;
+    // Nothing in the job can answer until it is woken.
+    signal_all("-STOP", &word);
+    let call_id = "call_1".to_owned();
+    let decision = Decision::Allowed;
+    send(&open.session, Command::Decide { call_id, decision }).await;
+    within_3_seconds(open.clock.sleep_begins(Duration::from_secs(3))).await;
+    send(&open.session, Command::Cancel).await;
+    signal_all("-CONT", &word);
+    assert_eq!(open.end().await, EndReason::Cancelled);
+    writes_on(&scratch).await;
+    open.close().await;
+
+    assert_eq!(results(&scratch)[1].0, ToolStatus::NotRun);
+    assert!(!scratch.0.join("work/ran").exists());
+}
+
+#[tokio::test]
 async fn an_allowed_command_does_not_run_when_a_job_cannot_be_paused() {
     let scratch = Scratch::new();
     // The word is in the command lines of the job's own processes and of no other test's.

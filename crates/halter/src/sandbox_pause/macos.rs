@@ -1,11 +1,13 @@
 //! The processes of a macOS sandbox, found by asking for each number a process can have.
 
+use std::io;
+
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use proc_pidinfo::{ProcBSDShortInfo, proc_pidinfo};
 
-use super::{Other, State, signal};
+use super::{Kept, Other, State, signal};
 
 /// The highest number macOS gives a process.
 const LAST_PID: i32 = 99_999;
@@ -17,9 +19,13 @@ const STOPPED: u32 = 4;
 ///
 /// The sandbox lets this process signal only those in the same one, so a process that takes a signal
 /// is one of them. The system's list of all processes stays closed to it.
-pub(super) fn others() -> Vec<Other> {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "on Linux the list can fail to be read, and both have one caller"
+)]
+pub(super) fn others() -> io::Result<Vec<Other>> {
     let me = Pid::this();
-    (1..=LAST_PID)
+    let others = (1..=LAST_PID)
         .map(Pid::from_raw)
         .filter(|&pid| pid != me && kill(pid, None).is_ok())
         .filter_map(|pid| {
@@ -28,7 +34,8 @@ pub(super) fn others() -> Vec<Other> {
                 state: state_of(pid)?,
             })
         })
-        .collect()
+        .collect();
+    Ok(others)
 }
 
 /// Stops each of `seen` that runs. One signal to all of them would stop this process too.
@@ -44,17 +51,24 @@ pub(super) fn stop_all(seen: &[Other]) {
 pub(super) struct Holds;
 
 impl Holds {
-    /// Returns true, as every process stays stopped without this.
+    /// They are all kept, as every process stays stopped without this.
     #[expect(
         clippy::unused_self,
         reason = "on Linux it notes what it holds, and both have one caller"
     )]
-    pub(super) fn keep_stopped(&mut self, _stopped: &[Other]) -> bool {
-        true
+    pub(super) fn keep_stopped(&mut self, _stopped: &[Other]) -> Kept {
+        Kept::All
     }
 
     /// Does nothing.
-    pub(super) fn end(self) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "on Linux it lets go of what it holds, and both have one caller"
+    )]
+    pub(super) fn let_go(&mut self) {}
+
+    /// Does nothing.
+    pub(super) fn let_go_of_the_rest(self) {}
 }
 
 /// What the process `pid` does, or none when it has ended and nobody has asked how.

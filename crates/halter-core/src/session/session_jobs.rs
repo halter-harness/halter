@@ -12,7 +12,7 @@ use crate::event::{Entry, Guard, Line};
 use crate::grant::Mask;
 use crate::job_ending::JobEnding;
 use crate::job_texts::Part;
-use crate::jobs::{EndedJob, Jobs, TooManyJobs};
+use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::tool::job_output::{Found, JobOutput, Unseen};
@@ -114,7 +114,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
 
     /// Stops everything in every running job until [`SessionJobs::go_on`]. Fails with the job in the
     /// way, and then every job goes on.
-    pub(super) async fn pause(&mut self) -> Result<(), u32> {
+    pub(super) async fn pause(&mut self) -> Result<(), NotPaused> {
         self.jobs.pause().await.map(|_| ())
     }
 

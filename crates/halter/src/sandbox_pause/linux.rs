@@ -4,38 +4,47 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::thread;
 
 use nix::errno::Errno;
 use nix::sys::ptrace;
 use nix::sys::signal::Signal;
 use nix::unistd::Pid;
 
-use super::{Other, State, signal};
+use super::{BETWEEN_LOOKS, EVERY_PROCESS, Kept, Other, State, signal};
 
 /// bubblewrap's first process inside a sandbox. It runs nothing of the command's, and no signal from
 /// inside stops it.
 const FIRST_IN_SANDBOX: i32 = 1;
 
-/// Every process in the sandbox that has not ended, but this one and bubblewrap's first.
-pub(super) fn others() -> Vec<Other> {
+/// Every process in the sandbox that has not ended, but this one and bubblewrap's first. Fails when
+/// the list can't be read, as when a program in the sandbox has used up what this process can open.
+pub(super) fn others() -> io::Result<Vec<Other>> {
     let me = Pid::this();
-    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
-    entries
-        .filter_map(|entry| {
-            let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?);
-            if pid == me || pid.as_raw() == FIRST_IN_SANDBOX {
-                return None;
-            }
-            let state = state_of(&entry.path().join("task"))?;
-            Some(Other { pid, state })
-        })
-        .collect()
+    let mut others = Vec::new();
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
+        let number = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok());
+        let Some(pid) = number.map(Pid::from_raw) else {
+            continue;
+        };
+        if pid == me || pid.as_raw() == FIRST_IN_SANDBOX {
+            continue;
+        }
+        if let Some(state) = state_of(&entry.path().join("task")) {
+            others.push(Other { pid, state });
+        }
+    }
+    Ok(others)
 }
 
 /// Stops all of them with one signal, which the kernel sends to every process at once. So one that
 /// starts others without end can't outrun it.
 pub(super) fn stop_all(_seen: &[Other]) {
-    signal(Pid::from_raw(-1), Signal::SIGSTOP);
+    signal(EVERY_PROCESS, Signal::SIGSTOP);
 }
 
 /// The threads that this one holds as a debugger does.
@@ -46,33 +55,64 @@ pub(super) fn stop_all(_seen: &[Other]) {
 pub(super) struct Holds(BTreeSet<i32>);
 
 impl Holds {
-    /// Holds each thread of `stopped` that nothing holds yet. Returns true when there was none.
+    /// Holds each thread of `stopped` that nothing holds yet. They are all kept when there was none.
     ///
-    /// A program that hides from debuggers can't be held, so this never returns true for it.
-    pub(super) fn keep_stopped(&mut self, stopped: &[Other]) -> bool {
-        let mut all_were_held = true;
+    /// The system refuses it for a program that hides from debuggers, and on some machines for every
+    /// program.
+    pub(super) fn keep_stopped(&mut self, stopped: &[Other]) -> Kept {
+        let mut kept = Kept::All;
         for other in stopped.iter().filter(|other| other.state != State::Held) {
-            all_were_held = false;
+            if matches!(kept, Kept::All) {
+                kept = Kept::NotYet;
+            }
             let tasks = fs::read_dir(format!("/proc/{}/task", other.pid));
             for task in tasks.into_iter().flatten().flatten() {
                 let number = task.file_name().to_str().and_then(|name| name.parse().ok());
-                // It fails for a thread that a debugger in the sandbox holds, or that has ended.
-                if let Some(thread) = number
-                    && ptrace::seize(Pid::from_raw(thread), ptrace::Options::empty()).is_ok()
-                {
-                    self.0.insert(thread);
+                let Some(thread) = number else {
+                    continue;
+                };
+                match ptrace::seize(Pid::from_raw(thread), ptrace::Options::empty()) {
+                    Ok(()) => {
+                        self.0.insert(thread);
+                    }
+                    // It is held already when a thread beside it was not.
+                    Err(Errno::EPERM) if self.0.contains(&thread) => {}
+                    Err(Errno::EPERM | Errno::ENOSYS) => kept = Kept::Refused,
+                    // It has ended.
+                    Err(_) => {}
                 }
             }
         }
-        all_were_held
+        kept
     }
 
-    /// Lets go of the threads. Each is then as the signals since have left it.
-    pub(super) fn end(self) {
-        for thread in self.0 {
-            // It fails only for a thread that was killed meanwhile.
-            let _ = ptrace::detach(Pid::from_raw(thread), None);
+    /// Lets go of the threads that are stopped. Each is then as the signals since have left it.
+    pub(super) fn let_go(&mut self) {
+        self.0.retain(|&thread| {
+            let thread = Pid::from_raw(thread);
+            // One that was woken just before it was held runs, and only a stopped one can be let go
+            // of. Asked for a stop, it makes one soon. If that fails too, it has ended.
+            ptrace::detach(thread, None).is_err() && ptrace::interrupt(thread).is_ok()
+        });
+    }
+
+    /// Lets go of the others, once each has stopped or ended. A thread that is held by nobody's wish
+    /// would stand still for good at its next signal.
+    pub(super) fn let_go_of_the_rest(mut self) {
+        while !self.0.is_empty() {
+            self.0.retain(|&thread| {
+                ptrace::detach(Pid::from_raw(thread), None).is_err() && !thread_has_ended(thread)
+            });
+            thread::sleep(BETWEEN_LOOKS);
         }
+    }
+}
+
+/// Whether the thread with this number has ended, as far as anybody can tell.
+fn thread_has_ended(thread: i32) -> bool {
+    match fs::read_to_string(format!("/proc/{thread}/stat")) {
+        Ok(stat) => thread_state(&stat).is_none(),
+        Err(error) => has_ended(&error),
     }
 }
 

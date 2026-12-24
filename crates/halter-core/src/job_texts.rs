@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::cut_text::one_line;
 use crate::duration_words::duration;
 use crate::job_ending::JobEnding;
+use crate::jobs::Obstacle;
 use crate::tool::job_file::{SavedOutput, job_file, older_job_file};
 use crate::tool::job_output::{Incomplete, Unseen};
 
@@ -55,6 +56,11 @@ pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs whil
 
 /// How much of a command names a job.
 const NAME_CHARS: usize = 80;
+
+/// The same when the system lets nobody hold a process of that job still.
+pub(crate) const CANNOT_BE_PAUSED_TEXT: &str = "Halter pauses the background jobs while this \
+    command runs, and {job} has a process that this system lets nobody hold still. So the command \
+    did not run, and every job runs on. Stop that job first.";
 
 /// How much of the words about its end the line about a job holds.
 const ENDED_CHARS: usize = 1_000;
@@ -107,9 +113,13 @@ pub(crate) fn paused_line(jobs: &[String]) -> String {
     PAUSED_LINE.replace("{jobs}", &jobs.join(" and "))
 }
 
-/// [`NOT_PAUSED_TEXT`] for the job with this name.
-pub(crate) fn not_paused_text(job: &str) -> String {
-    NOT_PAUSED_TEXT.replace("{job}", job)
+/// What the model reads when the job with this name could not be paused.
+pub(crate) fn not_paused_text(job: &str, obstacle: Obstacle) -> String {
+    let text = match obstacle {
+        Obstacle::TooSlow => NOT_PAUSED_TEXT,
+        Obstacle::CannotBeHeld => CANNOT_BE_PAUSED_TEXT,
+    };
+    text.replace("{job}", job)
 }
 
 /// Where a job stands when a call about it returns.
@@ -264,6 +274,16 @@ mod tests {
             ended_line(3, "echo {ended} {job}", &ending, Some(1000)),
             "Halter: job 3 (echo {ended} {job}) was stopped by the user after 1s."
         );
+    }
+
+    #[test]
+    fn a_job_that_could_not_be_paused_is_named_with_what_was_in_the_way() {
+        let slow = not_paused_text("job 2 (make)", Obstacle::TooSlow);
+        assert!(slow.contains("and job 2 (make) did not stop within 2 seconds."));
+        assert!(slow.ends_with("Stop that job first, or try again."));
+        let refused = not_paused_text("job 2 (make)", Obstacle::CannotBeHeld);
+        assert!(refused.contains("and job 2 (make) has a process that this system lets nobody"));
+        assert!(refused.ends_with("Stop that job first."));
     }
 
     #[test]

@@ -6,6 +6,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +27,9 @@ mod macos;
 use linux::{Holds, others, stop_all};
 #[cfg(target_os = "macos")]
 use macos::{Holds, others, stop_all};
+
+/// What stands for every process a signal can reach.
+const EVERY_PROCESS: Pid = Pid::from_raw(-1);
 
 /// How long to wait between two looks at processes that have not stopped yet.
 const BETWEEN_LOOKS: Duration = Duration::from_millis(1);
@@ -47,6 +52,22 @@ pub(crate) struct PauseNumbers {
 pub(crate) struct PausePipes {
     requests: File,
     answers: File,
+    pausing: Pausing,
+}
+
+/// Whether everything else in the sandbox is stopped now, or is being stopped.
+#[derive(Clone, Default)]
+pub(crate) struct Pausing(Arc<AtomicBool>);
+
+impl Pausing {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_on(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn set(&self, is_on: bool) {
+        self.0.store(is_on, Ordering::SeqCst);
+    }
 }
 
 impl PauseNumbers {
@@ -60,6 +81,7 @@ impl PauseNumbers {
         Ok(Some(PausePipes {
             requests: take_pipe(requests, OpenOptions::new().read(true))?,
             answers: take_pipe(answers, OpenOptions::new().write(true))?,
+            pausing: Pausing::default(),
         }))
     }
 }
@@ -70,6 +92,12 @@ impl PausePipes {
         [self.requests.as_raw_fd(), self.answers.as_raw_fd()]
     }
 
+    /// Where to see whether a pause is on.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn pausing(&self) -> Pausing {
+        self.pausing.clone()
+    }
+
     /// Does what Halter asks for over the pipes until it closes them. Then everything goes on.
     pub(crate) fn serve(mut self) {
         let mut pause: Option<Pause> = None;
@@ -78,16 +106,25 @@ impl PausePipes {
             match request[0] {
                 PAUSE => {
                     pause.take().into_iter().for_each(Pause::end);
-                    pause = Pause::begin();
-                    let answer = match pause {
-                        Some(_) => PauseAnswer::Paused,
-                        None => PauseAnswer::NotPaused,
+                    self.pausing.set(true);
+                    let answer = match Pause::begin() {
+                        Ok(begun) => {
+                            pause = Some(begun);
+                            PauseAnswer::Paused
+                        }
+                        Err(why_not) => {
+                            self.pausing.set(false);
+                            why_not
+                        }
                     };
                     if self.answers.write_all(&[answer.byte()]).is_err() {
                         break;
                     }
                 }
-                GO_ON => pause.take().into_iter().for_each(Pause::end),
+                GO_ON => {
+                    pause.take().into_iter().for_each(Pause::end);
+                    self.pausing.set(false);
+                }
                 _ => {}
             }
         }
@@ -103,11 +140,13 @@ struct Pause {
 }
 
 impl Pause {
-    /// Stops every other process, or gives none when one did not stop in time. Then all go on.
-    fn begin() -> Option<Pause> {
+    /// Stops every other process, or fails with the answer for Halter when one did not stop in time
+    /// or can't be held. Then all go on.
+    fn begin() -> Result<Pause, PauseAnswer> {
         // This runs in its own process, outside the clock Halter passes around.
         let end = Instant::now() + PAUSE_LIMIT;
-        let stopped = others()
+        let seen = others().map_err(|_| PauseAnswer::NotPaused)?;
+        let stopped = seen
             .into_iter()
             .filter(|other| other.state == State::Stopped);
         let stopped_before: Vec<Pid> = stopped.map(|other| other.pid).collect();
@@ -117,49 +156,86 @@ impl Pause {
                 stopped_before: stopped_before.clone(),
                 holds: Holds::default(),
             };
-            if pause.stops_everything(end.min(Instant::now() + time)) {
-                return Some(pause);
+            let stopped = pause.stop_everything(end.min(Instant::now() + time));
+            if stopped == PauseAnswer::Paused {
+                return Ok(pause);
+            }
+            pause.end();
+            if stopped == PauseAnswer::CannotBeHeld {
+                return Err(stopped);
             }
             // A process that starts another with `vfork` stops only once that one runs its program,
-            // which it never does when it was stopped first. So they go on before the next try.
-            pause.end();
+            // which it never does when it was stopped first. So they get time to go on before the
+            // next try, and more each time.
+            thread::sleep(time / 4);
             time *= 2;
         }
-        None
+        Err(PauseAnswer::NotPaused)
     }
 
-    /// Stops every other process, and returns whether they all did before `end`.
-    fn stops_everything(&mut self, end: Instant) -> bool {
+    /// Stops every other process, and gives the answer for Halter: whether they all did before
+    /// `end`, or why not.
+    fn stop_everything(&mut self, end: Instant) -> PauseAnswer {
         let mut seen_still = None;
+        let mut answer = PauseAnswer::NotPaused;
         while Instant::now() < end {
-            let now = others();
-            let is_still = if now.iter().any(|other| other.state == State::Running) {
-                stop_all(&now);
-                false
-            } else {
-                self.holds.keep_stopped(&now)
-            };
-            if !is_still {
-                seen_still = None;
-                thread::sleep(BETWEEN_LOOKS);
-            // A process that one of them was starting may have been passed over, so a second look
-            // has to see the same ones.
-            } else if seen_still.replace(now.clone()) == Some(now) {
-                return true;
+            // One that can't be seen may run.
+            let kept = others().map(|now| {
+                if now.iter().any(|other| other.state == State::Running) {
+                    stop_all(&now);
+                    (Kept::NotYet, now)
+                } else {
+                    (self.holds.keep_stopped(&now), now)
+                }
+            });
+            answer = PauseAnswer::NotPaused;
+            match kept {
+                // A process that one of them was starting may have been passed over, so a second
+                // look has to see the same ones.
+                Ok((Kept::All, now)) => {
+                    if seen_still.replace(now.clone()) == Some(now) {
+                        return PauseAnswer::Paused;
+                    }
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                Ok((Kept::Refused, _)) => answer = PauseAnswer::CannotBeHeld,
+                Ok((Kept::NotYet, _)) | Err(_) => {}
             }
+            seen_still = None;
+            thread::sleep(BETWEEN_LOOKS);
         }
-        false
+        answer
     }
 
     /// Lets every other process go on but those that had stopped before.
-    fn end(self) {
-        self.holds.end();
-        for other in others() {
-            if !self.stopped_before.contains(&other.pid) {
-                signal(other.pid, Signal::SIGCONT);
+    fn end(mut self) {
+        self.holds.let_go();
+        if let Ok(others) = others() {
+            for other in others {
+                if !self.stopped_before.contains(&other.pid) {
+                    signal(other.pid, Signal::SIGCONT);
+                }
+            }
+        } else {
+            signal(EVERY_PROCESS, Signal::SIGCONT);
+            for &pid in &self.stopped_before {
+                signal(pid, Signal::SIGSTOP);
             }
         }
+        self.holds.let_go_of_the_rest();
     }
+}
+
+/// Whether nothing can wake the stopped processes.
+enum Kept {
+    /// Nothing can.
+    All,
+    /// Something may still, so they need another look.
+    NotYet,
+    /// The system does not let this process make sure of it.
+    #[cfg(target_os = "linux")]
+    Refused,
 }
 
 /// Another process in the sandbox that has not ended.

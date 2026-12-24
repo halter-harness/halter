@@ -33,6 +33,8 @@ pub enum PauseAnswer {
     Paused,
     /// One of them did not stop in time, and all of them go on.
     NotPaused,
+    /// The system lets nobody hold one of them still, and all of them go on.
+    CannotBeHeld,
 }
 
 impl PauseAnswer {
@@ -41,14 +43,19 @@ impl PauseAnswer {
         match self {
             PauseAnswer::Paused => b'y',
             PauseAnswer::NotPaused => b'n',
+            PauseAnswer::CannotBeHeld => b'h',
         }
     }
 
     /// The answer that `byte` stands for, or none when it stands for none.
     fn read(byte: u8) -> Option<PauseAnswer> {
-        [PauseAnswer::Paused, PauseAnswer::NotPaused]
-            .into_iter()
-            .find(|answer| answer.byte() == byte)
+        [
+            PauseAnswer::Paused,
+            PauseAnswer::NotPaused,
+            PauseAnswer::CannotBeHeld,
+        ]
+        .into_iter()
+        .find(|answer| answer.byte() == byte)
     }
 }
 

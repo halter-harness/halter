@@ -1,6 +1,6 @@
 //! Programs that get in the way of a pause on Linux, by plan or not.
 
-use std::time::Duration;
+use halter_core::jobs::{NotPaused, Obstacle};
 
 use super::Running;
 use crate::support::within_3_seconds;
@@ -9,6 +9,7 @@ use crate::support::within_3_seconds;
 struct Calls {
     clone: u32,
     prctl: u32,
+    prlimit: u32,
     ptrace: u32,
     timer_create: u32,
     timer_settime: u32,
@@ -19,6 +20,7 @@ struct Calls {
 const CALLS: Calls = Calls {
     clone: 56,
     prctl: 157,
+    prlimit: 302,
     ptrace: 101,
     timer_create: 222,
     timer_settime: 223,
@@ -28,6 +30,7 @@ const CALLS: Calls = Calls {
 const CALLS: Calls = Calls {
     clone: 220,
     prctl: 167,
+    prlimit: 261,
     ptrace: 117,
     timer_create: 107,
     timer_settime: 110,
@@ -47,7 +50,7 @@ fn perl(program: &str) -> String {
 async fn stands_still_in_each_pause(running: &mut Running, file: &str) {
     for _ in 0..3 {
         assert_eq!(within_3_seconds(running.jobs.pause()).await, Ok(vec![1]));
-        running.none_grows(&[file]).await;
+        running.none_grows(&[file]);
         running.jobs.go_on();
         running.all_grow(&[file]).await;
     }
@@ -72,6 +75,63 @@ async fn a_process_that_has_the_kernel_wake_it_stands_still_during_a_pause() {
     ));
     let mut running = Running::new(&[&program], &["woken"]).await;
     stands_still_in_each_pause(&mut running, "woken").await;
+}
+
+#[tokio::test]
+async fn a_process_that_was_held_as_it_woke_goes_on_after_the_pause() {
+    let Calls {
+        timer_create,
+        timer_settime,
+        ..
+    } = CALLS;
+    // Each is woken every 50 microseconds, so some run again before they are held.
+    let program = perl(&format!(
+        "fork for 1..3; $SIG{{CONT}} = sub {{}}; \
+         my $event = pack(\"x8 l l x48\", SIGCONT, 0); my $timer = pack(\"q\", 0); \
+         syscall({timer_create}, 1, $event, $timer) == 0 or die; \
+         my $times = pack(\"q4\", 0, 50000, 0, 50000); \
+         syscall({timer_settime}, unpack(\"q\", $timer), 0, $times, 0) == 0 or die; \
+         my $file = \"woken$$\"; note($file) while 1"
+    ));
+    let mut running = Running::new(&[&program], &[]).await;
+    let work = running.place.path("work");
+    let woken = || -> Vec<String> {
+        let files = std::fs::read_dir(&work).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with("woken")).collect()
+    };
+    within_3_seconds(async {
+        while woken().len() < 8 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let files = woken();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    for _ in 0..5 {
+        // It may take too long, and then all of them go on too.
+        let _ = within_3_seconds(running.jobs.pause()).await;
+        running.jobs.go_on();
+        running.all_grow(&files).await;
+    }
+    within_3_seconds(running.jobs.close()).await;
+}
+
+#[tokio::test]
+async fn a_job_that_blinds_the_program_that_pauses_it_is_not_taken_for_paused() {
+    let prlimit = CALLS.prlimit;
+    // The program that pauses started bash, which became this one. From now on it can open no file.
+    let program = perl(&format!(
+        "my $none = pack(\"Q2\", 0, 0); \
+         syscall({prlimit}, getppid(), 7, $none, 0) == 0 or die; \
+         note(\"other\") while 1"
+    ));
+    let mut running = Running::new(&[&program], &["other"]).await;
+    let paused = within_3_seconds(running.jobs.pause()).await;
+    let obstacle = Obstacle::TooSlow;
+    assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
+    running.all_grow(&["other"]).await;
+    within_3_seconds(running.jobs.close()).await;
 }
 
 #[tokio::test]
@@ -114,21 +174,12 @@ async fn a_pause_fails_for_a_process_that_hides_from_debuggers() {
     let prctl = CALLS.prctl;
     let program = perl(&format!(
         "syscall({prctl}, 4, 0, 0, 0, 0) == 0 or die; \
-         $SIG{{CONT}} = sub {{ note(\"went_on\") }}; note(\"other\") while 1"
+         note(\"other\") while 1"
     ));
     let mut running = Running::new(&[&program], &["other"]).await;
-    let (time, size) = (running.clock.clone(), running.size("went_on"));
-    let file = running.file("went_on");
-
-    let paused = tokio::join!(running.jobs.pause(), async {
-        // It was stopped and let go on, so the first try is over.
-        while std::fs::metadata(&file).map_or(0, |file| file.len()) == size {
-            tokio::task::yield_now().await;
-        }
-        time.advance_through_sleep(Duration::from_secs(3)).await;
-    });
-
-    assert_eq!(paused.0, Err(1));
+    let paused = within_3_seconds(running.jobs.pause()).await;
+    let obstacle = Obstacle::CannotBeHeld;
+    assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
     running.all_grow(&["other"]).await;
     within_3_seconds(running.jobs.close()).await;
 }

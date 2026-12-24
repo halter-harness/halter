@@ -1,6 +1,7 @@
 //! Whether everything in a job's sandbox stops when Halter pauses the job, and goes on after it.
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -8,7 +9,7 @@ use halter_core::clock::ManualClock;
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::Jobs;
 
-use super::numbered_job_shell;
+use super::{LOOK_PAUSE, numbered_job_shell};
 use crate::server::Place;
 use crate::support::{clock, within_3_seconds};
 
@@ -27,10 +28,6 @@ const LOOK_ON: &str = "for i in $(seq 30); do /bin/sh -c :; done";
 struct Running {
     place: Place,
     jobs: Jobs<ManualClock>,
-    #[cfg_attr(
-        target_os = "macos",
-        expect(dead_code, reason = "only tests for Linux turn it")
-    )]
     clock: ManualClock,
 }
 
@@ -73,7 +70,7 @@ impl Running {
     }
 
     /// Checks that nothing is written to `files` for a while.
-    async fn none_grows(&self, files: &[&str]) {
+    fn none_grows(&self, files: &[&str]) {
         let sizes = || -> Vec<u64> { files.iter().map(|name| self.size(name)).collect() };
         let before = sizes();
         let looked = Command::new("/bin/sh").args(["-c", LOOK_ON]).status();
@@ -94,7 +91,7 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
     for _ in 0..3 {
         assert_eq!(within_3_seconds(running.jobs.pause()).await, Ok(vec![1, 2]));
         assert_eq!(running.jobs.paused().collect::<Vec<_>>(), [1, 2]);
-        running.none_grows(&files).await;
+        running.none_grows(&files);
         running.jobs.go_on();
         assert_eq!(running.jobs.paused().count(), 0);
         running.all_grow(&files).await;
@@ -112,7 +109,7 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
     within_3_seconds(running.jobs.pause()).await.unwrap();
     running.jobs.go_on();
     running.all_grow(&["other"]).await;
-    running.none_grows(&["stopped"]).await;
+    running.none_grows(&["stopped"]);
     within_3_seconds(running.jobs.close()).await;
 }
 
@@ -126,6 +123,37 @@ async fn a_paused_job_can_be_stopped() {
 
     assert_eq!(ended.ending, JobEnding::StoppedByUser);
     assert_eq!(running.jobs.pause().await, Ok(Vec::new()));
+}
+
+#[tokio::test]
+async fn a_paused_job_that_has_to_end_does_not_run_again() {
+    let mut place = Place::new();
+    let hidden = place.path("work/.env");
+    fs::write(&hidden, "made up").unwrap();
+    place.policy.hidden = vec![hidden.clone()];
+    let clock = clock();
+    let mut jobs = Jobs::new(place.scratch.outputs(), clock.clone());
+    let command = format!("{WRITES} trap 'echo x > heard' TERM CONT; writes other");
+    let shell = numbered_job_shell(&place, 1);
+    jobs.start(1, command, shell).expect("there is room");
+    let mut running = Running { place, jobs, clock };
+    running.all_grow(&["other"]).await;
+    within_3_seconds(running.jobs.pause()).await.unwrap();
+    let written = running.size("other");
+
+    // The hidden path leads elsewhere now, which the sandbox can't close.
+    fs::write(running.file("another"), "made up too").unwrap();
+    fs::remove_file(&hidden).unwrap();
+    symlink("another", &hidden).unwrap();
+    within_3_seconds(running.clock.advance_through_sleep(LOOK_PAUSE)).await;
+    let ended = within_3_seconds(running.jobs.next_ended()).await.unwrap();
+
+    assert!(
+        matches!(ended.ending, JobEnding::ClosedFileOpened { .. }),
+        "{ended:?}"
+    );
+    assert_eq!(running.size("other"), written);
+    assert!(!running.file("heard").exists());
 }
 
 #[tokio::test]
