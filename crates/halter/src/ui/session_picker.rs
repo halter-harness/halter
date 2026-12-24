@@ -4,7 +4,6 @@
 use std::io;
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use halter_core::clock::Clock;
 use halter_core::session_list::{SessionList, SessionSummary, Standing};
@@ -18,7 +17,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::ui::driver::{FRAME, wait_for_the_terminal};
+use crate::ui::driver::{FRAME, input_came, wait_for_the_terminal};
 use crate::ui::gate_question::{SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{MARGIN, display_width, plain};
@@ -122,7 +121,7 @@ impl Picker {
                 changed = false;
             }
             wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
-            while event::poll(Duration::ZERO)? {
+            while input_came()? {
                 changed = true;
                 if let TerminalEvent::Key(key) = event::read()?
                     && let Some(picked) = self.take_key_at(key, clock.now(), &in_use)
