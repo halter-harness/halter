@@ -69,9 +69,8 @@ async fn a_write_to_the_git_hooks_fails() {
     assert!(!scratch.path("work/.git/hooks/x").exists());
 }
 
-#[tokio::test]
-async fn a_write_to_the_git_settings_of_one_worktree_fails() {
-    let scratch = Scratch::new();
+/// The rules a session in the scratch workspace has.
+fn session_rules(scratch: &Scratch) -> FileRules {
     let halter_home = scratch.path("home/.halter");
     let paths = SessionPaths {
         workspace: scratch.path("work"),
@@ -84,18 +83,44 @@ async fn a_write_to_the_git_settings_of_one_worktree_fails() {
         profile: halter_home.join("profile.toml"),
         halter_home,
     };
+    FileRules::for_session(&paths, &PolicyPaths::default(), WorkspaceAccess::Writable).unwrap()
+}
+
+#[tokio::test]
+async fn a_write_to_the_git_settings_of_one_worktree_fails() {
+    let scratch = Scratch::new();
     let settings = scratch.path("work/.git/config.worktree");
     let plant = "echo '[core] fsmonitor = ./planted' >> .git/config.worktree";
     for before in [None, Some("[core]\n")] {
         if let Some(before) = before {
             fs::write(&settings, before).unwrap();
         }
-        let policy = PolicyPaths::default();
-        let rules = FileRules::for_session(&paths, &policy, WorkspaceAccess::Writable).unwrap();
-        let run = run(&mut scratch.sandboxed_with(&rules), plant).await;
+        let run = run(&mut scratch.sandboxed_with(&session_rules(&scratch)), plant).await;
         assert_ne!(exit_code(&run), 0, "{}", run.output);
         assert_eq!(fs::read_to_string(&settings).ok().as_deref(), before);
     }
+}
+
+#[tokio::test]
+async fn git_works_where_one_worktree_may_have_settings_and_has_none() {
+    let scratch = Scratch::new();
+    let git = scratch.path("work/.git");
+    for folder in ["objects", "refs"] {
+        fs::create_dir(git.join(folder)).unwrap();
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let settings = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n";
+    fs::write(git.join("config"), settings).unwrap();
+    // Git trusts a repository of another user only when it is told to, and the tests can run as
+    // root while the command does not.
+    let command = "git -c safe.directory='*' status --short";
+    let run = run(
+        &mut scratch.sandboxed_with(&session_rules(&scratch)),
+        command,
+    )
+    .await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+    assert!(!git.join("config.worktree").exists());
 }
 
 #[tokio::test]

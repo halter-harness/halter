@@ -19,7 +19,7 @@ use crate::sandbox::stand_in::is_left_stand_in;
 const ALWAYS_PROTECTED: [&str; 7] = [
     ".git/hooks",
     ".git/config",
-    ".git/config.worktree",
+    GIT_WORKTREE_SETTINGS,
     GIT_COMMON_FOLDER_FILE,
     ".git/modules",
     ".git/worktrees",
@@ -30,6 +30,11 @@ const ALWAYS_PROTECTED: [&str; 7] = [
 /// has none, and Git stops working when it is there and empty, so a sandbox keeps it from
 /// being made rather than putting an empty file there.
 pub const GIT_COMMON_FOLDER_FILE: &str = ".git/commondir";
+
+/// The settings of the main worktree alone. Git gives up when they are there and can't be read, as
+/// a device in a bubblewrap sandbox can't, so a missing one is kept from being made by a real empty
+/// file.
+pub(crate) const GIT_WORKTREE_SETTINGS: &str = ".git/config.worktree";
 
 /// The folder in a checkpoint store that the store's own sandbox has as its temporary folder.
 pub(crate) const STORE_TEMPORARY_FOLDER: &str = "temporary";

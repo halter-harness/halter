@@ -211,6 +211,22 @@ pub(crate) fn make_git_folder(git: &Path) -> io::Result<bool> {
     }
 }
 
+/// Makes a stand-in at the missing `path`, for a sandbox in which it has to be a file that can be
+/// read. One that another session's sandbox made meanwhile does as well.
+///
+/// List `path` first, so that it is removed with the others.
+pub(crate) fn make_stand_in(path: &Path) -> io::Result<()> {
+    let made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o444)
+        .open(path);
+    match made {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Removes `path` when it is a stand-in or a `.git` folder with nothing in it, and leaves anything
 /// else alone. A folder a command locked around it is opened to its owner again.
 pub(crate) fn remove_stand_in(path: &Path) {
