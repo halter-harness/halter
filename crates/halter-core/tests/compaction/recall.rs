@@ -75,6 +75,10 @@ fn clock() -> ManualClock {
     ManualClock::new("2027-01-10T09:00:00Z".parse().expect("the time is valid"))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a script holds replies and failures side by side, so a reply comes as a Result"
+)]
 fn reply(blocks: Vec<Block>) -> Result<ModelReply, ModelFailure> {
     let content = ProviderContent {
         provider: halter_core::model::Provider::OpenaiCompatible,
@@ -216,7 +220,7 @@ async fn an_answer_comes_with_its_text_its_calls_and_its_cost() {
         answers.push(answer);
     }
     assert_eq!(answers[0].text.as_deref(), Some("1: B\n2: C"));
-    assert!(answers[0].calls.is_empty());
+    assert_eq!(answers[0].calls, [] as [Value; 0]);
     assert_eq!((answers[0].usage, &answers[0].failure), (USED, &None));
     // 1,000 tokens in at $0.50 and 100 out at $2.00 per million.
     let cost = answers[0].cost_usd.unwrap();
@@ -281,7 +285,7 @@ async fn a_reply_that_takes_over_15_minutes_is_dropped_and_keeps_its_cost() {
     let clock = clock();
     let asked = question();
     let asking = session.ask(&Silent, &clock, &profile, &RecalledView::Whole, &asked);
-    let late = Duration::from_secs(900);
+    let late = Duration::from_mins(15);
     let both = async { tokio::join!(asking, clock.advance_through_sleep(late)) };
     let (answer, ()) = tokio::time::timeout(Duration::from_secs(3), both)
         .await
