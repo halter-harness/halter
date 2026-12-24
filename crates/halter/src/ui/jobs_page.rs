@@ -571,7 +571,9 @@ fn ended(ending: &JobEnding) -> String {
         JobEnding::SessionClosed => "stopped at the close".to_owned(),
         JobEnding::Rewound => "stopped by a rewind".to_owned(),
         JobEnding::DiskLimit => "stopped, disk full".to_owned(),
-        JobEnding::ClosedFileOpened { .. } => "stopped by Halter".to_owned(),
+        JobEnding::ClosedFileOpened { .. } | JobEnding::PausedJobMoved { .. } => {
+            "stopped by Halter".to_owned()
+        }
         JobEnding::FailedToStart { .. } => "did not start".to_owned(),
         JobEnding::CutOff => "cut off".to_owned(),
     }
@@ -667,6 +669,22 @@ mod tests {
             (JobEnding::SessionClosed, "stopped at the close"),
             (JobEnding::Rewound, "stopped by a rewind"),
             (JobEnding::DiskLimit, "stopped, disk full"),
+            (
+                JobEnding::ClosedFileOpened {
+                    path: ".env".to_owned(),
+                },
+                "stopped by Halter",
+            ),
+            (
+                JobEnding::PausedJobMoved { paused_job: 1 },
+                "stopped by Halter",
+            ),
+            (
+                JobEnding::FailedToStart {
+                    reason: "no shell".to_owned(),
+                },
+                "did not start",
+            ),
             (JobEnding::CutOff, "cut off"),
         ] {
             assert_eq!(ended(&ending), words);
