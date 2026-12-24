@@ -37,6 +37,7 @@ from halter_harness.atif_trace import (
     read_record,
     trace_from_record,
 )
+from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
 INSTALL_DIR = "/installed-agent"
 BINARY = f"{INSTALL_DIR}/halter"
@@ -317,9 +318,14 @@ class HalterAgent(BaseInstalledAgent):
         """The traces of the helpers in a session's folder, by the helpers' numbers.
 
         One that can't be made is left out with a warning, so the session keeps its own trace.
+        The task's commands can write in the folder, so a record that links out of it goes too.
         """
         traces = {}
         for path in sorted((session / "helpers").glob("*/record.jsonl")):
+            reason = unreadable_reason(path, session, MOST_RECORD_BYTES)
+            if reason is not None:
+                self.logger.warning("no trace for the helper's record %s: it %s", path, reason)
+                continue
             try:
                 traces[int(path.parent.name)] = trace_from_record(read_record(path))
             except (*NOT_TRACED, ValueError) as error:
