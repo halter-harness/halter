@@ -461,12 +461,18 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         Entry::SessionStarted(manifest) => manifest.checkpoints.is_some(),
         Entry::ToolCallStarted {
             workspace_before, ..
+        }
+        | Entry::CheckStarted {
+            workspace_before, ..
         } => workspace_before.is_some(),
         Entry::ToolCallFinished {
             workspace_after,
             closed_late,
             ..
         } => workspace_after.is_some() || *closed_late,
+        Entry::CheckFinished {
+            workspace_after, ..
+        } => workspace_after.is_some(),
         Entry::SessionResumed { checkpoints, .. } => checkpoints.is_some(),
         // An older build would go on with the model of line 0.
         Entry::SessionChanged(change) => change.profile.is_some(),
@@ -487,6 +493,8 @@ fn oldest_version_with(entry: &Entry) -> u32 {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
         | Entry::PromptEnded { .. } => false,
     };
     if needs_the_checkpoint_format {

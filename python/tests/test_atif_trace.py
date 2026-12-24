@@ -114,6 +114,39 @@ def test_a_guard_message_is_a_user_step_marked_with_its_guard():
     assert sources[at - 1 : at + 2] == ["agent", "user", "agent"]
 
 
+def test_a_compaction_is_a_user_step_with_what_the_model_reads_from_then_on():
+    lines = read_record(RECORD.with_name("long_run_record.jsonl"))
+    compacted = [line for line in lines if line["type"] == "compacted"]
+    steps = trace_from_record(lines)["steps"]
+    at = [index for index, step in enumerate(steps) if "compaction" in step["extra"]]
+    assert [(steps[index]["source"], steps[index]["message"]) for index in at] == [
+        ("user", line["digest"] + "\n" + line["user_words"]) for line in compacted
+    ]
+    assert steps[at[1]]["extra"]["compaction"] == {
+        "because": "too_long",
+        "through_seq": 14,
+        "shortened": compacted[1]["shortened"],
+        "calls": 1,
+        "user_messages": 1,
+        "tokens_before": 101000,
+        "bytes_removed": 120,
+    }
+    # The notes it was made with come right before it.
+    waiting = steps[at[0]]["extra"]["before_this_step"]
+    assert [(line["type"], line["text"][:19]) for line in waiting] == [
+        ("notes_written", "The test wants whol")
+    ]
+
+
+def test_each_run_of_the_check_goes_on_the_step_after_it():
+    lines = read_record(RECORD.with_name("long_run_record.jsonl"))
+    steps = trace_from_record(lines)["steps"]
+    guard = next(step for step in steps if step["extra"].get("guard") == "check")
+    ran = guard["extra"]["before_this_step"]
+    assert [line["type"] for line in ran] == ["check_started", "check_finished"]
+    assert (ran[1]["exit_code"], ran[1]["output"]) == (2, "1 test failed\n")
+
+
 def test_a_prompt_and_a_message_mid_run_are_user_steps():
     users = steps_by_source("user")
     assert [step["message"] for step in users] == [
