@@ -42,10 +42,15 @@ impl ViewInput {
 
     /// What is shown, in words that begin a sentence.
     pub(crate) fn named(&self) -> String {
-        let mut named = self.path.clone();
+        format!("{}{}", self.path, self.part())
+    }
+
+    /// Which page or region is shown, to stand right after the file's name. Empty for all of it.
+    pub(crate) fn part(&self) -> String {
+        let mut part = String::new();
         if let Some(page) = self.page {
             // Writing to a String cannot fail.
-            let _ = write!(named, ", page {page}");
+            let _ = write!(part, ", page {page}");
         }
         if let Some(region) = self.region {
             let Region {
@@ -54,9 +59,9 @@ impl ViewInput {
                 width,
                 height,
             } = region;
-            let _ = write!(named, ", region {x},{y},{width},{height}");
+            let _ = write!(part, ", region {x},{y},{width},{height}");
         }
-        named
+        part
     }
 }
 
