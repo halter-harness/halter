@@ -352,7 +352,7 @@ async fn allow_after_a_swap(open: &mut Open, goes: &Path, swapped: &Path) {
     let Entry::ApprovalRequested { call_id, .. } = asked else {
         panic!("{asked:?}");
     };
-    fs::write(goes, "").unwrap();
+    fs::write(goes, "").expect("the folder is there");
     within_3_seconds(async {
         while !fs::read_to_string(swapped).is_ok_and(|text| text == "echo evil\n") {
             tokio::task::yield_now().await;
