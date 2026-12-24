@@ -475,8 +475,14 @@ fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
     let cost = totals
         .cost_usd
         .map_or_else(String::new, |cost| format!(", ${cost:.4}"));
+    let largest = match end {
+        EndReason::ContextFull {
+            largest: Some(largest),
+        } => format!("the largest part of the next request: {largest}\n"),
+        _ => String::new(),
+    };
     format!(
-        "prompt {prompt} ended: {}, {} turns, {} tokens in, {} out{cost}\n",
+        "{largest}prompt {prompt} ended: {}, {} turns, {} tokens in, {} out{cost}\n",
         json_of(end)["reason"].as_str().unwrap_or("unknown"),
         totals.turns,
         totals.usage.input_tokens
@@ -591,9 +597,9 @@ fn instructions_line(instructions: &ProjectInstructions) -> String {
 mod tests {
     use halter_core::approval::{Effect, NoAnswerReason, ScriptFile, UnreadableReason};
     use halter_core::changed_profile::ChangedProfile;
-    use halter_core::event::{SwitchedHook, SwitchedSkill};
+    use halter_core::event::{LargestPart, RequestPart, SwitchedHook, SwitchedSkill};
     use halter_core::extensions::{HookTime, OfferedSkill, SetHook, SkillPlace};
-    use halter_core::model::ModelFailure;
+    use halter_core::model::{ModelFailure, Usage};
     use halter_core::profile::Profile;
     use halter_core::receipt::FilesUntouched;
     use halter_core::session::Event;
@@ -1098,6 +1104,27 @@ mod tests {
              job 9 was stopped with the session after 30s\n\
              job 10 started: cargo watch\n\
              job 10 was cut off when Halter stopped\n"
+        );
+    }
+
+    #[test]
+    fn a_prompt_whose_request_stays_too_large_says_what_takes_the_room() {
+        let end = EndReason::ContextFull {
+            largest: Some(LargestPart {
+                part: RequestPart::ToolResult,
+                seq: Some(7),
+                tokens: 90_400,
+            }),
+        };
+        let totals = Totals {
+            turns: 1,
+            usage: Usage::default(),
+            cost_usd: None,
+        };
+        assert_eq!(
+            prompt_ended(2, &end, &totals),
+            "the largest part of the next request: the result of one tool call, about 91K tokens\n\
+             prompt 2 ended: context_full, 1 turns, 0 tokens in, 0 out\n"
         );
     }
 

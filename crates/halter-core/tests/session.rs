@@ -1,5 +1,8 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
+#[path = "session/compacting.rs"]
+mod compacting;
+
 use std::collections::HashSet;
 use std::fs;
 use std::future::{Future, pending};
@@ -799,7 +802,10 @@ async fn a_reply_cut_short_ends_the_prompt_and_runs_none_of_its_calls() {
     for (stop, end) in [
         (StopReason::Refused, EndReason::Refused),
         (StopReason::OutputLimit, EndReason::OutputLimit),
-        (StopReason::ContextFull, EndReason::ContextFull),
+        (
+            StopReason::ContextFull,
+            EndReason::ContextFull { largest: None },
+        ),
     ] {
         let script = vec![reply(stop, vec![shell("call_1", "touch ran")])];
         let (ended, scratch) = run(script, limits()).await;
@@ -1081,7 +1087,7 @@ async fn a_garbled_reply_is_tried_once_more() {
 async fn a_request_too_long_for_the_model_ends_the_prompt_as_context_full() {
     let (ended, model) = run_failing(vec![ModelFailure::ContextTooLong], limits()).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
     assert_eq!(model.requests().len(), 1);
 }
 
@@ -2388,7 +2394,7 @@ async fn a_second_refusal_after_the_clear_ends_the_prompt_as_context_full() {
     ];
     let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
     assert_eq!(
         ended.failures(),
         [
@@ -2408,7 +2414,7 @@ async fn a_refusal_with_nothing_left_to_clear_ends_the_prompt_as_context_full() 
     ];
     let (ended, model) = run_clearing(ONLY_WHEN_REFUSED, script).await;
 
-    assert_eq!(ended.end, EndReason::ContextFull);
+    assert_eq!(ended.end, EndReason::ContextFull { largest: None });
     assert_eq!(ended.failures(), [(1, ModelFailure::ContextTooLong, None)]);
     assert_eq!(clears(&ended), Vec::<(u64, String)>::new());
     assert_eq!(model.requests().len(), 2);
