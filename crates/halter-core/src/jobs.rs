@@ -65,8 +65,6 @@ pub struct Jobs<C> {
 #[derive(Debug)]
 struct RunningJob {
     command: String,
-    /// When it started, by the time that the machine has been awake.
-    started: Duration,
     output: JobOutput,
     network: Option<NetworkSoFar>,
     /// Over which it is paused, or none when that did not work before.
@@ -87,7 +85,7 @@ pub struct EndedJob {
     pub command: String,
     /// How it ended.
     pub ending: JobEnding,
-    /// How long it ran, without the time in which the machine slept, or none when it never started.
+    /// How long it ran, or none when it never started.
     pub ran: Option<Duration>,
     /// What it printed. All of it has arrived.
     pub output: JobOutput,
@@ -224,7 +222,6 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         };
         let running = RunningJob {
             command: command.clone(),
-            started: clock.awake(),
             output: output.clone(),
             network: shell.network_so_far(),
             pause,
@@ -287,13 +284,6 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
     /// Whether the job with the number `job` runs, as [`Jobs::running`] counts it.
     pub fn is_running(&self, job: u32) -> bool {
         self.running.contains_key(&job)
-    }
-
-    /// How long the job with the number `job` has run, without the time in which the machine slept, or
-    /// none when it doesn't run.
-    pub fn ran(&self, job: u32) -> Option<Duration> {
-        let started = self.running.get(&job)?.started;
-        Some(self.clock.awake().saturating_sub(started))
     }
 
     /// What the job with the number `job` prints, or none when it doesn't run.

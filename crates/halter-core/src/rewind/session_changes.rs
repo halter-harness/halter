@@ -1,22 +1,13 @@
 //! Reads what the whole session changed in the workspace, file by file, for a person to look at.
 
-use std::path::Path;
-
-use jiff::Timestamp;
-
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
-use crate::event::Line;
-use crate::grant::Mask;
-use crate::manifest::Manifest;
 use crate::outside_actions::outside_reach;
 use crate::receipt::{FilesUntouched, LeftAlonePath, NotTracked, RewindKind};
 use crate::rewind::differences::{FileDifferences, differences};
 use crate::rewind::masked_names::{masked_reason, masked_receipt};
 use crate::rewind::{RewindTo, RewoundSession, by_calls, receipt};
-use crate::rewind_plan::{Include, ends_inside_a_change, latest_snapshot};
-use crate::sandbox::session_sandbox::SessionSandbox;
-use crate::session_checkpoints::CheckpointSetup;
+use crate::rewind_plan::Include;
 
 /// What a session has changed in its workspace since it began.
 ///
@@ -38,62 +29,22 @@ pub struct SessionChanges {
     pub calls_without_checkpoint: u32,
 }
 
-/// Whether a line of `lines`, the whole record of a session, names a snapshot of its workspace.
-pub fn names_a_snapshot(lines: &[Line]) -> bool {
-    latest_snapshot(lines, 0).is_some()
-}
-
-/// What the session that began with `manifest` and whose whole record is `lines` changed, up to the
-/// last snapshot that its record names. A call that the record ends inside of counts as one without a
-/// snapshot.
-///
-/// It takes no snapshot, changes no file and writes no line. The caller holds the session's lock when
-/// there is a `sandbox`, which is the session's. A credential that the sandbox hides is hidden in what
-/// this returns too. Fails when the record names no snapshot or the store can't be read.
-pub async fn recorded_changes(
-    manifest: &Manifest,
-    lines: &[Line],
-    sessions_dir: &Path,
-    checkpoints: &CheckpointSetup,
-    sandbox: Option<&SessionSandbox>,
-    clock: &impl Clock,
-) -> Result<SessionChanges, FilesUntouched> {
-    let mask = sandbox.map_or_else(Mask::default, |sandbox| sandbox.mask().clone());
-    let session = RewoundSession {
-        lines,
-        id: &manifest.session_id,
-        sessions_dir,
-        workspace: Path::new(&manifest.workspace),
-        jobs: checkpoints.jobs(),
-        mask: &mask,
-    };
-    let latest = latest_snapshot(lines, 0).map(|snapshot| Ok(snapshot.to_owned()));
-    // What another session does later is no part of this one's changes.
-    let taken = lines.last().map_or(Timestamp::MIN, |line| line.ts);
-    let mut changes = session.changes(latest, taken, clock).await?;
-    // The snapshot from before what was cut off stands for the one after it too.
-    changes.calls_without_checkpoint += u32::from(ends_inside_a_change(lines));
-    Ok(changes)
-}
-
 impl RewoundSession<'_> {
-    /// What the session changed up to the snapshot `now`, which was `taken` then, or up to why that
-    /// one failed. It is none when the session takes no checkpoints. A file that changed while a command was cut
+    /// What the session changed up to the snapshot `now`, or up to why that one failed. It is
+    /// none when the session takes no checkpoints. A file that changed while a command was cut
     /// off has no difference, since anyone may have changed it before the session was resumed.
     pub(crate) async fn changes(
         self,
         now: Option<Result<String, CheckpointFailure>>,
-        taken: Timestamp,
         clock: &impl Clock,
     ) -> Result<SessionChanges, FilesUntouched> {
-        let changes = self.changes_as_named(now, taken, clock).await;
+        let changes = self.changes_as_named(now, clock).await;
         changes.map_err(|reason| masked_reason(reason, self.mask))
     }
 
     async fn changes_as_named(
         self,
         now: Option<Result<String, CheckpointFailure>>,
-        taken: Timestamp,
         clock: &impl Clock,
     ) -> Result<SessionChanges, FilesUntouched> {
         let now = now
@@ -104,7 +55,7 @@ impl RewoundSession<'_> {
             kind: RewindKind::Files,
             include: Include::default(),
         };
-        let planned = self.plan(to_the_start, (&now, taken), clock).await?;
+        let planned = self.plan(to_the_start, (&now, clock.now()), clock).await?;
         let files = differences(&planned, self.mask, clock)
             .await
             .map_err(|failure| FilesUntouched::StoreFailed { failure })?;

@@ -503,35 +503,6 @@ fn a_check_in_the_list_says_whether_it_passed_and_else_how_its_output_ends() {
     );
 }
 
-#[test]
-fn an_inspection_in_the_list_names_each_fault_with_the_command_that_shows_it() {
-    let fault = |problem: &str| {
-        json!({"words": "never negative", "problem": problem, "command": "python\ncheck.py",
-            "printed": "-1"})
-    };
-    let mut record = Record::new();
-    for findings in [
-        vec![],
-        vec![fault("It is negative.")],
-        vec![fault("It is negative."), fault("It is late.")],
-    ] {
-        let inspected = json!({"helper": 1, "points": [], "findings": findings, "dropped": [],
-            "put_back": [], "repository_moved": false});
-        record.add("inspected", inspected);
-    }
-    assert_eq!(
-        what_ran(&record.whole()),
-        [
-            "#1 an inspection of your work showed no fault".to_owned(),
-            "#2 an inspection of your work showed 1 fault".to_owned(),
-            "    It is negative. (shown by `python check.py`)".to_owned(),
-            "#3 an inspection of your work showed 2 faults".to_owned(),
-            "    It is negative. (shown by `python check.py`)".to_owned(),
-            "    It is late. (shown by `python check.py`)".to_owned(),
-        ]
-    );
-}
-
 fn rewound(target: u64, kind: &str, left_alone: &Value, untouched: &Value) -> Value {
     let nothing = json!({"ignored_folders": [], "changed_large_files": [], "unreadable_files": [],
         "nested_repositories": [], "outside_folders": [], "more_paths": 0});
@@ -960,15 +931,13 @@ fn a_background_job_may_have_changed_files_for_as_long_as_it_ran() {
     record.add("session_changed", json!({"check": {"command": "make"}}));
     let first = record.check("make", 0, "");
     record.add("job_started", started);
-    let running = "Still running: job 1 `make watch`";
-    let not_yet_ended = format!("{unknown}\n{running}\n{}", check(first, not_since));
+    let not_yet_ended = format!("{unknown}\n{}", check(first, not_since));
     assert_eq!(after(&record, 0), not_yet_ended);
 
     // The job runs on while the check does, so what the check saw may be gone.
     let second = record.check("make", 0, "");
-    let runs_on = format!("{unknown}\n{running}\n{}", check(second, not_since));
-    assert_eq!(after(&record, second), runs_on);
     let beside = format!("{unknown}\n{}", check(second, not_since));
+    assert_eq!(after(&record, second), beside);
     let end = record.add("job_ended", ended);
     assert_eq!(after(&record, second), beside);
     let back = rewound(first, "files", &json!([]), &Value::Null);
@@ -978,58 +947,6 @@ fn a_background_job_may_have_changed_files_for_as_long_as_it_ran() {
     let third = record.check("make", 0, "");
     let no_change = "no call is known to have changed a file since";
     assert_eq!(after(&record, end), check(third, no_change));
-}
-
-#[test]
-fn a_command_that_failed_and_then_ran_as_a_job_did_not_fail_last() {
-    let mut record = Record::new();
-    record.run("make test", 2, "");
-    let lint = record.run("make lint", 2, "");
-    let started = json!({"job": 1, "call_id": "call_1", "command": "make test", "ports": [],
-        "output_file": "outputs/job-1.txt"});
-    record.add("job_started", started);
-
-    let text = record.whole();
-    let last_failed = format!("Last run failed: #{lint}");
-    assert!(standing(&text).contains(&last_failed.as_str()), "{text}");
-}
-
-#[test]
-fn the_jobs_that_still_run_are_named_with_their_ports() {
-    let mut record = Record::new();
-    for (job, command, ports) in [
-        (1, "npm run\ndev", vec![5173]),
-        (2, "make watch", vec![]),
-        (3, "make all", vec![]),
-        (4, "./serve", vec![8000, 8001]),
-    ] {
-        let started = json!({"job": job, "call_id": "call_1", "command": command, "ports": ports,
-            "output_file": format!("outputs/job-{job}.txt")});
-        record.add("job_started", started);
-    }
-    record.add(
-        "job_ended",
-        json!({"job": 3, "ending": "stopped_by_user", "ran_ms": 5, "output_bytes": 0}),
-    );
-    let running = |record: &Record| {
-        let text = record.whole();
-        let line = text.lines().find(|line| line.starts_with("Still running"));
-        line.map(str::to_owned)
-    };
-    assert_eq!(
-        running(&record).as_deref(),
-        Some(
-            "Still running: job 1 `npm run dev` on port 5173, job 2 `make watch`, job 4 \
-             `./serve` on ports 8000 and 8001"
-        )
-    );
-
-    // A rewind stops them all, on lines that the user went back from.
-    record.add(
-        "rewound",
-        rewound(4, "conversation", &json!([]), &Value::Null),
-    );
-    assert_eq!(running(&record), None);
 }
 
 #[test]
