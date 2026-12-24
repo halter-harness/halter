@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn the_arrows_choose_a_job_and_scroll_its_output() {
+    fn the_keys_choose_a_job_stop_it_and_scroll_its_output() {
         let mut page = JobsPage::new(vec![job(1, None), job(2, None), job(3, None)]);
         let mut chosen = Vec::new();
         for code in [
@@ -674,6 +674,14 @@ mod tests {
             chosen.push(page.chosen);
         }
         assert_eq!(chosen, [0, 1, 2, 2, 1]);
+        let rows = page.lines(at(0), 100, &DARK);
+        assert_eq!(rows.chosen, Some((4..5, 3)));
+        assert!(rows.lines[4].to_string().contains(marks::CHOSEN));
+
+        assert!(text(&mut page, 0).contains("running"));
+        assert_eq!(page.take_key(KeyCode::Char('s')), Asked::Stop(2));
+        assert_eq!(page.take_key(KeyCode::Char('s')), Asked::Nothing);
+        assert_eq!(text(&mut page, 0).matches("stopping").count(), 1);
 
         assert_eq!(page.take_key(KeyCode::Enter), Asked::Turn);
         for (code, asked) in [
@@ -803,6 +811,11 @@ mod tests {
         page.take_key(KeyCode::Enter);
         page.look(&scratch.0, &scratch.0, at(1));
         assert!(text(&mut page, 1).contains("No output was saved."));
+
+        let mut silent = job(1, Some(JobEnding::CutOff));
+        silent.end.as_mut().unwrap().output_bytes = Some(0);
+        page.changed(vec![silent]);
+        assert!(text(&mut page, 1).contains("It printed nothing."));
 
         fs::create_dir(scratch.0.join("job-1.txt")).unwrap();
         page.changed(vec![job(1, Some(JobEnding::CutOff))]);
