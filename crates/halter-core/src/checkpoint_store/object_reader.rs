@@ -50,16 +50,22 @@ impl ObjectReader<'_> {
         if !is_object_id(id) {
             return Ok(None);
         }
-        self.read_object(id).map_err(|error| cannot_read(&error))
+        let found = match self.ask_for(id) {
+            Ok(None) => self.missing(id),
+            found => found,
+        };
+        found.map_err(|error| cannot_read(&error))
     }
 
-    fn read_object(&mut self, id: &str) -> Result<Option<Vec<u8>>, Error> {
+    /// What git answers when it is asked for the object `id`: its contents, or none when it calls
+    /// the object missing. It answers nothing more after a failure.
+    pub(crate) fn ask_for(&mut self, id: &str) -> Result<Option<Vec<u8>>, Error> {
         writeln!(self.ids, "{id}")?;
         let mut about = String::new();
         self.objects.read_line(&mut about)?;
         // Git answers with the id, the kind and the size, or with the id and "missing".
         let size = match about.trim_end().split(' ').collect::<Vec<_>>()[..] {
-            [_, "missing"] => return self.missing(id),
+            [_, "missing"] => return Ok(None),
             [_, _, size] => size.parse::<usize>().ok(),
             _ => None,
         };

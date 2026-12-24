@@ -1,15 +1,20 @@
 //! Starts git on the store and the files of one workspace.
 
 use std::ffi::OsStr;
+use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use sha2::{Digest, Sha256};
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::letter_case::ignores_letter_case;
 use crate::checkpoint_store::store_git::{StoreGit, why_it_failed};
 use crate::checkpoint_store::user_repository::{exclude_file, repository_top};
+use crate::sha256::hex;
 
 /// The git of a store, ready to run on one workspace.
 #[derive(Debug)]
@@ -54,6 +59,38 @@ impl WorkspaceGit {
     /// The workspace.
     pub(crate) fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// Tells the ignore rules that hold in the workspace and lie outside it, or in its `.git`, from
+    /// any others. It changes with one of their files, also when it says the same as before.
+    pub(crate) fn outside_rules(&self) -> String {
+        let above = self.workspace.ancestors().skip(1);
+        let above = above.take_while(|folder| folder.starts_with(&self.rules_top));
+        let files = above.map(|folder| folder.join(".gitignore"));
+        let mut rules = Sha256::new();
+        for file in files.chain(self.exclude_file.clone()) {
+            let look = |found: io::Result<Metadata>| {
+                let look = found.ok()?;
+                let changed = [
+                    look.mtime(),
+                    look.mtime_nsec(),
+                    look.ctime(),
+                    look.ctime_nsec(),
+                ];
+                Some((look.dev(), look.ino(), look.len(), changed))
+            };
+            // The rules can lie behind a link, and then either can change alone.
+            let looks = [look(file.symlink_metadata()), look(file.metadata())];
+            rules.update(file.as_os_str().as_bytes());
+            rules.update(format!(" {looks:?}\n"));
+            // The times are only as fine as the disk keeps them.
+            if file.is_file() {
+                let held = fs::read(&file).unwrap_or_default();
+                rules.update(format!("{}\n", held.len()));
+                rules.update(held);
+            }
+        }
+        hex(&rules.finalize())
     }
 
     /// Whether ignore files above the workspace count.
