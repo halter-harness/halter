@@ -7,6 +7,7 @@ use crate::cut_text::one_line;
 use crate::duration_words::duration;
 use crate::job_ending::JobEnding;
 use crate::jobs::Obstacle;
+use crate::tool::error_lines::shown_between;
 use crate::tool::job_file::{SavedOutput, job_file, older_job_file};
 use crate::tool::job_output::{Incomplete, Unseen};
 
@@ -280,7 +281,12 @@ pub(crate) fn output_text(
     text.push_str(&unseen.text);
     if unseen.left_out > 0 {
         on_a_new_line(&mut text);
-        let _ = write!(text, "[{} bytes left out]\n{}", unseen.left_out, unseen.end);
+        let errors = shown_between(&unseen.error_lines);
+        let _ = write!(
+            text,
+            "[{} bytes left out]\n{errors}{}",
+            unseen.left_out, unseen.end
+        );
     }
     if let Some(Incomplete { since, why }) = incomplete {
         on_a_new_line(&mut text);
@@ -305,6 +311,7 @@ mod tests {
         Unseen {
             text: text.to_owned(),
             left_out: 0,
+            error_lines: Vec::new(),
             end: String::new(),
         }
     }
@@ -420,6 +427,7 @@ mod tests {
         let long = Unseen {
             text: "first".to_owned(),
             left_out: 1200,
+            error_lines: vec!["error: no such port".to_owned()],
             end: "last".to_owned(),
         };
         let incomplete = Incomplete {
@@ -433,7 +441,9 @@ mod tests {
                 "all of it in job-1.txt",
                 Some(&incomplete)
             ),
-            "Output so far, all of it in job-1.txt:\nfirst\n[1200 bytes left out]\nlast\n[Nothing \
+            "Output so far, all of it in job-1.txt:\nfirst\n[1200 bytes left out]\n\
+             [Lines in that part that name an error:]\nerror: no such port\n\
+             [The end of the output:]\nlast\n[Nothing \
              was saved to its file since 09:30:00 UTC: the disk is nearly full]"
         );
         assert_eq!(
