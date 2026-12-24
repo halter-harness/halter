@@ -1,0 +1,131 @@
+diff --git a/crates/halter/tests/sandbox/job.rs b/crates/halter/tests/sandbox/job.rs
+index 75e7fe2e..e9c2129c 100644
+--- a/crates/halter/tests/sandbox/job.rs
++++ b/crates/halter/tests/sandbox/job.rs
+@@ -8,7 +8,7 @@ use halter_core::clock::ManualClock;
+ use halter_core::network_use::HostRefusal;
+ use halter_core::tool::live_output::LiveOutput;
+ use halter_core::tool::shell::{Ending, Shell, ShellRun};
+-use tokio::sync::oneshot;
++use tokio::sync::{Mutex, oneshot};
+ 
+ use crate::server::{NOT_WRITTEN, Place};
+ use crate::support::{LIMIT, clock, exit_code, run, within_3_seconds};
+@@ -23,6 +23,10 @@ pub(crate) mod pause;
+ /// How long Halter waits between two looks at what a job's sandbox closes.
+ const LOOK_PAUSE: Duration = Duration::from_secs(1);
+ 
++/// Held by each test whose jobs start processes without end, so that one of them runs at a time.
++/// Together they slow each other down until a pause or an end takes longer than it may.
++static ENDLESS_STARTS: Mutex<()> = Mutex::const_new(());
++
+ /// The shell of the job with the number 1.
+ fn job_shell(place: &Place) -> Shell {
+     numbered_job_shell(place, 1)
+diff --git a/crates/halter/tests/sandbox/job/background.rs b/crates/halter/tests/sandbox/job/background.rs
+index 87975f05..19ea651a 100644
+--- a/crates/halter/tests/sandbox/job/background.rs
++++ b/crates/halter/tests/sandbox/job/background.rs
+@@ -15,7 +15,7 @@ use halter_core::clock::SystemClock;
+ use halter_core::job_ending::JobEnding;
+ use halter_core::jobs::Jobs;
+ 
+-use super::numbered_job_shell;
++use super::{ENDLESS_STARTS, numbered_job_shell};
+ use crate::server::Place;
+ use crate::support::{Scratch, within_3_seconds};
+ 
+@@ -191,6 +191,7 @@ async fn such_a_program_ends_beside_hundreds_of_others() {
+ /// Runs `command`, which writes "left" to the pipe `held`, in a job that goes on after it. Checks that
+ /// nothing that holds the pipe outlives the job.
+ async fn ends_with_its_job(command: &str) {
++    let _turn = ENDLESS_STARTS.lock().await;
+     let place = Place::new();
+     let lines = lines_of_pipe(&place.path("work/held"));
+     let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
+diff --git a/crates/halter/tests/sandbox/job/background/macos.rs b/crates/halter/tests/sandbox/job/background/macos.rs
+index 37c60b29..b8927400 100644
+--- a/crates/halter/tests/sandbox/job/background/macos.rs
++++ b/crates/halter/tests/sandbox/job/background/macos.rs
+@@ -7,6 +7,7 @@ use std::time::Duration;
+ use halter_core::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
+ 
+ use super::{STARTS_SUCCESSORS, Started, lines_of_pipe, nothing_holds_it};
++use crate::job::ENDLESS_STARTS;
+ use crate::server::Place;
+ 
+ /// Opens the pipes that Halter passes on, each for reading and writing. So none of them is ever
+@@ -28,6 +29,7 @@ const GRACE_MS: u128 = 6000;
+ 
+ #[test]
+ fn a_program_that_always_starts_its_successor_ends_when_no_list_comes() {
++    let _turn = ENDLESS_STARTS.blocking_lock();
+     let place = Place::new();
+     let lines = lines_of_pipe(&place.path("work/held"));
+     let entry = Path::new(env!("CARGO_BIN_EXE_halter"));
+diff --git a/crates/halter/tests/sandbox/job/pause.rs b/crates/halter/tests/sandbox/job/pause.rs
+index bf2666f2..88fe22fc 100644
+--- a/crates/halter/tests/sandbox/job/pause.rs
++++ b/crates/halter/tests/sandbox/job/pause.rs
+@@ -8,8 +8,9 @@ use std::process::Command;
+ use halter_core::clock::ManualClock;
+ use halter_core::job_ending::JobEnding;
+ use halter_core::jobs::Jobs;
++use tokio::sync::MutexGuard;
+ 
+-use super::{LOOK_PAUSE, numbered_job_shell};
++use super::{ENDLESS_STARTS, LOOK_PAUSE, numbered_job_shell};
+ use crate::server::Place;
+ use crate::support::{clock, within_3_seconds};
+ 
+@@ -41,11 +42,14 @@ struct Running {
+     place: Place,
+     jobs: Jobs<ManualClock>,
+     clock: ManualClock,
++    /// Given back last, once the jobs are dropped.
++    _turn: MutexGuard<'static, ()>,
+ }
+ 
+ impl Running {
+     /// Starts these commands as jobs, and waits until each of `files` is written to.
+     async fn new(commands: &[&str], files: &[&str]) -> Running {
++        let turn = ENDLESS_STARTS.lock().await;
+         let place = Place::new();
+         let clock = clock();
+         let mut jobs = Jobs::new(place.scratch.outputs(), clock.clone());
+@@ -54,7 +58,12 @@ impl Running {
+             jobs.start(job, format!("{WRITES} {command}"), shell)
+                 .expect("there is room");
+         }
+-        let running = Running { place, jobs, clock };
++        let running = Running {
++            place,
++            jobs,
++            clock,
++            _turn: turn,
++        };
+         running.all_grow(files).await;
+         running
+     }
+@@ -213,6 +222,7 @@ async fn a_paused_job_that_is_stopped_can_still_end_as_it_wants_to() {
+ 
+ #[tokio::test]
+ async fn a_paused_job_that_has_to_end_does_not_run_again() {
++    let turn = ENDLESS_STARTS.lock().await;
+     let mut place = Place::new();
+     let hidden = place.path("work/.env");
+     fs::write(&hidden, "made up").unwrap();
+@@ -222,7 +232,12 @@ async fn a_paused_job_that_has_to_end_does_not_run_again() {
+     let command = format!("{WRITES} trap 'echo x > heard' TERM CONT; writes other");
+     let shell = numbered_job_shell(&place, 1);
+     jobs.start(1, command, shell).expect("there is room");
+-    let mut running = Running { place, jobs, clock };
++    let mut running = Running {
++        place,
++        jobs,
++        clock,
++        _turn: turn,
++    };
+     running.all_grow(&["other"]).await;
+     within_3_seconds(running.jobs.pause()).await.unwrap();
+     let written = running.size("other");

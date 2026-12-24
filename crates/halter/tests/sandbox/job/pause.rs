@@ -8,8 +8,9 @@ use std::process::Command;
 use halter_core::clock::ManualClock;
 use halter_core::job_ending::JobEnding;
 use halter_core::jobs::Jobs;
+use tokio::sync::MutexGuard;
 
-use super::{LOOK_PAUSE, numbered_job_shell};
+use super::{ENDLESS_STARTS, LOOK_PAUSE, numbered_job_shell};
 use crate::server::Place;
 use crate::support::{clock, within_3_seconds};
 
@@ -41,11 +42,14 @@ struct Running {
     place: Place,
     jobs: Jobs<ManualClock>,
     clock: ManualClock,
+    /// Given back last, once the jobs are dropped.
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Running {
     /// Starts these commands as jobs, and waits until each of `files` is written to.
     async fn new(commands: &[&str], files: &[&str]) -> Running {
+        let turn = ENDLESS_STARTS.lock().await;
         let place = Place::new();
         let clock = clock();
         let mut jobs = Jobs::new(place.scratch.outputs(), clock.clone());
@@ -54,7 +58,12 @@ impl Running {
             jobs.start(job, format!("{WRITES} {command}"), shell)
                 .expect("there is room");
         }
-        let running = Running { place, jobs, clock };
+        let running = Running {
+            place,
+            jobs,
+            clock,
+            _turn: turn,
+        };
         running.all_grow(files).await;
         running
     }
@@ -213,6 +222,7 @@ async fn a_paused_job_that_is_stopped_can_still_end_as_it_wants_to() {
 
 #[tokio::test]
 async fn a_paused_job_that_has_to_end_does_not_run_again() {
+    let turn = ENDLESS_STARTS.lock().await;
     let mut place = Place::new();
     let hidden = place.path("work/.env");
     fs::write(&hidden, "made up").unwrap();
@@ -222,7 +232,12 @@ async fn a_paused_job_that_has_to_end_does_not_run_again() {
     let command = format!("{WRITES} trap 'echo x > heard' TERM CONT; writes other");
     let shell = numbered_job_shell(&place, 1);
     jobs.start(1, command, shell).expect("there is room");
-    let mut running = Running { place, jobs, clock };
+    let mut running = Running {
+        place,
+        jobs,
+        clock,
+        _turn: turn,
+    };
     running.all_grow(&["other"]).await;
     within_3_seconds(running.jobs.pause()).await.unwrap();
     let written = running.size("other");

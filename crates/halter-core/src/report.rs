@@ -14,6 +14,7 @@ use crate::totals::session_totals;
 mod asked;
 mod changed_files;
 mod check_runs;
+mod jobs;
 mod left_machine;
 mod model_costs;
 mod needs_a_look;
@@ -25,6 +26,7 @@ pub use crate::user_check::Verdict;
 pub use asked::{Asked, AskedAs};
 pub use changed_files::{ChangedFiles, ChangesFrom};
 pub use check_runs::{CheckRunAt, ReportedCheck, ReportedRun, SinceLastRun};
+pub use jobs::ReportedJob;
 pub use left_machine::{LeftMachine, ReachedBy, Reaching};
 pub use model_costs::ModelCost;
 pub use needs_a_look::{CallNamed, NeedsALook};
@@ -49,6 +51,8 @@ pub struct SessionReport {
     pub check: Option<ReportedCheck>,
     /// The files that the session changed.
     pub changed: ChangedFiles,
+    /// The background jobs, in the order of their starts.
+    pub jobs: Vec<ReportedJob>,
     /// What went out of the machine.
     pub left_machine: LeftMachine,
     /// What the user should look at, in the record's order.
@@ -111,6 +115,7 @@ pub fn session_report(lines: &[Line], by_snapshots: Option<&SessionChanges>) -> 
         asked: asked::asked(lines, &path),
         check: check_runs::reported_check(lines, &changed.files, workspace),
         changed,
+        jobs: jobs::reported_jobs(lines),
         left_machine: left_machine::left_machine(lines, Path::new(workspace)),
         needs_a_look: needs_a_look::needs_a_look(lines, &path),
         time: time_spent::time_spent(lines),
