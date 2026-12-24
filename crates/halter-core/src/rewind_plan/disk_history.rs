@@ -180,7 +180,7 @@ impl DiskHistory {
 }
 
 /// The last snapshot that a line after `target` names, or none when none does.
-pub(crate) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
+pub(super) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
     let mut after = lines.iter().rev().take_while(|line| line.seq > target);
     after.find_map(|line| match &line.entry {
         Entry::ToolCallStarted {
@@ -217,17 +217,6 @@ pub(crate) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
         } => snapshot.as_deref(),
         _ => None,
     })
-}
-
-/// Whether `lines`, a whole record, ends inside a call, a run of the check or a rewind that can change
-/// files, so no snapshot says what it did.
-pub(crate) fn ends_inside_a_change(lines: &[Line]) -> bool {
-    let mut reader = Reader::default();
-    for line in lines {
-        reader.read(line, line.ts);
-        reader.follow_jobs(line, line.ts, true);
-    }
-    reader.unfinished.is_some()
 }
 
 /// Builds a history from the lines of a record, one after the other.
