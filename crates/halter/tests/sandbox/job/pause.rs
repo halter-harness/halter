@@ -157,7 +157,7 @@ async fn processes_that_wake_and_stop_in_turn_are_not_passed_over() {
     if running.jobs.pause().await.is_ok() {
         running.none_grows(&["turns"]);
     }
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]
