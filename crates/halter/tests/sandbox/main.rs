@@ -16,6 +16,8 @@ mod job_tool;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_proxy;
+#[cfg(target_os = "linux")]
+mod llama_model;
 mod local_server;
 #[cfg(target_os = "macos")]
 mod macos;

@@ -61,7 +61,8 @@ use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
 use crate::model::{
-    DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, StopReason, Usage,
+    DeltaSink, ModelClient, ModelFailure, ModelProgress, ModelReply, ModelRequest, StopReason,
+    Usage,
 };
 use crate::person_at::PersonAt;
 use crate::picture::load_pictures;
@@ -193,6 +194,9 @@ pub enum Event {
         /// The new text.
         text: String,
     },
+    /// How far a model on this machine is with the call that runs, before its reply begins. It is
+    /// for watching only and never recorded.
+    ModelProgress(ModelProgress),
     /// Output from a running command as it arrives, for watching only.
     ///
     /// It is never recorded: the call's `tool_call_finished` line holds what the model reads. A
@@ -3120,6 +3124,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let time_left = self.limits.time_left(self.prompt_time());
         let out_of_time = self.clock.sleep(time_left);
         let (sink, mut deltas) = DeltaSink::channel();
+        let mut progress = sink.progress();
         let call = self.model.call(request, &sink);
         tokio::pin!(out_of_time, call);
         let ended = loop {
@@ -3135,6 +3140,11 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Arrival::Decide { .. } => {}
                 },
                 () = &mut out_of_time => break AttemptEnd::OutOfTime,
+                // Before the text, which ends it.
+                Ok(()) = progress.changed() => {
+                    let newest = *progress.borrow_and_update();
+                    self.log.unsent.extend(newest.map(Event::ModelProgress));
+                }
                 Some(text) = deltas.recv() => {
                     self.log.unsent.push_back(Event::MessageDelta { turn, attempt, text });
                 }
@@ -3790,6 +3800,7 @@ pub(crate) fn end_after(failure: &ModelFailure, lines: &[Line]) -> EndReason {
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::LocalModelStopped { .. }
         | ModelFailure::UnexpectedStatus { .. }
         | ModelFailure::BadReply { .. } => EndReason::ModelError {
             failure: failure.clone(),

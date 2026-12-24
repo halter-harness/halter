@@ -91,6 +91,8 @@ ERROR_FOR_MODEL_FAILURE: dict[str, type[NonZeroAgentExitCodeError]] = {
     # harness's fault, and its try is graded like a crash.
     "bad_request": NonZeroAgentExitCodeError,
     "bad_reply": UnknownApiError,
+    # The machine could not run its own model, which says nothing about the harness.
+    "local_model_stopped": UnknownApiError,
     # A status with no case of its own, such as a redirect or a conflict, comes from the
     # server or a proxy on the way, so the try is lost.
     "unexpected_status": UnknownApiError,

@@ -15,7 +15,7 @@ use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session::SessionSetup;
 use uuid::Uuid;
 
-use crate::adapter::Adapter;
+use crate::adapter::{Adapter, ForSession};
 use crate::checkpoint_setup::checkpoint_setup;
 use crate::credential_warning::credential_warning;
 use crate::credentials::Credentials;
@@ -39,7 +39,7 @@ use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
 use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
-use crate::stored_keys::{readable_keys_warning, stored_keys};
+use crate::stored_keys::readable_keys_warning;
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
 use crate::when_asked_choice::{WhenAskedChoice, when_asked_setting};
@@ -111,18 +111,19 @@ fn ready_as(
         |provider| price_list::newest_in_home(provider, now),
     )?;
     check_unless_at_the_terminal(policy.only_local, &profile.model, &person)?;
-    let stored = stored_keys(sandbox);
-    let model = Adapter::for_a_person(&profile.model, stored.as_ref(), &person)
-        .map_err(Outcome::CannotRun)?;
+    let session = ForSession::of(session_id, sandbox);
+    let model =
+        Adapter::for_a_person(&profile.model, &session, &person).map_err(Outcome::CannotRun)?;
     let who_answers = when_asked_setting(when_asked, &policy, &person)?;
-    let reviewer = reviewer(
+    let mut reviewer = reviewer(
         who_answers,
         &policy,
         fallback(when_asked, &person),
         &utc_day(now),
-        stored.as_ref(),
+        &session,
         |provider| price_list::newest_in_home(provider, now),
     )?;
+    model.share_with(&mut reviewer)?;
     let skills = FoundAndApproved::in_workspace(&workspace, &policy);
     let credentials = Credentials::of_this_user();
     let places = SandboxPlaces {
@@ -156,13 +157,8 @@ fn ready_as(
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(args.no_checkpoints, &policy, &workspace, in_sandbox);
     notices.extend(no_checkpoints);
-    let (extensions, about_extensions) = extensions_setup(
-        &workspace,
-        &skills,
-        os_sandbox.as_ref(),
-        &sessions_dir,
-        session_id,
-    );
+    let (extensions, about_extensions) =
+        extensions_setup(&workspace, &skills, in_sandbox, &sessions_dir, session_id);
     notices.extend(about_extensions);
     notices.extend(added.notices.iter().cloned());
     let setup = SessionSetup {

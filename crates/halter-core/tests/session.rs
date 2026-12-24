@@ -22,8 +22,8 @@ use halter_core::guards::Guards;
 use halter_core::limits::Limits;
 use halter_core::manifest::{BuildInfo, ProfileDefaults};
 use halter_core::model::{
-    Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelReply, ModelRequest,
-    Provider, ProviderContent, StopReason, Usage,
+    Block, DeltaSink, Effort, Message, ModelClient, ModelFailure, ModelProgress, ModelReply,
+    ModelRequest, Provider, ProviderContent, StopReason, Usage,
 };
 use halter_core::person_at::PersonAt;
 use halter_core::policy::Policy;
@@ -275,6 +275,7 @@ impl Running {
                 .filter_map(|event| match event {
                     Event::Recorded(line) => Some(line.clone()),
                     Event::MessageDelta { .. }
+                    | Event::ModelProgress(_)
                     | Event::ToolOutput { .. }
                     | Event::CheckpointProgress(_)
                     | Event::CheckpointStore(_)
@@ -694,6 +695,50 @@ async fn each_turn_records_the_hash_of_the_request_the_model_got() {
             assert_eq!(&request_sha256(&rebuilt), recorded);
         }
     }
+}
+
+/// Says how far it is, twice before the session can look, and then replies.
+struct ReportingModel;
+
+impl ModelClient for ReportingModel {
+    async fn call(
+        &self,
+        _request: &ModelRequest,
+        deltas: &DeltaSink,
+    ) -> Result<ModelReply, ModelFailure> {
+        deltas.report_progress(ModelProgress::Loading);
+        tokio::task::yield_now().await;
+        for read in [1, 2] {
+            deltas.report_progress(ModelProgress::Reading { read, tokens: 2 });
+        }
+        deltas.push("all done");
+        tokio::task::yield_now().await;
+        done("all done")
+    }
+}
+
+#[tokio::test]
+async fn the_newest_word_on_how_far_a_model_is_comes_before_its_text() {
+    let scratch = Scratch::new();
+    let running = Running::start(&scratch, limits(), &clock(), ReportingModel);
+    let ended = running.end().await;
+    let live: Vec<&Event> = ended
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::ModelProgress(_) | Event::MessageDelta { .. }))
+        .collect();
+    assert_eq!(
+        live,
+        [
+            &Event::ModelProgress(ModelProgress::Loading),
+            &Event::ModelProgress(ModelProgress::Reading { read: 2, tokens: 2 }),
+            &Event::MessageDelta {
+                turn: 1,
+                attempt: 1,
+                text: "all done".to_owned(),
+            },
+        ]
+    );
 }
 
 #[tokio::test]
@@ -2456,6 +2501,7 @@ async fn a_commands_output_reaches_the_client_as_it_runs_named_by_its_call() {
                 finished_seen |= matches!(line.entry, Entry::ToolCallFinished { .. });
             }
             Event::MessageDelta { .. }
+            | Event::ModelProgress(_)
             | Event::CheckpointProgress(_)
             | Event::CheckpointStore(_)
             | Event::RewindPreview { .. }
@@ -2489,6 +2535,7 @@ async fn output_reaches_the_client_while_the_command_still_runs_and_a_cancel_sti
                     "the command ended before its output was passed on"
                 ),
                 Event::MessageDelta { .. }
+                | Event::ModelProgress(_)
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
