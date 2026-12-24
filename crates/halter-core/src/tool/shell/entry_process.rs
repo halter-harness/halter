@@ -17,7 +17,7 @@ use tokio::process::{Child, Command};
 
 use crate::clock::Clock;
 
-use super::{Group, STARTING, Watchdog, group_of};
+use super::{Group, STARTING, Watchdog, WhenDropped, group_of};
 
 /// A hidden mode that has started and waits for its first request.
 ///
@@ -28,22 +28,12 @@ pub(crate) struct EntryProcess {
     /// Its process group. Its watchdog ends the mode if Halter dies, so a later Halter never
     /// races a write that is still going on.
     pub(super) group: Group,
-    when_dropped: WhenDropped,
-}
-
-/// What becomes of a mode that is dropped while it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WhenDropped {
-    /// It is killed with everything it started.
-    Kill,
-    /// It is asked to end, and does so with everything it started, and its watchdog kills what is
-    /// left of its group a moment later.
-    Ask,
 }
 
 impl EntryProcess {
     /// Starts `program`, a command that runs the mode, with an empty environment. Fails with
-    /// the reason, and with nothing left running, when it or its watchdog cannot start.
+    /// the reason, and with nothing left running, when it or its watchdog cannot start. It may be
+    /// called from several threads at once.
     pub(crate) fn start(program: &mut Command) -> Result<EntryProcess, String> {
         EntryProcess::start_with(program, &[])
     }
@@ -62,17 +52,17 @@ impl EntryProcess {
             .stderr(Stdio::piped())
             // Keeps a Ctrl-C in the terminal from reaching the sandbox, as with a command.
             .process_group(0);
-        let spawned = {
-            // The lock guards no data, so one a panicking thread left poisoned is still sound.
-            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-            program.spawn()
-        };
-        let child = spawned.map_err(|error| format!("cannot start the sandbox: {error}"))?;
+        // The lock guards no data, so one a panicking thread left poisoned is still sound.
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let child = program
+            .spawn()
+            .map_err(|error| format!("cannot start the sandbox: {error}"))?;
         let mut group = Group {
             command: group_of(&child),
             watchdog: None,
+            when_dropped: WhenDropped::Kill,
         };
-        match Watchdog::start(group.command) {
+        match Watchdog::start(group.command, &starting) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
             Err(error) => {
                 // The mode is still waiting for its first request, so nothing has been done.
@@ -80,18 +70,14 @@ impl EntryProcess {
                 return Err(format!("its watchdog could not start: {error}"));
             }
         }
-        Ok(EntryProcess {
-            child,
-            group,
-            when_dropped: WhenDropped::Kill,
-        })
+        Ok(EntryProcess { child, group })
     }
 
     /// This mode, which ends everything it started when it gets SIGTERM. That is for macOS, where
     /// a process that left the mode's group is out of the reach of anything but the mode itself.
     /// Dropping it asks it to end and does not wait.
     pub(crate) fn ending_when_asked(mut self) -> EntryProcess {
-        self.when_dropped = WhenDropped::Ask;
+        self.group.when_dropped = WhenDropped::Ask;
         self
     }
 
@@ -121,7 +107,7 @@ impl EntryProcess {
     /// so before it is killed.
     pub(crate) async fn end_within(&mut self, limit: Duration, clock: &impl Clock) {
         if self.ends_within(limit, clock).await {
-            if self.when_dropped == WhenDropped::Ask {
+            if self.group.when_dropped == WhenDropped::Ask {
                 // The program can have killed the mode, which then ended nothing.
                 self.group.kill();
             }
@@ -134,8 +120,8 @@ impl EntryProcess {
     /// Ends the mode with everything it started. A mode that ends when it is asked to gets
     /// `limit` to do so before it is killed.
     pub(crate) async fn end_now(&mut self, limit: Duration, clock: &impl Clock) {
-        if self.when_dropped == WhenDropped::Ask {
-            self.ask_to_end();
+        if self.group.when_dropped == WhenDropped::Ask {
+            self.group.ask_to_end();
             if self.ends_within(limit, clock).await {
                 self.group.kill();
                 self.group.stop_watchdog().await;
@@ -153,11 +139,6 @@ impl EntryProcess {
             _ = self.child.wait() => true,
             () = clock.sleep(limit) => false,
         }
-    }
-
-    fn ask_to_end(&self) {
-        // A paused process cannot act on SIGTERM until it is woken.
-        self.group.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
     }
 
     /// Ends the mode, which gave no answer, with everything it started, and says why it gave
@@ -201,13 +182,10 @@ impl Drop for EntryProcess {
         if self.child.id().is_none() {
             return;
         }
-        match self.when_dropped {
+        match self.group.when_dropped {
             WhenDropped::Kill => self.kill(),
-            WhenDropped::Ask => {
-                self.ask_to_end();
-                // It acts as if Halter had died: it asks once more, and then kills the group.
-                drop(self.group.watchdog.take());
-            }
+            // The group's own end does this.
+            WhenDropped::Ask => {}
         }
     }
 }

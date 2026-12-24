@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::compaction::LEAST_LIMIT;
 use crate::guards::Guards;
 use crate::model::{Effort, Provider};
 use crate::sha256::is_sha256_hex;
@@ -45,6 +46,11 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "ContextSettings")]
     pub context: Option<ContextSettings>,
+    /// How older turns give way to a digest, or none to go by Halter's own rule.
+    // Left out of the JSON when absent, for the same reason as `context`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "CompactionSettings")]
+    pub compaction: Option<CompactionSettings>,
     /// The guards the session applies, or none to apply none.
     // Left out of the JSON when absent, for the same reason as `context`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +71,24 @@ pub struct ContextSettings {
     /// A batch that would free fewer tokens than this is not cleared, since it would not be
     /// worth the cache miss.
     pub clear_at_least_tokens: u64,
+}
+
+/// Whether and when older turns give way to a digest that Halter writes from its record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CompactionSettings {
+    /// Whether it is done at all. Without it a full window ends the prompt.
+    #[serde(default = "is_on")]
+    pub on: bool,
+    /// The size in tokens at which a request is compacted, or none for the size that Halter works
+    /// out from the window. It is at least 40,000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub limit_tokens: Option<u64>,
+}
+
+/// What `on` is in a `[compaction]` table that does not say.
+fn is_on() -> bool {
+    true
 }
 
 /// The model a profile names and how to reach it.
@@ -188,6 +212,9 @@ pub enum ProfileError {
     /// A `[context]` table whose threshold is 0.
     #[error("clear_at_tokens must be more than 0")]
     NoClearAtTokens,
+    /// A `[compaction]` table whose limit leaves no room for the turns that stay.
+    #[error("limit_tokens in [compaction] must be {LEAST_LIMIT} or more")]
+    CompactionLimitTooLow,
     /// A price is negative or not a number.
     #[error("the {0} price must be a number, 0 or more")]
     BadPrice(&'static str),
@@ -198,7 +225,7 @@ impl Profile {
     ///
     /// A missing `max_output_tokens` becomes 64,000. A `[context]` table fills what it leaves
     /// out from the window: `clear_at_tokens` 80% of it, `keep_results` 10 and
-    /// `clear_at_least_tokens` 10%. Any key the format does not have is refused, so a misspelt
+    /// `clear_at_least_tokens` 10%. A `[compaction]` table that does not say `on` is on. Any key the format does not have is refused, so a misspelt
     /// setting cannot quietly fall back to a default.
     pub fn from_toml(text: &str) -> Result<Profile, ProfileError> {
         let mut table: toml::Table = text
@@ -280,6 +307,10 @@ impl Profile {
             if context.clear_at_tokens == 0 {
                 return Err(ProfileError::NoClearAtTokens);
             }
+        }
+        let limit = self.compaction.and_then(|settings| settings.limit_tokens);
+        if limit.is_some_and(|limit| limit < LEAST_LIMIT) {
+            return Err(ProfileError::CompactionLimitTooLow);
         }
         self.price_usd_per_million_tokens
             .map_or(Ok(()), Prices::check)

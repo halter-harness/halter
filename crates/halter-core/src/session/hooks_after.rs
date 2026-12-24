@@ -8,7 +8,7 @@ use crate::extensions::HookTime;
 use crate::hook::{after_the_call, may_have_been_cut_off, never_ran};
 use crate::model::ModelClient;
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Whether a hook is set after calls to the tool `name`. It may change the workspace, so such
     /// a call has a snapshot before and after it whatever the tool itself can do.
     pub(super) fn has_hook_after(&self, name: &str) -> bool {

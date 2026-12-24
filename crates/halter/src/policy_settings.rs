@@ -57,6 +57,11 @@ impl PolicySettings {
         }
     }
 
+    /// The user's home folder, or none when Halter knows of none.
+    pub(crate) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
     /// The policy as a new session would read it now.
     pub(crate) fn read(&self) -> Result<Policy, PolicyError> {
         read_policy(Some(&self.file), &self.workspace, self.home.as_deref())
