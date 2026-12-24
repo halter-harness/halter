@@ -1,0 +1,415 @@
+//! Tests that what a command adds to the settings and hooks of repositories in the project is
+//! found and taken away, and that nothing else is.
+
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use halter_core::nested_git::serve_watch::{WatchRequest, serve_watch};
+use halter_core::nested_git::state::Repositories;
+use halter_core::nested_git::{GitFinding, GitFindings, WatchedPlaces};
+use serde::de::DeserializeOwned;
+
+const CLONED: &str = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
+const PLANTED: &str = "[core]\n\tfsmonitor = ./planted\n";
+
+/// A made-up project in the folder `work`, with a folder beside it that commands may write and one
+/// they may not. All are removed when the test ends.
+struct Project(PathBuf);
+
+const WRITABLE: &str = "the build's temporary folder is writable";
+
+impl Project {
+    fn new() -> Project {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "nested-git-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        for folder in ["work", "extra", "out-of-reach"] {
+            fs::create_dir_all(root.join(folder)).expect(WRITABLE);
+        }
+        let project = Project(root.canonicalize().expect("it was just made"));
+        project.repository("work/.git", CLONED);
+        project
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.0.join(path)
+    }
+
+    fn write(&self, path: &str, contents: &str) {
+        let path = self.path(path);
+        let folder = path.parent().expect("a file in the project has a folder");
+        fs::create_dir_all(folder).expect(WRITABLE);
+        fs::write(path, contents).expect(WRITABLE);
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.path(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    /// Makes what Git takes for a repository's own folder at `folder`.
+    fn repository(&self, folder: &str, config: &str) {
+        fs::create_dir_all(self.path(folder).join("objects")).expect(WRITABLE);
+        self.write(&format!("{folder}/HEAD"), "ref: refs/heads/main\n");
+        self.write(&format!("{folder}/config"), config);
+    }
+
+    fn places(&self) -> WatchedPlaces {
+        WatchedPlaces {
+            also_searched: vec![self.path("extra")],
+            writable: vec![self.path("work"), self.path("extra")],
+            closed: ["config", "hooks", "modules"]
+                .map(|name| self.path("work/.git").join(name))
+                .to_vec(),
+        }
+    }
+
+    fn ask<A: DeserializeOwned>(&self, request: &WatchRequest) -> A {
+        let request = serde_json::to_vec(request).expect("a request is plain data");
+        let mut answer = Vec::new();
+        serve_watch(&self.path("work"), &mut request.as_slice(), &mut answer)
+            .expect("the request can be read");
+        serde_json::from_slice(&answer).expect("the answer is the one to the request")
+    }
+
+    fn look(&self) -> Repositories {
+        self.ask(&WatchRequest::Look(self.places()))
+    }
+
+    fn undo(&self, before: Repositories) -> GitFindings {
+        let places = self.places();
+        self.ask(&WatchRequest::Undo { places, before })
+    }
+
+    /// What is undone when `command` changes the project. Nothing is left to undo after that.
+    fn undone(&self, command: impl FnOnce()) -> Vec<GitFinding> {
+        let before = self.look();
+        command();
+        let findings = self.undo(before.clone());
+        assert_eq!(findings.left, []);
+        assert_eq!(findings.not_looked, None);
+        assert!(self.undo(before).is_empty());
+        findings.undone
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        // What stays behind lies in the build's own temporary folder.
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn found(folder: &str, names: &[&str]) -> GitFinding {
+    GitFinding {
+        folder: folder.to_owned(),
+        names: names.iter().map(|&name| name.to_owned()).collect(),
+    }
+}
+
+#[test]
+fn a_new_repository_keeps_its_harmless_settings_and_loses_the_rest() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/a/lib/.git", &format!("{CLONED}{PLANTED}"));
+        project.write("work/a/lib/.git/config.worktree", "[alias]\n\tx = !p\n");
+        project.write("work/a/lib/.git/hooks/pre-commit", "planted");
+        project.write("work/a/lib/.git/hooks/pre-commit.sample", "an example");
+        project.repository("work/clone/.git", CLONED);
+    });
+    let names = ["core.fsmonitor", "alias.x", "hooks/pre-commit"];
+    assert_eq!(undone, [found("a/lib", &names)]);
+    let config = project.read("work/a/lib/.git/config");
+    assert!(config.starts_with(CLONED), "{config}");
+    assert!(!config.contains("planted"), "{config}");
+    assert!(!project.path("work/a/lib/.git/hooks/pre-commit").exists());
+    assert_eq!(
+        project.read("work/a/lib/.git/hooks/pre-commit.sample"),
+        "an example"
+    );
+    assert_eq!(project.read("work/clone/.git/config"), CLONED);
+}
+
+#[test]
+fn what_was_there_before_the_command_stays() {
+    let project = Project::new();
+    let own = format!("{CLONED}[core]\n\thooksPath = .husky\n");
+    project.repository("work/lib/.git", &own);
+    project.write("work/lib/.git/hooks/pre-commit", "the user's");
+    let undone = project.undone(|| {
+        project.write("work/lib/.git/config", &format!("{own}{PLANTED}"));
+        project.write("work/lib/.git/hooks/post-commit", "planted");
+        project.write("work/lib/file", "an edit");
+    });
+    assert_eq!(
+        undone,
+        [found("lib", &["core.fsmonitor", "hooks/post-commit"])]
+    );
+    let config = project.read("work/lib/.git/config");
+    assert!(config.starts_with(&own), "{config}");
+    assert_eq!(project.read("work/lib/.git/hooks/pre-commit"), "the user's");
+    assert_eq!(project.undone(|| {}), []);
+}
+
+#[test]
+fn a_changed_hook_is_back_as_it_was() {
+    let project = Project::new();
+    project.repository("work/lib/.git", CLONED);
+    let hook = "work/lib/.git/hooks/pre-commit";
+    let off = "work/lib/.git/hooks/pre-push";
+    let link = "work/lib/.git/hooks/post-merge";
+    project.write(hook, "the user's");
+    project.write(off, "switched off");
+    fs::set_permissions(project.path(hook), Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(project.path(off), Permissions::from_mode(0o644)).unwrap();
+    symlink("the-users", project.path(link)).unwrap();
+    let undone = project.undone(|| {
+        project.write(hook, "planted");
+        fs::set_permissions(project.path(off), Permissions::from_mode(0o755)).unwrap();
+        fs::remove_file(project.path(link)).unwrap();
+        symlink("../../planted", project.path(link)).unwrap();
+    });
+    let names = ["hooks/post-merge", "hooks/pre-commit", "hooks/pre-push"];
+    assert_eq!(undone, [found("lib", &names)]);
+    assert_eq!(project.read(hook), "the user's");
+    let mode = |path| {
+        fs::metadata(project.path(path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!((mode(hook), mode(off)), (0o755, 0o644));
+    let target = fs::read_link(project.path(link)).unwrap();
+    assert_eq!(target, Path::new("the-users"));
+}
+
+#[test]
+fn a_repository_that_was_moved_keeps_its_own_hooks() {
+    let project = Project::new();
+    project.repository("work/lib/.git", CLONED);
+    project.write("work/lib/.git/hooks/pre-commit", "the user's");
+    let undone = project.undone(|| {
+        fs::rename(project.path("work/lib"), project.path("work/moved")).unwrap();
+    });
+    assert_eq!(undone, []);
+    let hook = "work/moved/.git/hooks/pre-commit";
+    assert_eq!(project.read(hook), "the user's");
+}
+
+#[test]
+fn a_repository_that_was_made_again_in_its_place_keeps_the_hooks_it_had() {
+    let project = Project::new();
+    project.repository("work/lib/.git", CLONED);
+    project.write("work/lib/.git/hooks/pre-commit", "the user's");
+    let undone = project.undone(|| {
+        fs::rename(project.path("work/lib/.git"), project.path("work/lib/old")).unwrap();
+        project.repository("work/lib/.git", CLONED);
+        project.write("work/lib/.git/hooks/pre-commit", "the user's");
+    });
+    assert_eq!(undone, []);
+}
+
+#[test]
+fn hooks_that_are_a_link_to_another_folder_are_put_back() {
+    let project = Project::new();
+    project.repository("work/one/.git", CLONED);
+    project.repository("work/two/.git", CLONED);
+    project.write("work/one/.git/hooks/pre-commit", "the user's");
+    symlink("../.husky", project.path("work/two/.git/hooks")).unwrap();
+    project.write("work/planted/pre-commit", "planted");
+    let undone = project.undone(|| {
+        fs::remove_dir_all(project.path("work/one/.git/hooks")).unwrap();
+        symlink("../../planted", project.path("work/one/.git/hooks")).unwrap();
+        fs::remove_file(project.path("work/two/.git/hooks")).unwrap();
+        symlink("../../planted", project.path("work/two/.git/hooks")).unwrap();
+        project.repository("work/new/.git", CLONED);
+        symlink("../../planted", project.path("work/new/.git/hooks")).unwrap();
+    });
+    let hooks = ["hooks"].as_slice();
+    assert_eq!(
+        undone,
+        [
+            found("new", hooks),
+            found("one", hooks),
+            found("two", hooks)
+        ]
+    );
+    assert_eq!(project.read("work/one/.git/hooks/pre-commit"), "the user's");
+    let target = fs::read_link(project.path("work/two/.git/hooks")).unwrap();
+    assert_eq!(target, Path::new("../.husky"));
+    assert!(!project.path("work/new/.git/hooks").exists());
+    assert_eq!(project.read("work/planted/pre-commit"), "planted");
+}
+
+#[test]
+fn a_repository_with_any_name_is_found_where_git_would_find_it() {
+    let places = [
+        // Where a file, a link and a chain of both lead.
+        (
+            "work/lib/.git",
+            "gitdir: ../plain-name\n",
+            "work/plain-name",
+        ),
+        ("work/lib/.git", "gitdir: ../../extra/x\n", "extra/x"),
+        // Inside another one, as Git keeps those of submodules and worktrees.
+        ("work/file", "", "work/lib/.git/modules/deep/er"),
+        // With names that a Mac's disk takes for the usual ones.
+        ("work/file", "", "work/lib/.GIT"),
+        // In a folder that itself looks like a repository's own.
+        ("work/HEAD-less/HEAD", "x", "work/HEAD-less/lib/.git"),
+        // In another folder that commands may write.
+        ("work/file", "", "extra/.git"),
+    ];
+    for (file, contents, repository) in places {
+        let project = Project::new();
+        let undone = project.undone(|| {
+            project.write(file, contents);
+            fs::create_dir_all(project.path("work/HEAD-less/objects")).unwrap();
+            project.repository("work/lib/.git-outer", CLONED);
+            project.repository(repository, PLANTED);
+            if repository.contains("modules") {
+                project.repository("work/lib/.git", CLONED);
+            }
+        });
+        assert_eq!(undone.len(), 1, "{repository}: {undone:?}");
+        assert_eq!(undone[0].names, ["core.fsmonitor"], "{repository}");
+        let config = project.read(&format!("{repository}/config"));
+        assert!(!config.contains("planted"), "{repository}: {config}");
+    }
+}
+
+#[test]
+fn the_folder_with_the_settings_that_worktrees_share_is_found() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.write("work/lib/.git/HEAD", "ref: refs/heads/main\n");
+        project.write("work/lib/.git/commondir", "../../shared\n");
+        project.write("work/shared/config", PLANTED);
+    });
+    assert_eq!(undone, [found("shared", &["core.fsmonitor"])]);
+}
+
+#[test]
+fn a_git_link_to_a_folder_is_followed() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.write("work/shared/HEAD", "ref: refs/heads/main\n");
+        project.write("work/shared/config", PLANTED);
+        fs::create_dir(project.path("work/lib")).unwrap();
+        symlink("../shared", project.path("work/lib/.git")).unwrap();
+    });
+    assert_eq!(undone, [found("shared", &["core.fsmonitor"])]);
+}
+
+#[test]
+fn what_no_command_can_write_is_left_alone() {
+    let project = Project::new();
+    let own = format!("{CLONED}[alias]\n\tst = status\n");
+    for folder in ["work/.git", "out-of-reach/.git", "work/.git/modules/sub"] {
+        project.repository(folder, &own);
+        project.write(&format!("{folder}/hooks/pre-commit"), "the user's");
+    }
+    let undone = project.undone(|| {
+        project.write("work/a/.git", "gitdir: ../../out-of-reach/.git\n");
+        project.write("work/b/.git", "gitdir: ../.git\n");
+        project.write("work/c/.git", "gitdir: ../.git/modules/sub\n");
+        fs::create_dir(project.path("work/d")).unwrap();
+        symlink("../.git", project.path("work/d/.git")).unwrap();
+    });
+    assert_eq!(undone, []);
+    for folder in ["work/.git", "out-of-reach/.git", "work/.git/modules/sub"] {
+        assert_eq!(project.read(&format!("{folder}/config")), own);
+        assert_eq!(
+            project.read(&format!("{folder}/hooks/pre-commit")),
+            "the user's"
+        );
+    }
+}
+
+#[test]
+fn files_that_cannot_be_read_are_removed_and_never_waited_for() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/lib/.git", CLONED);
+        let git = project.path("work/lib/.git");
+        fs::create_dir(git.join("hooks")).unwrap();
+        fs::remove_file(git.join("config")).unwrap();
+        for file in ["config", "hooks/pre-commit"] {
+            nix::unistd::mkfifo(&git.join(file), nix::sys::stat::Mode::S_IRWXU).unwrap();
+        }
+        let hook = "work/big/.git/hooks/pre-push";
+        project.repository("work/big/.git", CLONED);
+        project.write(hook, &"x".repeat((1 << 20) + 1));
+    });
+    assert_eq!(
+        undone,
+        [
+            found("big", &["hooks/pre-push"]),
+            found(
+                "lib",
+                &["a config file that can't be read", "hooks/pre-commit"]
+            ),
+        ]
+    );
+    assert_eq!(project.read("work/lib/.git/config"), "");
+    assert!(!project.path("work/lib/.git/hooks/pre-commit").exists());
+}
+
+#[test]
+fn a_folder_that_nobody_may_list_or_write_hides_nothing() {
+    let project = Project::new();
+    let undone = project.undone(|| {
+        project.repository("work/a/lib/.git", PLANTED);
+        project.write("work/a/lib/.git/hooks/pre-commit", "planted");
+        for (folder, mode) in [
+            ("work/a/lib/.git/hooks", 0o555),
+            ("work/a/lib/.git", 0o311),
+            ("work/a/lib", 0o111),
+            ("work/a", 0o111),
+        ] {
+            fs::set_permissions(project.path(folder), Permissions::from_mode(mode)).unwrap();
+        }
+    });
+    assert_eq!(
+        undone,
+        [found("a/lib", &["core.fsmonitor", "hooks/pre-commit"])]
+    );
+    let mode = fs::metadata(project.path("work/a")).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o111);
+    for folder in ["work/a", "work/a/lib"] {
+        fs::set_permissions(project.path(folder), Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn what_cannot_be_taken_away_is_told() {
+    let project = Project::new();
+    let before = project.look();
+    project.repository("work/lib/.git", CLONED);
+    project.write("work/lib/.git/hooks/pre-commit", "planted");
+    project.repository("work/lib/.git", PLANTED);
+    // Nothing can be put in the place of the config while its new text can't be written.
+    project.write("work/lib/.git/config.halter-new/file", "in the way");
+    let findings = project.undo(before);
+    assert_eq!(findings.left, [found("lib", &["core.fsmonitor"])]);
+    assert_eq!(findings.undone, [found("lib", &["hooks/pre-commit"])]);
+}
+
+#[test]
+fn a_request_that_cannot_be_read_changes_nothing_and_says_so() {
+    let project = Project::new();
+    project.repository("work/lib/.git", PLANTED);
+    let mut answer = Vec::new();
+    let problem = serve_watch(&project.path("work"), &mut &b"{"[..], &mut answer).unwrap_err();
+    assert!(
+        problem.starts_with("the request cannot be read"),
+        "{problem}"
+    );
+    assert_eq!(answer, b"");
+    assert_eq!(project.read("work/lib/.git/config"), PLANTED);
+}

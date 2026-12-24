@@ -71,6 +71,7 @@ pub mod model_list;
 pub mod model_process;
 pub mod model_socket;
 pub mod more_tools;
+pub mod nested_git;
 pub mod network_log;
 pub mod network_use;
 pub mod newest_job_output;
