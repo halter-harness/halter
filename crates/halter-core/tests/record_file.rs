@@ -421,6 +421,39 @@ fn a_session_an_older_build_started_takes_a_run_of_the_check_without_its_snapsho
     }
 }
 
+#[test]
+fn a_session_an_older_build_started_takes_a_job_without_its_snapshots() {
+    let scratch = Scratch::new();
+    write_session(&scratch, 2);
+    name_version(&scratch, 2);
+    let mut reopened = Record::open(scratch.sessions(), SESSION).unwrap();
+    let lines: Vec<Line> = include_str!("fixtures/job_record.jsonl")
+        .lines()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .filter(|line: &Line| {
+            matches!(
+                line.entry,
+                Entry::JobStarted { .. } | Entry::JobEnded { .. }
+            )
+        })
+        .collect();
+
+    // Jobs 1 and 2 have a snapshot on each side, and job 3 has none.
+    let (with_snapshots, without) = lines.split_at(4);
+    for line in with_snapshots {
+        let error = reopened.record.append(line.ts, line.entry.clone());
+        assert!(
+            matches!(error, Err(RecordError::Unwritable { seq: 3, .. })),
+            "line {} gave {error:?}",
+            line.seq
+        );
+    }
+    for line in &without[..2] {
+        let written = reopened.record.append(line.ts, line.entry.clone());
+        assert_eq!(written.unwrap().entry, line.entry);
+    }
+}
+
 // The user's hooks run in a session of any age, so their lines must fit in its record.
 #[test]
 fn a_session_an_older_build_started_takes_the_line_of_a_hook() {

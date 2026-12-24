@@ -21,6 +21,7 @@ use halter_core::event::{
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
+use halter_core::job_ending::JobEnding;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -72,6 +73,7 @@ use crate::ui::edit_diff::{EditDiff, EditHashes, early_diff, edit_diff};
 use crate::ui::gate_question::{Asking, GateQuestion, SETTLE_AFTER_THE_SAME_KEY, settled};
 use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::{plain, token_count};
+use crate::ui::job_words::job_words;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::model_facts::ModelFacts;
 use crate::ui::model_page::switch::{self, SwitchPage};
@@ -947,11 +949,13 @@ impl State {
             _ => None,
         })?;
         // A process that opened the session and left the prompt as it was adds only its own line,
-        // and one for each setting that the user changed meanwhile.
+        // one for each job that was cut off, and one for each setting that the user changed
+        // meanwhile. A job can also end by itself while the prompt does something else.
         let last_line = path.iter().rfind(|line| {
             !matches!(
                 line.entry,
                 Entry::SessionResumed { .. }
+                    | Entry::JobEnded { .. }
                     | Entry::SessionChanged(_)
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
@@ -1183,22 +1187,17 @@ impl State {
                 session_totals,
                 ..
             } => self.prompt_ended(line.ts, end, *prompt_totals, *session_totals),
-            Entry::ContextCleared { results, .. } => self.notice(cleared_words(*results)),
-            Entry::PicturesCleared { pictures, .. } => {
-                self.notice(cleared_pictures_words(*pictures));
-            }
-            Entry::PicturesMissing { files } => self.notice(missing_pictures_words(files.len())),
-            Entry::Compacted {
-                digest,
-                calls,
-                user_messages,
-                ..
-            } => self.notice(compacted_words(*calls, digest, *user_messages)),
-            Entry::CheckFinished {
-                status, exit_code, ..
-            } => self.notice(check_words(*status, *exit_code)),
-            Entry::CheckpointFailed { failure, .. } => {
-                self.notice(failed_checkpoint_words(failure));
+            Entry::ContextCleared { .. }
+            | Entry::PicturesCleared { .. }
+            | Entry::PicturesMissing { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckFinished { .. }
+            | Entry::CheckpointFailed { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. } => {
+                if let Some(words) = notice_words(&line.entry) {
+                    self.notice(words);
+                }
             }
             Entry::UserMessage { text, attached, .. } => self.message_recorded(text, attached),
             // A guard's message is Halter's, not the person's, so it shows as a notice.
@@ -1534,8 +1533,11 @@ impl State {
         match self.activity {
             Activity::Idle => false,
             Activity::Waiting(_) | Activity::CutOff => true,
+            // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
-                self.items.last(),
+                self.items
+                    .iter()
+                    .rfind(|item| !matches!(item, Item::Notice { .. })),
                 Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
             ),
         }
@@ -3379,6 +3381,27 @@ fn failed_checkpoint_words(failure: &CheckpointFailure) -> String {
     format!("No checkpoint was taken: {why}.")
 }
 
+/// What `entry` says in one notice that needs nothing but the line itself, or none when it shows in
+/// another way.
+fn notice_words(entry: &Entry) -> Option<String> {
+    match entry {
+        Entry::ContextCleared { results, .. } => Some(cleared_words(*results)),
+        Entry::PicturesCleared { pictures, .. } => Some(cleared_pictures_words(*pictures)),
+        Entry::PicturesMissing { files } => Some(missing_pictures_words(files.len())),
+        Entry::Compacted {
+            digest,
+            calls,
+            user_messages,
+            ..
+        } => Some(compacted_words(*calls, digest, *user_messages)),
+        Entry::CheckFinished {
+            status, exit_code, ..
+        } => Some(check_words(*status, *exit_code)),
+        Entry::CheckpointFailed { failure, .. } => Some(failed_checkpoint_words(failure)),
+        _ => job_words(entry),
+    }
+}
+
 /// What a clear of old results says.
 fn cleared_words(results: u32) -> String {
     let noun = if results == 1 { "result" } else { "results" };
@@ -3440,13 +3463,19 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
 }
 
 /// How much of the time between `before` and `line`, which follows it, was no time of the
-/// prompt they are in: all of it around the line a new process writes and the lines of a rewind,
+/// prompt they are in: all of it around the lines a new process writes and the lines of a rewind,
 /// since nothing ran before they came and the user then said when to go on.
 fn time_away(before: &Line, line: &Line) -> SignedDuration {
     let waits = |line: &Line| {
         matches!(
             line.entry,
-            Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+            Entry::SessionResumed { .. }
+                | Entry::JobEnded {
+                    ending: JobEnding::CutOff,
+                    ..
+                }
+                | Entry::RewindStarted { .. }
+                | Entry::Rewound { .. }
         )
     };
     if waits(before) || waits(line) {
@@ -5150,6 +5179,52 @@ mod tests {
     }
 
     #[test]
+    fn a_running_command_keeps_counting_when_a_job_ends_beside_it() {
+        let mut state = State::new();
+        let mut events = a_prompt_with_a_command();
+        let ended = events.split_off(5).remove(0);
+        for event in events {
+            state.take_event(event);
+        }
+        state.take_event(job_cut_off(9, "00:01.500"));
+        assert!(state.counting());
+        state.take_event(ended);
+        assert!(!state.counting());
+    }
+
+    #[test]
+    fn a_job_is_shown_when_it_starts_and_when_it_ends() {
+        let mut state = working();
+        state.take_event(line(
+            4,
+            "00:02.000",
+            "job_started",
+            serde_json::json!({
+                "job": 1, "call_id": "call_1", "command": "npm run dev", "ports": [5173],
+                "output_file": "outputs/job-1.txt",
+            }),
+        ));
+        state.take_event(line(
+            5,
+            "00:09.000",
+            "job_ended",
+            serde_json::json!({
+                "job": 1, "ending": "exited", "exit_code": 1, "ran_ms": 7000, "output_bytes": 9,
+            }),
+        ));
+        let said: Vec<_> = state.items.iter().rev().take(2).collect();
+        assert!(
+            matches!(
+                said.as_slice(),
+                [Item::Notice { text: ended }, Item::Notice { text: started }]
+                    if started == "Started job 1 at http://localhost:5173: npm run dev"
+                        && ended == "Job 1 ended after 7s with exit code 1."
+            ),
+            "{said:?}"
+        );
+    }
+
+    #[test]
     fn the_cost_beside_the_box_counts_a_call_for_notes_at_once() {
         let mut state = working();
         state.take_event(line(
@@ -6223,6 +6298,13 @@ mod tests {
         let mut events = a_prompt_with_a_command();
         events.truncate(count);
         opened_again(events)
+    }
+
+    fn job_cut_off(seq: u64, at: &str) -> Event {
+        let fields = serde_json::json!({
+            "job": 1, "ending": "cut_off", "ran_ms": null, "output_bytes": null,
+        });
+        line(seq, at, "job_ended", fields)
     }
 
     fn session_resumed(seq: u64, at: &str, more: &Value) -> Event {
@@ -8180,6 +8262,7 @@ mod tests {
                 "30:00.000",
                 &serde_json::json!({}),
             ));
+            events.push(job_cut_off(count as u64 + 1, "30:00.001"));
 
             let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
 
@@ -8205,6 +8288,7 @@ mod tests {
                     "cost_usd": null
                 }),
             ));
+            events.push(job_cut_off(4, "30:00.000"));
             let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
             assert_eq!(cut_off.doing, doing);
         }
@@ -8277,9 +8361,10 @@ mod tests {
         events.truncate(3);
         events.extend([
             session_resumed(3, "30:00.010", &serde_json::json!({})),
-            turn_started(4, "40:00.010"),
-            reply(5, "40:01.010", "Done.", 0),
-            prompt_ended(6, "40:05.010"),
+            job_cut_off(4, "30:00.020"),
+            turn_started(5, "40:00.010"),
+            reply(6, "40:01.010", "Done.", 0),
+            prompt_ended(7, "40:05.010"),
         ]);
 
         let state = opened_again(events);

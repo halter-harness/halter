@@ -312,6 +312,8 @@ impl EventUpdates {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
             Entry::CheckpointFailed { failure, .. } => vec![Told::Notice(format!(
                 "Halter could not take a checkpoint, so what changes now can't be undone: \

@@ -21,6 +21,7 @@ pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
 pub(crate) mod item_lines;
+mod job_words;
 mod key_hints;
 mod key_list;
 mod key_names;

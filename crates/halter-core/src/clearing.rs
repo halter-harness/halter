@@ -154,6 +154,8 @@ fn retry_promised(path: &[&Line]) -> bool {
             | Entry::Compacted { .. }
             | Entry::CheckStarted { .. }
             | Entry::CheckFinished { .. }
+            | Entry::JobStarted { .. }
+            | Entry::JobEnded { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -260,6 +262,8 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
+        | Entry::JobStarted { .. }
+        | Entry::JobEnded { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -323,6 +327,8 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::Compacted { .. }
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
+        | Entry::JobStarted { .. }
+        | Entry::JobEnded { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
