@@ -92,15 +92,15 @@ pub(crate) fn key_for(
         Ok(Some(key)) => Ok(Some(key.expose().to_owned())),
         Ok(None) => Err(missing(
             format!("{not_set}, and no key is stored for {address}"),
-            can_be_added(&owner),
+            can_be_added(&owner, is_set),
         )),
         Err(error) => Err(NoKey::Unreadable(format!("{not_set}, and {error}"))),
     }
 }
 
 /// Whether the page of models takes a key for `owner`: a provider Halter knows, none of whose own
-/// variables is set.
-fn can_be_added(owner: &KeyOwner) -> bool {
+/// variables has a value, as `is_set` tells.
+fn can_be_added(owner: &KeyOwner, is_set: impl Fn(&str) -> bool) -> bool {
     KNOWN_PROVIDERS.iter().any(|provider| {
         owner_of(provider).as_ref() == Some(owner)
             && !provider.key_names.iter().any(|name| is_set(name))
@@ -177,6 +177,31 @@ mod tests {
         // Every process of a test has this one.
         assert!(!is_key_of(&ours, &with("api_key_env = \"PATH\"")));
         assert!(!is_key_of(&ours, &with("")));
+    }
+
+    #[test]
+    fn the_variable_of_a_key_is_named_only_when_it_has_one() {
+        let with = |variable: &str| {
+            model(&format!(
+                "provider = \"openai-responses\"\napi_key_env = \"{variable}\""
+            ))
+        };
+        // Every process of a test has this one.
+        assert_eq!(variable_with_key(&with("PATH")), Some("PATH"));
+        assert_eq!(
+            variable_with_key(&with("HALTER_TEST_KEY_NOBODY_SETS")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_key_is_added_for_a_known_provider_none_of_whose_variables_is_set() {
+        let owner = |url: &str| KeyOwner::Address(KeyAddress::of(url).unwrap());
+        let known = owner(ANTHROPIC_BASE_URL);
+        assert!(can_be_added(&known, |_| false));
+        assert!(!can_be_added(&known, |name| name == "ANTHROPIC_API_KEY"));
+        assert!(can_be_added(&known, |name| name == "OPENAI_API_KEY"));
+        assert!(!can_be_added(&owner("https://a.example"), |_| false));
     }
 
     #[test]
