@@ -25,6 +25,17 @@ pub struct Batch {
     pub bytes: u64,
 }
 
+impl Batch {
+    /// The line that clears it.
+    pub(crate) fn line(&self) -> Entry {
+        Entry::ContextCleared {
+            through_seq: self.through_seq,
+            results: self.results,
+            bytes: self.bytes,
+        }
+    }
+}
+
 /// The batch to clear before the next turn, if one is due.
 ///
 /// A batch is due when the next request is estimated at `clear_at_tokens` or more and the batch

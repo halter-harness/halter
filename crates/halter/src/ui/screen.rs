@@ -1529,6 +1529,9 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
     } else {
         match state.activity {
             Activity::CutOff => vec![scroll(), all_keys()],
+            Activity::Idle if state.waits_for_notes() => {
+                vec![escape("stay with this model"), all_keys()]
+            }
             Activity::Idle => vec![
                 send(or_read("send")),
                 all_keys(),
@@ -1743,9 +1746,9 @@ pub(crate) mod tests {
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        call_finished, changed_to, command_started, delta, edit_started, job_ended, job_exit,
-        job_started, line, own_call_started, prompt_ended, prompt_started, reply, reply_with_calls,
-        search_started, session_started, session_started_in, turn_started,
+        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started,
+        job_ended, job_exit, job_started, line, own_call_started, prompt_ended, prompt_started,
+        reply, reply_with_calls, search_started, session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -3998,6 +4001,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_change_to_a_model_that_sees_less_says_so_and_waits_for_notes() {
+        let mut choices = made_up_choices();
+        let claude = &mut choices.used[2];
+        claude.window_tokens = Some(50_000);
+        claude.profile.model.window_tokens = Some(50_000);
+        claude.profile.compaction = None;
+        let mut state = State::new();
+        let profile = &choices.used[0].profile;
+        let events = [session_started(), changed_to(1, "00:00.000", profile)];
+        for event in events.into_iter().chain(a_long_conversation()) {
+            state.take_event(event);
+        }
+        typed(&mut state, "/model claude");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.show_models(choices, Some("claude"));
+        let Some(Action::PreviewRewind(to)) = state.due() else {
+            panic!("the page asks what the rewind would do");
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: Box::default(),
+        });
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-switch-digest{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+        let last_row = |state: &mut State, columns| {
+            let rows = text(&drawn(state, columns, 24, "00:55.000"));
+            rows.trim_end().lines().last().unwrap().trim().to_owned()
+        };
+        assert!(last_row(&mut state, 100).starts_with("This model is writing notes"));
+        state.take_key(KeyEvent::from(KeyCode::Char('g')));
+        for columns in [100, 80, 40] {
+            let row = last_row(&mut state, columns);
+            assert!(row.starts_with("esc stay with this model"), "{row}");
+        }
+    }
+
+    #[test]
     fn another_model_asks_what_becomes_of_the_conversation() {
         let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
         let mut state = on_the_page_of(made_up_choices(), "/model claude");
@@ -4625,6 +4669,32 @@ pub(crate) mod tests {
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
 
         assert_fixture("reply-formatted", &buffer);
+    }
+
+    #[test]
+    fn a_reply_shows_its_table_lined_up_in_a_wide_and_a_narrow_window() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "list the chapters"));
+        state.take_event(turn_started(2, "00:00.010"));
+        state.take_event(reply(
+            3,
+            "00:04.000",
+            "*A Made-Up Book* has 3 chapters:\n\n| Ch. | Title | Book pages | Page count |\n\
+             |---:|---|---|---:|\n| | **Part I: Foundations** | | |\n| 1 | Introduction | 3–15 \
+             | 13 |\n| 2 | Continuous Integration and Deployment | 17–35 | 19 |\n| | **Part II: \
+             Practice** | | |\n| 10 | Interfaces for Review | 157–174 | 18 |\n| | **Total** | | \
+             **50** |\n\n> The counts leave out blank pages.\n\n---\n\nSee [the \
+             index](https://example.com/index).",
+            3000,
+        ));
+        state.take_event(prompt_ended(4, "00:42.000"));
+
+        assert_fixture("reply-table", &drawn(&mut state, 100, 38, "00:50.000"));
+        assert_fixture(
+            "reply-table-narrow",
+            &drawn(&mut state, 40, 60, "00:50.000"),
+        );
     }
 
     /// A running prompt whose shell call `command` the gate stopped.

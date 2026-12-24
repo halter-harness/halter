@@ -26,6 +26,7 @@ mod foreground;
 pub(crate) mod gate_question;
 mod git_branch;
 mod glyphs;
+mod inline_text;
 pub(crate) mod item_lines;
 mod job_output;
 mod job_words;
@@ -44,6 +45,7 @@ mod notes_page;
 mod outline_lines;
 mod pager;
 mod picture_viewer;
+mod reply_table;
 mod reply_text;
 mod rewind_menu;
 mod rewind_page;
@@ -67,6 +69,7 @@ mod terminal;
 mod theme;
 mod tool_question;
 mod web_question;
+mod wrapped_runs;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1957,6 +1960,7 @@ fn in_place_of(
             | Action::Rewind(_)
             | Action::StopJob(_)
             | Action::Compact(_)
+            | Action::WriteNotesFor(_)
             | Action::Quit,
         )
         | None => None,
@@ -2093,6 +2097,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::Rewind(to) => Command::Rewind(to),
         Action::StopJob(job) => Command::StopJob(job),
         Action::Compact(keep) => Command::Compact { keep },
+        Action::WriteNotesFor(change) => Command::WriteNotesFor(change),
         // A session that takes this one's place closes it.
         Action::NewSession
         | Action::OpenSession(_)

@@ -10,6 +10,7 @@ use reqwest::header::{
 use reqwest::{Response, StatusCode, Url};
 
 use crate::client::{bearer, client_for, is_on_this_machine, transport_failure};
+use crate::limited_body::{BodyError, limited_body};
 use crate::setup_error::SetupError;
 
 /// The most redirects that are followed to one file. The site sends a request for a large file on
@@ -91,26 +92,41 @@ impl RemoteFiles {
     /// Dropping the future gives the request up.
     pub(crate) async fn open(
         &self,
-        mut url: Url,
+        url: Url,
         bytes: u64,
         from: u64,
     ) -> Result<FileBytes, FileRefusal> {
+        let response = self.follow(url, from).await?;
+        let (first, size) = match response.status() {
+            StatusCode::PARTIAL_CONTENT => part_in(&response),
+            _ => (0, size_in(&response)),
+        };
+        if size != Some(bytes) || (first != 0 && first != from) {
+            return Err(FileRefusal::OtherSize);
+        }
+        Ok(FileBytes {
+            from: first,
+            response,
+        })
+    }
+
+    /// All of the file at `url`, which is refused as [`FileRefusal::OtherSize`] past `most_bytes`.
+    pub(crate) async fn read(&self, url: Url, most_bytes: usize) -> Result<Vec<u8>, FileRefusal> {
+        let response = self.follow(url, 0).await?;
+        let body = limited_body(response, most_bytes).await;
+        body.map_err(|error| match error {
+            BodyError::Broken => FileRefusal::NotNow,
+            BodyError::TooLarge => FileRefusal::OtherSize,
+        })
+    }
+
+    /// The answer that has the bytes of `url` from `from` on, or all of them.
+    async fn follow(&self, mut url: Url, from: u64) -> Result<Response, FileRefusal> {
         for _ in 0..=MOST_REDIRECTS {
             let response = self.ask(url, from).await?;
             let status = response.status();
-            let part = match status {
-                StatusCode::OK => Some((0, size_in(&response))),
-                StatusCode::PARTIAL_CONTENT => Some(part_in(&response)),
-                _ => None,
-            };
-            if let Some((first, size)) = part {
-                return match size {
-                    Some(size) if size == bytes && (first == 0 || first == from) => Ok(FileBytes {
-                        from: first,
-                        response,
-                    }),
-                    Some(_) | None => Err(FileRefusal::OtherSize),
-                };
+            if matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT) {
+                return Ok(response);
             }
             if !status.is_redirection() {
                 return Err(refusal(status));

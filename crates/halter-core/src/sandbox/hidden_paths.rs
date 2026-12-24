@@ -1,5 +1,5 @@
 //! The built-in list of paths a sandboxed command can neither read nor write: where credentials,
-//! shell history and browser profiles live.
+//! shell history, browser profiles and, on Linux, the sockets of Docker and of key agents live.
 
 use std::path::{Path, PathBuf};
 
@@ -60,6 +60,25 @@ const BROWSER_FOLDERS: [&str; 12] = [
     "Library/Keychains",
 ];
 
+/// Where Docker or a key agent listens on a Unix socket. A socket that a command can see it can
+/// also use, and the program behind it runs outside the sandbox. This names the folder around a
+/// socket where it can: a folder stays hidden when the program makes its socket anew.
+const SOCKET_PLACES: [&str; 8] = [
+    ".colima",
+    // Where Colima keeps its files when there is no `.colima`.
+    ".config/colima",
+    RANCHER_FOLDER,
+    // Rancher Desktop's virtual machine, with the socket of an open SSH connection into it.
+    ".local/share/rancher-desktop",
+    ".1password",
+    ".bitwarden-ssh-agent.sock",
+    "snap/bitwarden",
+    ".var/app/com.bitwarden.desktop",
+];
+
+/// Rancher Desktop's folder, with Docker's socket and the programs.
+const RANCHER_FOLDER: &str = ".rd";
+
 /// Whether `relative`, a path inside a folder that may be the user's home, is or lies in one
 /// of the credential folders or files of the built-in list.
 pub(crate) fn in_credential_place(relative: &Path) -> bool {
@@ -71,14 +90,36 @@ pub(crate) fn in_credential_place(relative: &Path) -> bool {
 
 /// The built-in hidden paths under the user's `home` folder, credentials first. A path that
 /// does not exist on this machine is in the list all the same; the sandbox skips it.
+///
+/// The sockets of Docker and of key agents are in it on Linux alone. The macOS sandbox lets a
+/// command connect only to sockets in the folders it may write.
 pub fn built_in_hidden(home: &Path) -> Vec<PathBuf> {
+    let socket_places: &[&str] = if cfg!(target_os = "linux") {
+        &SOCKET_PLACES
+    } else {
+        &[]
+    };
     CREDENTIAL_FOLDERS
         .iter()
         .chain(&CREDENTIAL_FILES)
         .chain(&HISTORY_FILES)
         .chain(&BROWSER_FOLDERS)
+        .chain(socket_places)
         .map(|path| home.join(path))
         .collect()
+}
+
+/// The folder below `home` with the programs of Rancher Desktop, such as `kubectl` and `helm`,
+/// which commands may read though it lies in a hidden folder. None when it is missing or a link: a
+/// command that can write the home folder could make it later, and a link could lead to a hidden
+/// folder.
+pub(crate) fn readable_programs(home: &Path) -> Option<PathBuf> {
+    let folder = home.join(RANCHER_FOLDER).canonicalize().ok()?;
+    let programs = folder.join("bin");
+    let is_folder = programs
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir());
+    (cfg!(target_os = "linux") && is_folder).then_some(programs)
 }
 
 #[cfg(test)]
@@ -96,6 +137,13 @@ mod tests {
             );
         }
         assert!(hidden.iter().all(|path| path.starts_with("/home/someone/")));
+    }
+
+    #[test]
+    fn sockets_are_hidden_on_linux_alone() {
+        let hidden = built_in_hidden(Path::new("/home/someone"));
+        let is_hidden = hidden.contains(&PathBuf::from("/home/someone/.colima"));
+        assert_eq!(is_hidden, cfg!(target_os = "linux"));
     }
 
     #[test]
