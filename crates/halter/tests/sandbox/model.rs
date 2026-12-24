@@ -153,6 +153,10 @@ async fn a_model_program_reaches_its_model_its_folder_and_its_socket_and_nothing
                 my $failed = syscall(202, pack("i*", @asked), scalar(@asked), $words, $size, 0, 0);
                 tried("process", !$failed && index($words, "sandbox") >= 0);
             }}
+            # sysctlbyname
+            my $name = "net.inet.tcp.pcblist_n";
+            my ($list, $size) = ("\0" x 1048576, pack("Q", 1048576));
+            tried("connections", !syscall(274, $name, length($name), $list, $size, 0, 0));
         }}
         $said .= join ",", sort grep {{ !/^(PWD|__CF_USER_TEXT_ENCODING)$/ }} keys %ENV;
         {SERVE}"#,
@@ -171,6 +175,25 @@ async fn a_model_program_reaches_its_model_its_folder_and_its_socket_and_nothing
     assert!(runs_with(&run.socket()));
     process.stop(&clock()).await;
     assert!(!runs_with(&run.socket()));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_model_program_does_not_learn_which_machine_this_is() {
+    let scratch = Scratch::new();
+    let program = Path::new("/usr/sbin/ioreg");
+    let asks = ["-r", "-d", "1", "-c", "IOPlatformExpertDevice"];
+    let plain = Command::new(program).args(asks).output().unwrap().stdout;
+    let plain = String::from_utf8_lossy(&plain).into_owned();
+    let run = ModelRun::new(program, &[], &scratch.path("temp")).unwrap();
+    let run = run.with_arguments(asks.map(OsString::from));
+    let mut process = start(&scratch, &run).await.unwrap();
+    let words = within_3_seconds(process.ended(&clock())).await;
+    assert!(words.contains("\"manufacturer\""), "{words}");
+    for name in ["IOPlatformSerialNumber", "IOPlatformUUID"] {
+        assert!(plain.contains(name), "{plain}");
+        assert!(!words.contains(name));
+    }
 }
 
 #[tokio::test]

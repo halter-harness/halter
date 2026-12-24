@@ -23,6 +23,9 @@ const MODEL_MODE: &str = "model-entry";
 
 /// The profile on macOS, before the paths that differ from run to run.
 ///
+/// The system values of the network list the machine's connections, and the properties that are
+/// denied tell which programs use the chip and which machine this is.
+///
 /// Nothing allows a fork, so the program starts no other. Denying everything leaves process
 /// information open, so it is denied by name, and so are the system values that would show the
 /// same. The two rules at the end are what Metal needs: the driver of Apple's graphics chips,
@@ -51,20 +54,36 @@ const SEATBELT_PROFILE: &str = r#"(version 1)
 (allow network-bind (local unix-socket (subpath (param "FOLDER"))))
 (allow network-inbound (local unix-socket (subpath (param "FOLDER"))))
 (allow sysctl-read)
-(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(deny sysctl-read (sysctl-name-prefix "kern.proc") (sysctl-name-prefix "net."))
 (allow iokit-open
   (iokit-user-client-class "AGXDeviceUserClient")
   (iokit-user-client-class "AGXSharedUserClient")
   (iokit-user-client-class "IOSurfaceRootUserClient"))
 (allow iokit-get-properties)
+(deny iokit-get-properties
+  (iokit-property "IOUserClientCreator")
+  (iokit-property "IOPlatformSerialNumber")
+  (iokit-property "IOPlatformUUID")
+  (iokit-property "IOMACAddress")
+  (iokit-property "USB Serial Number"))
 (allow mach-lookup
   (global-name "com.apple.MTLCompilerService")
   (xpc-service-name "com.apple.MTLCompilerService"))
 "#;
 
-/// Where Linux keeps what a Vulkan driver reads besides the libraries: the machine's list of
-/// devices, and the files that name the drivers. None of it is private.
-const DRIVER_FOLDERS: [&str; 3] = ["/sys", "/etc/vulkan", "/usr/share/vulkan"];
+/// Where Linux keeps what a Vulkan driver reads besides the libraries: the lists of the machine's
+/// devices, which hold only links, and the files that name the drivers. The rest of `/sys` stays
+/// closed, since it also shows the programs that run and the network cards.
+const DRIVER_FOLDERS: [&str; 5] = [
+    "sys/dev/char",
+    "sys/bus/pci/devices",
+    "sys/class/drm",
+    "etc/vulkan",
+    "usr/share/vulkan",
+];
+
+/// How the class of a PCI device begins when it is a graphics card.
+const CARD_CLASS: &str = "0x03";
 
 /// The command that starts the model mode of the halter binary at `entry` in a bubblewrap
 /// sandbox. Every path inside is the one outside, so the same arguments work in both.
@@ -83,7 +102,7 @@ pub(crate) fn in_bubblewrap(
             .flat_map(shown_folder),
     );
     arguments.extend(["--proc", "/proc", "--dev", "/dev"].map(OsString::from));
-    arguments.extend(graphics(Path::new("/dev")));
+    arguments.extend(graphics(Path::new("/")));
     arguments.extend(bound("--ro-bind", &run.program_folder, &run.program_folder));
     for file in &run.files {
         arguments.extend(bound("--ro-bind", &file.real, &file.shown));
@@ -104,30 +123,48 @@ fn bound(how: &str, outside: &Path, inside: &Path) -> [OsString; 3] {
     [how.into(), outside.into(), inside.into()]
 }
 
-/// The arguments that open the graphics cards listed in the folder `devices` to the sandbox, and
-/// none where there is no card.
-fn graphics(devices: &Path) -> Vec<OsString> {
-    let mut cards: Vec<PathBuf> = fs::read_dir(devices)
+/// The arguments that open the graphics cards to the sandbox, and none where there is no card.
+/// `top` is the machine's top folder. A card's display stays closed: only its nodes for computing
+/// are opened.
+fn graphics(top: &Path) -> Vec<OsString> {
+    let nodes = named(&top.join("dev/dri"), "renderD");
+    let nodes: Vec<PathBuf> = nodes
         .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            let name = entry.file_name();
-            name == "dri" || name.to_string_lossy().starts_with("nvidia")
-        })
-        .map(|entry| entry.path())
+        .chain(named(&top.join("dev"), "nvidia"))
         .collect();
-    cards.sort();
-    if cards.is_empty() {
+    if nodes.is_empty() {
         return Vec::new();
     }
-    let cards = cards
+    let cards = named(&top.join("sys/bus/pci/devices"), "")
+        .into_iter()
+        .filter(|device| {
+            let class = fs::read_to_string(device.join("class"));
+            class.is_ok_and(|class| class.starts_with(CARD_CLASS))
+        })
+        .filter_map(|device| device.canonicalize().ok());
+    let folders = DRIVER_FOLDERS.iter().map(|folder| top.join(folder));
+    let nodes = nodes
         .iter()
-        .flat_map(|card| bound("--dev-bind", card, card));
-    let folders = DRIVER_FOLDERS.iter().map(Path::new);
-    cards
-        .chain(folders.flat_map(|folder| bound("--ro-bind-try", folder, folder)))
+        .flat_map(|node| bound("--dev-bind", node, node));
+    nodes
+        .chain(
+            folders
+                .chain(cards)
+                .flat_map(|folder| bound("--ro-bind-try", &folder, &folder)),
+        )
         .collect()
+}
+
+/// The paths in `folder` whose names begin with `beginning`, in order.
+fn named(folder: &Path, beginning: &str) -> Vec<PathBuf> {
+    let entries = fs::read_dir(folder).into_iter().flatten();
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(beginning))
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    paths
 }
 
 /// The command that starts the model mode of the halter binary at `entry` under a Seatbelt
@@ -212,24 +249,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_graphics_cards_are_open_and_no_other_device() {
-        let devices = std::env::temp_dir().join(format!("halter-devices-{}", std::process::id()));
-        fs::create_dir_all(devices.join("dri")).unwrap();
-        fs::write(devices.join("sda"), "").unwrap();
-        fs::write(devices.join("nvidia0"), "").unwrap();
-        let with_cards = graphics(&devices);
-        fs::remove_dir_all(devices.join("dri")).unwrap();
-        fs::remove_file(devices.join("nvidia0")).unwrap();
-        let without = graphics(&devices);
-        fs::remove_dir_all(&devices).unwrap();
+    fn only_the_graphics_cards_and_their_drivers_are_open() {
+        let name = format!("halter-graphics-{}", std::process::id());
+        let top = std::env::temp_dir().canonicalize().unwrap().join(name);
+        let devices = [
+            ("0000:01:00.0", "0x030000\n"),
+            ("0000:02:00.0", "0x020000\n"),
+        ];
+        for (device, class) in devices {
+            let real = top.join("sys/devices/pci").join(device);
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join("class"), class).unwrap();
+            let listed = top.join("sys/bus/pci/devices");
+            fs::create_dir_all(&listed).unwrap();
+            std::os::unix::fs::symlink(&real, listed.join(device)).unwrap();
+        }
+        let without = graphics(&top);
+        fs::create_dir_all(top.join("dev/dri")).unwrap();
+        for node in ["dri/card0", "dri/renderD128", "nvidia0", "sda"] {
+            fs::write(top.join("dev").join(node), "").unwrap();
+        }
+        let with_cards = graphics(&top);
+        fs::remove_dir_all(&top).unwrap();
 
-        let opened: Vec<&OsString> = with_cards
-            .chunks(3)
-            .filter(|mount| mount[0] == "--dev-bind")
-            .map(|mount| &mount[2])
-            .collect();
-        assert_eq!(opened, [&devices.join("dri"), &devices.join("nvidia0")]);
-        assert!(with_cards.contains(&"/sys".into()));
         assert_eq!(without, Vec::<OsString>::new());
+        let opened = |how: &str| -> Vec<String> {
+            let mounts = with_cards.chunks(3).filter(|mount| mount[0] == how);
+            let inside = mounts.map(|mount| Path::new(&mount[2]).strip_prefix(&top).unwrap());
+            inside.map(|path| path.display().to_string()).collect()
+        };
+        assert_eq!(opened("--dev-bind"), ["dev/dri/renderD128", "dev/nvidia0"]);
+        let read = opened("--ro-bind-try");
+        assert_eq!(read[..5], DRIVER_FOLDERS);
+        assert_eq!(read[5..], ["sys/devices/pci/0000:01:00.0"]);
     }
 }
