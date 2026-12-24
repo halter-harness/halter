@@ -3,19 +3,19 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// What an inspection left changed, for a person: the files it changed that were not put back, and
-/// whether it moved the project's repository. None when it left neither.
+/// What an inspection left changed, for a person: the files and folders with changes
+/// that were not put back, and whether it changed the project's repository. None when it left neither.
 #[must_use]
 pub fn left_changed(not_put_back: &[String], repository_moved: bool) -> Option<String> {
     let files = (!not_put_back.is_empty()).then(|| {
         format!(
-            "The inspection changed these files, and Halter could not put them back: {}.",
+            "The inspection changed these, and Halter could not put them back: {}.",
             not_put_back.join(", ")
         )
     });
     let moved = repository_moved.then(|| {
-        "The inspection moved the project's repository, such as to another commit, and Halter \
-         does not move it back."
+        "The inspection changed the project's repository, such as its commit or what is staged, \
+         and Halter does not change it back."
             .to_owned()
     });
     let said: Vec<String> = files.into_iter().chain(moved).collect();
@@ -88,10 +88,10 @@ mod tests {
     #[test]
     fn what_an_inspection_left_changed_is_said_in_full_and_nothing_is_said_of_nothing() {
         let files = ["a.db".to_owned(), "b.db".to_owned()];
-        let of_files = "The inspection changed these files, and Halter could not put them back: \
+        let of_files = "The inspection changed these, and Halter could not put them back: \
              a.db, b.db.";
-        let of_the_repository = "The inspection moved the project's repository, such as to \
-             another commit, and Halter does not move it back.";
+        let of_the_repository = "The inspection changed the project's repository, such as its \
+             commit or what is staged, and Halter does not change it back.";
         assert_eq!(left_changed(&[], false), None);
         assert_eq!(left_changed(&files, false).as_deref(), Some(of_files));
         assert_eq!(left_changed(&[], true).as_deref(), Some(of_the_repository));

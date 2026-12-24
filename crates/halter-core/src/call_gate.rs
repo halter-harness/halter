@@ -2,6 +2,7 @@
 //! two settings. Also the fixed texts the result of a refused call of any tool gives the model.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use jiff::Timestamp;
 
@@ -12,6 +13,7 @@ use crate::gate::{Verdict, read_command};
 use crate::gate_environment::GateEnvironment;
 use crate::grant_use::GrantUse;
 use crate::policy::SourcedRule;
+use crate::repository_write::repository_write;
 use crate::sandbox_setting::SandboxSetting;
 use crate::tool_findings::has_outside_text;
 use crate::when_asked::WhenAsked;
@@ -86,6 +88,14 @@ delete or overwrite files in the workspace that no checkpoint can bring back. Th
 it did not say so, and the answer does not cover it. Send the same command again if it is still \
 needed: the user is then asked about that too.";
 
+/// The result of a command that would change the repository of a session that has to leave it as it
+/// is. `{words}` is filled in.
+pub(crate) const REFUSED_REPOSITORY_WRITE: &str = "Halter did not run this command: `{words}` \
+could change the project's repository, which has to stay as it is. Git commands that only read it \
+do run. One that writes runs in a repository outside the project when its own words give the \
+absolute path, as in `git init /tmp/try` and `git -C /tmp/try commit`. A `cd` before it does not \
+count.";
+
 /// What each finding says in a refused call's result, in the order of `finding_phrase`'s arms.
 pub(crate) const FINDING_PHRASES: [&str; 22] = [
     "uses the credential {name}",
@@ -140,6 +150,9 @@ pub(crate) struct CallGate {
     pub(crate) environment: GateEnvironment,
     /// The credentials granted to the session, each with its use setting.
     pub(crate) grants: BTreeMap<String, GrantUse>,
+    /// The workspace whose repository every command has to leave as it is, or none when they may
+    /// change it.
+    pub(crate) keeps_repository_of: Option<PathBuf>,
 }
 
 /// What a session did before a shell call that has a part in what happens to it.
@@ -185,7 +198,8 @@ impl CallGate {
     /// What happens to `command`, whose call lists the grants in `listed`, after what the
     /// session did `earlier`.
     ///
-    /// A name the session was not granted refuses the call before anything else. A granted
+    /// A name the session was not granted refuses the call before anything else, and then a git
+    /// command that writes where the repository has to stay as it is. A granted
     /// name whose use setting is `ask` needs a decision, and so does one whose setting is `free`
     /// once the session has read outside text. An unreadable command needs a decision
     /// only where [`CallGate::asks_about_unreadable`] says so. A
@@ -193,6 +207,11 @@ impl CallGate {
     pub(crate) fn check(&self, command: &str, listed: &[String], earlier: &Earlier) -> GateStep {
         if let Some(unknown) = listed.iter().find(|name| !self.grants.contains_key(*name)) {
             return GateStep::Refuse(REFUSED_UNKNOWN_GRANT.replace("{name}", unknown));
+        }
+        if let Some(workspace) = &self.keeps_repository_of
+            && let Some(words) = repository_write(command, workspace)
+        {
+            return GateStep::Refuse(REFUSED_REPOSITORY_WRITE.replace("{words}", &words));
         }
         let mut asked: Vec<Finding> = Vec::new();
         for name in listed {
@@ -454,7 +473,6 @@ fn unreadable_index(reason: UnreadableReason) -> usize {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use super::*;
     use crate::policy::PolicyRule;
@@ -467,6 +485,7 @@ mod tests {
             rules: Vec::new(),
             environment: GateEnvironment::default(),
             grants: BTreeMap::new(),
+            keeps_repository_of: None,
         }
     }
 

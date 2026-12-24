@@ -13,6 +13,7 @@ mod hook;
 mod host_question;
 mod job;
 mod job_tool;
+mod kept_work;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
