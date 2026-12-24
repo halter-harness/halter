@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+   !  The check failed with exit code 2.
+   │
+   !  Sent the output of the check back to the model.
+   │
+   ●  The other test needs a server.                                                           ⧉
+   │
+   !  The check failed with exit code 2.
+   │
+   ╰─ The check still fails. It took 17s and cost $0.0035.
+
+   ┃
+   ┃  start the server first                                                                      ⧉
+   ┃
+   │
+   !  Compacted 1 call into a digest of 27 tokens. Your message is kept word for word.
+   │
+   ●  The server is up.                                                                        ⧉
+   │
+   !  The check did not run to its end.
+   │
+   ╰─ The check did not run to its end. It took 4s and cost $0.0004.
+
+   ┃
+   ┃    Type what you want done next, or @ to add a file
+   ┃
+
+   return read the digest   ? all keys   / commands   ⌃J new line        cache 76%   cost $0.0040
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
