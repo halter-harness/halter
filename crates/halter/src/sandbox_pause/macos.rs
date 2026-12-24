@@ -5,6 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::{AsFd, RawFd};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,9 +27,6 @@ const LAST_PID: u32 = 99_999;
 /// started 12. It is less than what is asked for in a millisecond while many jobs pause at once, since
 /// the search would otherwise go through all numbers.
 const STARTS_IN_A_MS: u128 = 40;
-
-/// The same while programs start others as fast as they can. To ask for as many takes longer.
-const MOST_STARTS_IN_A_MS: u128 = 300;
 
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
@@ -56,15 +54,20 @@ pub(crate) struct ListNumbers {
 /// The sandbox lets this process signal only those in the same one, so a process that takes a signal
 /// is one of them. The system's list of all processes stays closed to it, so Halter reads that list.
 pub(crate) struct Processes {
+    lists: Arc<Mutex<ListPipes>>,
+    /// The process that read the last list in this pause, and when that was asked for.
+    last_reader: Option<(u32, Instant)>,
+    /// Those that were sent `SIGSTOP` since the last pause ended.
+    stopped: Vec<Pid>,
+}
+
+/// The open pipes for the lists.
+struct ListPipes {
     asks: File,
     lists: File,
     /// The last ask. A list says which one it is for, so one that nobody waited for is told from the
     /// next.
     ask: u8,
-    /// The process that read the last list in this pause, and when that was asked for.
-    last_reader: Option<(u32, Instant)>,
-    /// Those that were sent `SIGSTOP` since the last pause ended.
-    stopped: Vec<Pid>,
 }
 
 impl ListNumbers {
@@ -74,23 +77,41 @@ impl ListNumbers {
         let (Some(asks), Some(lists)) = (self.process_asks_fd, self.process_lists_fd) else {
             return Ok(None);
         };
-        Ok(Some(Processes {
+        Ok(Some(Processes::over(ListPipes {
             asks: take_pipe(asks, OpenOptions::new().write(true))?,
             lists: take_pipe(lists, OpenOptions::new().read(true))?,
             ask: 0,
-            last_reader: None,
-            stopped: Vec::new(),
-        }))
+        })))
     }
 }
 
 impl Processes {
+    fn over(pipes: ListPipes) -> Processes {
+        Processes {
+            lists: Arc::new(Mutex::new(pipes)),
+            last_reader: None,
+            stopped: Vec::new(),
+        }
+    }
+
+    /// The same, for another part of this process.
+    pub(crate) fn for_another_part(&self) -> Processes {
+        Processes {
+            lists: Arc::clone(&self.lists),
+            last_reader: None,
+            stopped: Vec::new(),
+        }
+    }
+
     /// Every process in the sandbox that has not ended, but this one. Fails when Halter gives no
     /// list before `end` or asks for something else over `line` before that.
     pub(super) fn others(&mut self, line: &Line, end: Instant) -> io::Result<Vec<Other>> {
         // This runs in its own process, outside the clock Halter passes around.
         let asked = Instant::now();
-        let ProcessList { reader, numbers } = self.every_process(line, end)?;
+        // The number in it only tells the lists apart, so one from a thread that panicked is sound.
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        let ProcessList { reader, numbers } = lists.every_process(line, end)?;
+        drop(lists);
         let me = Pid::this().as_raw().cast_unsigned();
         if !numbers.contains(&me) {
             return Err(ErrorKind::InvalidData.into());
@@ -105,7 +126,7 @@ impl Processes {
         // this goes back to the list before, and a pause takes two looks.
         let last_reader = self.last_reader.replace((reader, asked));
         let last_reader = last_reader.unwrap_or((reader, asked));
-        for other in started_since(last_reader, STARTS_IN_A_MS) {
+        for other in started_since(last_reader) {
             if !others.iter().any(|seen| seen.pid == other.pid) {
                 others.push(other);
             }
@@ -114,6 +135,71 @@ impl Processes {
         Ok(others)
     }
 
+    /// Stops each of `seen` that runs. One signal to all of them would stop this process too.
+    pub(super) fn stop_all(&mut self, seen: &[Other]) {
+        for other in seen.iter().filter(|other| other.state == State::Running) {
+            self.stopped.push(other.pid);
+            signal(other.pid, Signal::SIGSTOP);
+        }
+    }
+
+    /// Kills every other process in the sandbox until two searches in a row find none, or until `end`.
+    /// The caller has made sure that this process's signals can't leave the sandbox. Halter still gives
+    /// lists while it waits for the end of a job. Without them, or when it asks for something else over
+    /// `line`, a search takes longer.
+    ///
+    /// One signal to all of them would end this process too, and it misses a process that is just being
+    /// made. A program that starts its successor and ends, again and again, could so outlive it.
+    pub(crate) fn kill_all(mut self, line: &Line, end: Instant) {
+        let mut found_none = false;
+        loop {
+            // This runs in its own process, outside the clock Halter passes around.
+            let began = Instant::now();
+            if began >= end {
+                return;
+            }
+            // Half of the time is left for a search without a list.
+            let all = self.others(line, began + (end - began) / 2);
+            let all = all.unwrap_or_else(|_| look_for_every_other(end).collect());
+            // Each with a moment since which it was there.
+            let mut left: Vec<(Pid, Instant)> =
+                all.iter().map(|other| (other.pid, began)).collect();
+            // All get it at one moment, since a stopped one can run again when another ends, and one
+            // that can't end yet may wait for another.
+            for other in all {
+                signal(other.pid, Signal::SIGKILL);
+            }
+            // A search can miss a process that is still being made.
+            if left.is_empty() && found_none {
+                return;
+            }
+            found_none = left.is_empty();
+            let mut last_change = Instant::now();
+            while !left.is_empty()
+                && last_change.elapsed() < NOTHING_CHANGES
+                && Instant::now() < end
+            {
+                if kill_successors(&mut left, end) {
+                    last_change = Instant::now();
+                } else {
+                    thread::yield_now();
+                }
+            }
+        }
+    }
+
+    /// The processes that this one has stopped since the last pause ended.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "on Linux the list can fail to be read, and both have one caller"
+    )]
+    pub(super) fn stopped_now(&mut self) -> io::Result<Vec<Pid>> {
+        self.last_reader = None;
+        Ok(mem::take(&mut self.stopped))
+    }
+}
+
+impl ListPipes {
     /// The processes of this computer, read after this was called.
     fn every_process(&mut self, line: &Line, end: Instant) -> io::Result<ProcessList> {
         self.ask = self.ask.wrapping_add(1);
@@ -140,57 +226,6 @@ impl Processes {
             }
         }
     }
-
-    /// Stops each of `seen` that runs. One signal to all of them would stop this process too.
-    pub(super) fn stop_all(&mut self, seen: &[Other]) {
-        for other in seen.iter().filter(|other| other.state == State::Running) {
-            self.stopped.push(other.pid);
-            signal(other.pid, Signal::SIGSTOP);
-        }
-    }
-
-    /// The processes that this one has stopped since the last pause ended.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "on Linux the list can fail to be read, and both have one caller"
-    )]
-    pub(super) fn stopped_now(&mut self) -> io::Result<Vec<Pid>> {
-        self.last_reader = None;
-        Ok(mem::take(&mut self.stopped))
-    }
-}
-
-/// Kills every other process in the sandbox until two searches in a row find none, or until `end`. The
-/// caller has made sure that this process's signals can't leave the sandbox.
-///
-/// One signal to all of them would end this process too, and it misses a process that is just being
-/// made. A program that starts its successor and ends, again and again, could so outlive it.
-pub(crate) fn kill_every_other(end: Instant) {
-    let mut found_none = false;
-    // This runs in its own process, outside the clock Halter passes around.
-    while Instant::now() < end {
-        // Each with the last moment at which it was there.
-        let all = every_other(end).map(|other| (other.pid, Instant::now()));
-        let mut left: Vec<(Pid, Instant)> = all.collect();
-        // All get it at one moment, since a stopped one can run again when another ends, and one that
-        // can't end yet may wait for another.
-        for &(pid, _) in &left {
-            signal(pid, Signal::SIGKILL);
-        }
-        // A search can be passed by a program that starts its first successor during it.
-        if left.is_empty() && found_none {
-            return;
-        }
-        found_none = left.is_empty();
-        let mut last_change = Instant::now();
-        while !left.is_empty() && last_change.elapsed() < NOTHING_CHANGES && Instant::now() < end {
-            if kill_successors(&mut left, end) {
-                last_change = Instant::now();
-            } else {
-                thread::yield_now();
-            }
-        }
-    }
 }
 
 /// Kills what the killed processes in `left` were starting, and puts it in. Takes those out that are
@@ -207,15 +242,13 @@ fn kill_successors(left: &mut Vec<(Pid, Instant)>, end: Instant) -> bool {
         // This runs in its own process, outside the clock Halter passes around.
         let now = Instant::now();
         let is_gone = look_inside(*pid).is_none();
-        let starts_in_a_ms = if is_gone {
+        if is_gone {
             one_is_gone = true;
-            MOST_STARTS_IN_A_MS
         } else {
             *was_there = now;
-            STARTS_IN_A_MS
-        };
+        }
         let known = (pid.as_raw().unsigned_abs(), *was_there);
-        let started = started_since(known, starts_in_a_ms).take_while(|_| Instant::now() < end);
+        let started = started_since(known).take_while(|_| Instant::now() < end);
         for other in started {
             if seen.insert(other.pid.as_raw()) {
                 signal(other.pid, Signal::SIGKILL);
@@ -234,7 +267,7 @@ fn kill_successors(left: &mut Vec<(Pid, Instant)>, end: Instant) -> bool {
 /// Each new process gets the next free number, and this goes through them faster than programs can
 /// start others. A process shows before the one that made it can end. So this overtakes a row of
 /// programs that start one another, and finds one of them.
-fn every_other(end: Instant) -> impl Iterator<Item = Other> {
+fn look_for_every_other(end: Instant) -> impl Iterator<Item = Other> {
     numbers_after(Pid::this().as_raw().unsigned_abs())
         // This runs in its own process, outside the clock Halter passes around.
         .take_while(move |_| Instant::now() < end)
@@ -267,14 +300,11 @@ fn look_inside(pid: Pid) -> Option<Other> {
 /// A program that starts its successor and ends, again and again, has a new number each time this
 /// process can look. But each successor gets the next free one, so to ask for the numbers after
 /// `known` one by one overtakes it. This asks for more of them than can have been given out by the time
-/// it ends, when no more than `starts_in_a_ms` are given out in a millisecond.
-fn started_since(
-    (known, then): (u32, Instant),
-    starts_in_a_ms: u128,
-) -> impl Iterator<Item = Other> {
+/// it ends.
+fn started_since((known, then): (u32, Instant)) -> impl Iterator<Item = Other> {
     numbers_after(known)
         .zip(1..)
-        .take_while(move |&(_, count)| count <= (then.elapsed().as_millis() + 1) * starts_in_a_ms)
+        .take_while(move |&(_, count)| count <= (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS)
         .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
 }
 
@@ -387,13 +417,11 @@ mod tests {
     fn processes() -> (Processes, io::PipeReader, io::PipeWriter) {
         let (halter_reads, asks) = io::pipe().unwrap();
         let (lists, halter_writes) = io::pipe().unwrap();
-        let processes = Processes {
+        let processes = Processes::over(ListPipes {
             asks: File::from(OwnedFd::from(asks)),
             lists: File::from(OwnedFd::from(lists)),
             ask: 0,
-            last_reader: None,
-            stopped: Vec::new(),
-        };
+        });
         (processes, halter_reads, halter_writes)
     }
 
