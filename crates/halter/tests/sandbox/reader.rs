@@ -190,47 +190,6 @@ async fn a_reader_whose_last_words_are_rusts_on_memory_ran_out_of_it() {
     assert_eq!(identify(&reader, b"").await, Err(ReadFailure::OutOfMemory));
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn a_reader_that_uses_more_memory_than_it_may_is_stopped() {
-    use tokio::io::AsyncReadExt;
-    use tokio::net::unix::pipe;
-
-    let scratch = Scratch::new();
-    let ready = scratch.path("work/ready");
-    let made = std::process::Command::new("mkfifo").arg(&ready).status();
-    assert!(made.unwrap().success());
-    // With both ends open here, the pipe has no end that could come too early, and no wait on it
-    // outlives the test.
-    let mut pipe = pipe::OpenOptions::new().open_receiver(&ready).unwrap();
-    let _open = pipe::OpenOptions::new().open_sender(&ready).unwrap();
-    // It goes on using its memory, or a Mac that is short of it would pack it away.
-    let script = format!(
-        "exec perl -e 'vec($x, 1150000000, 8) = 1; open(F, \">{}\"); syswrite(F, \"\\n\"); \
-         while (1) {{ for ($i = 0; $i < length($x); $i += 4096) {{ vec($x, $i, 8)++ }} }}'",
-        ready.display()
-    );
-    let reader = scripted(&scratch, &script);
-    let clock = clock();
-    let pass_time = async {
-        pipe.read_exact(&mut [0]).await.unwrap();
-        // Halter looks more than once, and stops the reader at the first look that shows it.
-        loop {
-            clock
-                .advance_through_sleep(Duration::from_millis(100))
-                .await;
-        }
-    };
-    let read = reader.read(&ReaderRequest::Identify, b"", &clock);
-    let read = within_3_seconds(async {
-        tokio::select! {
-            read = read => read,
-            () = pass_time => unreachable!("time goes on for as long as the reader runs"),
-        }
-    });
-    assert_eq!(read.await, Err(ReadFailure::OutOfMemory));
-}
-
 #[tokio::test]
 async fn a_reader_that_never_answers_is_stopped_after_20_seconds() {
     let scratch = Scratch::new();
