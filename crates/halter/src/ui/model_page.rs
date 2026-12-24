@@ -1200,6 +1200,16 @@ mod tests {
     }
 
     #[test]
+    fn the_keys_go_up_and_down_the_providers_that_a_key_can_be_added_for() {
+        let mut page = page_for_a_key();
+        let first = shown(&page);
+        press(&mut page, &[Down]);
+        assert_ne!(shown(&page), first);
+        press(&mut page, &[Up]);
+        assert_eq!(shown(&page), first);
+    }
+
+    #[test]
     fn a_pasted_key_is_tested_and_never_shown() {
         let mut page = page_for_a_key();
         assert!(shown(&page).contains("platform.openai.com/api-keys"));
