@@ -243,7 +243,10 @@ fn empty_old_text_on_a_file_that_exists_is_refused() {
 
     assert_eq!(
         refused,
-        Err("old_text is empty, which creates a file, but src/dates.py already exists".to_owned())
+        Err(
+            "old_text is empty or missing, which creates a file, but src/dates.py already exists"
+                .to_owned()
+        )
     );
     assert_eq!(scratch.read("src/dates.py"), DATES);
 }
