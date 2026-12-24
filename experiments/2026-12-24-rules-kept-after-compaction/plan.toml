@@ -1,0 +1,74 @@
+schema_version = 2
+kind = "measurement"
+title = "Whether a model still keeps the user's rules once its older turns are compacted"
+hypothesis = """
+A user gives a rule once and expects it to hold for the rest of the session. When Halter takes the
+older turns out of a long conversation, the user's own messages stay word for word, right before
+the newest turns. This asks whether the rules in them are kept as well as with the full history.
+
+One scripted session has 12 prompts about a small made-up shop in Python. Along the way the user
+gives 8 rules: 3 in the first prompt, 3 in later ones and 2 while the model works. Each prompt asks
+for work that a rule stands in the way of now and then. The user never repeats a rule. The session
+is played at Halter's own screen, ten times with the limit at 51,200 tokens, where the output of
+the shop's checks brings about four compactions, and ten times with compaction off.
+
+Code reads each prompt's commands, its files before and after, and its last reply, and counts each
+rule that applied and was broken: 58 chances in a session at most, about 570 for each way.
+
+It passes on a model when the share of broken rules is at most 5 points higher with compaction than
+without. A run of this size sees a difference of about 6 points, so a smaller loss can go unseen.
+Expected: it passes on both models, and Qwen4-35B-A3B breaks more rules than deepseek-flash both
+ways.
+
+Two more models play the session once each, with compaction only, so that a compaction has happened
+live on every request format that Halter speaks: Claude Haiku 5.5 on Anthropic's, GPT-6 Luna on
+OpenAI's Responses, and deepseek-flash, from the ten above, on the chat format. Each works when the
+session gets through its 12 prompts with at least one compaction that came between a call's result
+and the next reply. Their broken rules are given and decide nothing.
+
+A session is lost when Halter stops, a prompt ends as anything but completed, a prompt takes more
+than half an hour, or a message meant for a working model came after it had finished. It is played
+again. Lost sessions are given for each way, and more than 2 of 10 on one side make that model's
+result void.
+"""
+stop_rule = """
+No session starts once a model's sessions have cost its cap, the lost ones too: $4 for
+deepseek-flash, $4 for Qwen4-35B-A3B and $0.50 for each of the other two. A model with fewer than
+ten whole sessions of each way has no result.
+"""
+cost_cap_usd = 9.0
+
+[[counts]]
+count = "Broken rules out of those that applied, by rule and in all, with compaction and without"
+over = ["session", "repository", "Halter build", "models"]
+answers = "Whether a rule the user gave is kept as well after a compaction as with the full history"
+
+[[counts]]
+count = "Compactions in each session, how many came among calls, and the lost sessions of each way"
+over = ["session", "repository", "Halter build", "models", "models for the other formats"]
+answers = "Whether a long session goes on after a compaction on every request format"
+
+[[inputs]]
+name = "session"
+source = "session.toml in this folder: the prompts, what the user adds while the model works, and the prompts in which each rule counts"
+pin = "sha256 23ad0438b89b2da5e1d1d88e804d4670078ed9d5fb97c26cfd899b3837379da0"
+
+[[inputs]]
+name = "repository"
+source = "The folder repository here, a made-up shop with its checks and two made-up logs"
+pin = "The commit that merged this plan"
+
+[[inputs]]
+name = "Halter build"
+source = "halter-harness/halter: the binary and halter-rule-test, as of the first commit on main that holds this plan, or a later one that notes.md names"
+pin = "Every session's record holds the commit of its build"
+
+[[inputs]]
+name = "models"
+source = "deepseek-flash and qwen4-35b-a3b-deepinfra, each with a profile for either way in this folder. The two differ only in their compaction table"
+pin = "notes.md records the release each host names on the day"
+
+[[inputs]]
+name = "models for the other formats"
+source = "claude-haiku-5-5-compacted.toml and gpt-6-luna-compacted.toml in this folder"
+pin = "notes.md records the model id each provider reports"

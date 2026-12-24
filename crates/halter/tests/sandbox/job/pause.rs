@@ -88,8 +88,12 @@ impl Running {
     }
 
     /// Checks that nothing is written to `files` for a while in a pause. macOS lets a process that
-    /// was starting its program when it was stopped run that, and then Halter has to hear of it.
+    /// was starting its program when it was stopped run that, and then Halter has to hear of it. It
+    /// also lets a write end that waited for the disk, of which nobody hears.
     async fn none_grows_unheard(&mut self, files: &[&str]) {
+        if cfg!(target_os = "macos") {
+            self.looked_on(files);
+        }
         let (before, after) = self.looked_on(files);
         if cfg!(target_os = "linux") || within_3_seconds(self.jobs.has_moved()).await.is_none() {
             assert_eq!(after, before);

@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Download an open model
+
+      This Mac has 48 GB of memory and 212 GB free disk space. Both of these models fit.
+
+      Not finished        Here
+
+   ❯  Example-Coder-30B   9.2 / 27.5 GB
+
+
+      Tested with Halter     Made by   Download   Memory   Pass rate in Halter's tests
+
+      Qwen4-35B-A3B          Qwen      36.1 GB    ~24 GB   52% on 67 tasks
+      Muse-Glimmer-1.5-30B   Meta      15.7 GB    ~18 GB   75% on 4 tasks (6 of 8 tries)
+
+      Those tests ran on hosted versions. These downloads are quantized, so they may score a
+      little lower.
+
+
+      Find another
+
+      Press / to search Hugging Face, where NVIDIA, Meta, Qwen, Google, Mistral and others
+
+      return   go on with the download
+      /        search Hugging Face, or paste a link
+
+   esc go back                                               context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

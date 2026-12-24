@@ -32,6 +32,13 @@ const LEAVES_THE_SESSION: &str = "exec 3> held; \
 const HOLDS_A_STOPPED_PROCESS: &str = "exec 3> held; \
     sleep 600 & kill -STOP $!; echo stopped >&3; sleep 600";
 
+/// Starts a program that leaves the job's session too, takes no SIGTERM, and starts its successor and
+/// ends, again and again. It ends by itself once the test's folder is gone.
+const STARTS_SUCCESSORS: &str = "exec 3> held; \
+    perl -MPOSIX -e '$SIG{TERM} = \"IGNORE\"; fork and exit; setsid(); print STDERR \"left\\n\"; \
+        while (-e \"held\") { _exit(0) if fork }' 2>&3; \
+    sleep 600";
+
 /// Makes the named pipe at `path`, and passes on each line that is written to it. The channel
 /// closes once every process that held the pipe open is gone.
 fn lines_of_pipe(path: &Path) -> Receiver<String> {
@@ -165,4 +172,36 @@ async fn no_process_of_a_job_is_left_once_the_jobs_were_dropped() {
     // The jobs end on this thread, so the pipe is read on another one.
     let gone = tokio::task::spawn_blocking(move || nothing_holds_it(&lines));
     gone.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
+    ends_with_its_job(STARTS_SUCCESSORS.to_owned()).await;
+}
+
+#[tokio::test]
+async fn such_a_program_ends_beside_hundreds_of_others() {
+    // They take no SIGTERM either, so the search at the end has to kill them all.
+    let others = "(trap '' TERM; for other in {1..200}; do sleep 600 & done) > held";
+    ends_with_its_job(format!("{others}; {STARTS_SUCCESSORS}")).await;
+}
+
+/// Runs `command` as a job, which writes "left" to the pipe `held`. Checks that nothing that holds the
+/// pipe outlives the job.
+async fn ends_with_its_job(command: String) {
+    let place = Place::new();
+    let lines = lines_of_pipe(&place.path("work/held"));
+    let mut jobs = Jobs::new(place.scratch.outputs(), SystemClock);
+    let shell = numbered_job_shell(&place, 1);
+    jobs.start(1, command, shell).expect("there is room");
+    let lines = tokio::task::spawn_blocking(|| {
+        let said = lines.recv_timeout(Duration::from_secs(3));
+        assert_eq!(said.as_deref(), Ok("left"));
+        lines
+    });
+    let lines = lines.await.expect("the job says that it runs");
+
+    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
+
+    nothing_holds_it(&lines);
 }

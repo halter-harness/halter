@@ -146,6 +146,7 @@ def _names(receipt: Mapping[str, Any], path: str) -> bool:
         *not_tracked["changed_large_files"],
         *not_tracked["unreadable_files"],
         *not_tracked["nested_repositories"],
+        *not_tracked.get("not_known", ()),
     )
     return covers(left_out, path)
 

@@ -137,8 +137,8 @@ mod tests {
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
-        CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE, MOVED_REASON,
-        NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
+        CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE,
+        MOVED_REASON, NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
         SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
         STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT, UNKNOWN_PORTS_LINE,
     };
@@ -310,6 +310,7 @@ mod tests {
             ("Its lines on macOS", JOBS_MACOS_TEXT),
             ("Line for a job that ended", ENDED_LINE),
             ("What follows when it ended by itself", ENDED_OUTPUT_TEXT),
+            ("What follows when it was cut off", ENDED_CUT_OFF_TEXT),
             (
                 "Line for the output of a job from before",
                 OUTPUT_FROM_BEFORE_LINE,

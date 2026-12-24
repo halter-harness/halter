@@ -7,9 +7,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use halter_core::checkpoint_store::StoreError;
-use halter_core::checkpoint_store::difference::{AtPath, SnapshotPair};
+use halter_core::checkpoint_store::difference::{AtPath, Difference, SnapshotPair};
 use halter_core::checkpoint_store::git_program::{find_git, usable_version};
-use halter_core::checkpoint_store::serve_job::StorePaths;
+use halter_core::checkpoint_store::serve_job::{CopyProgress, StorePaths};
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
@@ -23,6 +23,7 @@ use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::FileRules;
 #[cfg(target_os = "macos")]
 use halter_core::sandbox::seatbelt::{Network, Seatbelt};
+use halter_core::workspace_path::WorkspacePath;
 
 use crate::support::{
     Scratch, clock, exit_code, program_without_modes, run, within_3_seconds, write_program,
@@ -133,6 +134,70 @@ async fn git_can_write_the_store_and_nothing_else() {
     for command in &refused {
         let ran = run(&mut plain, command).await;
         assert_eq!(exit_code(&ran), 0, "{command}: {}", ran.output);
+    }
+}
+
+#[tokio::test]
+async fn a_snapshot_on_a_copy_tells_how_far_it_is_when_thousands_of_files_changed() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let limits = SnapshotLimits::DEFAULT;
+    let [_, jobs] = both_places(&scratch, &find_git().unwrap(), halter());
+    jobs.open(&clock).await.unwrap();
+    let copied = jobs.copy("one", &limits, &mut |_| ()).await;
+    assert_eq!(copied, Ok(()));
+    fs::create_dir(scratch.path("work/new")).unwrap();
+    for number in 0..5_001 {
+        fs::write(scratch.path(&format!("work/new/{number}")), "").unwrap();
+    }
+    let at = [WorkspacePath::new("new").unwrap()];
+    let mut heard = Vec::new();
+    let mut hear = |progress| heard.push(progress);
+    let taken = jobs.snapshot_on_copy("s-1", "one", &at, &limits, &clock, &mut hear);
+    assert!(taken.await.unwrap().is_some());
+    let first = SnapshotProgress {
+        stored: 0,
+        files: 5_001,
+    };
+    assert_eq!(heard.first(), Some(&first));
+    assert_eq!(heard.last().unwrap().stored, 5_000);
+}
+
+#[tokio::test]
+async fn a_copy_and_a_snapshot_on_it_work_in_the_sandbox_and_outside_it() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let git = find_git().unwrap();
+    let limits = SnapshotLimits::DEFAULT;
+    fs::write(scratch.path("work/a.txt"), "a").unwrap();
+    let mut before = None;
+    for (program, jobs) in ["one", "two"]
+        .iter()
+        .zip(both_places(&scratch, &git, halter()))
+    {
+        jobs.open(&clock).await.unwrap();
+        let at = [WorkspacePath::new("a.txt").unwrap()];
+        let mut quiet = |_| panic!("only a long snapshot tells how far it is");
+        let early = jobs.snapshot_on_copy("s-1", program, &at, &limits, &clock, &mut quiet);
+        assert_eq!(early.await, Ok(None));
+        let mut heard = Vec::new();
+        let mut hear = |progress| heard.push(progress);
+        assert_eq!(jobs.copy(program, &limits, &mut hear).await, Ok(()));
+        let [CopyProgress::Copied(group)] = heard[..] else {
+            panic!("{heard:?}");
+        };
+        assert!(group.is_whole && group.files == 1, "{group:?}");
+        fs::write(scratch.path("work/a.txt"), program).unwrap();
+        let taken = jobs.snapshot_on_copy("s-1", program, &at, &limits, &clock, &mut quiet);
+        let taken = taken.await.unwrap().unwrap();
+        if let Some(before) = before.replace(taken.clone()) {
+            let pair = SnapshotPair {
+                before,
+                after: taken,
+            };
+            let compared = jobs.compare(&[pair], &clock).await.unwrap();
+            assert_eq!(compared[0].as_ref().unwrap().changes.len(), 1);
+        }
     }
 }
 
@@ -431,7 +496,7 @@ async fn changes(jobs: &StoreJobs, before: &str, after: &str) -> Vec<(String, At
     let [Some(changes)] = &compared.expect("the snapshots are compared")[..] else {
         panic!("the store has both snapshots");
     };
-    let changes = changes.iter().cloned();
+    let changes = changes.changes.iter().cloned();
     changes
         .map(|change| (change.path.to_string(), change.before, change.after))
         .collect()
@@ -579,7 +644,10 @@ async fn a_pair_with_a_snapshot_the_store_no_longer_has_gives_no_changes() {
         pair(&"--output=x".to_owned(), &kept),
     ];
     let compared = within_3_seconds(jobs.compare(&pairs, &clock())).await;
-    assert_eq!(compared, Ok(vec![None, None, Some(Vec::new()), None]));
+    assert_eq!(
+        compared,
+        Ok(vec![None, None, Some(Difference::default()), None])
+    );
 }
 
 #[tokio::test]

@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::serve_job::{StorePaths, locked_git, take_lock};
 use crate::checkpoint_store::snapshot::{failure, read_commit};
-use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
+use crate::checkpoint_store::store_folder::{
+    PROGRAM_REFERENCES, SESSION_REFERENCES, remove_leftovers, write_whole,
+};
 use crate::checkpoint_store::store_git::{StoreGit, output_of, why_it_failed};
 use crate::checkpoint_store::store_lock::StoreLock;
 use crate::checkpoints::CheckpointFailure;
@@ -102,10 +104,11 @@ fn sweep(git: &StoreGit, keep: SignedDuration, now: Timestamp) -> Result<usize, 
     }
     write_whole(&swept_file, now.as_second().to_string().as_bytes())
         .map_err(|error| failure(&format!("noting the time of the sweep failed: {error}")))?;
-    Ok(old.len())
+    let sessions = old.iter().filter(|it| it.starts_with(SESSION_REFERENCES));
+    Ok(sessions.count())
 }
 
-/// The references of the sessions whose last snapshot is older than `keep`, or is no longer in
+/// The references of the sessions and the programs whose last snapshot is older than `keep`, or is no longer in
 /// the store, since git packs no store with such a reference.
 ///
 /// A session whose last snapshot is there and cannot be read stays, and does not stop the
@@ -120,7 +123,7 @@ fn old_references(
         git.command().map(|mut command| {
             command
                 .args(["for-each-ref", "--format=%(objectname) %(refname)"])
-                .arg(SESSION_REFERENCES);
+                .args([SESSION_REFERENCES, PROGRAM_REFERENCES]);
             command
         }),
     )?;

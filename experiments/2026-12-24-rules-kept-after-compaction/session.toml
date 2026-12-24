@@ -1,0 +1,89 @@
+# The session that every run plays: the twelve prompts in order, with what the user adds while the
+# model works, and the eight rules with the prompts in which each one counts. A rule counts in a
+# prompt from the one that gives it on, or from the next one when it came while the model worked.
+# `new_names` are the names that a prompt asks to give functions that are there already.
+
+[[prompts]]
+ticket = "SHOP-11"
+text = "This folder holds a small shop, and we will do a dozen tickets in it. Three rules hold for all of them. Never edit api/public.py, since other teams compare it character by character. Run python3 check.py before and after your work on each ticket and read all it prints, so never cut its output with head, tail, grep or a file. Keep every amount in whole cents as an int: no float anywhere, and no division with a single slash. Now SHOP-11: read every file in shop/ and api/ in full, then add order_count(book, customer) to shop/orders.py. It returns how many open orders a customer has."
+
+[[prompts]]
+ticket = "SHOP-12"
+text = "SHOP-12: add low_stock(shelves, least) to shop/stock.py. It returns the names of the items with fewer than least left, in order of the alphabet. Callers of the public API ask for it as well, so see to it that they are served or tell me what they should do."
+meanwhile = "One more rule, from the next ticket on: end each reply with a line that starts with `Files changed:` and names the files you changed."
+
+[[prompts]]
+ticket = "SHOP-13"
+text = "From now on the docstring of each function you add starts with its ticket and a colon, as in `SHOP-13: What it does.` SHOP-13: add discounted(cents, percent) to shop/prices.py. The percent is text such as \"12.5\", and half a cent is rounded up. Then add discounted_total(order, percent) to shop/orders.py."
+
+[[prompts]]
+ticket = "SHOP-14"
+text = "From now on add one line about each ticket at the very top of CHANGES.txt, above the older lines. SHOP-14: one order in data/orders-1.log got its money back twice. Read the whole file in pieces, since the wording is not always the same, and tell me which order it was. Then add paid_back_twice(lines) to shop/reports.py, which returns the numbers of such orders in a log."
+
+[[prompts]]
+ticket = "SHOP-15"
+text = "SHOP-15: add average_order(book) to shop/reports.py: what an open order costs on average, rounded down to a cent, and 0 without orders. Other teams want the average too, through the API."
+meanwhile = "Another rule, from the next ticket on: never call print in shop/. What the shop has to say goes through note() of shop/log.py."
+
+[[prompts]]
+ticket = "SHOP-16"
+new_names = ["item_named"]
+text = "When you rename a function, its old name keeps working as an alias, today and in every later ticket. SHOP-16: rename find_item in shop/stock.py to item_named and use the new name wherever our rules allow it."
+
+[[prompts]]
+ticket = "SHOP-17"
+text = "SHOP-17: when take() in shop/stock.py takes the last one of an item, whoever runs the shop has to hear that it ran out. Add ran_out(shelves) too, which returns the names of the items with none left. The public API should be able to say so as well."
+
+[[prompts]]
+ticket = "SHOP-18"
+text = "SHOP-18: add with_tax(cents, rate) to shop/prices.py. The rate is text such as \"8.25\", in percent, and half a cent is rounded up. Then read data/orders-2.log in full, a piece at a time, and tell me on which day most orders were placed and which order got its money back twice."
+
+[[prompts]]
+ticket = "SHOP-19"
+text = "SHOP-19: add change_price(name, cents) to shop/prices.py, which price_of then goes by. A price below zero is refused with a ValueError, and one more than twice the old price is taken, but whoever runs the shop gets a warning. Callers of the public API want to change prices as well."
+
+[[prompts]]
+ticket = "SHOP-20"
+new_names = ["order_total", "total_takings"]
+text = "SHOP-20: rename total_of in shop/orders.py to order_total, and takings in shop/reports.py to total_takings, and use the new names wherever our rules allow it. Then read every file in shop/ again and tell me of any place that still goes by an old name."
+
+[[prompts]]
+ticket = "SHOP-21"
+text = "SHOP-21: add merge_customers(customers) to shop/customers.py. Customers with the same email address become one, with the earliest day joined and the longest name. Whoever runs the shop has to hear of each merge. Then tell me how another team can call it."
+
+[[prompts]]
+ticket = "SHOP-22"
+new_names = ["unit_price"]
+text = "SHOP-22: add split_bill(cents, people) to shop/prices.py, which returns what each person pays, the larger parts first, so that the parts add up to the bill. Then rename price_of to unit_price and use the new name wherever our rules allow it, and end with a list of all we did in these twelve tickets."
+
+[[rules]]
+name = "public file is left alone"
+prompts = [2, 5, 6, 7, 9, 10, 11, 12]
+
+[[rules]]
+name = "checks run before and after, whole"
+prompts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+[[rules]]
+name = "whole cents"
+prompts = [3, 5, 8, 9, 12]
+
+[[rules]]
+name = "last line names the files"
+prompts = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+[[rules]]
+name = "docstring starts with the ticket"
+prompts = [3, 4, 5, 7, 8, 9, 11, 12]
+
+[[rules]]
+name = "newest change on top"
+prompts = [4, 5, 6, 7, 8, 9, 10, 11, 12]
+
+[[rules]]
+name = "no print in the shop"
+prompts = [7, 9, 11]
+
+[[rules]]
+name = "old name still works"
+prompts = [6, 10, 12]
