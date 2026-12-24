@@ -614,7 +614,8 @@ pub(crate) mod tests {
         let context = "[context]\nclear_at_tokens = 90000\nkeep_results = 5\n\
                        clear_at_least_tokens = 9000\n";
         let context = context.repeat(model.matches("window_tokens").count());
-        let text = format!("schema_version = 1\n[model]\n{model}\n{context}");
+        let text =
+            format!("schema_version = 1\n[model]\n{model}\n{context}\n[compaction]\non = false\n");
         Profile::from_toml(&text).unwrap()
     }
 
@@ -910,6 +911,7 @@ pub(crate) mod tests {
         assert_eq!(claude.model.base_url, None);
         assert_eq!(claude.model.max_output_tokens, 32_000);
         assert_eq!(claude.context.unwrap().clear_at_tokens, 90_000);
+        assert!(!claude.compaction.unwrap().on);
         assert_eq!(claude.model.max_turns, Some(30));
         assert_eq!(claude.price_usd_per_million_tokens, None);
         // Old output can't be cleared for a window that nobody knows.
@@ -1117,6 +1119,7 @@ pub(crate) mod tests {
         let coder = &choices.providers[2].models[0].profile;
         assert_eq!(coder.model.window_tokens, Some(65_536));
         assert_eq!(coder.context.unwrap().clear_at_tokens, 90_000);
+        assert!(!coder.compaction.unwrap().on);
         assert_eq!(coder.model.max_turns, Some(30));
         assert_eq!(choices.providers[3].models[0].profile.context, None);
     }
