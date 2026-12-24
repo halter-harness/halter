@@ -18,7 +18,6 @@ from halter_harness.recall_questions import (
     prepare,
     request_tokens,
     shown,
-    with_reasons,
     with_rules,
 )
 
@@ -44,13 +43,7 @@ class Record:
         self.turns += 1
         self.add("turn_started", turn=self.turns)
         usage = {"input_tokens": tokens - 10, "cache_read_tokens": 0, "output_tokens": 10}
-        message = {"reasoning_content": f"I try {command}."}
-        self.add(
-            "assistant_message",
-            usage=usage,
-            blocks=[{"type": "tool_call"}],
-            provider_content={"message": message},
-        )
+        self.add("assistant_message", usage=usage, blocks=[{"type": "tool_call"}])
         call = f"c{self.turns}"
         self.add("tool_call_started", call_id=call, name="shell", input={"command": command})
         output = f"exit code {exit_code}\n{output}"
@@ -153,17 +146,6 @@ def test_the_commands_after_a_call_to_another_tool_are_asked_about_too() -> None
     assert [one.shown for one in found] == ["make a", "make b"]
 
 
-def test_reasoning_goes_in_front_of_a_reply_as_text() -> None:
-    record = Record()
-    record.turn("ls", 1_000)
-    record.lines[3]["provider_content"]["message"] = {}
-    record.turn("pwd", 1_000)
-    lines = with_reasons(record.lines)
-    assert lines[3] is record.lines[3]
-    assert lines[7]["blocks"] == [{"type": "text", "text": "I try pwd."}, {"type": "tool_call"}]
-    assert record.lines[7]["blocks"] == [{"type": "tool_call"}]
-
-
 def test_a_session_gets_ten_questions_whose_right_answers_its_record_gives(tmp_path: Path) -> None:
     record = usable("a")
     path = written(tmp_path, "dates__one", record)
@@ -178,7 +160,12 @@ def test_a_session_gets_ten_questions_whose_right_answers_its_record_gives(tmp_p
     ran = {line["input"]["command"]: line for line in record.lines if "input" in line}
     order = [command.replace(" a ", f" {letter} ") for command in ran]
     failed = {f"make {letter} 3", f"make {letter} 5"}
-    lines = [json.loads(line) for line in _session(out, "sessions", asked).split("\n")[:-1]]
+    lines = [
+        json.loads(line)
+        for line in (out / "sessions" / asked["session"] / "record.jsonl")
+        .read_text()
+        .split("\n")[:-1]
+    ]
     given = {line["text"] for line in lines if line["type"] == "user_message"}
     assert len(given) == 5
     kinds = [question["kind"] for question in asked["questions"]]
@@ -222,12 +209,6 @@ def test_a_session_gets_ten_questions_whose_right_answers_its_record_gives(tmp_p
         assert line.removeprefix(begins).strip() == question["right"]
     saved = out / "sessions" / asked["session"] / "outputs" / "4.txt"
     assert saved.exists() == (folder == path)
-    reasons = _session(out, "with-reasons", asked)
-    assert '"text": "I try make' in reasons
-
-
-def _session(out: Path, folder: str, asked: dict[str, Any]) -> str:
-    return (out / folder / asked["session"] / "record.jsonl").read_text()
 
 
 def test_the_draw_is_fixed_by_its_seed_and_takes_one_session_of_a_task(tmp_path: Path) -> None:

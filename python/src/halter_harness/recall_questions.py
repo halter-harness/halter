@@ -89,7 +89,6 @@ def prepare(records: Sequence[Path], out: Path, sessions: int, seed: str) -> lis
         except NotUsable:
             continue
         _write_session(out / "sessions", path, lines)
-        _write_session(out / "with-reasons", path, with_reasons(lines))
         chosen.append(asked)
         tasks.add(task)
     if len(chosen) < sessions:
@@ -208,19 +207,6 @@ def with_rules(
         kept = {key: lines[at][key] for key in ("seq", "parent", "ts")}
         with_them[at] = {**kept, "type": "user_message", "prompt": 1, "text": rule}
     return with_them
-
-
-def with_reasons(lines: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The same session with each reply's reasoning as text in front of it, so that a model of
-    another provider reads it too."""
-    changed = []
-    for line in lines:
-        message = line.get("provider_content", {}).get("message", {})
-        reasons = message.get("reasoning_content")
-        if reasons:
-            line = {**line, "blocks": [{"type": "text", "text": reasons}, *line["blocks"]]}
-        changed.append(line)
-    return changed
 
 
 def commands(lines: Sequence[dict[str, Any]], last: int) -> list[Command]:
