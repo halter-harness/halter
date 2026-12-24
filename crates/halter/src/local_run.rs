@@ -1,10 +1,12 @@
 //! Sets up a model of this machine that Halter runs itself, from the list of those it knows.
 
+use std::path::PathBuf;
+
 use halter_core::clock::SystemClock;
-use halter_core::model_list::{LocalModel, ModelList};
+use halter_core::model_list::{LocalModel, ModelList, ToolCalls};
 use halter_core::profile::{ModelSettings, Prices, Profile};
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{LlamaModel, LlamaSetup, ProgramArchive, ProgramSource};
+use halter_models::{LlamaModel, LlamaSetup, NO_TOOL_CALLS, ProgramArchive, ProgramSource};
 
 use crate::adapter::ForSession;
 use crate::halter_home::halter_home;
@@ -70,16 +72,46 @@ pub(crate) fn local_model(
     if let Some(gone) = known.files.iter().find(|file| !file.path.is_file()) {
         return Err(format!("its file {} is gone", gone.path.display()));
     }
+    if can_call_no_tools(known) {
+        return Err(NO_TOOL_CALLS.to_owned());
+    }
+    set_up(known.clone(), window_tokens, home, session.id)
+}
+
+/// Sets up the model on this machine whose first file is `file_sha256`, with the window it gets here,
+/// outside any session, for its test. It fails as `local_model` does.
+pub(crate) fn model_to_test(file_sha256: &str) -> Result<LlamaModel<SystemClock>, String> {
+    let home = halter_home()?;
+    let list = ModelList::read(&home).map_err(|error| error.to_string())?;
+    let known = list.local_model(file_sha256);
+    let known = known.ok_or("Halter no longer has it in its list")?.clone();
+    let window_tokens = known.window_tokens;
+    set_up(known, window_tokens, home, LlamaSetup::TESTER)
+}
+
+/// Whether the test of `model` told that it can't call tools.
+pub(crate) fn can_call_no_tools(model: &LocalModel) -> bool {
+    model
+        .test
+        .is_some_and(|test| test.tool_calls == ToolCalls::Fail)
+}
+
+fn set_up(
+    model: LocalModel,
+    window_tokens: u64,
+    home: PathBuf,
+    session: &str,
+) -> Result<LlamaModel<SystemClock>, String> {
     let archive = ProgramArchive::for_this_machine()
         .ok_or("Halter has no build of llama.cpp for this machine")?;
     Ok(LlamaModel::new(
         LlamaSetup {
-            model: known.clone(),
+            model,
             program: ProgramSource::new(archive).map_err(|error| error.to_string())?,
             window_tokens,
             home,
             sandbox: sandbox_program()?,
-            session: session.id.to_owned(),
+            session: session.to_owned(),
         },
         SystemClock,
     ))
@@ -109,6 +141,7 @@ mod tests {
             files,
             window_tokens: 65_536,
             template: None,
+            test: None,
         };
         let mut list = ModelList::default();
         list.local.push(model("whole", files(&[&here])));
