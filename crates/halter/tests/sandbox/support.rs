@@ -197,9 +197,10 @@ pub(crate) async fn run(shell: &mut Shell, command: &str) -> ShellRun {
 /// started with, its arguments and its environment, when `text` is in there.
 #[cfg(target_os = "macos")]
 pub(crate) fn look_for_in_the_start_of(text: &str, process: &str) -> String {
-    // System call 202 is sysctl, and 38 and 49 are its two numbers for this.
+    // System call 202 is sysctl, and 38 and 49 are its two numbers for this. The system's own perl
+    // can make system calls, and one from Homebrew can't.
     format!(
-        r#"perl -e 'for my $number (38, 49) {{ my $said = "\0" x 1048576; my $size = pack("Q", 1048576); my $asked = pack("i3", 1, $number, $ARGV[1]); my $failed = syscall(202, $asked, 3, $said, $size, 0, 0); print "shown\n" if !$failed && index($said, $ARGV[0]) >= 0 }}' {text} {process}"#
+        r#"/usr/bin/perl -e 'for my $number (38, 49) {{ my $said = "\0" x 1048576; my $size = pack("Q", 1048576); my $asked = pack("i3", 1, $number, $ARGV[1]); my $failed = syscall(202, $asked, 3, $said, $size, 0, 0); print "shown\n" if !$failed && index($said, $ARGV[0]) >= 0 }}' {text} {process}"#
     )
 }
 
