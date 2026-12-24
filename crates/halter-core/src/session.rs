@@ -552,7 +552,7 @@ where
     M: ModelClient + Send + Sync + 'static,
 {
     let check = setup.check.take();
-    let (parts, first_line) = create(setup, Mode::Headless, model, reviewer)?;
+    let (parts, first_line) = create(setup, Mode::Headless, model, reviewer, &[])?;
     Ok(spawn(parts, move |mut session| async move {
         session.announce(first_line).await;
         let ended = session.run_first_prompt(prompt, check).await;
@@ -586,7 +586,7 @@ where
     C: Clock + Clone + 'static,
     M: ModelClient + Send + Sync + 'static,
 {
-    let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer)?;
+    let (parts, first_line) = create(setup, Mode::Interactive, model, reviewer, &[])?;
     Ok(spawn_open(parts, move |mut session| async move {
         session.announce(first_line).await;
         let ended = session.serve().await;
@@ -594,12 +594,14 @@ where
     }))
 }
 
-/// Checks a new session's setup and creates its folder and line 0, in the given mode.
+/// Checks a new session's setup and creates its folder and line 0, in the given mode. No command sees
+/// the variables in `other_keys`, nor the keys the session itself knows of.
 fn create<C: Clock, M>(
     setup: SessionSetup<C>,
     mode: Mode,
     model: M,
     reviewer: Option<Reviewer<M>>,
+    other_keys: &[String],
 ) -> Result<(Parts<C, M>, Line), SessionError> {
     let workspace = workspace_folder(&setup.workspace)?;
     let public_hosts = setup.os_sandbox.as_ref().map(SessionSandbox::public_hosts);
@@ -616,8 +618,9 @@ fn create<C: Clock, M>(
     })?;
     let finish_check = mode == Mode::Headless && checks_finish(&setup.profile);
     let added_tools = added_tools_in(setup.sandbox, setup.added_tools);
-    let own_key = setup.profile.model.api_key_env.iter().cloned().collect();
-    let hidden_env = hidden_keys(own_key, review.as_ref(), &added_tools);
+    let own_key = setup.profile.model.api_key_env.iter();
+    let keys = own_key.chain(other_keys).cloned().collect();
+    let hidden_env = hidden_keys(keys, review.as_ref(), &added_tools);
     let sandbox_facts = setup.os_sandbox.as_ref().map(SessionSandbox::prompt_facts);
     let offers_jobs = setup.job_tool && setup.sandbox == SandboxSetting::Os;
     let facts = PromptFacts {
