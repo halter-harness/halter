@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Add an MCP server to ~/code/dates
+
+      Paste the JSON config from the server's README, or enter its command or URL.
+
+   ┃  { "mcpServers": { "linear": {
+   ┃      "command": "npx", "args": ["-y", "linear-mcp@2.3.1"],
+   ┃      "env": { "LINEAR_API_KEY": "••••••••" } } } }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      return   go on
+
+   esc cancel                                      context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

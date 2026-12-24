@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
-use halter_core::policy::check_user_text;
+use halter_core::policy::{check_user_text, server_name_for};
 use serde_json::Value;
 
 use crate::markdown::{as_text, as_written};
@@ -46,7 +46,7 @@ fn server_notice(server: &McpServer, project: &Path) -> String {
         McpServer::Sse(server) => return not_supported(&format!("the MCP server {}", server.name)),
         _ => return not_supported("an MCP server"),
     };
-    let named = policy_name(name);
+    let named = server_name_for(name);
     let table = format!(
         "[mcp.{named}]\n{lines}\n[[project]]\npath = {}\nmcp = [\"{named}\"]\n",
         toml_text(&project.to_string_lossy())
@@ -89,19 +89,6 @@ fn not_supported(server: &str) -> String {
          itself or that answers over HTTP.",
         as_text(server)
     )
-}
-
-/// `name` in the form a policy file takes: small letters, digits and single `-` between them.
-fn policy_name(name: &str) -> String {
-    let parts: Vec<String> = name
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    if parts.is_empty() {
-        return "server".to_owned();
-    }
-    parts.join("-")
 }
 
 fn toml_list<'a>(items: impl Iterator<Item = &'a str>) -> String {
@@ -211,6 +198,6 @@ mod tests {
             "Your editor offers the MCP server old. Halter does not use it: it can only reach a \
              server that it starts itself or that answers over HTTP."
         );
-        assert_eq!(policy_name("__ ??"), "server");
+        assert_eq!(server_name_for("__ ??"), "server");
     }
 }

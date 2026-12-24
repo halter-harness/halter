@@ -140,7 +140,11 @@ A note can have 300 characters. One with a character that would not show on your
 
 ## MCP servers
 
-A server you run on your machine gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). Describe it in your policy file, and name it under each project that may use it:
+A server gives the model more tools, over the [Model Context Protocol](https://modelcontextprotocol.io). To add one in the terminal UI, open `/settings`, then MCP servers, then "Add a server", and paste the JSON config from the server's README, its command or its URL. For a config that starts with `npx` or `uvx`, the page shows the command that installs the package at a fixed version, and goes on once it is installed. It then asks for a key that the config leaves out and for the hosts the server reaches, writes the server to your policy file, and shows you the two steps of the review below. Each tool is Off until you give it another permission there.
+
+A key from the config goes into the macOS Keychain, or into `~/.halter/keys.json` on Linux, and the policy file holds only the name of its variable. A variable of that name in the environment that Halter starts in wins over the stored key.
+
+You can also describe a server that runs on your machine in the policy file yourself, and name it under each project that may use it:
 
 ```toml
 [mcp.github]
