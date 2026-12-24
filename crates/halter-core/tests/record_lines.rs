@@ -6,6 +6,8 @@ use halter_core::event::{
     SCHEMA_VERSION, SessionChange, ShortenedDigest, ToolStatus,
 };
 use halter_core::extensions::{HookEnding, HookTime, SearchService, SkillPlace};
+use halter_core::helper_run::{HelperOutcome, HelperRole};
+use halter_core::inspection::{Broken, NotShown};
 use halter_core::job_ending::JobEnding;
 use halter_core::model::ModelFailure;
 use halter_core::network_use::HostRefusal;
@@ -31,6 +33,8 @@ const PICTURE_RECORD: &str = include_str!("fixtures/picture_record.jsonl");
 const LONG_RUN_RECORD: &str = include_str!("fixtures/long_run_record.jsonl");
 /// A session with ten background jobs, each ended in its own way, the last by a cut-off.
 const JOB_RECORD: &str = include_str!("fixtures/job_record.jsonl");
+/// A session with an explorer, two inspections of its work and an advisor that was cut off.
+const HELPER_RECORD: &str = include_str!("fixtures/helper_record.jsonl");
 /// A session that a build from before checkpoints wrote.
 const VERSION_2_RECORD: &str = include_str!("fixtures/version_2_record.jsonl");
 
@@ -51,6 +55,7 @@ fn every_line_is_written_back_byte_for_byte() {
         .chain(PICTURE_RECORD.lines())
         .chain(LONG_RUN_RECORD.lines())
         .chain(JOB_RECORD.lines())
+        .chain(HELPER_RECORD.lines())
         .chain(VERSION_2_RECORD.lines())
     {
         let line = parse(text);
@@ -459,6 +464,104 @@ fn the_long_run_record_holds_the_check_its_runs_and_how_each_prompt_ended() {
         })
         .collect();
     assert_eq!(ends, [EndReason::CheckFailed, EndReason::CheckNotRun]);
+}
+
+#[test]
+fn the_helper_record_holds_each_role_and_how_each_helper_ended() {
+    let lines: Vec<Line> = HELPER_RECORD.lines().map(parse).collect();
+    let started: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::HelperStarted {
+                helper,
+                role,
+                record,
+                workspace_before,
+                ..
+            } => Some((*helper, *role, record.as_str(), workspace_before.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (1, HelperRole::Explorer, "helpers/1.jsonl", false),
+            (2, HelperRole::Inspector, "helpers/2.jsonl", true),
+            (3, HelperRole::Inspector, "helpers/3.jsonl", true),
+            (4, HelperRole::Advisor, "helpers/4.jsonl", false),
+        ]
+    );
+    let ended: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::HelperEnded {
+                helper,
+                outcome,
+                used,
+                ..
+            } => Some((*helper, outcome.clone(), used.turns)),
+            _ => None,
+        })
+        .collect();
+    let end = |end| HelperOutcome::Ended { end };
+    assert_eq!(
+        ended,
+        [
+            (1, end(EndReason::Completed), 3),
+            (2, end(EndReason::Completed), 9),
+            (3, end(EndReason::TurnCap), 20),
+            (4, HelperOutcome::CutOff, 1),
+        ]
+    );
+}
+
+#[test]
+fn a_helper_that_a_model_error_ended_is_written_back_the_same() {
+    let outcome = HelperOutcome::Ended {
+        end: EndReason::ModelError {
+            failure: ModelFailure::QuotaExhausted,
+        },
+    };
+    let written =
+        r#"{"outcome":"ended","reason":"model_error","failure":{"kind":"quota_exhausted"}}"#;
+    assert_eq!(serde_json::to_string(&outcome).unwrap(), written);
+    assert_eq!(
+        serde_json::from_str::<HelperOutcome>(written).unwrap(),
+        outcome
+    );
+}
+
+#[test]
+fn the_helper_record_holds_what_each_inspection_showed_and_what_stayed_open() {
+    let lines: Vec<Line> = HELPER_RECORD.lines().map(parse).collect();
+    let inspections: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::Inspected {
+                findings, dropped, ..
+            } => Some((findings, dropped)),
+            _ => None,
+        })
+        .collect();
+    let [(first, dropped), (second, _)] = inspections.as_slice() else {
+        panic!("the record holds {} inspections", inspections.len());
+    };
+    let words = Broken::Words("never a negative number".to_owned());
+    assert_eq!(
+        (&first[0].broken, first[0].printed.as_str()),
+        (&words, "-1")
+    );
+    assert_eq!(dropped[0].because, NotShown::WordsNotInTask);
+    let test = Broken::TestFile("tests/test_dates.py".to_owned());
+    assert_eq!(second[0].broken, test);
+    let open: Vec<_> = lines
+        .iter()
+        .filter_map(|line| match &line.entry {
+            Entry::PromptEnded { open_findings, .. } => Some(open_findings.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(open, [(*second).clone(), Vec::new()]);
 }
 
 #[test]

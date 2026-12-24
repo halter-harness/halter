@@ -26,6 +26,8 @@ _USAGE_LINES = (
 # The line that carries the usage of one review: a question put to the reviewer model, which may
 # be another model at other prices.
 _REVIEW_LINE = "approval_reviewed"
+# The line that adds up the calls of a helper, which may run on another model too.
+_HELPER_LINE = "helper_ended"
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
 
 
@@ -45,7 +47,8 @@ class SessionRecord:
 
     `tokens` are the session's own model calls. A reviewer's calls are kept apart in
     `reviewer_tokens` with the cost Halter recorded for them, since the reviewer may be another
-    model that the plan's prices don't cover. `recorded_cost_usd` holds both.
+    model that the plan's prices don't cover. So are the calls of the helpers, in `helper_tokens`.
+    `recorded_cost_usd` holds all of them.
     """
 
     version: str
@@ -56,6 +59,8 @@ class SessionRecord:
     tokens: RecordTokens
     reviewer_tokens: RecordTokens
     reviewer_cost_usd: float
+    helper_tokens: RecordTokens
+    helper_cost_usd: float
     recorded_cost_usd: float
     end_reason: str | None
     models: frozenset[str]
@@ -103,6 +108,7 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
     replies = [line for line in lines if line.get("type") == "assistant_message"]
     usage_lines = [line for line in lines if line.get("type") in _USAGE_LINES]
     review_lines = [line for line in lines if line.get("type") == _REVIEW_LINE]
+    helpers = [_field(line, "used", dict) for line in lines if line.get("type") == _HELPER_LINE]
     ended = [line for line in lines if line.get("type") == "prompt_ended"]
     return SessionRecord(
         version=_field(build, "version", str),
@@ -113,7 +119,9 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
         tokens=_tokens(usage_lines),
         reviewer_tokens=_tokens(review_lines),
         reviewer_cost_usd=sum(_cost(line) for line in review_lines),
-        recorded_cost_usd=sum(_cost(line) for line in usage_lines + review_lines),
+        helper_tokens=_tokens(helpers),
+        helper_cost_usd=sum(_cost(used) for used in helpers),
+        recorded_cost_usd=sum(_cost(used) for used in usage_lines + review_lines + helpers),
         end_reason=_field(ended[-1], "reason", str) if ended else None,
         models=frozenset(_field(line, "model", str) for line in replies),
         backend_ids=frozenset(

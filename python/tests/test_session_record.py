@@ -119,6 +119,19 @@ def test_a_reviewers_calls_are_counted_apart_and_the_whole_matches_halters_total
     assert record.recorded_cost_usd == pytest.approx(totals["cost_usd"])
 
 
+def test_a_helpers_calls_are_counted_apart_and_the_whole_matches_halters_totals() -> None:
+    path = FIXTURE.with_name("helper_record.jsonl")
+    record = read_ok(path)
+    assert record.helper_tokens == RecordTokens(
+        uncached_input=13_500, cached_input=30_000, cache_write=0, output=1_700
+    )
+    totals = read_lines_of(path)[-1]["session_totals"]
+    assert isinstance(totals, dict)
+    whole = record.tokens.output + record.helper_tokens.output
+    assert whole == totals["usage"]["output_tokens"]
+    assert record.recorded_cost_usd == pytest.approx(totals["cost_usd"])
+
+
 def test_only_the_refused_status_counts_as_refused(tmp_path: Path) -> None:
     lines = read_lines_of(FIXTURE.with_name("boundary_record.jsonl"))
     finished = [line for line in lines if line["type"] == "tool_call_finished"]

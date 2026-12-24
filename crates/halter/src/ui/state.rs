@@ -1461,7 +1461,11 @@ impl State {
             // The page a change was made on says what it did. One of the model stays in the
             // conversation, since other words follow from here on.
             Entry::SessionChanged(change) => self.session_changed(record, line.seq, change),
-            Entry::RewindStarted { .. } | Entry::NotesWritten { .. } => {}
+            Entry::RewindStarted { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. }
+            | Entry::Inspected { .. } => {}
             Entry::CheckStarted { command, .. } => {
                 self.start_check(line.seq, line.ts, command);
             }
@@ -4234,6 +4238,9 @@ fn guard_words(guard: Guard) -> String {
         Guard::CheckSet => "Told the model of the check and of its first run.".to_owned(),
         Guard::Check => "Sent the output of the check back to the model.".to_owned(),
         Guard::RunningJobs => "Told the model that a job is still running.".to_owned(),
+        Guard::Inspection => {
+            "Sent the faults that the inspection showed back to the model.".to_owned()
+        }
     }
 }
 
@@ -6531,6 +6538,10 @@ mod tests {
         assert_eq!(
             guard_words(Guard::RunningJobs),
             "Told the model that a job is still running."
+        );
+        assert_eq!(
+            guard_words(Guard::Inspection),
+            "Sent the faults that the inspection showed back to the model."
         );
     }
 

@@ -1,5 +1,7 @@
 //! What each model of a session cost.
 
+use std::collections::BTreeMap;
+
 use crate::event::{Entry, Line};
 use crate::totals::RunningCost;
 
@@ -12,11 +14,12 @@ pub struct ModelCost {
     pub cost_usd: Option<f64>,
 }
 
-/// What each model that answered in the session of `lines` cost, the reviewer model included. The
-/// costs add up to the session's.
+/// What each model that answered in the session of `lines` cost, the reviewer model and the
+/// helpers' models included. The costs add up to the session's.
 pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
     let mut costs: Vec<(&str, RunningCost, bool)> = Vec::new();
     let mut in_force = "";
+    let mut helpers = BTreeMap::new();
     for line in lines {
         let (model, has_answered) = match &line.entry {
             Entry::SessionStarted(manifest) => {
@@ -35,6 +38,14 @@ pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
             }
             Entry::NotesWritten { model, usage, .. } => (model.as_str(), usage.is_some()),
             Entry::ApprovalReviewed { model, .. } => (model.as_str(), true),
+            Entry::HelperStarted { helper, model, .. } => {
+                helpers.insert(*helper, model.as_str());
+                continue;
+            }
+            Entry::HelperEnded { helper, used, .. } => {
+                let model = helpers.get(helper).copied().unwrap_or(in_force);
+                (model, used.turns > 0)
+            }
             _ => continue,
         };
         let at = costs.iter().position(|(name, ..)| *name == model);

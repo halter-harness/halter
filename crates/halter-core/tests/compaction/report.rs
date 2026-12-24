@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::made_up_record::{LONG_RUN_RECORD, Record};
 
 const REWOUND_RECORD: &str = include_str!("../fixtures/rewound_record.jsonl");
+const HELPER_RECORD: &str = include_str!("../fixtures/helper_record.jsonl");
 const BOUNDARY_RECORD: &str = include_str!("../fixtures/boundary_record.jsonl");
 const VERSION_2_RECORD: &str = include_str!("../fixtures/version_2_record.jsonl");
 const EXTENSION_RECORD: &str = include_str!("../fixtures/extension_record.jsonl");
@@ -137,8 +138,38 @@ fn the_time_of_a_session_adds_up_to_its_length() {
         between_prompts_ms: 32,
         stopped_ms: 64,
         halter_ms: 128,
+        inspection_ms: 256,
     };
-    assert_eq!(each_part.length_ms(), 255);
+    assert_eq!(each_part.length_ms(), 511);
+}
+
+#[test]
+fn a_helpers_time_and_cost_go_where_they_belong() {
+    let report = report(HELPER_RECORD);
+
+    // An explorer and an advisor count as the calls they run in, and an inspection as itself, up to
+    // where its files are back.
+    let by_hand = TimeSpent {
+        model_ms: 8_000,
+        commands_ms: 4_045,
+        inspection_ms: 50_070,
+        between_prompts_ms: 60_005,
+        stopped_ms: 9_000,
+        questions_ms: 10,
+        halter_ms: 80,
+        ..TimeSpent::default()
+    };
+    assert_eq!(report.time, by_hand);
+    let costs: Vec<_> = report
+        .models
+        .iter()
+        .map(|model| (model.model.as_str(), model.cost_usd.unwrap()))
+        .collect();
+    let [("example-model-1", main), ("example-advisor-1", advisor)] = costs[..] else {
+        panic!("two models were called: {costs:?}");
+    };
+    assert!((advisor - 0.0125).abs() < 1e-12);
+    assert!((main + advisor - report.totals.cost_usd.unwrap()).abs() < 1e-12);
 }
 
 #[test]

@@ -65,6 +65,8 @@ pub enum CallOutcome {
     /// A call for the model's notes, made before older turns left its view. It counts in the turn
     /// before it.
     Notes,
+    /// All calls of a helper, added up. It may be another model with its own prices and window.
+    Helper,
 }
 
 /// A call whose cache read was under half the previous request.
@@ -94,9 +96,9 @@ struct Previous {
 ///
 /// They start with line 0, which holds the first profile's prices and window. Every reply, failed
 /// call and stopped call gets a row, with or without token counts, and so does each review and each
-/// call for notes, on a row of its own. Both are left out of the cache check: no line says when a
-/// call for notes began, and a review's request is not the session's, so it has no window share
-/// either.
+/// call for notes, on a row of its own, and each helper with all its calls. They are left out of the
+/// cache check: no line says when a call for notes began, and the requests of a review and of a
+/// helper are not the session's, so they have no window share either.
 pub fn meter_rows(lines: &[Line]) -> Vec<MeterRow> {
     let mut profile = lines.first().and_then(|line| match &line.entry {
         Entry::SessionStarted(manifest) => Some(&manifest.profile),
@@ -267,6 +269,9 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
         | Entry::JobEnded { .. }
+        | Entry::HelperStarted { .. }
+        | Entry::HelperEnded { .. }
+        | Entry::Inspected { .. }
         | Entry::ToolCallStarted { .. }
         | Entry::ToolCallFinished { .. }
         | Entry::CheckpointFailed { .. }
@@ -282,12 +287,12 @@ fn call_ended(entry: &Entry) -> Option<(u32, CallOutcome, Option<Usage>, Option<
     }
 }
 
-/// The row of a call that is not one of the conversation's own turns, or none for any other line:
-/// a review, or a call for notes. Where it stands and what the session has cost are for the caller
+/// The row of what is not one of the conversation's own turns, or none for any other line: a review,
+/// a call for notes, or a helper with all its calls. Where it stands and what the session has cost are for the caller
 /// to fill in.
 ///
-/// It has no cache check. A review's request is not the session's, so it has no window share
-/// either.
+/// It has no cache check. The requests of a review and of a helper are not the session's, so they
+/// have no window share either.
 fn apart_row(line: &Line, profile: Option<&Profile>) -> Option<MeterRow> {
     let (outcome, usage, cost_usd, profile) = match &line.entry {
         Entry::ApprovalReviewed {
@@ -296,6 +301,9 @@ fn apart_row(line: &Line, profile: Option<&Profile>) -> Option<MeterRow> {
         Entry::NotesWritten {
             usage, cost_usd, ..
         } => (CallOutcome::Notes, *usage, *cost_usd, profile),
+        Entry::HelperEnded { used, .. } => {
+            (CallOutcome::Helper, Some(used.usage), used.cost_usd, None)
+        }
         _ => return None,
     };
     let request_tokens = usage.as_ref().map(tokens_in_request);

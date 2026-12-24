@@ -28,8 +28,8 @@ pub fn session_totals(lines: &[Line]) -> Totals {
 }
 
 /// What the latest prompt and the whole session have used, from every reply, every failed or
-/// stopped attempt, every review and every call for notes in `lines`. A review and a call for notes
-/// add tokens and cost but no turn.
+/// stopped attempt, every review, every call for notes and every helper in `lines`. Only the
+/// conversation's own replies count as turns.
 ///
 /// `lines` are the whole record: a branch that a rewind left was paid for too. Each call counts at
 /// the cost its line names, which is the price of the model that answered it.
@@ -47,6 +47,24 @@ pub(crate) fn prompt_and_session_totals(lines: &[Line]) -> (Totals, Totals) {
         }
     }
     (prompt.totals(has_prices), session.totals(has_prices))
+}
+
+/// What the helpers of the latest prompt in `lines` used, their own turns included, or none when it
+/// had none.
+pub(crate) fn helper_totals(lines: &[Line]) -> Option<Totals> {
+    let start = lines
+        .iter()
+        .rposition(|line| matches!(line.entry, Entry::PromptStarted { .. }))?;
+    let mut helpers = Counted::default();
+    let mut had_one = false;
+    for line in &lines[start..] {
+        if let Entry::HelperEnded { used, .. } = &line.entry {
+            had_one = true;
+            helpers.take_in(&line.entry);
+            helpers.turns = helpers.turns.saturating_add(used.turns);
+        }
+    }
+    had_one.then(|| helpers.totals(false))
 }
 
 /// The cost of a session's calls up to some point.
@@ -113,7 +131,7 @@ impl Counted {
     }
 }
 
-/// What a line says about the model call that it ends.
+/// What a line says about the model call that it ends, or about all calls of the helper that it ends.
 struct EndedCall<'a> {
     /// Whether it is one of the conversation's own turns.
     is_turn: bool,
@@ -146,6 +164,12 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
             };
             (false, was_answered, usage.as_ref(), cost_usd)
         }
+        // A helper's calls are lines of its own record, and this one adds them up.
+        Entry::HelperEnded { used, .. } => {
+            let was_reported = used.usage != Usage::default() || used.cost_usd.is_some();
+            let usage = was_reported.then_some(&used.usage);
+            (false, used.turns > 0, usage, &used.cost_usd)
+        }
         // A review is a model call too, so it counts against the prompt's cost and the cap.
         Entry::ApprovalReviewed {
             usage, cost_usd, ..
@@ -170,6 +194,8 @@ fn call_ended_by(entry: &Entry) -> Option<EndedCall<'_>> {
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
         | Entry::JobEnded { .. }
+        | Entry::HelperStarted { .. }
+        | Entry::Inspected { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalDecided { .. }
@@ -255,6 +281,74 @@ mod tests {
         let difference = prompt.cost_usd.unwrap() - written.cost_usd.unwrap();
         assert!(difference.abs() < 1e-12, "{prompt:?}");
         assert_eq!(session.usage, prompt.usage);
+    }
+
+    fn helper_record() -> Vec<Line> {
+        include_str!("../tests/fixtures/helper_record.jsonl")
+            .lines()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .collect()
+    }
+
+    /// Whether two totals are the same, but for how their costs were rounded when written.
+    fn assert_same(counted: Totals, written: Totals) {
+        assert_eq!(
+            (counted.turns, counted.usage),
+            (written.turns, written.usage)
+        );
+        let difference = counted.cost_usd.unwrap() - written.cost_usd.unwrap();
+        assert!(difference.abs() < 1e-12, "{counted:?}");
+    }
+
+    #[test]
+    fn a_helper_counts_its_tokens_and_cost_and_its_turns_only_in_its_own_share() {
+        let lines = helper_record();
+        for (at, line) in lines.iter().enumerate() {
+            let Entry::PromptEnded {
+                prompt_totals,
+                session_totals,
+                helper_totals: Some(share),
+                ..
+            } = &line.entry
+            else {
+                continue;
+            };
+            let (prompt, session) = prompt_and_session_totals(&lines[..at]);
+            assert_same(prompt, *prompt_totals);
+            assert_same(session, *session_totals);
+            assert_same(helper_totals(&lines[..at]).unwrap(), *share);
+        }
+        assert_eq!(helper_totals(&lines[..5]), None, "no helper has ended");
+        assert_eq!(helper_totals(&lines[..30]), None, "the last one was before");
+    }
+
+    #[test]
+    fn a_helper_with_an_unknown_cost_makes_the_cost_unknown_only_when_a_model_answered_it() {
+        let input_tokens = 5;
+        for (turns, input_tokens, cost_usd, is_known) in [
+            (0, 0, None, true),
+            (1, 0, None, false),
+            (0, input_tokens, None, false),
+            (1, input_tokens, Some(0.25), true),
+        ] {
+            let usage = Usage {
+                input_tokens,
+                ..Usage::default()
+            };
+            let mut cost = RunningCost::default();
+            cost.take_in(&Entry::HelperEnded {
+                helper: 1,
+                outcome: crate::helper_run::HelperOutcome::CutOff,
+                used: Totals {
+                    turns,
+                    usage,
+                    cost_usd,
+                },
+                outside_text: false,
+            });
+            let expected = is_known.then_some(cost_usd.unwrap_or(0.0));
+            assert_eq!(cost.usd(true), expected, "{turns} turns, {usage:?}");
+        }
     }
 
     #[test]

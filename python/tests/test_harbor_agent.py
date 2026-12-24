@@ -532,6 +532,23 @@ def test_a_finished_trial_leaves_its_trace_beside_the_record(setup_files: dict[s
     assert trace["final_metrics"]["total_cost_usd"] == 0.00269
 
 
+def test_a_trace_holds_those_of_the_helpers_and_does_without_a_damaged_one(
+    setup_files: dict[str, Path],
+) -> None:
+    session = setup_files["logs"] / "halter" / "0194f3a2-6c1e-7b3a-9d2f-4e5a6b7c8d97"
+    helpers = session / "helpers"
+    helpers.mkdir(parents=True)
+    shutil.copy(RECORD.with_name("helper_record.jsonl"), session / "record.jsonl")
+    shutil.copy(RECORD, helpers / "2.jsonl")
+    (helpers / "1.jsonl").write_text("{}\n")
+    (helpers / "3.jsonl").write_text('{"type": "session_started"}\n')
+    shutil.copy(RECORD, helpers / "notes.jsonl")
+    make_agent(setup_files).populate_context_post_run(AgentContext())
+    trace = json.loads((setup_files["logs"] / "trajectory.json").read_text())
+    nested = trace["subagent_trajectories"]
+    assert [each["trajectory_id"] for each in nested] == ["helper-2"]
+
+
 def test_a_record_that_makes_no_trace_still_gives_harbor_its_tokens(
     setup_files: dict[str, Path],
 ) -> None:

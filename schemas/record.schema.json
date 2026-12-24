@@ -1360,6 +1360,341 @@
       ]
     },
     {
+      "description": "A helper is about to start: a second conversation inside the session.",
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "description": "The id of the tool call it runs for, or none for an inspector, which no call asks for.",
+          "type": "string"
+        },
+        "helper": {
+          "description": "The helper's number, counted from 1. No other helper of the session ever has it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "model": {
+          "description": "The model, by the name in its profile.",
+          "type": "string"
+        },
+        "record": {
+          "description": "Its own record, as a path inside the session folder.",
+          "type": "string"
+        },
+        "role": {
+          "description": "What it is there for.",
+          "$ref": "#/$defs/HelperRole"
+        },
+        "type": {
+          "type": "string",
+          "const": "helper_started"
+        },
+        "workspace_before": {
+          "description": "The snapshot of the workspace taken just before it, or none when there is none. Only an\ninspector has one, since no other helper can change a file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "helper",
+        "role",
+        "model",
+        "record"
+      ]
+    },
+    {
+      "description": "A helper ended. Each one that started gets one of these.",
+      "type": "object",
+      "properties": {
+        "helper": {
+          "description": "The helper's number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "outside_text": {
+          "description": "Whether it read outside text, which anyone may have written. The session then counts as\nhaving read it too.",
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "const": "helper_ended"
+        },
+        "used": {
+          "description": "What its model calls used, failed and stopped ones too.",
+          "$ref": "#/$defs/Totals"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Its conversation ended, for a reason that a prompt can end for too.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "ended"
+            }
+          },
+          "oneOf": [
+            {
+              "description": "The model finished and asked for no more tools.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "completed"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The prompt used all its turns.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "turn_cap"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The prompt used all its time.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "time_cap"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The session spent all it may spend.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "cost_cap"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The session has a cost cap, and a reply's cost could not be counted because the server\ndid not report its tokens.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "cost_unknown"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "Someone cancelled the prompt.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "cancelled"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The model declined to answer.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "refused"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The model's reply was cut off at its output limit.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "output_limit"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The conversation outgrew the model's context window, or the limit it is kept under.",
+              "type": "object",
+              "properties": {
+                "largest": {
+                  "description": "The part of the next request that takes the most room, when a compaction could not bring\nthat request under the limit.",
+                  "$ref": "#/$defs/LargestPart"
+                },
+                "reason": {
+                  "type": "string",
+                  "const": "context_full"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The model said it was done, and the user's check still failed after the last try.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "check_failed"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The model said it was done, and the user's check could not be run to its end.",
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "const": "check_not_run"
+                }
+              },
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "description": "The model call still failed after its retries.",
+              "type": "object",
+              "properties": {
+                "failure": {
+                  "description": "The last failure.",
+                  "$ref": "#/$defs/ModelFailure"
+                },
+                "reason": {
+                  "type": "string",
+                  "const": "model_error"
+                }
+              },
+              "required": [
+                "reason",
+                "failure"
+              ]
+            }
+          ],
+          "required": [
+            "outcome"
+          ]
+        },
+        {
+          "description": "Halter stopped while it ran. A later process wrote its end, and added up what it used from\nits own record.",
+          "type": "object",
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "cut_off"
+            }
+          },
+          "required": [
+            "outcome"
+          ]
+        }
+      ],
+      "required": [
+        "type",
+        "helper",
+        "used"
+      ]
+    },
+    {
+      "description": "An inspection of the work is over, and what it changed was put back as far as Halter can.\nEach inspector that ended gets one, after its `helper_ended`, however it ended.",
+      "type": "object",
+      "properties": {
+        "dropped": {
+          "description": "The faults it reported that did not count.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DroppedFault"
+          }
+        },
+        "findings": {
+          "description": "The faults it showed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Fault"
+          }
+        },
+        "helper": {
+          "description": "The inspector's number.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "not_put_back": {
+          "description": "The files that it changed and Halter could not put back.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "points": {
+          "description": "What the work must do, as the inspector read it in the task.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskPoint"
+          }
+        },
+        "put_back": {
+          "description": "The files of the workspace that it changed and Halter put back.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "repository_moved": {
+          "description": "Whether the project's repository stands somewhere else than before it, such as on\nanother commit.",
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string",
+          "const": "inspected"
+        },
+        "workspace_after": {
+          "description": "The snapshot of the workspace taken once the files were put back, or none when there is\nnone.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "helper",
+        "points",
+        "findings",
+        "dropped",
+        "put_back",
+        "repository_moved"
+      ]
+    },
+    {
       "description": "A new process took over the record.",
       "type": "object",
       "properties": {
@@ -1423,6 +1758,17 @@
       "description": "A prompt ended. The session can take another prompt after this.",
       "type": "object",
       "properties": {
+        "helper_totals": {
+          "description": "The part of `prompt_totals` that its helpers used, with their own turns, or none when it\nhad no helper.",
+          "$ref": "#/$defs/Totals"
+        },
+        "open_findings": {
+          "description": "The faults that the prompt's last inspection showed and that nobody has fixed since.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Fault"
+          }
+        },
         "prompt": {
           "description": "The prompt that ended.",
           "type": "integer",
@@ -1430,11 +1776,11 @@
           "minimum": 0
         },
         "prompt_totals": {
-          "description": "What this prompt used.",
+          "description": "What this prompt used, its helpers included. Their turns are not in it.",
           "$ref": "#/$defs/Totals"
         },
         "session_totals": {
-          "description": "What the whole session has used so far.",
+          "description": "What the whole session has used so far, counted in the same way.",
           "$ref": "#/$defs/Totals"
         },
         "type": {
@@ -2447,6 +2793,60 @@
         }
       ]
     },
+    "DroppedFault": {
+      "description": "A fault that did not count, since the record does not bear it out.",
+      "type": "object",
+      "properties": {
+        "because": {
+          "description": "Why it did not count.",
+          "$ref": "#/$defs/NotShown"
+        },
+        "command": {
+          "description": "The command that shows it.",
+          "type": "string"
+        },
+        "printed": {
+          "description": "What the command printed, as the inspector quoted it.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "What is wrong, in the inspector's words.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "These words of the user's messages or of the project's instructions.",
+          "type": "object",
+          "properties": {
+            "words": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "words"
+          ]
+        },
+        {
+          "description": "The project's own test in this file.",
+          "type": "object",
+          "properties": {
+            "test_file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "test_file"
+          ]
+        }
+      ],
+      "required": [
+        "because",
+        "problem",
+        "command",
+        "printed"
+      ]
+    },
     "Effect": {
       "description": "What a command on the built-in list would do.",
       "oneOf": [
@@ -2586,6 +2986,55 @@
           }
         }
       }
+    },
+    "Fault": {
+      "description": "A fault that the inspector reported.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The command that shows it.",
+          "type": "string"
+        },
+        "printed": {
+          "description": "What the command printed, as the inspector quoted it.",
+          "type": "string"
+        },
+        "problem": {
+          "description": "What is wrong, in the inspector's words.",
+          "type": "string"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "These words of the user's messages or of the project's instructions.",
+          "type": "object",
+          "properties": {
+            "words": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "words"
+          ]
+        },
+        {
+          "description": "The project's own test in this file.",
+          "type": "object",
+          "properties": {
+            "test_file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "test_file"
+          ]
+        }
+      ],
+      "required": [
+        "problem",
+        "command",
+        "printed"
+      ]
     },
     "FilesUntouched": {
       "description": "Why a rewind that takes back files touched none.",
@@ -2935,6 +3384,11 @@
           "description": "Tells the model once in a prompt that it would end while jobs are still running.",
           "type": "string",
           "const": "running_jobs"
+        },
+        {
+          "description": "Sends the model the faults that an inspection of its work showed.",
+          "type": "string",
+          "const": "inspection"
         }
       ]
     },
@@ -2948,6 +3402,26 @@
           "default": false
         }
       }
+    },
+    "HelperRole": {
+      "description": "What a helper is there for.",
+      "oneOf": [
+        {
+          "description": "It tries the work against the task before a prompt ends.",
+          "type": "string",
+          "const": "inspector"
+        },
+        {
+          "description": "It answers a question about the code, and only reads.",
+          "type": "string",
+          "const": "explorer"
+        },
+        {
+          "description": "A stronger model that the user named answers a question about the work.",
+          "type": "string",
+          "const": "advisor"
+        }
+      ]
     },
     "HookEnding": {
       "description": "How a hook ended.",
@@ -3862,6 +4336,31 @@
           "description": "The review was dropped before it ended: the prompt was stopped, or the person answered\nfirst.",
           "type": "string",
           "const": "dropped"
+        }
+      ]
+    },
+    "NotShown": {
+      "description": "Why a reported fault did not count.",
+      "oneOf": [
+        {
+          "description": "The quoted words are neither in the user's messages nor in the project's instructions.",
+          "type": "string",
+          "const": "words_not_in_task"
+        },
+        {
+          "description": "The test's file was not there when the prompt began.",
+          "type": "string",
+          "const": "test_not_there_before"
+        },
+        {
+          "description": "The command did not run in this inspection.",
+          "type": "string",
+          "const": "command_not_run"
+        },
+        {
+          "description": "The command did not print the quoted output.",
+          "type": "string",
+          "const": "output_not_printed"
         }
       ]
     },
@@ -5169,6 +5668,24 @@
       "required": [
         "skill",
         "on"
+      ]
+    },
+    "TaskPoint": {
+      "description": "Something the work must do, as the inspector read it in the task.",
+      "type": "object",
+      "properties": {
+        "point": {
+          "description": "What the work must do, in the inspector's words.",
+          "type": "string"
+        },
+        "words": {
+          "description": "The words of the task it comes from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "point",
+        "words"
       ]
     },
     "ToolSpec": {

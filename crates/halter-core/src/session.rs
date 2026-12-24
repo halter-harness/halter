@@ -101,7 +101,7 @@ use crate::tool::script_read::ReadScript;
 use crate::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 use crate::tool_call::{Call, Checked, calls};
 use crate::tool_word::ToolWord;
-use crate::totals::{cost_usd, prompt_and_session_totals};
+use crate::totals::{cost_usd, helper_totals, prompt_and_session_totals};
 use crate::user_check::check_now;
 use crate::view_input::VIEW;
 use crate::when_asked::WhenAsked;
@@ -3374,6 +3374,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             end: end.clone(),
             prompt_totals,
             session_totals,
+            helper_totals: helper_totals(&self.log.lines),
+            open_findings: Vec::new(),
         })
         .await?;
         Ok(end)
@@ -3470,6 +3472,9 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::CheckFinished { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. }
+            | Entry::HelperStarted { .. }
+            | Entry::HelperEnded { .. }
+            | Entry::Inspected { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }

@@ -102,6 +102,11 @@ ERROR_FOR_MODEL_FAILURE: dict[str, type[NonZeroAgentExitCodeError]] = {
 }
 
 
+# What stops a record from becoming a trace. A record from another Halter version can lack a field
+# the exporter reads, which shows as a KeyError or TypeError.
+NOT_TRACED = (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError)
+
+
 class HalterAgentOptions(InstalledAgentOptions):
     """The settings `HalterAgent` takes, given to Harbor as `--ak name=value`."""
 
@@ -302,12 +307,24 @@ class HalterAgent(BaseInstalledAgent):
         A missing trace costs only the viewer, so it never fails a trial that ran.
         """
         try:
-            trace = trace_from_record(read_record(record))
+            trace = trace_from_record(read_record(record), self.helper_traces(record.parent))
             write_new_file(self.logs_dir / TRACE_FILENAME, json.dumps(trace, indent=2) + "\n")
-        # A record from another Halter version can lack a field the exporter reads, which shows
-        # as a KeyError or TypeError. The trial's tokens and cost must still reach Harbor.
-        except (OSError, RecordNotTraceable, KeyError, TypeError, ValidationError) as error:
+        # The trial's tokens and cost must still reach Harbor.
+        except NOT_TRACED as error:
             self.logger.warning("no trace for Halter's record %s: %s", record, error)
+
+    def helper_traces(self, session: Path) -> dict[int, dict[str, Any]]:
+        """The traces of the helpers in a session's folder, by the helpers' numbers.
+
+        One that can't be made is left out with a warning, so the session keeps its own trace.
+        """
+        traces = {}
+        for path in sorted((session / "helpers").glob("*.jsonl")):
+            try:
+                traces[int(path.stem)] = trace_from_record(read_record(path))
+            except (*NOT_TRACED, ValueError) as error:
+                self.logger.warning("no trace for the helper's record %s: %s", path, error)
+        return traces
 
 
 class HalterBaseline(HalterAgent):

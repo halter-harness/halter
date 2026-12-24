@@ -640,6 +640,10 @@ mod tests {
         CallThatCannotWrite,
         CallThatNeverEnded(&'static str),
         CheckThatNeverEnded(&'static str),
+        Inspection(&'static str, &'static str),
+        InspectionThatNeverEnded(&'static str),
+        /// An explorer runs, which has no snapshots.
+        Explorer,
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
         RewindWithNoSnapshotAfter(u64, &'static str),
@@ -703,6 +707,15 @@ mod tests {
             }
             line
         };
+        let helper = |role: &str, before: Option<&str>| {
+            let line = json!({"type": "helper_started", "helper": 1, "role": role, "model": "m",
+                "record": "helpers/1.jsonl"});
+            named(line, "workspace_before", before)
+        };
+        let inspected = |after: &str| {
+            json!({"type": "inspected", "helper": 1, "points": [], "findings": [], "dropped": [],
+                "put_back": [], "repository_moved": false, "workspace_after": after})
+        };
         let job_started = |job: u32, before: Option<&str>| {
             let line = json!({"type": "job_started", "job": job, "call_id": "c",
                 "command": "make", "ports": [], "output_file": "outputs/job.txt"});
@@ -723,6 +736,11 @@ mod tests {
                     "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
                     "workspace_after": after}),
             ],
+            Did::Inspection(before, after) => [helper("inspector", Some(before)), inspected(after)],
+            Did::InspectionThatNeverEnded(before) => {
+                [helper("inspector", Some(before)), prompt.clone()]
+            }
+            Did::Explorer => [helper("explorer", None), prompt.clone()],
             Did::CallWithNoSnapshotAfter(before) => [started(Some(before)), finished(None, false)],
             Did::CallWithNoSnapshot => [started(None), finished(None, false)],
             Did::CallThatCannotWrite => {
@@ -1207,9 +1225,37 @@ mod tests {
         assert_eq!(plan.calls_without_checkpoint, 0);
     }
 
+    #[test]
+    fn what_an_inspection_left_changed_is_someone_elses_and_its_snapshots_split_the_time() {
+        let story = Story::new(
+            &[
+                ("a", &[("x", "1"), ("notes", "1")]),
+                ("b", &[("x", "2"), ("notes", "1")]),
+                ("c", &[("x", "2"), ("notes", "u")]),
+                ("d", &[("x", "3"), ("notes", "u")]),
+            ],
+            vec![
+                Did::Call("a", "b"),
+                Did::Inspection("b", "c"),
+                Did::Call("c", "d"),
+            ],
+        );
+        let plan = story.plan("d");
+        assert_eq!(restored(&plan), [put_back("x", "3", "1")]);
+        assert_eq!(plan.calls_without_checkpoint, 0);
+    }
+
+    #[test]
+    fn an_explorer_is_no_part_of_what_happened_to_the_disk() {
+        let history = DiskHistory::since(&record(&[Did::Explorer]), 0, "a");
+        assert_eq!((history.unfinished, history.without_both), (None, vec![]));
+        let did = [Did::CallThatNeverEnded("a"), Did::Explorer];
+        assert!(ends_inside_a_change(&record(&did)));
+    }
+
     // Halter died as the check ran, and the next process ran it again or did something else.
     #[test]
-    fn what_a_cut_off_check_changed_ends_with_the_next_first_snapshot() {
+    fn what_a_cut_off_check_or_inspection_changed_ends_with_the_next_first_snapshot() {
         let pair = |before: &str, after: &str| SnapshotPair {
             before: before.to_owned(),
             after: after.to_owned(),
@@ -1219,8 +1265,12 @@ mod tests {
             began_by: at(3),
             ended: at(4),
         });
-        for again in [Did::Check("c", "d"), Did::Call("c", "d")] {
-            let did = vec![Did::Call("a", "b"), Did::CheckThatNeverEnded("b"), again];
+        for (cut_short, again) in [
+            (Did::CheckThatNeverEnded("b"), Did::Check("c", "d")),
+            (Did::CheckThatNeverEnded("b"), Did::Call("c", "d")),
+            (Did::InspectionThatNeverEnded("b"), Did::Call("c", "d")),
+        ] {
+            let did = vec![Did::Call("a", "b"), cut_short, again];
             let history = DiskHistory::since(&record(&did), 0, "d");
             let changed = |stretch: &&Stretch| stretch.between.before != stretch.between.after;
             let changed: Vec<&Stretch> = history.stretches.iter().filter(changed).collect();
@@ -1238,6 +1288,16 @@ mod tests {
             assert_eq!(history.unfinished, Some(at(0)));
             assert_eq!(history.calls_without_checkpoint, 0);
         }
+    }
+
+    #[test]
+    fn an_inspection_names_the_latest_snapshot() {
+        let lines = record(&[Did::Call("a", "b"), Did::Inspection("c", "d")]);
+        assert_eq!(latest_snapshot(&lines, 0), Some("d"));
+        // Killed while it ran.
+        assert_eq!(latest_snapshot(&lines[..4], 0), Some("c"));
+        assert!(ends_inside_a_change(&lines[..4]));
+        assert!(!ends_inside_a_change(&lines));
     }
 
     #[test]
