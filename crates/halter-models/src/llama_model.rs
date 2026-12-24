@@ -103,9 +103,10 @@ impl LlamaSetup {
             )));
         };
         fs::write(&holder, &self.session).map_err(failed)?;
-        self.check_files(clock).await?;
         let program = self.program.get(&self.programs(), clock).await;
         let program = program.map_err(|error| stopped(format!("no llama.cpp: {error}")))?;
+        // Last, so that as little time as possible lies between this and their use.
+        self.check_files(clock).await?;
         // What an earlier run left there, its socket included.
         empty(folder).map_err(failed)?;
         let run = self.run(&program).map_err(failed)?;
