@@ -26,6 +26,7 @@ use halter_core::reviewer::Reviewer;
 use crate::adapter::Adapter;
 use crate::additions::{Addition, given};
 use crate::checkpoint_setup::{checkpoint_setup, warn_of_no_checkpoints};
+use crate::credentials::Credentials;
 use crate::drive::run_session;
 use crate::environment_names::environment_names;
 use crate::exit::Outcome;
@@ -35,7 +36,7 @@ use crate::halter_home::{profile_path, sessions_dir};
 use crate::mcp_servers::servers_for_a_resume;
 use crate::note_proposals::note_proposals_for_a_resume;
 use crate::os_sandbox::{
-    SandboxPlaces, checked_sandbox, clear_left_stand_ins, hidden_values, make_session_temp,
+    SandboxPlaces, checked_sandbox, clear_left_stand_ins, hiding_credentials, make_session_temp,
     remove_session_temp, workspace_access,
 };
 use crate::policy_file::check_policy;
@@ -74,6 +75,7 @@ fn try_resume(args: ResumeArgs) -> Result<Outcome, Outcome> {
         reviewer,
         no_checkpoints,
         extension_notices,
+        credentials: _,
     } = get_ready(
         &sessions_dir,
         AskedOfAResume {
@@ -123,6 +125,8 @@ pub(crate) struct ReadyToResume {
     pub(crate) no_checkpoints: Option<String>,
     /// A sentence for the user about each extension of the session that is off now.
     pub(crate) extension_notices: Vec<String>,
+    /// The credentials that its servers and its search get.
+    pub(crate) credentials: Credentials,
 }
 
 impl ReadyToResume {
@@ -204,7 +208,8 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         no_checkpoints,
         caps,
     } = asked;
-    let prepared = prepare_before_opening(sessions_dir, session_id, granted)?;
+    let credentials = Credentials::of_this_user();
+    let prepared = prepare_before_opening(sessions_dir, session_id, granted, &credentials)?;
     let now = SystemClock.now();
     let who_answers = |policy: &Policy, sandbox: Option<&SessionSandbox>| {
         who_answers(when_asked, policy, setting_of(sandbox), &person, now)
@@ -217,33 +222,36 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         None => (None, None),
     };
     let mut stopped = StoppedSession::open(sessions_dir, session_id).map_err(Outcome::from)?;
+    let (manifest, lines) = (stopped.manifest(), stopped.lines());
     let (policy, os_sandbox) = match prepared {
         Some(prepared) => prepared,
-        None => prepare(stopped.manifest(), stopped.lines(), sessions_dir, granted)?,
+        None => prepare(manifest, lines, sessions_dir, granted, &credentials)?,
     };
-    let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, os_sandbox.as_ref())
+    let sandbox = os_sandbox.as_ref();
+    let skills = skills_for_a_resume(&stopped, &policy, sessions_dir, sandbox)
         .map_err(Outcome::CannotRun)?;
     // A Halter that was closing the session can have removed the folder after the sandbox was
     // checked and before the record was locked.
-    if os_sandbox.is_some() {
+    if sandbox.is_some() {
         make_session_temp(session_id)?;
     }
     let (when_asked, reviewer) = match who {
         Some(who) => who,
-        None => who_answers(&policy, os_sandbox.as_ref())?,
+        None => who_answers(&policy, sandbox)?,
     };
     let hooks = match hooks {
         Some(hooks) => hooks,
-        None => hooks_for_a_session(&policy, os_sandbox.as_ref())?,
+        None => hooks_for_a_session(&policy, sandbox)?,
     };
-    let model = recorded_model(stopped.manifest(), os_sandbox.as_ref())?;
+    let model = recorded_model(stopped.manifest(), sandbox)?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
-        checkpoint_setup(no_checkpoints, &policy, workspace, os_sandbox.as_ref());
-    let servers = servers_for_a_resume(&policy, os_sandbox.as_ref(), stopped.manifest());
+        checkpoint_setup(no_checkpoints, &policy, workspace, sandbox);
+    let servers = servers_for_a_resume(&policy, sandbox, &credentials, stopped.manifest());
     let web = web_tools_for_a_resume(
         &policy,
-        os_sandbox.as_ref(),
+        sandbox,
+        &credentials,
         &stopped,
         AskingAboutSearch::in_a_session(
             &person,
@@ -252,17 +260,12 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         ),
         decision.as_ref(),
     );
-    let own = own_tools(
-        &policy,
-        os_sandbox.as_ref(),
-        &stopped,
-        sessions_dir,
-        &person,
-    )?;
+    let own = own_tools(&policy, sandbox, &stopped, sessions_dir, &person)?;
     let added = given(
         additions,
         &policy,
-        os_sandbox.as_ref(),
+        sandbox,
+        &credentials,
         &mut stopped,
         &person,
     )?;
@@ -296,6 +299,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         reviewer,
         no_checkpoints,
         extension_notices: [skills.notices, servers.notices, web.notices, added.notices].concat(),
+        credentials,
     })
 }
 
@@ -371,6 +375,7 @@ pub(crate) fn prepare(
     lines: &[Line],
     sessions_dir: &Path,
     granted: &[String],
+    credentials: &Credentials,
 ) -> Result<(Policy, Option<SessionSandbox>), Outcome> {
     check_granted_at_start(manifest, granted)?;
     let workspace = Path::new(&manifest.workspace);
@@ -396,6 +401,7 @@ pub(crate) fn prepare(
             let mut passed = boundary.environment.passed.iter();
             passed.any(|name| name == SKILLS_VARIABLE)
         }),
+        credentials,
     };
     if setting == SandboxSetting::Os {
         check_workspace_is_in_its_place(places.workspace)?;
@@ -406,8 +412,8 @@ pub(crate) fn prepare(
         .boundary
         .as_ref()
         .map_or(&[][..], |boundary| &boundary.environment.granted);
-    let sandbox = sandbox
-        .map(|sandbox| sandbox.hiding(&hidden_values(at_start, &policy), std::env::vars_os()));
+    let sandbox =
+        sandbox.map(|sandbox| hiding_credentials(sandbox, at_start, &policy, credentials));
     Ok((policy, sandbox))
 }
 
@@ -455,6 +461,7 @@ pub(crate) fn prepare_before_opening(
     sessions_dir: &Path,
     session_id: &str,
     granted: &[String],
+    credentials: &Credentials,
 ) -> Result<Option<(Policy, Option<SessionSandbox>)>, Outcome> {
     // Reading takes no lock and changes nothing. A record that cannot be read here cannot be
     // opened either, and the open that follows reports why.
@@ -462,7 +469,7 @@ pub(crate) fn prepare_before_opening(
         return Ok(None);
     };
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
-        return prepare(manifest, &lines, sessions_dir, granted).map(Some);
+        return prepare(manifest, &lines, sessions_dir, granted, credentials).map(Some);
     }
     Ok(None)
 }

@@ -15,6 +15,7 @@ use jiff::Timestamp;
 
 use crate::adapter::Adapter;
 use crate::additions::on_trial;
+use crate::credentials::Credentials;
 use crate::exit::Outcome;
 use crate::model_catalog::{Wanted, fill_from, provider_to_ask};
 use crate::model_choices::is_one_model;
@@ -64,6 +65,7 @@ pub(crate) fn check_change(
         &lines,
         sessions_dir,
         granted,
+        &Credentials::of_this_user(),
         when_asked,
         |_, sandbox| {
             let stored = stored_keys(setting_of(sandbox));
