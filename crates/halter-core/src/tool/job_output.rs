@@ -295,6 +295,7 @@ mod tests {
     use super::*;
     use crate::clock::ManualClock;
     use crate::grant::mask_for;
+    use crate::sandbox::pause_pipes::pause_pipes;
     use crate::tool::output_file::OutputLimits;
     use crate::tool::shell::Shell;
 
@@ -511,7 +512,8 @@ mod tests {
         let command = "printf '%030000d\\n' 7; echo the error";
 
         let drained = time.advance_through_sleep(Duration::from_millis(250));
-        let run = shell.run_job(command, &time, std::future::pending(), &mut printer);
+        let pause = pause_pipes().map(|(_, inside)| inside);
+        let run = shell.run_job(command, &time, std::future::pending(), pause, &mut printer);
         tokio::join!(run, drained);
         printer.finish().await;
 

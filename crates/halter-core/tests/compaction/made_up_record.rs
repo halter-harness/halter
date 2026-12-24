@@ -61,6 +61,13 @@ impl Record {
         record
     }
 
+    /// Writes the last line so many milliseconds after the session began.
+    pub(crate) fn at(&mut self, ms: i64) {
+        let last = self.lines.last_mut().expect("a record has a line");
+        let began = "2027-01-10T09:00:00Z".parse::<jiff::Timestamp>();
+        last.ts = began.expect("it is a time") + jiff::SignedDuration::from_millis(ms);
+    }
+
     /// Changes the JSON of the line `seq`.
     pub(crate) fn change(&mut self, seq: u64, change: impl FnOnce(&mut Value)) {
         let at = usize::try_from(seq).expect("a test has few lines");
