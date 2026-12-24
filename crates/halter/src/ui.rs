@@ -48,6 +48,7 @@ mod pager;
 mod picture_viewer;
 mod reply_table;
 mod reply_text;
+mod report_page;
 mod rewind_menu;
 mod rewind_page;
 mod rewind_receipt;

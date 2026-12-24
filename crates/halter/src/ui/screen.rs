@@ -462,7 +462,14 @@ fn note_page_drawn(state: &mut State, now: Timestamp, whole: bool) {
         Some(Page::Models(page)) => page.drawn_at(now, whole),
         Some(Page::Switch(page)) => page.drawn_at(now),
         Some(Page::Closing(page)) => page.drawn_at(now),
-        Some(Page::Keys | Page::Status | Page::Rewind(_) | Page::Changes(_) | Page::Jobs(_))
+        Some(
+            Page::Keys
+            | Page::Status
+            | Page::Rewind(_)
+            | Page::Changes(_)
+            | Page::Jobs(_)
+            | Page::Report(_),
+        )
         | None => {}
     }
 }
@@ -557,15 +564,7 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             in_sight = (!page.is_broken()).then_some((page_lines.in_sight, page_lines.first_row));
             (page_lines.lines.into(), foot)
         }
-        Some(Page::Changes(page)) => {
-            let project = Project {
-                in_git: facts.branch.is_some(),
-                keep_days: facts.in_force.keep_days,
-            };
-            let lines = page.lines(project, width, &look.theme);
-            let keys = ChangesPage::keys(&look.keys);
-            (lines, foot_keys(&keys, area, &look.theme))
-        }
+        Some(Page::Changes(page)) => changes_page(page, facts, area, look),
         Some(Page::Jobs(page)) => {
             let rows = page.lines(now, width, &look.theme);
             in_sight = rows.chosen;
@@ -576,6 +575,12 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
             page.drawn_at(now);
             let lines = page.lines(width, &look.theme).into();
             (lines, foot_keys(&page.keys(&look.keys), area, &look.theme))
+        }
+        Some(Page::Report(page)) => {
+            let (lines, chosen, heading) = page.lines(width, &look.theme);
+            in_sight = Some((chosen, heading));
+            let keys = page.keys(&look.keys);
+            (lines.into(), foot_keys(&keys, area, &look.theme))
         }
         Some(Page::Status) => {
             let (lines, command) = status_rows(state, facts, now, width, look);
@@ -598,6 +603,22 @@ fn draw_page(frame: &mut Frame, state: &mut State, facts: &Facts, now: Timestamp
     put_foot(buffer, area, foot);
     let status = status_line(state, facts, width, look);
     put(buffer, area, status_row, &status);
+}
+
+/// The lines of the page with the session's changes, and the keys at its foot.
+fn changes_page(
+    page: &mut ChangesPage,
+    facts: &Facts,
+    area: Rect,
+    look: &Look,
+) -> (Arc<[Line<'static>]>, Vec<Vec<Span<'static>>>) {
+    let project = Project {
+        in_git: facts.branch.is_some(),
+        keep_days: facts.in_force.keep_days,
+    };
+    let lines = page.lines(project, usize::from(area.width), &look.theme);
+    let keys = ChangesPage::keys(&look.keys);
+    (lines, foot_keys(&keys, area, &look.theme))
 }
 
 /// The keys at the foot of the model page, whose chosen lines and heading are `in_sight`. The keys
@@ -1510,7 +1531,7 @@ fn page_keys(page: &Page, fits: bool, keys: &KeyNames) -> Vec<KeyHint> {
         Page::Keys | Page::Status => ("close", true),
         Page::Changes(_) => ("go back", true),
         Page::Jobs(page) => ("go back", page.shows_output()),
-        Page::Closing(_) => ("go back", false),
+        Page::Closing(_) | Page::Report(_) => ("go back", false),
     };
     let mut hints = vec![KeyHint::new(keys.escape, escape)];
     if scrolls && !fits {
@@ -3532,6 +3553,55 @@ pub(crate) mod tests {
 
         assert_fixture("status-web", &drawn(&mut state, 100, 30, "01:10.000"));
         assert_fixture("status-web-40", &drawn(&mut state, 40, 40, "01:10.000"));
+    }
+
+    fn lines_of(record: &str) -> Vec<halter_core::event::Line> {
+        let lines = record.lines().map(serde_json::from_str);
+        lines
+            .collect::<Result<_, _>>()
+            .expect("the fixture's lines are valid")
+    }
+
+    /// A session opened again whose check failed until the prompt ended.
+    fn after_a_long_run() -> State {
+        let mut state = State::new();
+        state.show_earlier(&lines_of(include_str!(
+            "../../../halter-core/tests/fixtures/long_run_record.jsonl"
+        )));
+        state
+    }
+
+    #[test]
+    fn slash_report_tells_what_happened_and_opens_the_conversation_there() {
+        let mut state = after_a_long_run();
+        typed(&mut state, "/report");
+        let asked = state.take_key(KeyEvent::from(ENTER));
+        assert_eq!(asked, Some(Action::ReadChanges));
+        assert_fixture("report", &drawn(&mut state, 100, 30, "02:00.000"));
+        assert_fixture("report-80", &drawn(&mut state, 80, 24, "02:00.000"));
+        assert_fixture("report-40", &drawn(&mut state, 40, 12, "02:00.000"));
+
+        // The third run of the check, below what waits, the two prompts and the check's first row.
+        press(&mut state, &[DOWN; 6]);
+        let chosen = text(&drawn(&mut state, 40, 12, "02:00.000"));
+        assert!(chosen.contains("❯  #28"), "{chosen}");
+        press(&mut state, &[ENTER]);
+        assert_eq!(state.page, None);
+        let there = text(&drawn(&mut state, 80, 12, "02:00.000"));
+        let first = there.lines().nth(3).expect("the conversation has rows");
+        assert!(first.contains("check make test"), "{there}");
+
+        // The model's notes, the row before its last words, stand nowhere in the conversation.
+        typed(&mut state, "/report");
+        state.take_key(KeyEvent::from(ENTER));
+        press(&mut state, &[DOWN; 40]);
+        press(&mut state, &[KeyCode::Up]);
+        let foot = text(&drawn(&mut state, 80, 24, "02:00.000"));
+        assert!(foot.contains("read all of it"), "{foot}");
+        press(&mut state, &[ENTER]);
+        let notes = "The test wants whole days. Next: run the test.".to_owned();
+        assert_eq!(state.screen_action, Some(ScreenAction::ReadText(notes)));
+        assert!(state.page.is_some(), "the report is there again after it");
     }
 
     #[test]
