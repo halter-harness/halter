@@ -1,5 +1,7 @@
 //! Runs sessions that stay open: several prompts, messages added mid-run, cancels and the close.
 
+#[path = "open_session/notes_for_change.rs"]
+mod notes_for_change;
 #[path = "open_session/pictures.rs"]
 mod pictures;
 #[path = "open_session/rewinding.rs"]
@@ -282,6 +284,7 @@ impl Opened {
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. } => {}
             }
         }

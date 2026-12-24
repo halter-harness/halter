@@ -38,6 +38,8 @@ pub(crate) struct SwitchPage {
     before: String,
     /// How long the conversation is, when that is known.
     tokens: Option<u64>,
+    /// How much of it leaves the model's view first, when the whole of it is too long.
+    leaves: Option<u64>,
     choices: Vec<Choice>,
     chosen: usize,
     /// The last prompt, which can be tried again.
@@ -98,7 +100,11 @@ impl SwitchPage {
             return Err(picked);
         };
         let tokens = conversation_tokens(lines);
-        let fits = tokens.is_none_or(|tokens| fits(tokens, &picked, lines));
+        let leaves = picked
+            .compacts(lines)
+            .map(|compaction| compaction.bytes_removed / BYTES_PER_TOKEN);
+        let stays = tokens.map(|tokens| tokens.saturating_sub(leaves.unwrap_or(0)));
+        let fits = stays.is_none_or(|tokens| fits(tokens, &picked, lines));
         let choices = if fits {
             vec![Choice::Keep, Choice::TryAgain]
         } else {
@@ -108,6 +114,7 @@ impl SwitchPage {
             picked,
             before: plain(&now.model.id),
             tokens,
+            leaves,
             choices,
             chosen: 0,
             last: fits.then_some(last),
@@ -235,7 +242,7 @@ impl SwitchPage {
                 window.unwrap_or_default()
             );
         }
-        let next = match (self.price(), self.tokens) {
+        let next = match (self.price(), self.sent()) {
             (Some(price), Some(tokens)) if price > 0.0 => {
                 let cost = dollars(cost_of(tokens, price));
                 format!(". The next request costs about {cost}")
@@ -246,6 +253,12 @@ impl SwitchPage {
         };
         let is = if self.tokens.is_some() { "," } else { " is" };
         format!("{count}{is} not cached yet{next}.")
+    }
+
+    /// How much of the conversation the next request holds, when that is known.
+    fn sent(&self) -> Option<u64> {
+        let leaves = self.leaves.unwrap_or(0);
+        self.tokens.map(|tokens| tokens.saturating_sub(leaves))
     }
 
     /// What it costs per million tokens to read what is in no cache yet.
@@ -312,7 +325,7 @@ impl SwitchPage {
                 window.unwrap_or_default()
             );
         }
-        let next = match (self.price(), self.tokens) {
+        let next = match (self.price(), self.sent()) {
             (Some(price), tokens) if price <= 0.0 => {
                 let reads = self
                     .picked
@@ -345,6 +358,11 @@ impl SwitchPage {
 
     fn explained(&self, choice: Choice) -> String {
         match (choice, &self.last) {
+            (Choice::Keep, _) if self.leaves.is_some() => format!(
+                "All of it is too long for {after}. A digest takes the place of the older turns, and \
+                 {after} reads your messages and the newest turns in full.",
+                after = self.after()
+            ),
             (Choice::Keep, _) => format!(
                 "{} continues from here with the full context.",
                 self.after()
@@ -502,7 +520,7 @@ mod tests {
     use super::*;
     use crate::model_choices::PickedFor;
     use crate::model_choices::tests::made_up_choices;
-    use crate::ui::sample::{call_finished, reply_with_calls, turn_started};
+    use crate::ui::sample::{a_long_conversation, call_finished, reply_with_calls, turn_started};
     use crate::ui::sample::{changed_to, prompt_ended, prompt_started, reply, session_started};
 
     /// The lines of a session with one prompt, whose last call held and gave `tokens` and 180 more.
@@ -581,6 +599,52 @@ mod tests {
         picked.window_tokens = Some(2_000);
         let words = page(picked, &record(9_820)).short_length();
         assert_eq!(words, "10K tokens don't fit its 2K context window.");
+    }
+
+    #[test]
+    fn a_conversation_that_is_too_long_can_go_on_from_a_digest_when_the_rest_fits() {
+        let events = [
+            session_started(),
+            changed_to(1, "00:00.000", &made_up_choices().used[0].profile),
+        ];
+        let events = events.into_iter().chain(a_long_conversation());
+        let lines: Vec<RecordLine> = events
+            .map(|event| match event {
+                Event::Recorded(line) => line,
+                _ => unreachable!("the made-up events are recorded lines"),
+            })
+            .collect();
+        let with_a_window_of = |tokens: u64| {
+            let mut picked = picked();
+            picked.window_tokens = Some(tokens);
+            picked.profile.model.window_tokens = None;
+            picked.profile.compaction = None;
+            picked.profile.model.max_output_tokens = 1_000;
+            picked.prices = Some(Prices {
+                input: 1.0,
+                output: 9.0,
+                cache_read: 0.1,
+                cache_write: 0.0,
+            });
+            page(picked, &lines)
+        };
+        let compacted = with_a_window_of(50_000);
+        assert_eq!(compacted.choices, [Choice::Keep, Choice::TryAgain]);
+        let words = compacted.explained(Choice::Keep);
+        assert!(words.contains("A digest takes the place"), "{words}");
+        // 75,180 tokens, of which two replies of 25,000 leave.
+        let short = compacted.short_length();
+        assert_eq!(
+            short,
+            "75.2K tokens, not cached yet. The next request costs about $0.0252."
+        );
+        assert!(compacted.length().contains("about $0.0252"));
+
+        let whole = with_a_window_of(200_000);
+        assert_eq!(whole.leaves, None);
+        assert!(whole.explained(Choice::Keep).contains("the full context"));
+        // The newest turn alone has no room, or compaction is off for a window this small.
+        assert_eq!(with_a_window_of(26_000).choices, [Choice::NewSession]);
     }
 
     #[test]

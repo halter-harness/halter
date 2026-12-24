@@ -1,6 +1,9 @@
 //! The models a session can change to: those it went by before, those used lately and those of each
 //! provider the user has a key for.
 
+use halter_core::changed_profile::ChangedProfile;
+use halter_core::compaction::{Compaction, due_after_change};
+use halter_core::event::Line;
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
 use halter_core::model_list::{
@@ -143,6 +146,21 @@ pub(crate) struct Picked {
     pub(crate) window_tokens: Option<u64>,
     /// How fast it is, when Halter runs it itself and measured it.
     pub(crate) speed: Option<ModelSpeed>,
+}
+
+impl Picked {
+    /// What the session in `lines` takes out of the model's view once it goes on with this model, or
+    /// none when the whole conversation stays in it.
+    pub(crate) fn compacts(&self, lines: &[Line]) -> Option<Compaction> {
+        due_after_change(lines, &self.change())
+    }
+
+    /// The change of the session to this model, as far as it is known before a catalog fills it.
+    pub(crate) fn change(&self) -> ChangedProfile {
+        let mut settings = self.profile.clone();
+        settings.model.window_tokens = settings.model.window_tokens.or(self.window_tokens);
+        ChangedProfile::new(settings, None)
+    }
 }
 
 /// A provider with its key and what a catalog says of its models.
