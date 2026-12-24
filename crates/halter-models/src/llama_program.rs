@@ -118,7 +118,7 @@ impl ProgramSource {
     ///
     /// While another session of Halter gets it, this waits for that. The build has a folder of its
     /// own, which appears only once all of it is there, so after a failure, a kill or a dropped
-    /// future the next call begins again. Nothing else in `folder` is changed.
+    /// future the next call begins again, as it does when the program is missing from it. Nothing else in `folder` is changed.
     pub async fn get(&self, folder: &Path, clock: &impl Clock) -> Result<PathBuf, ProgramError> {
         let place = folder.join(BUILD);
         let program = place.join(PROGRAM);
@@ -140,6 +140,8 @@ impl ProgramSource {
         let unfinished = folder.join(format!("{BUILD}.part"));
         unpack(&archive, &unfinished)
             .await
+            // Without the program it is of no use, and nothing can take the place of a full folder.
+            .and_then(|()| remove(&place))
             .and_then(|()| fs::rename(&unfinished, &place))
             .map_err(|error| not_saved(&error))?;
         Ok(program)
@@ -200,15 +202,21 @@ fn make_folder(folder: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(folder)
 }
 
+/// Removes `folder` if it is there.
+fn remove(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
 /// Unpacks `archive` into the new folder `into`, without the one folder that everything in the
 /// archive lies in. What an earlier try left there is removed.
 ///
 /// The system's `tar` does it, with none of the user's variables but the path of the programs.
 /// The checksum has been compared, so the archive holds what its makers put there.
 async fn unpack(archive: &[u8], into: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(into).is_ok() {
-        fs::remove_dir_all(into)?;
-    }
+    remove(into)?;
     make_folder(into)?;
     let mut tar = Command::new("tar")
         .args(["-xzf", "-", "--strip-components", "1", "-C"])

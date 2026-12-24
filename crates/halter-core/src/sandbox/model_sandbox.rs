@@ -4,12 +4,16 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::PipeWriter;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
+use command_fds::CommandFdExt;
 use tokio::process::Command;
 
 use crate::model_process::{ModelRun, OpenAttempts};
 use crate::sandbox::bubblewrap::{ENTRY_INSIDE, isolation, shown_folder};
+use crate::sandbox::entry_status::STATUS_FD_FLAG;
 use crate::sandbox::reader_sandbox::LIBRARY_FOLDERS;
 use crate::sandbox::seatbelt::SANDBOX_EXEC;
 
@@ -22,7 +26,8 @@ const MODEL_MODE: &str = "model-entry";
 /// Nothing allows a fork, so the program starts no other. Denying everything leaves process
 /// information open, so it is denied by name, and so are the system values that would show the
 /// same. The two rules at the end are what Metal needs: the driver of Apple's graphics chips,
-/// and the service that compiles the small programs that run on the chip.
+/// and the service that compiles the small programs that run on the chip. Opening a name under
+/// `/dev/fd` only copies a file that the process holds already.
 const SEATBELT_PROFILE: &str = r#"(version 1)
 (deny default)
 (deny process-info*)
@@ -42,7 +47,7 @@ const SEATBELT_PROFILE: &str = r#"(version 1)
   (subpath (param "PROGRAM_FOLDER"))
   (subpath (param "FOLDER")))
 (allow file-write* (subpath (param "FOLDER")))
-(allow file-write-data (literal "/dev/null"))
+(allow file-write-data (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))
 (allow network-bind (local unix-socket (subpath (param "FOLDER"))))
 (allow network-inbound (local unix-socket (subpath (param "FOLDER"))))
 (allow sysctl-read)
@@ -68,6 +73,7 @@ pub(crate) fn in_bubblewrap(
     entry: &Path,
     run: &ModelRun,
     attempts: &OpenAttempts,
+    status: PipeWriter,
 ) -> Command {
     let mut arguments = isolation(nix::unistd::geteuid().is_root());
     let folders = LIBRARY_FOLDERS.iter().map(Path::new);
@@ -88,7 +94,8 @@ pub(crate) fn in_bubblewrap(
     let mut command = Command::new(bubblewrap);
     command
         .args(arguments)
-        .args(mode_arguments(run, attempts))
+        .args(mode_arguments(run, attempts, &status))
+        .preserved_fds(vec![OwnedFd::from(status)])
         .current_dir("/");
     command
 }
@@ -125,7 +132,12 @@ fn graphics(devices: &Path) -> Vec<OsString> {
 
 /// The command that starts the model mode of the halter binary at `entry` under a Seatbelt
 /// profile.
-pub(crate) fn under_seatbelt(entry: &Path, run: &ModelRun, attempts: &OpenAttempts) -> Command {
+pub(crate) fn under_seatbelt(
+    entry: &Path,
+    run: &ModelRun,
+    attempts: &OpenAttempts,
+    status: PipeWriter,
+) -> Command {
     let (profile, parameters) = profile(entry, run);
     let mut command = Command::new(SANDBOX_EXEC);
     command
@@ -133,7 +145,8 @@ pub(crate) fn under_seatbelt(entry: &Path, run: &ModelRun, attempts: &OpenAttemp
         .arg(profile)
         .args(parameters)
         .arg(entry)
-        .args(mode_arguments(run, attempts))
+        .args(mode_arguments(run, attempts, &status))
+        .preserved_fds(vec![OwnedFd::from(status)])
         .current_dir("/");
     command
 }
@@ -157,7 +170,8 @@ fn profile(entry: &Path, run: &ModelRun) -> (String, Vec<OsString>) {
     let files: Vec<&Path> = run
         .files
         .iter()
-        .flat_map(|file| [file.shown.as_path(), file.real.as_path()])
+        .flat_map(|file| [&file.shown, &file.real].into_iter().chain(&file.links))
+        .map(PathBuf::as_path)
         .collect();
     allow("file-read*", "MODEL", &files);
     // The loader looks up each folder on the way to the program. This shows that the folder is
@@ -177,13 +191,15 @@ fn parameter(name: &str, path: &Path) -> OsString {
 }
 
 /// The arguments of the hidden mode: what it is to try, and then the program with its own.
-fn mode_arguments(run: &ModelRun, attempts: &OpenAttempts) -> Vec<OsString> {
+fn mode_arguments(run: &ModelRun, attempts: &OpenAttempts, status: &PipeWriter) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = vec![
         MODEL_MODE.into(),
         "--port".into(),
         attempts.port.to_string().into(),
         "--file".into(),
         attempts.file.into(),
+        STATUS_FD_FLAG.into(),
+        status.as_raw_fd().to_string().into(),
         "--".into(),
         run.program.clone().into(),
     ];

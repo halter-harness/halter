@@ -5,13 +5,14 @@
 //! gets what it needs for its work and nothing else, and Halter talks to it over a Unix socket.
 
 use std::ffi::OsString;
-use std::fs::File;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, PipeWriter};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::AsyncReadExt;
+use tokio::net::unix::pipe::Receiver;
 
 use crate::clock::Clock;
 use crate::grant::Mask;
@@ -23,8 +24,18 @@ use crate::tool::shell::entry_process::EntryProcess;
 /// How long the program may take until it has tried its sandbox.
 const START_LIMIT: Duration = Duration::from_secs(20);
 
-/// The most bytes that the hidden mode may say about its sandbox.
+/// The line in which the hidden mode says that its sandbox holds. It starts the program then, and
+/// anything after the line is why that failed.
+pub const HOLDS_LINE: &str = "holds\n";
+
+/// What the hidden mode writes instead, before what it could do.
+pub const COULD: &str = "could ";
+
+/// The most bytes that are read of what the hidden mode says.
 const MOST_SAID: u64 = 4096;
+
+/// The most links that are followed to a file, as many as Linux follows.
+const MOST_LINKS: usize = 40;
 
 /// How much is kept of the last words of a program that ended, in bytes.
 const MOST_LAST_WORDS: usize = 4096;
@@ -51,6 +62,8 @@ pub(crate) struct ModelFile {
     pub(crate) shown: PathBuf,
     /// Where it is, with every link followed.
     pub(crate) real: PathBuf,
+    /// Every link on the way from the one to the other.
+    pub(crate) links: Vec<PathBuf>,
 }
 
 /// What the hidden mode tries, and must fail at, before the program starts.
@@ -78,7 +91,8 @@ impl ModelRun {
     /// the only place it may write.
     ///
     /// The program sees every file in its own folder, so nothing else belongs there. Fails when one
-    /// of the paths is not there, or when `folder` lies so deep that a socket in it could not be
+    /// of the paths is not there, when the program or the model lies in `folder`, where the
+    /// program could change it, or when `folder` lies so deep that a socket in it could not be
     /// reached.
     pub fn new(program: &Path, files: &[PathBuf], folder: &Path) -> io::Result<ModelRun> {
         let program = program.canonicalize()?;
@@ -95,6 +109,16 @@ impl ModelRun {
             return Err(io::Error::other(format!(
                 "the path {} is too long for a socket",
                 run.socket().display()
+            )));
+        }
+        let files = run.files.iter().flat_map(|file| [&file.shown, &file.real]);
+        if files
+            .chain([&run.program])
+            .any(|path| path.starts_with(&run.folder))
+        {
+            return Err(io::Error::other(format!(
+                "the program could change what lies in {}",
+                run.folder.display()
             )));
         }
         Ok(run)
@@ -122,13 +146,47 @@ impl ModelRun {
 
 impl ModelFile {
     fn at(path: &Path) -> io::Result<ModelFile> {
-        let real = path.canonicalize()?;
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         // The file's own folder is real, and only its last name can still be a link.
         let folder = std::path::absolute(path)?;
         let shown = folder_of(&folder)?.canonicalize()?.join(name);
-        Ok(ModelFile { shown, real })
+        let (real, links) = follow(&shown)?;
+        Ok(ModelFile { shown, real, links })
     }
+}
+
+/// Follows every link in `path`. Returns where it leads, and the links by their own real paths.
+fn follow(path: &Path) -> io::Result<(PathBuf, Vec<PathBuf>)> {
+    let steps_of = |path: &Path| -> Vec<PathBuf> {
+        let steps = path.components().rev();
+        steps.map(|step| PathBuf::from(step.as_os_str())).collect()
+    };
+    let mut real = PathBuf::new();
+    let mut links = Vec::new();
+    // The next step is the last one here.
+    let mut left = steps_of(path);
+    while let Some(step) = left.pop() {
+        match step.components().next() {
+            Some(Component::ParentDir) => {
+                real.pop();
+                continue;
+            }
+            Some(Component::CurDir) => continue,
+            Some(Component::Prefix(_) | Component::RootDir | Component::Normal(_)) | None => {}
+        }
+        let next = real.join(&step);
+        if !fs::symlink_metadata(&next)?.is_symlink() {
+            real = next;
+            continue;
+        }
+        if links.len() == MOST_LINKS {
+            return Err(io::Error::other("too many links lead to it"));
+        }
+        // A target that begins at the top starts over there, since joining it replaces `real`.
+        left.extend(steps_of(&fs::read_link(&next)?));
+        links.push(next);
+    }
+    Ok((real, links))
 }
 
 fn folder_of(path: &Path) -> io::Result<&Path> {
@@ -149,9 +207,9 @@ impl ModelProcess {
     ///
     /// Inside the sandbox, and before the program itself, the halter binary tries to connect to a
     /// port of this machine and to read `outside`, a file that Halter can read and the program
-    /// must not. When either works, the program is not started. When this returns, the program has
-    /// been started and may still be reading its model. Nothing is left running after an error, or
-    /// when the future is dropped.
+    /// must not. When either works, the program is not started. When this returns a process, the
+    /// program has been started and may still be reading its model. Nothing is left running after an
+    /// error, or when the future is dropped.
     pub async fn start(
         sandbox: &SandboxProgram,
         run: &ModelRun,
@@ -161,28 +219,33 @@ impl ModelProcess {
         let not_ready = |error: io::Error| ModelStartError::NotReady(error.to_string());
         // What Halter can't open says nothing when the program can't open it either.
         File::open(outside).map_err(not_ready)?;
+        // The mode runs in another folder.
+        let outside = outside.canonicalize().map_err(not_ready)?;
+        let (mut status, status_writer) = status_pipe().map_err(not_ready)?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(not_ready)?;
         let attempts = OpenAttempts {
             port: listener.local_addr().map_err(not_ready)?.port(),
-            file: outside,
+            file: &outside,
         };
         // macOS knows a file by its real path.
         let mut command = match sandbox {
             SandboxProgram::Bubblewrap { program, entry, .. } => {
                 let entry = entry.canonicalize().map_err(not_ready)?;
-                in_bubblewrap(program, &entry, run, &attempts)
+                in_bubblewrap(program, &entry, run, &attempts, status_writer)
             }
             SandboxProgram::Seatbelt { entry } => {
                 let entry = entry.canonicalize().map_err(not_ready)?;
-                under_seatbelt(&entry, run, &attempts)
+                under_seatbelt(&entry, run, &attempts, status_writer)
             }
         };
         let environment =
             ["HOME", "TMPDIR"].map(|name| (OsString::from(name), run.folder.clone().into()));
         let mut mode = EntryProcess::start_with(&mut command, &environment)
             .map_err(ModelStartError::NotStarted)?;
-        let could = tokio::select! {
-            could = what_it_could(&mut mode) => could,
+        // The command holds a copy of the pipe, which would keep it open.
+        drop(command);
+        let said = tokio::select! {
+            said = all_it_said(&mut status) => said,
             () = clock.sleep(START_LIMIT) => {
                 mode.end_now(Duration::ZERO, clock).await;
                 let limit = START_LIMIT.as_secs();
@@ -190,13 +253,16 @@ impl ModelProcess {
                 return Err(ModelStartError::NotStarted(problem));
             }
         };
-        match could.as_deref() {
-            Some("") => {}
-            Some(could) => {
-                mode.end_now(Duration::ZERO, clock).await;
-                return Err(ModelStartError::DoesNotHold(could.to_owned()));
-            }
-            None => return Err(ModelStartError::NotStarted(mode.why_it_ended().await)),
+        if said != HOLDS_LINE {
+            let problem = if let Some(could) = said.strip_prefix(COULD) {
+                ModelStartError::DoesNotHold(could.trim().to_owned())
+            } else if let Some(problem) = said.strip_prefix(HOLDS_LINE) {
+                ModelStartError::NotStarted(problem.trim().to_owned())
+            } else {
+                return Err(ModelStartError::NotStarted(mode.why_it_ended().await));
+            };
+            mode.end_now(Duration::ZERO, clock).await;
+            return Err(problem);
         }
         let errors = last_words(&mut mode);
         Ok(ModelProcess { mode, errors })
@@ -206,33 +272,38 @@ impl ModelProcess {
     /// anything the model file led it to write. Dropping the future changes nothing, and it can
     /// be asked again.
     pub async fn ended(&mut self, clock: &impl Clock) -> String {
-        // The wait fails only for a process that has been waited for already.
-        let _ = self.mode.child.wait().await;
-        self.mode.end_what_is_left().await;
+        // It can start no other process on macOS, and on Linux what it started ends with its sandbox,
+        // so nothing is left to kill.
+        self.mode.end().await;
         self.errors.end(clock).await.text
     }
 
     /// Stops the program. When this returns, it has ended and its memory is free again, unless the
     /// system takes more than a moment to end it.
     pub async fn stop(mut self, clock: &impl Clock) {
-        // It has nothing to save, so it gets no time to end by itself.
-        self.mode.end_now(Duration::ZERO, clock).await;
+        // Once it has been waited for, its number can belong to another process.
+        if self.mode.child.id().is_some() {
+            // It has nothing to save, so it gets no time to end by itself.
+            self.mode.end_now(Duration::ZERO, clock).await;
+        }
         // On Linux only the sandbox around it has been waited for. What the program writes to closes
         // with its own end.
         self.errors.end(clock).await;
     }
 }
 
-/// The one line in which the hidden mode says what it could do that it must not. An empty one
-/// means that the sandbox holds, and none that the mode ended before it had tried.
-async fn what_it_could(mode: &mut EntryProcess) -> Option<String> {
-    let output = mode.child.stdout.take()?;
-    // It waits for no input.
-    drop(mode.child.stdin.take());
-    let mut line = String::new();
-    let mut output = BufReader::new(output.take(MOST_SAID));
-    output.read_line(&mut line).await.ok()?;
-    line.strip_suffix('\n').map(str::to_owned)
+fn status_pipe() -> io::Result<(Receiver, PipeWriter)> {
+    let (reader, writer) = io::pipe()?;
+    Ok((Receiver::from_owned_fd(reader.into())?, writer))
+}
+
+/// What the hidden mode writes until its end of the pipe closes, which the start of the program
+/// does. Nothing when it ended before it had tried its sandbox.
+async fn all_it_said(status: &mut Receiver) -> String {
+    let mut said = Vec::new();
+    // What was read before a failure is not the whole line, and so no line at all.
+    let _ = status.take(MOST_SAID).read_to_end(&mut said).await;
+    String::from_utf8_lossy(&said).into_owned()
 }
 
 /// Keeps the end of what the program writes.

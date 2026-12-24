@@ -166,9 +166,16 @@ async fn the_program_is_downloaded_once_and_can_be_started() {
     assert_eq!(names_in(program.parent().unwrap()), ["llama-server"]);
     assert_eq!(names_in(&scratch.programs()), ["b13435", "lock"]);
 
-    assert_eq!(get(&source, &scratch.programs()).await, Ok(program));
+    assert_eq!(get(&source, &scratch.programs()).await, Ok(program.clone()));
     let path = "/ggml-org/llama.cpp/releases/download/b13435/made-up.tar.gz";
     assert_eq!(server.requests(), [path]);
+
+    // A folder that has lost the program is made again.
+    fs::rename(&program, program.with_file_name("a-library")).unwrap();
+    // The stand-in answers one request on each connection.
+    let source = server.source(listed(&archive));
+    assert_eq!(get(&source, &scratch.programs()).await, Ok(program.clone()));
+    assert_eq!(names_in(program.parent().unwrap()), ["llama-server"]);
 }
 
 #[tokio::test]

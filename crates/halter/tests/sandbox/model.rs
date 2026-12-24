@@ -13,7 +13,9 @@ use std::process::Command;
 use halter_core::model_process::{ModelProcess, ModelRun, ModelStartError};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 
-use crate::support::{Scratch, clock, within_3_seconds, write_program};
+#[cfg(target_os = "linux")]
+use crate::support::write_program;
+use crate::support::{Scratch, clock, within_3_seconds};
 
 /// The system's perl by its own name, since `/usr/bin/perl` starts another program on macOS and
 /// one in this sandbox may not.
@@ -206,37 +208,90 @@ async fn a_program_that_ends_by_itself_leaves_its_last_words() {
 }
 
 #[tokio::test]
+async fn a_program_that_ended_can_still_be_stopped() {
+    let scratch = Scratch::new();
+    let run = run_of(&scratch, "print 'done'", &[]);
+    let mut process = start(&scratch, &run).await.unwrap();
+    assert_eq!(within_3_seconds(process.ended(&clock())).await, "done");
+    within_3_seconds(process.stop(&clock())).await;
+}
+
+#[tokio::test]
+async fn a_start_fails_when_the_program_cannot_be_started() {
+    let scratch = Scratch::new();
+    let program = scratch.path("outside/model-server");
+    fs::write(&program, "no program").unwrap();
+    let run = ModelRun::new(&program, &[], &scratch.path("temp")).unwrap();
+    let failed = start(&scratch, &run).await.err();
+    let refused = "Permission denied (os error 13)".to_owned();
+    assert_eq!(failed, Some(ModelStartError::NotStarted(refused)));
+}
+
+/// The first part leads to its file by one link. The second goes on through another link and a
+/// folder that is one, as in Hugging Face's own cache.
+#[tokio::test]
 async fn the_parts_of_a_model_keep_their_names_when_they_are_links() {
     let scratch = Scratch::new();
-    let blobs = scratch.path("home");
-    let parts = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"];
-    let files = parts.map(|part| {
-        fs::write(blobs.join(format!("blob-{part}")), part).unwrap();
-        let link = scratch.path("outside").join(part);
-        symlink(blobs.join(format!("blob-{part}")), &link).unwrap();
-        link
-    });
+    let files = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]
+        .map(|part| scratch.path("outside").join(part));
+    let blobs = scratch.path("home/blobs");
+    fs::create_dir(&blobs).unwrap();
+    fs::write(blobs.join("one"), "first").unwrap();
+    fs::write(blobs.join("two"), "second").unwrap();
+    symlink(&blobs, scratch.path("home/linked")).unwrap();
+    symlink("./../linked/two", scratch.path("home/.ssh/snapshot")).unwrap();
+    symlink(blobs.join("one"), &files[0]).unwrap();
+    symlink("../home/.ssh/snapshot", &files[1]).unwrap();
+
     let run = ModelRun::new(&perl(), &files, &scratch.path("temp")).unwrap();
     let first = run.first_file().unwrap().to_owned();
-    assert_eq!(first.file_name().unwrap(), parts[0]);
+    assert_eq!(first.file_name(), files[0].file_name());
     let script = "my $second = $ARGV[0] =~ s/00001-/00002-/r;
         for ($ARGV[0], $second) { open(my $part, '<', $_) or die $!; print <$part>, ' ' }";
     let run = run.with_arguments(["-e".into(), script.into(), first.into()]);
     let mut process = start(&scratch, &run).await.unwrap();
     let words = within_3_seconds(process.ended(&clock())).await;
-    assert_eq!(words, parts.join(" "));
+    assert_eq!(words, "first second");
 }
 
 #[test]
-fn a_run_names_only_paths_that_are_there_and_a_socket_that_can_be_reached() {
+fn a_run_refuses_paths_that_cannot_work_and_a_folder_with_the_program_or_the_model_in_it() {
     let scratch = Scratch::new();
     let folder = scratch.path("temp");
+    let refused = |program: &Path, files: &[PathBuf], folder: &Path| {
+        ModelRun::new(program, files, folder)
+            .unwrap_err()
+            .to_string()
+    };
     let missing = [scratch.path("outside/missing.gguf")];
-    assert!(ModelRun::new(&perl(), &missing, &folder).is_err());
+    assert!(refused(&perl(), &missing, &folder).starts_with("No such file"));
+
+    let circle = [scratch.path("outside/circle.gguf")];
+    symlink(&circle[0], &circle[0]).unwrap();
+    assert_eq!(
+        refused(&perl(), &circle, &folder),
+        "too many links lead to it"
+    );
+
     let deep = folder.join("d".repeat(100));
     fs::create_dir(&deep).unwrap();
-    let error = ModelRun::new(&perl(), &[], &deep).unwrap_err().to_string();
-    assert!(error.ends_with("is too long for a socket"), "{error}");
+    let said = refused(&perl(), &[], &deep);
+    assert!(said.ends_with("is too long for a socket"), "{said}");
+
+    let inside = folder.join("program");
+    fs::write(&inside, "").unwrap();
+    let outside = scratch.path("outside/link.gguf");
+    symlink(&inside, &outside).unwrap();
+    for said in [
+        refused(&inside, &[], &folder),
+        refused(&perl(), std::slice::from_ref(&inside), &folder),
+        refused(&perl(), &[outside], &folder),
+    ] {
+        assert!(
+            said.starts_with("the program could change what lies in"),
+            "{said}"
+        );
+    }
 }
 
 #[test]
@@ -246,22 +301,22 @@ fn the_program_is_not_started_where_the_sandbox_lets_something_through() {
     let missing = scratch.path("home/missing");
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let open = listener.local_addr().unwrap().port();
+    let both = "could connect to a port and read a file outside\n";
     // Port 0 is one that nothing can listen on.
     for (port, file, output, errors) in [
-        (
-            open,
-            &key,
-            "connect to a port and read a file outside\n",
-            "",
-        ),
-        (open, &missing, "connect to a port\n", ""),
-        (0, &key, "read a file outside\n", ""),
-        (0, &missing, "\n", "it runs\n"),
+        (open, &key, both, ""),
+        (open, &missing, "could connect to a port\n", ""),
+        (0, &key, "could read a file outside\n", ""),
+        (0, &missing, "holds\n", "it runs\n"),
     ] {
-        let ran = Command::new(env!("CARGO_BIN_EXE_halter"))
+        // The status goes to standard output, and the program is given a file that is open.
+        let ran = Command::new("sh")
+            .args(["-c", r#"exec "$0" "$@" 3>&1 4</dev/null"#])
+            .arg(env!("CARGO_BIN_EXE_halter"))
             .args(["model-entry", "--port", &port.to_string(), "--file"])
             .arg(file)
-            .args(["--", "/bin/echo", "it runs"])
+            .args(["--status-fd", "3", "--", "/bin/sh", "-c"])
+            .arg("(: <&4) 2>/dev/null && echo it has the file || echo it runs")
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(ran.stdout).unwrap(), output);
