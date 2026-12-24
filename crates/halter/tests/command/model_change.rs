@@ -467,9 +467,7 @@ fn a_session_whose_key_is_gone_opens_with_the_models_and_goes_on_with_another() 
     let id = scratch.session_id();
     let mut halter = OnTerminal::start_with_env(&scratch, &["--resume", &id], &env);
     halter.written.wait_for_a_row("Choose a model");
-    halter
-        .written
-        .wait_for_a_row("key variable EXAMPLE_API_KEY is not set");
+    halter.written.wait_for_a_row("Nothing can be sent yet");
     halter.press("/model-2\r");
     keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     halter.press("look again\r");

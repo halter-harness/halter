@@ -1756,6 +1756,7 @@ impl State {
             return;
         };
         let mut page = ModelPage::new(now.clone(), choices);
+        page.held = self.held.as_ref().map(HeldPrompts::on_the_page);
         if matches!(&self.page, Some(Page::Models(before)) if before.shows_looked()) {
             page = page.with_looked();
         }
@@ -2684,7 +2685,6 @@ impl State {
     pub(crate) fn hold_prompts(&mut self, held: Option<HeldPrompts>) {
         self.held = held;
         if self.picked.is_none() && self.held.is_some() {
-            self.note = self.says_held();
             self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
         }
     }
@@ -2701,7 +2701,7 @@ impl State {
     }
 
     fn says_held(&self) -> Option<String> {
-        self.held.as_ref().map(HeldPrompts::says)
+        self.held.as_ref().map(HeldPrompts::note)
     }
 
     /// Whether the user's file allows only local models in this session, which `began` so.

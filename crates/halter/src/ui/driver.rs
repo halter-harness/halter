@@ -1260,9 +1260,9 @@ fn why_this_one_waits(
     match profile_now(state.lines()) {
         Some(now) => HeldPrompts::of(&now.model, no_key, only_local),
         // The session's first line comes a moment after its screen does.
-        None => only_local
-            .is_on()
-            .then(|| HeldPrompts::NotLocal("the session is still starting".to_owned())),
+        None => only_local.is_on().then(|| HeldPrompts::NotLocal {
+            why: "the session is still starting".to_owned(),
+        }),
     }
 }
 
@@ -1795,7 +1795,11 @@ mod tests {
             state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
         };
         let ask = Some(ScreenAction::Models(ModelsAsk::LookAgain));
-        let why = |why: &str| Some(HeldPrompts::NotLocal(why.to_owned()));
+        let why = |why: &str| {
+            Some(HeldPrompts::NotLocal {
+                why: why.to_owned(),
+            })
+        };
         let mut state = State::new();
         state.take_event(session_started());
         state.hold_prompts(why("no server answers on port 8000"));
@@ -1838,10 +1842,15 @@ mod tests {
         state.take_event(session_started());
         let mut session = in_force();
         session.no_key = Some("the profile's key variable MADE_UP is not set".to_owned());
-        let held = why_this_one_waits(OnlyLocal::default(), &session, &state);
-        let says = "Nothing can be sent to this session's model: the profile's key variable MADE_UP \
-                    is not set. /model takes a key or picks another.";
-        assert_eq!(held.map(|held| held.says()).as_deref(), Some(says));
+        let held = why_this_one_waits(OnlyLocal::default(), &session, &state).unwrap();
+        let note = held.note();
+        assert!(
+            note.ends_with(" has no key. /model adds one or picks another."),
+            "{note}"
+        );
+        let says = "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Add a \
+                    key or pick another model.";
+        assert_eq!(held.on_the_page(), says);
         session.no_key = None;
         assert_eq!(
             why_this_one_waits(OnlyLocal::default(), &session, &state),

@@ -6,13 +6,21 @@ use halter_core::profile::ModelSettings;
 use crate::only_local::why_prompts_wait;
 use crate::ui::item_lines::plain;
 
-/// Why the model of an open session can't be sent anything. The text is the end of a sentence.
+/// Why the model of an open session can't be sent anything. Each `why` is the end of a sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HeldPrompts {
     /// Its key is not there.
-    NoKey(String),
+    NoKey {
+        /// The model's id.
+        model: String,
+        /// Why the key could not be read.
+        why: String,
+    },
     /// A policy file allows only local models, and it is none.
-    NotLocal(String),
+    NotLocal {
+        /// What is known of where it runs.
+        why: String,
+    },
 }
 
 impl HeldPrompts {
@@ -24,23 +32,38 @@ impl HeldPrompts {
         only_local: OnlyLocal,
     ) -> Option<HeldPrompts> {
         match no_key {
-            Some(why) => Some(HeldPrompts::NoKey(why.to_owned())),
-            None => why_prompts_wait(only_local, model).map(HeldPrompts::NotLocal),
+            Some(why) => Some(HeldPrompts::NoKey {
+                model: model.id.clone(),
+                why: why.to_owned(),
+            }),
+            None => why_prompts_wait(only_local, model).map(|why| HeldPrompts::NotLocal { why }),
         }
     }
 
-    /// What the user reads of it: why, and what helps.
-    pub(crate) fn says(&self) -> String {
+    /// What the user reads of it under the conversation, where one line has room.
+    pub(crate) fn note(&self) -> String {
         match self {
-            HeldPrompts::NoKey(why) => format!(
-                "Nothing can be sent to this session's model: {}. /model takes a key or picks \
-                 another.",
-                plain(why)
-            ),
-            HeldPrompts::NotLocal(why) => format!(
+            HeldPrompts::NoKey { model, .. } => {
+                format!(
+                    "{} has no key. /model adds one or picks another.",
+                    plain(model)
+                )
+            }
+            HeldPrompts::NotLocal { why } => format!(
                 "Only local models are allowed, and {}. /model picks another.",
                 plain(why)
             ),
+        }
+    }
+
+    /// What the user reads of it on the page of models.
+    pub(crate) fn on_the_page(&self) -> String {
+        match self {
+            HeldPrompts::NoKey { why, .. } => format!(
+                "Nothing can be sent yet: {}. Add a key or pick another model.",
+                plain(why)
+            ),
+            HeldPrompts::NotLocal { why } => format!("Nothing can be sent yet: {}.", plain(why)),
         }
     }
 }

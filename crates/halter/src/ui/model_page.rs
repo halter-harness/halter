@@ -54,6 +54,8 @@ pub(crate) struct ModelPage {
     add_key: Option<AddKey>,
     /// What the user has to agree to first, which stands in place of all else.
     question: Option<Question>,
+    /// Why the session takes no prompt, in a sentence or two, when it takes none.
+    pub(super) held: Option<String>,
 }
 
 /// A list of models with what the user typed to make it shorter.
@@ -140,6 +142,7 @@ impl ModelPage {
             looked: None,
             add_key: None,
             question: None,
+            held: None,
         }
     }
 
@@ -571,6 +574,9 @@ impl ModelPage {
         let mut says = self.which_models(&now.model);
         if self.choices.only_local.is_on() {
             says = format!("{} {says}", self.only_local());
+        }
+        if let Some(held) = &self.held {
+            says = format!("{held} {says}");
         }
         if self.on().is_some_and(|choice| {
             is_one_model(&choice.profile.model, &now.model)

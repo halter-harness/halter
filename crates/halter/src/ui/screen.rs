@@ -1649,6 +1649,7 @@ mod tests {
     use ratatui::style::Color;
 
     use super::*;
+    use crate::held_prompts::HeldPrompts;
     use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::{
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
@@ -3898,6 +3899,20 @@ mod tests {
         press(&mut state, KeyCode::Enter);
         for (size, columns, rows) in sizes {
             let name = format!("model-replace-key{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+    }
+
+    #[test]
+    fn a_session_without_its_key_shows_the_models_and_why() {
+        let mut state = on_the_page_of(made_up_choices(), "/model");
+        state.hold_prompts(Some(HeldPrompts::NoKey {
+            model: "deepseek-flash".to_owned(),
+            why: "the profile's key variable EXAMPLE_API_KEY is not set".to_owned(),
+        }));
+        state.show_models(made_up_choices(), None);
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-no-key{size}");
             assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
         }
     }
