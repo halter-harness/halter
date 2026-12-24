@@ -150,6 +150,10 @@ fn retry_promised(path: &[&Line]) -> bool {
             | Entry::Rewound { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckStarted { .. }
+            | Entry::CheckFinished { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }
@@ -252,6 +256,10 @@ fn reported_tokens(line: &Line) -> Option<u64> {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
@@ -311,6 +319,10 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }

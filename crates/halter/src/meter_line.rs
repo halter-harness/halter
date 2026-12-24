@@ -13,6 +13,7 @@ pub(crate) fn meter_line(row: &MeterRow) -> String {
         CallOutcome::Failed => parts.push("failed".to_owned()),
         CallOutcome::Stopped => parts.push("stopped".to_owned()),
         CallOutcome::Review => parts.push("review".to_owned()),
+        CallOutcome::Notes => parts.push("notes".to_owned()),
     }
     match (row.usage, row.request_tokens) {
         (Some(usage), Some(request)) => {
@@ -185,6 +186,17 @@ mod tests {
         assert_eq!(
             meter_line(&review),
             "turn 12  review  request 48,210  cache 97%  output 1,204  $0.0019  session $0.0231\n"
+        );
+    }
+
+    #[test]
+    fn a_call_for_notes_has_a_line_of_its_own() {
+        let mut notes = row();
+        notes.outcome = CallOutcome::Notes;
+        assert_eq!(
+            meter_line(&notes),
+            "turn 12  notes  request 48,210  cache 97%  output 1,204  $0.0019  session $0.0231  \
+             window 5%\n"
         );
     }
 

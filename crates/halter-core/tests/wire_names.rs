@@ -61,6 +61,8 @@ fn end_reasons_are_written_under_reason() {
         (EndReason::Refused, "refused"),
         (EndReason::OutputLimit, "output_limit"),
         (EndReason::ContextFull, "context_full"),
+        (EndReason::CheckFailed, "check_failed"),
+        (EndReason::CheckNotRun, "check_not_run"),
         (
             EndReason::ModelError {
                 failure: failure.clone(),
@@ -78,6 +80,8 @@ fn end_reasons_are_written_under_reason() {
             | EndReason::Refused
             | EndReason::OutputLimit
             | EndReason::ContextFull
+            | EndReason::CheckFailed
+            | EndReason::CheckNotRun
             | EndReason::ModelError { .. } => {}
         }
         assert_eq!(written(&end)["reason"], json!(name));

@@ -243,6 +243,10 @@ pub(crate) fn pictures_on(line: &Line) -> Vec<&SavedPicture> {
         | Entry::ContextCleared { .. }
         | Entry::PicturesCleared { .. }
         | Entry::PicturesMissing { .. }
+        | Entry::NotesWritten { .. }
+        | Entry::Compacted { .. }
+        | Entry::CheckStarted { .. }
+        | Entry::CheckFinished { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }
