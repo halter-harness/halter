@@ -198,6 +198,9 @@ fn copy_of(item: &Item, layout: Layout) -> Option<(&str, &'static str, usize)> {
         Item::Command { mark, command, .. } if *mark == marks::COMMAND => {
             Some((command, "the command", 0))
         }
+        Item::Command { mark, command, .. } if *mark == marks::CHECK => {
+            Some((command.strip_prefix("check ")?, "the check", 0))
+        }
         Item::Command { command, .. } => Some((command, "the call", 0)),
         Item::Edit { .. }
         | Item::NotRun { .. }

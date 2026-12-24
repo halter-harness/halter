@@ -21,7 +21,7 @@
       c        rewind only the conversation
       f        rewind only the files
 
-   esc go back                                       cache 76%   cost $0.0040
+   esc go back                       cache 76%   check not run   cost $0.0040
 --- fills
 
 

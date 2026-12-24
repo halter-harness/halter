@@ -12,10 +12,10 @@
       /status     see tokens, cache hits, cost and context for every turn
       /jobs       see background jobs and their output, or stop one
       /model      change the model or its reasoning effort
+      /check      name a command that has to pass before the work is done
       /settings   change checkpoints, approvals and appearance
       /remember   add a note about this project that new sessions get
       /notes      read, answer and change your notes about this project
-      /help       see every key
    ┃  /
    ↑ ↓ choose   return run   esc close             context ━━━━━━━━ 2%   cache 96%   cost $0.0041
 --- fills
