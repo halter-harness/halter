@@ -252,19 +252,7 @@ impl EventUpdates {
                     .collect()
             }
             Entry::ToolCallStarted { call_id, name, .. } => {
-                let first_web_call = WebTool::named(&name).is_some() && !self.used_the_web;
-                self.used_the_web |= first_web_call;
-                let update = started(&self.shown_id(&call_id));
-                self.running = Some(RunningCall {
-                    seq: line.seq,
-                    id: self.shown_id(&call_id),
-                    edit: name == "edit",
-                    output: String::new(),
-                    cut: false,
-                });
-                let notice = first_web_call.then(|| Told::Notice(WHAT_IS_SENT.to_owned()));
-                let update = Told::update(SessionUpdate::ToolCallUpdate(update));
-                notice.into_iter().chain([update]).collect()
+                self.call_started(line.seq, &call_id, &name)
             }
             Entry::ToolCallFinished {
                 call_id,
@@ -306,7 +294,8 @@ impl EventUpdates {
                 .into_iter()
                 .collect(),
             // The rest is what the editor sent, what shows in a call's own result, what only the
-            // terminal's settings change, or a checkpoint the user stopped with their prompt.
+            // terminal's settings or the next request change, what the prompt's end says, or a
+            // checkpoint the user stopped with their prompt.
             Entry::CheckpointFailed {
                 failure: CheckpointFailure::Stopped,
                 ..
@@ -319,12 +308,33 @@ impl EventUpdates {
             | Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckStarted { .. }
+            | Entry::CheckFinished { .. }
             | Entry::PromptEnded { .. } => Vec::new(),
             Entry::CheckpointFailed { failure, .. } => vec![Told::Notice(format!(
                 "Halter could not take a checkpoint, so what changes now can't be undone: \
                  {failure}."
             ))],
         }
+    }
+
+    /// The call that the line `seq` started, with word of what a web search sends before the first.
+    fn call_started(&mut self, seq: u64, call_id: &str, name: &str) -> Vec<Told> {
+        let first_web_call = WebTool::named(name).is_some() && !self.used_the_web;
+        self.used_the_web |= first_web_call;
+        let update = started(&self.shown_id(call_id));
+        self.running = Some(RunningCall {
+            seq,
+            id: self.shown_id(call_id),
+            edit: name == "edit",
+            output: String::new(),
+            cut: false,
+        });
+        let notice = first_web_call.then(|| Told::Notice(WHAT_IS_SENT.to_owned()));
+        let update = Told::update(SessionUpdate::ToolCallUpdate(update));
+        notice.into_iter().chain([update]).collect()
     }
 
     /// The reply's tool calls, after the part of its text that did not come as it was written.
@@ -507,6 +517,16 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
             StopReason::MaxTokens,
             Some("The conversation is longer than the model's window. Start a new session."),
         ),
+        EndReason::CheckFailed => (
+            StopReason::EndTurn,
+            Some("Stopped: the check still fails after the model's last try."),
+        ),
+        EndReason::CheckNotRun => (
+            StopReason::EndTurn,
+            Some(
+                "Stopped: the check did not run to its end, so nothing shows that the work is done.",
+            ),
+        ),
         // The protocol's own `refusal` would also say that the prompt is left out of the
         // conversation from here on, and Halter keeps it.
         EndReason::Refused => (StopReason::EndTurn, Some("The model declined to answer.")),
@@ -520,7 +540,7 @@ pub(crate) fn prompt_end(end: &EndReason) -> Result<(StopReason, Option<&'static
 mod tests {
     use agent_client_protocol::v1::schema::ContentBlock;
     use halter_core::approval::Finding;
-    use halter_core::event::SessionChange;
+    use halter_core::event::{SessionChange, ToolStatus};
     use halter_core::extensions::{HookEnding, HookTime};
     use halter_core::model::{Provider, ProviderContent};
     use serde_json::json;
@@ -711,6 +731,19 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_the_check_ended_ends_the_turn_and_says_that_it_did_not_pass() {
+        let failed = "Stopped: the check still fails after the model's last try.";
+        let not_run =
+            "Stopped: the check did not run to its end, so nothing shows that the work is done.";
+        for (end, words) in [
+            (EndReason::CheckFailed, failed),
+            (EndReason::CheckNotRun, not_run),
+        ] {
+            assert_eq!(prompt_end(&end), Ok((StopReason::EndTurn, Some(words))));
+        }
+    }
+
+    #[test]
     fn the_calls_of_a_reply_that_was_cut_short_are_not_shown() {
         for (stop, shown) in [
             (ReplyStop::ToolUse, 1),
@@ -741,6 +774,34 @@ mod tests {
             ["shell", "web_fetch", "web_search"].map(&mut told_of),
             [false, true, false]
         );
+    }
+
+    #[test]
+    fn the_end_of_an_edit_leaves_its_change_on_show_and_the_end_of_a_command_brings_its_output() {
+        let brings_text = |name: &str| {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+            updates.of(call_started(name));
+            let told = updates.of(recorded(Entry::ToolCallFinished {
+                call_id: "call_1".to_owned(),
+                status: ToolStatus::Completed,
+                output: "done".to_owned(),
+                exit_code: None,
+                duration_ms: None,
+                bytes_left_out: 0,
+                output_file: None,
+                pictures: Vec::new(),
+                network: None,
+                workspace_after: None,
+                closed_late: false,
+                outside_text: false,
+                addresses: Vec::new(),
+            }));
+            let [Told::Update(update)] = told.as_slice() else {
+                panic!("the end of a call is one update: {told:?}");
+            };
+            !serde_json::to_value(update).unwrap()["content"].is_null()
+        };
+        assert_eq!(["edit", "shell"].map(brings_text), [false, true]);
     }
 
     fn call_started(name: &str) -> Event {

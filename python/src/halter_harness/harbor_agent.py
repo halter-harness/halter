@@ -67,6 +67,9 @@ ERROR_FOR_REASON: dict[str, type[NonZeroAgentExitCodeError] | None] = {
     "cost_cap": None,
     # A cost cap that could not be kept because the server reported no tokens for a reply.
     "cost_unknown": None,
+    # The user's check did not pass. The verifier says whether the work is right all the same.
+    "check_failed": None,
+    "check_not_run": None,
     "refused": AgentSafetyRefusalError,
     "output_limit": OutputTokenExceededError,
     "context_full": ContextWindowExceededError,

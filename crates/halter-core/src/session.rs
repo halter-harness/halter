@@ -1605,10 +1605,10 @@ impl<C: Clock, M: ModelClient> Session<C, M> {
     /// The end of a prompt that `reason` ends: `reason`, or completed while the prompt waits on
     /// the answer to the finish check. The work stood finished before the check, so a failed
     /// call, a cap or a reply cut short must not turn it into a lost try. A cancel still ends it
-    /// as cancelled.
+    /// as cancelled, and the user's own check has the last word.
     fn end_or_checked(&self, reason: EndReason) -> EndReason {
         let stands = match &reason {
-            EndReason::Cancelled => true,
+            EndReason::Cancelled | EndReason::CheckFailed | EndReason::CheckNotRun => true,
             EndReason::Completed
             | EndReason::TurnCap
             | EndReason::TimeCap
@@ -3150,6 +3150,10 @@ fn last_turn(lines: &[Line]) -> u32 {
             | Entry::ContextCleared { .. }
             | Entry::PicturesCleared { .. }
             | Entry::PicturesMissing { .. }
+            | Entry::NotesWritten { .. }
+            | Entry::Compacted { .. }
+            | Entry::CheckStarted { .. }
+            | Entry::CheckFinished { .. }
             | Entry::SessionResumed { .. }
             | Entry::ApprovalRequested { .. }
             | Entry::ApprovalReviewed { .. }

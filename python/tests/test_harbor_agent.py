@@ -120,7 +120,16 @@ def make_agent(
 
 
 @pytest.mark.parametrize(
-    "reason", ["completed", "turn_cap", "time_cap", "cost_cap", "cost_unknown"]
+    "reason",
+    [
+        "completed",
+        "turn_cap",
+        "time_cap",
+        "cost_cap",
+        "cost_unknown",
+        "check_failed",
+        "check_not_run",
+    ],
 )
 def test_a_completed_prompt_or_a_cap_is_a_finished_run(reason: str) -> None:
     assert error_for_last_line(f"halter: prompt ended: {reason}") is None
