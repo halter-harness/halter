@@ -66,7 +66,7 @@ pub(crate) fn totals_line(rows: &[MeterRow]) -> String {
 
 fn cold_note(cold: ColdCache) -> String {
     if cold.after_clear {
-        " COLD (results cleared)".to_owned()
+        " COLD (context shortened)".to_owned()
     } else {
         format!(" COLD ({} s after the call before)", cold.pause.as_secs())
     }
@@ -150,7 +150,7 @@ mod tests {
             after_clear: true,
         });
         assert!(
-            meter_line(&cold).contains("cache 2% COLD (results cleared)  output"),
+            meter_line(&cold).contains("cache 2% COLD (context shortened)  output"),
             "{}",
             meter_line(&cold)
         );
