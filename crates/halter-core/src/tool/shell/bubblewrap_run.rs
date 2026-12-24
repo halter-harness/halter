@@ -226,19 +226,13 @@ impl Running {
             };
             let ending = match stopped {
                 Err(status) => self.sandbox.ending(status, clock).await,
-                // Something else went wrong meanwhile, and that has to be told.
-                Ok(ending @ Ending::Abandoned(_)) => {
-                    self.sandbox.stop(clock).await;
-                    ending
-                }
                 // The command could read what is open now for as long as it may tidy up.
                 Ok(ending @ Ending::ClosedFileOpened(_)) => {
                     self.sandbox.kill().await;
                     ending
                 }
                 Ok(ending) => {
-                    // The sandbox can last a moment longer than its command.
-                    let ending = self.sandbox.reported_end().unwrap_or(ending);
+                    let ending = stopped_with(ending, self.sandbox.reported_end());
                     self.sandbox.stop(clock).await;
                     ending
                 }
@@ -338,6 +332,21 @@ impl Sandbox {
     }
 }
 
+/// How a command ended whose sandbox was stopped with `ending`, when it had `ended` before that. The
+/// sandbox can last a moment longer than its command.
+fn stopped_with(ending: Ending, ended: Option<Ending>) -> Ending {
+    match ending {
+        // Something went wrong while the command ran, so its own end doesn't tell all.
+        Ending::Abandoned(_) => ending,
+        Ending::Cancelled
+        | Ending::TimedOut(_)
+        | Ending::Exited(_)
+        | Ending::Signalled(_)
+        | Ending::CouldNotStart(_)
+        | Ending::ClosedFileOpened(_) => ended.unwrap_or(ending),
+    }
+}
+
 fn ended_with(status: EntryStatus) -> Ending {
     match status {
         EntryStatus::Exited(code) => Ending::Exited(code),
@@ -354,4 +363,19 @@ pub(crate) async fn read_all(pipe: &mut Receiver, clock: &impl Clock) -> String 
         () = clock.sleep(DRAIN) => {}
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_that_came_after_the_end_counts_only_when_something_went_wrong() {
+        let went_wrong = Ending::Abandoned("a paused job moved".into());
+        let ended = || Some(Ending::Exited(0));
+
+        assert_eq!(stopped_with(Ending::Cancelled, ended()), Ending::Exited(0));
+        assert_eq!(stopped_with(Ending::Cancelled, None), Ending::Cancelled);
+        assert_eq!(stopped_with(went_wrong.clone(), ended()), went_wrong);
+    }
 }
