@@ -129,6 +129,8 @@ async fn a_job_prints_while_it_runs_and_ends_as_what_stopped_it() {
     within_3_seconds(output.printed()).await;
     assert_eq!(output.take_unseen().text, "up\n");
     place.clock.advance(Duration::from_secs(192));
+    // The job sleeps with the machine.
+    place.clock.advance_asleep(Duration::from_hours(8));
 
     assert!(jobs.stop(1, JobEnding::StoppedByModel));
     assert!(jobs.stop(1, JobEnding::StoppedByUser));

@@ -1,9 +1,11 @@
 //! What the screen's keys and the session's lines do to its background jobs: the page that lists
 //! them, and the question before the session that they belong to closes.
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
-use halter_core::event::Entry;
+use halter_core::event::{Entry, Line};
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
@@ -25,7 +27,39 @@ pub(super) enum OpeningAgain {
     Waits,
 }
 
+/// The least time between two looks at the clocks that counts as the machine's sleep. The two are
+/// not read at the same moment.
+const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
+
+/// How long the machine slept while background jobs ran.
+#[derive(Debug, Default)]
+pub(super) struct SleptBesideJobs {
+    /// The time at the last look, and how long the machine had been awake by then.
+    last_look: Option<(Timestamp, Duration)>,
+    /// The sum for each job, by its number.
+    by_job: BTreeMap<u32, Duration>,
+}
+
 impl State {
+    /// Takes in that it is `now` and that the machine was `awake` for so long. Call it often: a
+    /// sleep counts for the jobs that run at the first look after it.
+    pub(crate) fn note_sleep(&mut self, now: Timestamp, awake: Duration) {
+        let Some((then, awake_then)) = self.slept.last_look.replace((now, awake)) else {
+            return;
+        };
+        let passed = Duration::try_from(now.duration_since(then)).unwrap_or_default();
+        let slept = passed.saturating_sub(awake.saturating_sub(awake_then));
+        if slept < SHORTEST_SLEEP {
+            return;
+        }
+        for job in running_jobs(&self.lines) {
+            *self.slept.by_job.entry(job).or_default() += slept;
+        }
+        if let Some(Page::Jobs(page)) = &mut self.page {
+            page.changed(jobs_awake(&self.lines, &self.slept));
+        }
+    }
+
     /// How many background jobs run.
     pub(crate) fn jobs_running(&self) -> usize {
         running_jobs(&self.lines).len()
@@ -39,7 +73,7 @@ impl State {
 
     /// Shows the page of background jobs.
     pub(super) fn open_jobs(&mut self) {
-        let page = JobsPage::new(listed_jobs(&self.lines));
+        let page = JobsPage::new(jobs_awake(&self.lines, &self.slept));
         self.open_page(Page::Jobs(Box::new(page)));
     }
 
@@ -74,7 +108,7 @@ impl State {
         }
         let running = self.jobs_that_run();
         match &mut self.page {
-            Some(Page::Jobs(page)) => page.changed(listed_jobs(&self.lines)),
+            Some(Page::Jobs(page)) => page.changed(jobs_awake(&self.lines, &self.slept)),
             Some(Page::Closing(page)) => page.changed(running),
             _ => {}
         }
@@ -192,6 +226,16 @@ impl State {
     }
 }
 
+/// The jobs of `lines`, where the start of each that runs is later by the time that was `slept`.
+fn jobs_awake(lines: &[Line], slept: &SleptBesideJobs) -> Vec<ListedJob> {
+    let mut jobs = listed_jobs(lines);
+    for job in jobs.iter_mut().filter(|job| job.end.is_none()) {
+        let slept = slept.by_job.get(&job.number).copied().unwrap_or_default();
+        job.started = job.started.checked_add(slept).unwrap_or(job.started);
+    }
+    jobs
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -212,6 +256,11 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::from(code)
+    }
+
+    /// A moment in the hour of the sample's lines.
+    fn at(time: &str) -> Timestamp {
+        format!("2027-01-10T09:{time}Z").parse().unwrap()
     }
 
     fn control(letter: char) -> KeyEvent {
@@ -389,7 +438,6 @@ mod tests {
 
     #[test]
     fn the_question_takes_no_key_before_it_has_been_in_sight_a_moment() {
-        let at = |time: &str| -> Timestamp { format!("2027-01-10T09:{time}Z").parse().unwrap() };
         let mut state = with_two_jobs();
         run(&mut state, "/quit");
         let y = key(KeyCode::Char('y'));
@@ -416,6 +464,40 @@ mod tests {
         drawn(&mut state, "02:02");
         let quits = state.take_key_at(control('d'), at("02:03"));
         assert_eq!(quits, Some(Action::Quit));
+    }
+
+    #[test]
+    fn the_time_of_a_job_leaves_out_the_machines_sleep() {
+        let mut state = with_two_jobs();
+        let looks = |state: &mut State, time: &str, awake: u64| {
+            state.note_sleep(at(time), Duration::from_secs(awake));
+        };
+        looks(&mut state, "01:00", 500);
+        looks(&mut state, "02:00", 560);
+        looks(&mut state, "32:00", 560);
+        state.take_event(job_started(6, "33:00.000", 3, "make docs", &[]));
+        run(&mut state, "/jobs");
+        let started = |state: &State| {
+            let Some(Page::Jobs(page)) = &state.page else {
+                panic!("the page of jobs is open");
+            };
+            page.started()
+        };
+        assert_eq!(started(&state), [at("30:01"), at("30:02"), at("33:00")]);
+
+        // The clocks are never read at the very same moment, and one can be set back.
+        looks(&mut state, "33:00.9", 620);
+        looks(&mut state, "20:00", 620);
+        assert_eq!(started(&state), [at("30:01"), at("30:02"), at("33:00")]);
+        looks(&mut state, "40:00", 640);
+        assert_eq!(started(&state), [at("49:41"), at("49:42"), at("52:40")]);
+
+        state.take_event(done(7, 1));
+        assert_eq!(
+            started(&state)[0],
+            at("00:01"),
+            "its end says how long it ran"
+        );
     }
 
     #[test]

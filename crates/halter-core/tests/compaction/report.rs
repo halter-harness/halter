@@ -572,8 +572,11 @@ fn add_job(record: &mut Record, job: u32, command: &str, ending: Option<&Value>)
     record.add("job_started", started);
     if let Some(ending) = ending {
         let mut ended = json!({"job": job, "ran_ms": 5, "output_bytes": 0});
-        let fields = ending.as_object().unwrap().clone();
-        ended.as_object_mut().unwrap().extend(fields);
+        let fields = ending.as_object().expect("an ending is an object").clone();
+        ended
+            .as_object_mut()
+            .expect("the line is an object")
+            .extend(fields);
         record.add("job_ended", ended);
     }
 }

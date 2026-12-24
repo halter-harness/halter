@@ -67,7 +67,7 @@ use serde_json::Value;
 
 use self::arriving_files::Arriving;
 pub(crate) use self::arriving_files::Taken;
-use self::background_jobs::OpeningAgain;
+use self::background_jobs::{OpeningAgain, SleptBesideJobs};
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
@@ -606,6 +606,8 @@ pub(crate) struct State {
     has_new_key: bool,
     // Whether opening again may stop the jobs that run.
     opening_again: OpeningAgain,
+    /// How long the machine slept while background jobs ran.
+    slept: SleptBesideJobs,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -860,6 +862,7 @@ impl State {
             held: None,
             has_new_key: false,
             opening_again: OpeningAgain::default(),
+            slept: SleptBesideJobs::default(),
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
