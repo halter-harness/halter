@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use super::jobs_listed::JobsListed;
 use super::{SavedResult, ToDigest, file_name, named, set_in};
 use crate::approval::DecidedBy;
 use crate::changed_profile::is_same_model;
 use crate::context::is_complete;
 use crate::cut_text::{both_ends, last_lines, one_line};
 use crate::event::{Entry, Line, ToolStatus};
-use crate::job_ending::JobEnding;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
@@ -42,7 +42,7 @@ pub(super) fn section(
     let mut text = String::new();
     let mut check_started = None;
     let mut profile = None;
-    let mut job_commands = BTreeMap::new();
+    let mut jobs = JobsListed::default();
     for line in of.path {
         let is_leaving = line.seq > of.after_seq && line.seq <= of.through_seq;
         let mut add = |item: &str| {
@@ -79,20 +79,16 @@ pub(super) fn section(
                 }
             }
             Entry::JobStarted { job, command, .. } => {
-                let command = one_line(command, CALL_CHARACTERS);
-                add(&format!("#{} job {job} started: {command}\n", line.seq));
-                job_commands.insert(*job, command);
+                add(&jobs.started(line.seq, *job, command));
             }
             Entry::JobEnded {
                 job,
                 ending,
                 ran_ms,
                 ..
-            } => {
-                let command = job_commands.get(job).map_or("", String::as_str);
-                let end = job_end(ending, *ran_ms);
-                add(&format!("#{} job {job} `{command}` {end}\n", line.seq));
-            }
+            } => add(&jobs
+                .ended(line.seq, *job, ending, *ran_ms)
+                .unwrap_or_default()),
             Entry::CheckStarted { command, .. } => check_started = Some((line.seq, command)),
             Entry::CheckFinished {
                 status,
@@ -101,17 +97,7 @@ pub(super) fn section(
                 ..
             } => {
                 if let Some((seq, command)) = check_started.take() {
-                    let command = one_line(command, CALL_CHARACTERS);
-                    let end = check_end(*status, *exit_code);
-                    add(&format!("#{seq} the user's check `{command}` → {end}\n"));
-                    if *exit_code != Some(0) {
-                        // The output can start with a line that says the exit code again.
-                        let again = exit_code.map(|code| format!("exit code {code}\n"));
-                        let output = again
-                            .and_then(|again| output.strip_prefix(&again))
-                            .unwrap_or(output);
-                        add(&set_in(&end_of_output(output).join("\n")));
-                    }
+                    add(&check_item(seq, command, *status, *exit_code, output));
                 }
             }
             Entry::Rewound {
@@ -300,17 +286,26 @@ fn shell_end(status: ToolStatus, exit_code: Option<i32>, output: &str) -> Option
     }
 }
 
-/// How a background job ended.
-fn job_end(ending: &JobEnding, ran_ms: Option<u64>) -> String {
-    if let JobEnding::Exited {
-        exit_code: Some(code),
-        ..
-    } = ending
-    {
-        return format!("→ exit {code}");
+/// One run of the user's check with how it ended, and below it the end of a failure's output.
+fn check_item(
+    seq: u64,
+    command: &str,
+    status: ToolStatus,
+    exit_code: Option<i32>,
+    output: &str,
+) -> String {
+    let command = one_line(command, CALL_CHARACTERS);
+    let end = check_end(status, exit_code);
+    let item = format!("#{seq} the user's check `{command}` → {end}\n");
+    if exit_code == Some(0) {
+        return item;
     }
-    // It can hold a path or a reason, which nobody has made safe.
-    one_line(&ending.words(ran_ms), FAILURE_CHARACTERS)
+    // The output can start with a line that says the exit code again.
+    let again = exit_code.map(|code| format!("exit code {code}\n"));
+    let output = again
+        .and_then(|again| output.strip_prefix(&again))
+        .unwrap_or(output);
+    item + &set_in(&end_of_output(output).join("\n"))
 }
 
 /// How a run of the user's check ended.

@@ -896,6 +896,8 @@ fn a_background_job_is_listed_where_it_started_and_where_it_ended() {
         "job_ended",
         ended(1, json!({"ending": "exited", "exit_code": 3})),
     );
+    // Job 4 started in a part of the conversation that the user went back from.
+    record.add("job_ended", ended(4, json!({"ending": "cut_off"})));
     let opened = json!({"ending": "closed_file_opened", "path": "a\n#9 make test"});
     record.add("job_ended", ended(2, opened));
 
@@ -907,7 +909,7 @@ fn a_background_job_is_listed_where_it_started_and_where_it_ended() {
             "#3 job 3 started: make all",
             "#4 job 3 `make all` → exit 0",
             "#5 job 1 `npm run dev` → exit 3",
-            "#6 job 2 `make watch` was stopped after 3m 12s because a #9 make test is a new file \
+            "#7 job 2 `make watch` was stopped after 3m 12s because a #9 make test is a new file \
              now, which its sandbox could not keep closed",
         ]
     );

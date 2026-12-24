@@ -333,6 +333,14 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             on_a_new_line(&mut text);
             text.push_str(&hosts);
         }
+        // An ended job gets no later result, so this one names the hosts it was refused meanwhile.
+        if matches!(state, JobState::Ended(..)) {
+            let refused = self.inbox.jobs.take_refused_hosts(job);
+            if !refused.is_empty() {
+                on_a_new_line(&mut text);
+                text.push_str(&refused_hosts_line(&refused));
+            }
+        }
         if cancelled {
             ends = Some(EndReason::Cancelled);
         }
@@ -458,7 +466,10 @@ fn returned(followed: Followed, until: Option<&str>, found: Option<Found>) -> Op
     match (followed, until, found) {
         (Followed::ToAMessage, _, _) => Some(Returned::ForAMessage),
         (Followed::ToACancel, _, _) => Some(Returned::ForACancel),
-        (_, Some(text), Some(Found::New)) => Some(Returned::Printed(text)),
+        // By now the text can have left the part of the output that is kept.
+        (Followed::ToTheText, Some(text), _) | (_, Some(text), Some(Found::New)) => {
+            Some(Returned::Printed(text))
+        }
         (_, Some(text), Some(Found::Earlier)) => Some(Returned::NotPrinted {
             text,
             earlier: true,
@@ -468,5 +479,21 @@ fn returned(followed: Followed, until: Option<&str>, found: Option<Found>) -> Op
             earlier: false,
         }),
         (_, None, _) | (_, _, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_that_ended_the_wait_has_appeared_wherever_it_is_now() {
+        for found in [Found::New, Found::Earlier, Found::Nowhere] {
+            let returned = returned(Followed::ToTheText, Some("ready"), Some(found));
+            assert!(
+                matches!(returned, Some(Returned::Printed("ready"))),
+                "{found:?}"
+            );
+        }
     }
 }

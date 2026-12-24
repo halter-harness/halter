@@ -880,7 +880,8 @@ async fn a_job_that_ends_while_the_user_is_asked_about_its_host_has_ended_in_the
     let scratch = Scratch::new();
     let fetch = format!("curl -sS --noproxy '' http://localhost:{}/", port());
     let command = format!(
-        "mkfifo gate; echo up; read -r word < gate; {fetch}; echo first; read -r word < gate; exit 3"
+        "mkfifo gate; echo up; read -r word < gate; {fetch}; echo first; read -r word < gate; \
+         curl -sS --noproxy '' http://later.example/; exit 3"
     );
     let replies = vec![
         start_job(&command),
@@ -909,6 +910,11 @@ async fn a_job_that_ends_while_the_user_is_asked_about_its_host_has_ended_in_the
     assert!(
         result.contains("ended after 5s with exit code 3."),
         "{result}"
+    );
+    let last = result.lines().last().unwrap();
+    assert!(
+        last.starts_with("Halter's proxy refused later.example (it is not on"),
+        "a host that the job was refused meanwhile is named too: {result}"
     );
 }
 

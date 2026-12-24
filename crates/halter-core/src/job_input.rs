@@ -97,6 +97,11 @@ struct Written {
 impl JobInput {
     /// Reads the input of a call. Fails with what is wrong with it, in words for the model.
     pub(crate) fn read(input: &Value) -> Result<JobInput, String> {
+        // A list would be read as the fields in their order, and whoever judges the call looks for
+        // them by name.
+        if !input.is_object() {
+            return Err("it is not a JSON object".to_owned());
+        }
         let written = Written::deserialize(input).map_err(|error| error.to_string())?;
         match written {
             Written {
@@ -226,6 +231,10 @@ mod tests {
                 "until must have 1 to 1000 bytes",
             ),
             (json!({"action": "pause", "job": 1}), "unknown variant"),
+            (
+                json!(["start", "make", null, null, null]),
+                "it is not a JSON object",
+            ),
             (json!({"action": "stop", "id": 1}), "unknown field"),
         ] {
             let refusal = JobInput::read(&input).unwrap_err();
