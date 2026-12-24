@@ -532,3 +532,45 @@ fn helper_boundary(lines: &[Line], sandbox: Option<&SessionSandbox>) -> Option<B
     }
     Some(boundary)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made_up_lines() -> Vec<Line> {
+        include_str!("../../tests/fixtures/helper_record.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the made-up record is valid"))
+            .collect()
+    }
+
+    #[test]
+    fn a_helper_belongs_to_the_call_that_asked_it() {
+        let lines = made_up_lines();
+        assert_eq!(call_of_helper(&lines, 1).as_deref(), Some("call_1"));
+        assert_eq!(call_of_helper(&lines, 4).as_deref(), Some("call_4"));
+        assert_eq!(call_of_helper(&lines, 2), None);
+    }
+
+    #[test]
+    fn a_record_that_ends_during_a_call_is_told_from_one_that_ends_between_two() {
+        let lines = made_up_lines();
+        let is_running = |type_of_last: fn(&Entry) -> bool| {
+            let last = lines.iter().rposition(|line| type_of_last(&line.entry));
+            was_running_a_call(&lines[..=last.expect("the record holds one")])
+        };
+        assert!(is_running(|entry| matches!(
+            entry,
+            Entry::ToolCallStarted { .. }
+        )));
+        assert!(is_running(|entry| matches!(
+            entry,
+            Entry::SessionResumed { .. }
+        )));
+        assert!(!is_running(|entry| matches!(
+            entry,
+            Entry::ToolCallFinished { .. }
+        )));
+        assert!(!was_running_a_call(&lines[..4]));
+    }
+}

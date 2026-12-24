@@ -4406,6 +4406,16 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_that_was_not_made_says_why() {
+        let problem = Ending::CouldNotStart("no room".to_owned());
+        let failed = "the edit was not made: no room".to_owned();
+        assert_eq!(not_edited(&problem), (ToolStatus::Failed, failed));
+        let (status, text) = not_edited(&Ending::Cancelled);
+        assert_eq!(status, ToolStatus::Cancelled);
+        assert!(text.contains("the prompt was stopped"), "{text}");
+    }
+
+    #[test]
     fn a_reviewer_is_told_the_sandboxs_hosts_and_is_kept_only_under_review() {
         let policy = Policy {
             allowed_hosts: vec!["registry.example.org".to_owned()],

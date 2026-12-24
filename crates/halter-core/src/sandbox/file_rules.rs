@@ -715,6 +715,24 @@ mod tests {
     }
 
     #[test]
+    fn repositories_are_searched_for_in_the_folders_of_the_policy_that_a_command_can_write() {
+        let searched = |writable: &[&str], access| {
+            let policy = PolicyPaths {
+                writable: writable.iter().map(PathBuf::from).collect(),
+                ..PolicyPaths::default()
+            };
+            let rules = FileRules::for_session(&session_paths(), &policy, access).unwrap();
+            rules.git_places().map(|places| places.also_searched)
+        };
+        let both = ["/work/shop/build", "/data"];
+        let outside = Some(vec![PathBuf::from("/data")]);
+        assert_eq!(searched(&both, WorkspaceAccess::Writable), outside);
+        assert_eq!(searched(&both, WorkspaceAccess::ReadOnly), outside);
+        assert_eq!(searched(&[], WorkspaceAccess::Writable), Some(Vec::new()));
+        assert_eq!(searched(&[], WorkspaceAccess::ReadOnly), None);
+    }
+
+    #[test]
     fn rules_made_read_only_are_those_of_a_session_that_began_read_only() {
         let policy = PolicyPaths {
             writable: vec![PathBuf::from("/work/shop/build"), PathBuf::from("/data")],
