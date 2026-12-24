@@ -5,6 +5,7 @@ use crate::changed_profile::RepliesNow;
 use crate::compacted_view::{Covered, compacted_view, is_message};
 use crate::context::{goes_back, opening};
 use crate::event::{Entry, LargestPart, Line, RequestPart};
+use crate::job_texts::ended_line;
 use crate::message_file::sent_as_pictures;
 use crate::model::{Provider, Usage};
 use crate::more_tools::{offered_tools, system_prompt_now};
@@ -139,7 +140,9 @@ fn parts(lines: &[Line], path: &[&Line]) -> Vec<Part> {
             Entry::PromptStarted { .. } | Entry::UserMessage { .. } => RequestPart::UserMessage,
             Entry::AssistantMessage { .. } => RequestPart::Reply,
             Entry::ToolCallFinished { .. } => RequestPart::ToolResult,
-            Entry::GuardMessage { .. } | Entry::Rewound { .. } => RequestPart::HalterMessage,
+            Entry::GuardMessage { .. } | Entry::Rewound { .. } | Entry::JobEnded { .. } => {
+                RequestPart::HalterMessage
+            }
             _ => continue,
         };
         if !covered.covers(line.seq) {
@@ -384,6 +387,13 @@ fn text_bytes(entry: &Entry) -> u64 {
         Entry::ToolCallFinished {
             output, pictures, ..
         } => byte_count(output).saturating_add(picture_bytes(widen(pictures.len()))),
+        // The line also names the job by the start of its command, which this one doesn't hold.
+        Entry::JobEnded {
+            job,
+            ending,
+            ran_ms,
+            ..
+        } => byte_count(&ended_line(*job, "", ending, *ran_ms)),
         // What came with the session's start and with its changes is counted as one part.
         Entry::SessionStarted(_)
         | Entry::SessionChanged(_)
@@ -404,7 +414,6 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::CheckStarted { .. }
         | Entry::CheckFinished { .. }
         | Entry::JobStarted { .. }
-        | Entry::JobEnded { .. }
         | Entry::SessionResumed { .. }
         | Entry::ApprovalRequested { .. }
         | Entry::ApprovalReviewed { .. }

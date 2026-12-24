@@ -338,6 +338,12 @@ impl Messages<'_> {
         if let Some(first) = covered.iter().find(|line| is_message(line)) {
             self.add(first)?;
         }
+        // The end of a job that is still running comes after the digest, and names its command.
+        for line in covered {
+            if let Entry::JobStarted { job, command, .. } = &line.entry {
+                self.job_commands.insert(*job, command.clone());
+            }
+        }
         for digest in &view.digests {
             self.push_user(digest, Vec::new());
         }

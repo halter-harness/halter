@@ -16,7 +16,7 @@ use crate::saved_results::{SavedResults, save_results};
 use crate::user_check::check_now;
 use crate::user_words::user_words;
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Compacts the older turns when that is due, with a `compacted` line once the results are
     /// saved. Returns the reason the prompt ends, if a cancel came first or the request is still too
     /// large.
