@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::jobs_listed::JobsRunning;
 use super::what_ran::in_workspace;
 use super::{STOOD_HEADING, ToDigest, file_name, named};
 use crate::cut_text::one_line;
@@ -35,6 +36,7 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
                 receipt,
                 ..
             } => {
+                stood.running.all_ended();
                 stood.changed_since_check = true;
                 match kind {
                     RewindKind::Files | RewindKind::FilesAndConversation => {
@@ -45,11 +47,18 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
                     }
                 }
             }
-            Entry::JobStarted { job, .. } => {
+            Entry::JobStarted {
+                job,
+                command,
+                ports,
+                ..
+            } => {
+                stood.running.started(*job, command, ports);
                 stood.jobs.insert(*job);
                 stood.changed_since_check = true;
             }
             Entry::JobEnded { job, .. } => {
+                stood.running.ended(*job);
                 if stood.jobs.remove(job) {
                     stood.files.add(line.seq, What::ByJob(*job));
                 }
@@ -90,8 +99,10 @@ struct Stood<'a> {
     last_check: Option<LastCheck<'a>>,
     /// Whether a file may have changed since that run.
     changed_since_check: bool,
-    /// The background jobs that are running.
+    /// The background jobs whose end no line has told of yet, so that each may have changed files.
     jobs: BTreeSet<u32>,
+    /// The background jobs that run.
+    running: JobsRunning,
 }
 
 /// How a command that did not work ended.
@@ -291,6 +302,7 @@ impl Stood<'_> {
 
     fn lines(&self, of: &ToDigest<'_>) -> Vec<String> {
         let mut lines = self.files.lines(of.after_seq, of.through_seq);
+        lines.extend(self.running.line());
         lines.extend(self.runs("Last run failed", LastRun::Failed));
         lines.extend(self.runs("Last run stopped or not known", LastRun::NotKnown));
         lines.extend(of.check.map(|command| {

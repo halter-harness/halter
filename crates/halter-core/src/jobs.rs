@@ -85,7 +85,7 @@ pub struct EndedJob {
     pub command: String,
     /// How it ended.
     pub ending: JobEnding,
-    /// How long it ran, or none when it never started.
+    /// How long it ran, without the time in which the machine slept, or none when it never started.
     pub ran: Option<Duration>,
     /// What it printed. All of it has arrived.
     pub output: JobOutput,

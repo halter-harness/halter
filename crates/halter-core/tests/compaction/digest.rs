@@ -931,13 +931,15 @@ fn a_background_job_may_have_changed_files_for_as_long_as_it_ran() {
     record.add("session_changed", json!({"check": {"command": "make"}}));
     let first = record.check("make", 0, "");
     record.add("job_started", started);
-    let not_yet_ended = format!("{unknown}\n{}", check(first, not_since));
+    let running = "Still running: job 1 `make watch`";
+    let not_yet_ended = format!("{unknown}\n{running}\n{}", check(first, not_since));
     assert_eq!(after(&record, 0), not_yet_ended);
 
     // The job runs on while the check does, so what the check saw may be gone.
     let second = record.check("make", 0, "");
+    let runs_on = format!("{unknown}\n{running}\n{}", check(second, not_since));
+    assert_eq!(after(&record, second), runs_on);
     let beside = format!("{unknown}\n{}", check(second, not_since));
-    assert_eq!(after(&record, second), beside);
     let end = record.add("job_ended", ended);
     assert_eq!(after(&record, second), beside);
     let back = rewound(first, "files", &json!([]), &Value::Null);
@@ -947,6 +949,44 @@ fn a_background_job_may_have_changed_files_for_as_long_as_it_ran() {
     let third = record.check("make", 0, "");
     let no_change = "no call is known to have changed a file since";
     assert_eq!(after(&record, end), check(third, no_change));
+}
+
+#[test]
+fn the_jobs_that_still_run_are_named_with_their_ports() {
+    let mut record = Record::new();
+    for (job, command, ports) in [
+        (1, "npm run\ndev", vec![5173]),
+        (2, "make watch", vec![]),
+        (3, "make all", vec![]),
+        (4, "./serve", vec![8000, 8001]),
+    ] {
+        let started = json!({"job": job, "call_id": "call_1", "command": command, "ports": ports,
+            "output_file": format!("outputs/job-{job}.txt")});
+        record.add("job_started", started);
+    }
+    record.add(
+        "job_ended",
+        json!({"job": 3, "ending": "stopped_by_user", "ran_ms": 5, "output_bytes": 0}),
+    );
+    let running = |record: &Record| {
+        let text = record.whole();
+        let line = text.lines().find(|line| line.starts_with("Still running"));
+        line.map(str::to_owned)
+    };
+    assert_eq!(
+        running(&record).as_deref(),
+        Some(
+            "Still running: job 1 `npm run dev` on port 5173, job 2 `make watch`, job 4 \
+             `./serve` on ports 8000 and 8001"
+        )
+    );
+
+    // A rewind stops them all, on lines that the user went back from.
+    record.add(
+        "rewound",
+        rewound(4, "conversation", &json!([]), &Value::Null),
+    );
+    assert_eq!(running(&record), None);
 }
 
 #[test]

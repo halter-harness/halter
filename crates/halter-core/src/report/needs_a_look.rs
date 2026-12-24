@@ -7,9 +7,12 @@ use crate::checkpoints::CheckpointFailure;
 use crate::context::id_and_name;
 use crate::event::{Entry, Line, NotesFailure, ToolStatus};
 use crate::handover_notes::waiting_notes;
+use crate::job_ending::JobEnding;
+use crate::job_input::asked_for;
 use crate::model::Block;
 use crate::past_calls::{PastCall, RefusedBy, past_calls};
 use crate::receipt::RewindKind;
+use crate::report::jobs::jobs_to_look_at;
 use crate::tool_call::{Checked, check};
 
 /// Something in a session that needs the user's look. Each names the line it comes from.
@@ -43,6 +46,20 @@ pub enum NeedsALook {
     NoResult {
         /// The call.
         call: CallNamed,
+    },
+    /// A background job failed, or was stopped and nobody had asked for that, and its command was
+    /// not started as a job again.
+    JobEnded {
+        /// The line that starts it.
+        seq: u64,
+        /// The job's number.
+        job: u32,
+        /// The command.
+        command: String,
+        /// How it ended.
+        ending: JobEnding,
+        /// How long it ran, or none when that isn't known.
+        ran_ms: Option<u64>,
     },
     /// A call was refused.
     Refused {
@@ -100,7 +117,8 @@ impl NeedsALook {
             | NeedsALook::ResultUnknown { call }
             | NeedsALook::NoResult { call }
             | NeedsALook::Refused { call, .. } => call.seq,
-            NeedsALook::SnapshotsFailed { seq, .. }
+            NeedsALook::JobEnded { seq, .. }
+            | NeedsALook::SnapshotsFailed { seq, .. }
             | NeedsALook::Rewound { seq, .. }
             | NeedsALook::CompactedWithoutNotes { seq, .. } => *seq,
         }
@@ -116,6 +134,7 @@ pub(super) fn needs_a_look(lines: &[Line], path: &[&Line]) -> Vec<NeedsALook> {
     let all: Vec<&Line> = lines.iter().collect();
     let calls = past_calls(&all);
     let mut found = of_calls(lines, path, &calls);
+    found.extend(jobs_to_look_at(lines, path));
     found.extend(call_without_result(lines));
     found.extend(failed_snapshots(lines));
     found.extend(rewinds(lines));
@@ -193,7 +212,8 @@ fn duration_ms(lines: &[Line], seq: u64) -> Option<u64> {
     }
 }
 
-/// The command, or the tool's name with the path of an edit or with its input.
+/// The command, what a call to the job tool asks for, or the tool's name with the path of an edit or
+/// with its input.
 pub(super) fn call_words(block: &Block) -> String {
     let Some((_, name)) = id_and_name(block) else {
         return String::new();
@@ -204,9 +224,8 @@ pub(super) fn call_words(block: &Block) -> String {
         Block::ToolCall { input, .. } => match check(name, input) {
             Checked::Shell { command, .. } => command,
             Checked::Edit { edit, .. } => format!("{name} {}", edit.path),
-            Checked::Job { .. } | Checked::Other { .. } | Checked::Rejected(_) => {
-                format!("{name} {input}")
-            }
+            Checked::Job { .. } => asked_for(input).unwrap_or_else(|| format!("{name} {input}")),
+            Checked::Other { .. } | Checked::Rejected(_) => format!("{name} {input}"),
         },
     }
 }
