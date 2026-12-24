@@ -161,10 +161,11 @@ mod tests {
     use crate::finish_check::FINISH_CHECK_TEXT;
     use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
-        CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE,
-        MOVED_REASON, NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
-        SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
-        STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT, UNKNOWN_PORTS_LINE,
+        CANNOT_BE_PAUSED_TEXT, ENDED_CUT_OFF_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT,
+        MOVED_BEFORE_TEXT, MOVED_LINE, MOVED_REASON, NO_LIMIT_LINE, NOT_PAUSED_TEXT,
+        OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE, SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
+        SEVERAL_STILL_RUNNING_TEXT, STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
+        UNKNOWN_PORTS_LINE,
     };
     use crate::model::{
         CLEARED_LINE, CLEARED_NOT_SAVED_LINE, CLEARED_PICTURE_LINE, CLEARED_SAVED_LINE,
@@ -359,6 +360,7 @@ mod tests {
                 "Result when nobody can hold a job still",
                 CANNOT_BE_PAUSED_TEXT,
             ),
+            ("Result when a paused job moved before", MOVED_BEFORE_TEXT),
             ("Reason when a paused job moved", MOVED_REASON),
             ("Line when a paused job moved too late", MOVED_LINE),
             (

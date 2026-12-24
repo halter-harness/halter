@@ -2128,11 +2128,25 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     }
 
     /// Takes a command to where it can start: past the gate, the question about it if there is one,
-    /// the hooks once more after a yes, the snapshot, and the pause of the running jobs when a yes
-    /// or a credential goes with it, and the look at the ports of jobs. The caller ends that pause.
-    /// Breaks with how the prompt goes on when the command must
-    /// not run, once its call has its result.
+    /// the hooks once more after a yes, the snapshot and the look at the ports of jobs. The running
+    /// jobs stand still from the question on, or from here when only a credential goes with it, and
+    /// the caller ends that pause. Breaks with how the prompt goes on when the command must not run,
+    /// once its call has its result, and then the jobs go on.
     async fn pass_gate(
+        &mut self,
+        call_id: &str,
+        gated: GatedCommand<'_>,
+        allowed: Option<Shown>,
+    ) -> Result<ControlFlow<Option<EndReason>, MayStart>, SessionError> {
+        let passed = self.ready_to_start(call_id, gated, allowed).await?;
+        if passed.is_break() {
+            self.inbox.jobs.go_on();
+        }
+        Ok(passed)
+    }
+
+    /// What [`Session::pass_gate`] does, except that jobs can still be paused when it breaks.
+    async fn ready_to_start(
         &mut self,
         call_id: &str,
         gated: GatedCommand<'_>,
@@ -2179,6 +2193,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             // The files may change while the question is open.
             before = None;
+            let still = self.hold_jobs_for_a_question(call_id).await?;
+            if let ControlFlow::Break(over) = still {
+                return Ok(ControlFlow::Break(over));
+            }
             let shown = match self.ask(call_id, gated, findings).await? {
                 Answer::Allowed(shown) => shown,
                 Answer::Refused(ends) => return Ok(ControlFlow::Break(ends)),
@@ -2213,13 +2231,13 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }
-        // From here until the command has ended, no job may change a file that somebody looked at
-        // or that a command with a credential reads. Under `allow` nobody looked. A process that
-        // outlived its sandbox on macOS is in no job, and nothing pauses it.
+        // Until the command has ended, no job may change a file that somebody looked at or that a
+        // command with a credential reads. Under `allow` nobody looked. A process that outlived its
+        // sandbox on macOS is in no job, and nothing pauses it.
         let was_judged = shown.is_some() && self.gate.when_asked != WhenAsked::Allow;
         if was_judged || !grants.is_empty() {
-            let paused = self.pause_jobs_for(call_id).await?;
-            if let ControlFlow::Break(over) = paused {
+            let still = self.hold_jobs_for_a_start(call_id).await?;
+            if let ControlFlow::Break(over) = still {
                 return Ok(ControlFlow::Break(over));
             }
         }
@@ -2234,7 +2252,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 .scripts_not_as_shown(command, &shown.script_files)
                 .await
         {
-            self.inbox.jobs.go_on();
             self.refuse(call_id, text).await?;
             return Ok(ControlFlow::Break(None));
         }

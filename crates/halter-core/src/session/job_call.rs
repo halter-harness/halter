@@ -12,21 +12,24 @@ use super::hooks_before::HookVerdict;
 use super::session_jobs::{
     OthersPorts, Starts, an_end_is_unseen, next_job_number, recorded_job, was_told_of_running_jobs,
 };
-use super::{Arrival, GatedCommand, MayStart, Session, SessionError, Shown, finished, millis};
+use super::{
+    Arrival, GatedCommand, MayStart, SNAPSHOT_GRACE, Session, SessionError, Shown, finished, millis,
+};
 use crate::clock::Clock;
 use crate::event::{EndReason, Entry, Guard, ToolStatus};
 use crate::job_ending::JobEnding;
 use crate::job_input::{JOB, JobInput};
 use crate::job_texts::{
-    JobState, Returned, moved_reason, named, not_paused_text, on_a_new_line, output_from_before,
-    output_text, paused_line, port_line, saved_in, state_text, still_running, unknown_ports_line,
+    JobState, Returned, moved_before_text, moved_reason, named, not_paused_text, on_a_new_line,
+    output_from_before, output_text, paused_line, port_line, saved_in, state_text, still_running,
+    unknown_ports_line,
 };
 use crate::jobs::{NotPaused, job_output_file};
 use crate::model::ModelClient;
 use crate::refused_hosts::{allowed_hosts_line, hosts_to_ask_about, refused_hosts_line};
 use crate::sha256::sha256_hex;
-
 use crate::tool::job_output::Found;
+use crate::when_asked::WhenAsked;
 
 /// The tool that a start goes through the gate and the hooks as.
 const SHELL: &str = "shell";
@@ -510,11 +513,49 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok((Some(text), cancelled))
     }
 
+    /// Sees to it that no job changes a file while the question about `call_id` is open, so that
+    /// what somebody looks at before the answer is what runs. A question that waits for a later
+    /// process ends this one, so the jobs are stopped before it: they may write as they stop. When
+    /// the setting answers, nobody looks. Breaks as [`Session::pause_jobs_for`] does.
+    pub(super) async fn hold_jobs_for_a_question(
+        &mut self,
+        call_id: &str,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        match self.gate.when_asked {
+            WhenAsked::Ask | WhenAsked::Review => return self.pause_jobs_for(call_id).await,
+            WhenAsked::Wait => {
+                let ending = JobEnding::SessionClosed;
+                self.stop_all_jobs(ending, Some(SNAPSHOT_GRACE)).await?;
+            }
+            WhenAsked::Allow | WhenAsked::Refuse => {}
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// Sees to it that no job changes a file under the command of `call_id`, which starts next. Jobs
+    /// that stand still since the question must not have moved. Breaks as
+    /// [`Session::pause_jobs_for`] does.
+    pub(super) async fn hold_jobs_for_a_start(
+        &mut self,
+        call_id: &str,
+    ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
+        if self.inbox.jobs.paused().next().is_none() {
+            return self.pause_jobs_for(call_id).await;
+        }
+        let Some(job) = self.inbox.jobs.has_moved().await else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        let text = moved_before_text(&self.state_of(job).0);
+        self.write(finished(call_id.to_owned(), ToolStatus::Failed, text))
+            .await?;
+        Ok(ControlFlow::Break(None))
+    }
+
     /// Stops everything in the running jobs, so that none of them changes a file under the command of
     /// `call_id`. [`Session::end_pause`] ends that. Breaks with how the prompt goes on when a
     /// job was in the way or the user stopped the prompt meanwhile: then the call has its result,
     /// and its command must not run.
-    pub(super) async fn pause_jobs_for(
+    async fn pause_jobs_for(
         &mut self,
         call_id: &str,
     ) -> Result<ControlFlow<Option<EndReason>>, SessionError> {
@@ -522,7 +563,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         // A pause can take seconds, in which nobody looked at what the user sent.
         self.write_arrived().await?;
         if self.inbox.take_cancel() {
-            self.inbox.jobs.go_on();
             let over = self.end_before(call_id.to_owned(), EndReason::Cancelled);
             return Ok(ControlFlow::Break(over.await?));
         }

@@ -1417,6 +1417,13 @@ impl State {
             | Entry::JobEnded { .. }
             | Entry::Inspected { .. } => {
                 self.is_compacted |= matches!(line.entry, Entry::Compacted { .. });
+                // The record does not hold this line yet.
+                if let Entry::JobEnded { job, .. } = &line.entry
+                    && let Some(question) = &mut self.question
+                    && running_jobs(record).iter().all(|running| running == job)
+                {
+                    question.no_job_runs();
+                }
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
                 }
@@ -2886,13 +2893,18 @@ impl State {
             let input = serde_json::from_str(&call.input).ok()?;
             ports_of_a_start(&call.name, &input)
         });
-        self.question = Some(GateQuestion::new(
+        let asked = GateQuestion::new(
             call_id,
             question,
             &command,
             job_ports.as_deref(),
             boundary.as_ref(),
-        ));
+        );
+        self.question = Some(if running_jobs(record).is_empty() {
+            asked
+        } else {
+            asked.while_jobs_run()
+        });
         self.page = None;
         if self.waits_for_the_user(record, question) {
             self.ring();
@@ -7342,6 +7354,38 @@ mod tests {
             "{}",
             question.reach
         );
+    }
+
+    #[test]
+    fn a_question_about_a_command_says_that_jobs_are_paused_until_none_runs() {
+        let mut state = working();
+        for job in [1, 2] {
+            let started = serde_json::json!({
+                "job": job, "call_id": "call_1", "command": "npm run dev", "ports": [],
+                "output_file": format!("outputs/job-{job}.txt"),
+            });
+            state.take_event(line(job + 1, "00:00.500", "job_started", started));
+        }
+        stop_a_call(
+            &mut state,
+            "shell",
+            serde_json::json!({"command": "make deploy"}),
+        );
+        let says = "Your background jobs are paused while this question is open.";
+        let reach = |state: &State| state.question.as_ref().unwrap().reach.clone();
+        let without = reach(&state).replace(&format!(" {says}"), "");
+        assert!(reach(&state).ends_with(says), "{}", reach(&state));
+
+        let ended = |job: u64| {
+            let fields = serde_json::json!({
+                "job": job, "ending": "exited", "exit_code": 1, "ran_ms": 7000, "output_bytes": 9,
+            });
+            line(8 + job, "00:09.000", "job_ended", fields)
+        };
+        state.take_event(ended(1));
+        assert!(reach(&state).ends_with(says), "{}", reach(&state));
+        state.take_event(ended(2));
+        assert_eq!(reach(&state), without);
     }
 
     #[test]

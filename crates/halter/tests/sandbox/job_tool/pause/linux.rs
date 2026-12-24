@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
+use halter_core::approval::Decision;
 use halter_core::event::{EndReason, ToolStatus};
 use halter_core::job_ending::JobEnding;
 use halter_core::session::Command;
 use serde_json::json;
+use tokio::io::AsyncReadExt;
 
-use super::{Open, Scratch, allow, setup};
+use super::{Open, Scratch, allow, answer, setup, until_asked};
 use crate::host_question::{done, send};
 use crate::job::pause::{linux::DIES_AT_THE_BELL, perl};
 use crate::job_tool::{FIRST_LOOK, Reply, call, endings, results, shell, start_job};
@@ -74,6 +76,40 @@ async fn an_allowed_job_is_stopped_when_a_job_that_is_paused_for_its_start_moves
     assert!(text.contains("\ndeploy\n"), "{text}");
     // The move came in time, so no line says that it came too late.
     assert!(!text.contains("Something in job"), "{text}");
+}
+
+#[tokio::test]
+async fn an_allowed_command_does_not_run_when_a_job_moved_while_the_question_was_open() {
+    let scratch = Scratch::new();
+    let replies = vec![
+        start_job(&dies_at_the_bell()),
+        shell("echo deploy; touch ran"),
+        done(),
+        done(),
+    ];
+    let mut open = Open::with(setup(&scratch), replies);
+    open.ask("do it").await;
+    open.let_start(1).await;
+    until_asked(&mut open).await;
+    let work = scratch.0.join("work");
+    let alive = tokio::fs::File::open(work.join("alive"));
+    let mut alive = within_3_seconds(alive).await.unwrap();
+    std::fs::write(work.join("bell"), "x").unwrap();
+    // The kernel has killed the process by the time that the named pipe is at its end.
+    within_3_seconds(alive.read_to_end(&mut Vec::new()))
+        .await
+        .unwrap();
+
+    answer(&open, Decision::Allowed).await;
+
+    assert_eq!(open.end().await, EndReason::Completed);
+    open.close().await;
+    let (status, text) = &results(&scratch)[1];
+    assert_eq!(*status, ToolStatus::Failed);
+    let moved = "something in job 1 (mkfifo bell alive; ";
+    assert!(text.contains(moved), "{text}");
+    assert!(text.contains("So the command did not run"), "{text}");
+    assert!(!work.join("ran").exists());
 }
 
 /// How long a command or a job gets to end by itself once it was asked to.

@@ -66,6 +66,11 @@ fn words(asked: &AskedQuestion) -> QuestionWords {
         asked.job_ports.as_deref(),
         asked.boundary.as_deref(),
     );
+    let question = if asked.jobs_run {
+        question.while_jobs_run()
+    } else {
+        question
+    };
     let (allow, refuse) = question.answers();
     let reach = match question.asking {
         Asking::Hosts => HOSTS_IN_EVERY_SESSION.to_owned(),

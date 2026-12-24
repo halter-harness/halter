@@ -140,3 +140,30 @@ fn the_question_in_an_editor_says_that_a_job_runs_on_and_names_its_port() {
     );
     assert!(words.as_str().unwrap().contains(&says), "{words}");
 }
+
+#[test]
+fn the_question_in_an_editor_says_that_the_jobs_are_paused() {
+    let port = port();
+    let deploy = json!({"command": "echo deploy"});
+    let model = ModelServer::start(vec![
+        start_the_server(port),
+        tool_call("c2", "shell", &deploy),
+        text("It is out."),
+    ]);
+    let scratch = with_the_server(&model);
+    set_policy(
+        &scratch,
+        "[rules]\nask = [[\"echo\", \"deploy\"]]\n[search]\nenabled = false",
+    );
+    let mut editor = Editor::start(&scratch, &[]);
+    let opened = editor.open(&scratch);
+    editor.prompt(&opened["result"]["sessionId"], "Deploy it.");
+    let (questions, _, answer) = editor.answer_choosing("allow");
+    editor.wait();
+
+    assert_eq!(answer["result"]["stopReason"], "end_turn", "{answer}");
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    let words = &questions[0]["toolCall"]["content"][0]["content"]["text"];
+    let says = " Your background jobs are paused while this question is open.";
+    assert!(words.as_str().unwrap().contains(says), "{words}");
+}

@@ -112,6 +112,21 @@ pub(crate) struct GateQuestion {
 }
 
 impl GateQuestion {
+    /// The question when background jobs run, which stand still while one about a command is open.
+    pub(crate) fn while_jobs_run(mut self) -> GateQuestion {
+        if self.asking == Asking::Command {
+            self.reach.push_str(JOBS_PAUSED);
+        }
+        self
+    }
+
+    /// Takes in that no background job runs any more.
+    pub(crate) fn no_job_runs(&mut self) {
+        if let Some(before) = self.reach.strip_suffix(JOBS_PAUSED) {
+            self.reach = before.to_owned();
+        }
+    }
+
     /// The question an `approval_requested` line asks about the call of `command`, under the
     /// session's `boundary`. For a call to an MCP server's tool, `command` is its input as JSON.
     /// `job_ports` are those that a command serves which starts as a background job.
@@ -275,6 +290,9 @@ pub(crate) fn scripts_text(workspace: &Path, files: &[ScriptFile]) -> String {
     }
     text
 }
+
+/// What the question about a command says while background jobs run.
+const JOBS_PAUSED: &str = " Your background jobs are paused while this question is open.";
 
 /// What sets a background job that serves `ports` apart from a command: how long it runs, and who
 /// else reaches it.
@@ -642,6 +660,25 @@ mod tests {
                      in the background until it ends or this session {says}"
                 )
             );
+        }
+    }
+
+    #[test]
+    fn only_a_question_about_a_command_says_that_the_jobs_are_paused() {
+        let hosts = Question::Hosts {
+            hosts: vec!["metrics.example.org".to_owned()],
+        };
+        for (question, is_said) in [(teardown(), true), (hosts, false)] {
+            let asked = GateQuestion::new("call_1", &question, "terraform destroy", None, None);
+            let before = asked.reach.clone();
+
+            let mut asked = asked.while_jobs_run();
+
+            let says = " Your background jobs are paused while this question is open.";
+            let expected = format!("{before}{}", if is_said { says } else { "" });
+            assert_eq!(asked.reach, expected);
+            asked.no_job_runs();
+            assert_eq!(asked.reach, before);
         }
     }
 
