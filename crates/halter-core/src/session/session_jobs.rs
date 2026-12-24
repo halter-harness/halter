@@ -1,12 +1,10 @@
 //! The background jobs of an open session: which run, what the model was told of each, and the
 //! record's line for each end.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::pending;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-
-use tokio::sync::watch;
 
 use super::masked_line::masked_line;
 use super::millis;
@@ -17,8 +15,8 @@ use crate::job_ending::JobEnding;
 use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
-use crate::sandbox::job_ports::check_is_free;
-use crate::sandbox::session_sandbox::SessionSandbox;
+use crate::sandbox::job_ports::{AnsweringPorts, check_is_free};
+use crate::sandbox::session_sandbox::{JobShellPorts, SessionSandbox};
 use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
 
@@ -29,6 +27,7 @@ pub(super) struct SessionJobs<C> {
     sandbox: Option<SessionSandbox>,
     workspace: PathBuf,
     outputs: OutputFolder,
+    clock: C,
     /// Hides the credentials the session was granted.
     mask: Mask,
     told: BTreeMap<u32, Told>,
@@ -46,7 +45,7 @@ struct Told {
     /// The ports that it serves.
     ports: Vec<u16>,
     /// Those that answer, or none when it serves none.
-    answering: Option<watch::Receiver<BTreeSet<u16>>>,
+    answering: Option<AnsweringPorts>,
 }
 
 /// The output for the next result about a job.
@@ -69,7 +68,8 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         clock: C,
     ) -> SessionJobs<C> {
         SessionJobs {
-            jobs: Jobs::new(outputs.clone(), clock),
+            jobs: Jobs::new(outputs.clone(), clock.clone()),
+            clock,
             mask: sandbox
                 .as_ref()
                 .map_or_else(Mask::default, |sandbox| sandbox.mask().clone()),
@@ -115,17 +115,22 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
     /// line is in the record. Fails with why it can't start, and then no line about its end follows
     /// by itself.
-    pub(super) fn start(
+    pub(super) async fn start(
         &mut self,
         job: u32,
         command: String,
         ports: Vec<u16>,
     ) -> Result<(), String> {
+        let reaches = self.ports_to_open().await;
         let Some(sandbox) = &self.sandbox else {
             return Err("this session has no sandbox for a job".to_owned());
         };
+        let wanted = JobShellPorts {
+            serves: &ports,
+            reaches: &reaches,
+        };
         let shell = sandbox
-            .job_shell(job, &ports, self.workspace.clone(), self.outputs.clone())
+            .job_shell(job, wanted, self.workspace.clone(), self.outputs.clone())
             .map_err(|error| error.to_string())?;
         let answering = shell.answering_ports();
         let started = self.jobs.start(job, command, shell);
@@ -143,13 +148,13 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
 
     /// The ports that the job with the number `job` serves, each with whether it answers now. There
     /// are none when it doesn't run.
-    pub(super) fn ports(&self, job: u32) -> Vec<(u16, bool)> {
+    pub(super) async fn ports(&self, job: u32) -> Vec<(u16, bool)> {
         let told = self.told.get(&job).filter(|_| self.runs(job));
         let Some((told, answering)) = told.and_then(|told| Some((told, told.answering.as_ref()?)))
         else {
             return Vec::new();
         };
-        let answering = answering.borrow();
+        let answering = answering.now(&self.clock).await;
         let ports = told.ports.iter();
         ports
             .map(|port| (*port, answering.contains(port)))
@@ -159,17 +164,33 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
     /// Waits until each port that the job with the number `job` serves answers at the same time. It
     /// never resolves for a job that serves none or that ends before.
     pub(super) fn all_ports_answer(&self, job: u32) -> impl Future<Output = ()> + Send + use<C> {
+        let clock = self.clock.clone();
         let told = self.told.get(&job);
         let answering = told.and_then(|told| Some((told.ports.len(), told.answering.clone()?)));
         async move {
-            if let Some((ports, mut answering)) = answering {
-                let all_do = answering.wait_for(|answering| answering.len() == ports);
-                if all_do.await.is_ok() {
-                    return;
-                }
+            match answering {
+                Some((count, answering)) => answering.all(count, &clock).await,
+                None => pending().await,
             }
-            pending::<()>().await;
         }
+    }
+
+    /// The ports of running jobs that a command which starts now is to reach. It has to be told of
+    /// them only on macOS, so there are none on Linux. There are none either while a job is paused,
+    /// since it can't answer.
+    pub(super) async fn ports_to_open(&self) -> Vec<u16> {
+        let mut open = Vec::new();
+        if self.has_paused() {
+            return open;
+        }
+        for job in self.running() {
+            if let Some(answering @ AnsweringPorts::Looked(_)) =
+                self.told.get(&job).and_then(|told| told.answering.as_ref())
+            {
+                open.extend(answering.now(&self.clock).await);
+            }
+        }
+        open
     }
 
     /// Whether a job is paused.

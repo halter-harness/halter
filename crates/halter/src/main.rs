@@ -81,6 +81,8 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+#[cfg(target_os = "macos")]
+mod sandbox_members;
 mod sandbox_pause;
 mod sandboxed_hook;
 mod sandboxed_server;
@@ -293,6 +295,8 @@ struct SeatbeltEntryArgs {
     status_fd: i32,
     #[command(flatten)]
     pause: sandbox_pause::PauseNumbers,
+    #[command(flatten)]
+    members: sandbox_members::MemberNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -596,6 +600,7 @@ fn main() -> ExitCode {
             grace,
             args.status_fd,
             args.pause,
+            args.members,
         );
     }
     let ready =

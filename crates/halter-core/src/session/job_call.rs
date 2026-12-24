@@ -179,7 +179,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         } else {
             (WaitsFor::Ports, PORTS_LOOK)
         };
-        if let Err(reason) = self.inbox.jobs.start(job, command, ports) {
+        if let Err(reason) = self.inbox.jobs.start(job, command, ports).await {
             self.write(Entry::JobEnded {
                 job,
                 ending: JobEnding::FailedToStart { reason },
@@ -362,7 +362,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         let shown = self.inbox.jobs.take_for_a_result(job, until.as_deref());
         let found = shown.as_ref().and_then(|shown| shown.found);
         let mut text = state_text(&name, &state, returned(followed, until.as_deref(), found));
-        for (port, answers) in self.inbox.jobs.ports(job) {
+        for (port, answers) in self.inbox.jobs.ports(job).await {
             text.push('\n');
             text.push_str(&port_line(port, answers));
         }

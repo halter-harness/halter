@@ -14,6 +14,7 @@ pub mod hidden_paths;
 mod home_folder;
 pub mod job_ports;
 pub(crate) mod kept_output;
+pub mod own_ports;
 pub mod pause_pipes;
 mod process_filter;
 mod program_run;

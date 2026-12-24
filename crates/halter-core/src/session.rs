@@ -2684,6 +2684,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             // A paused server can't answer.
             self.shell.close_job_ports_next();
         }
+        let open = self.inbox.jobs.ports_to_open().await;
+        self.shell.open_job_ports_next(open);
         let running = self
             .shell
             .run_until(command, seq, limit, &self.clock, stop_for, live);
