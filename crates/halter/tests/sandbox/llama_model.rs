@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
@@ -499,6 +500,20 @@ fn write_later(file: &Path, bytes: &[u8]) {
 /// Runs one prompt with the model of [`set_up`], after `change` to its profile, and returns what
 /// Halter printed and whether the run went well.
 fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) -> (String, bool) {
+    let run = prompt_to_run(scratch, change, tool_calls)
+        .output()
+        .expect("halter starts");
+    let mut printed = String::from_utf8_lossy(&run.stdout).into_owned();
+    printed.push_str(&String::from_utf8_lossy(&run.stderr));
+    (printed, run.status.success())
+}
+
+/// The command that `run_a_prompt` runs, with all that it needs in its place.
+fn prompt_to_run(
+    scratch: &Scratch,
+    change: (&str, &str),
+    tool_calls: ToolCalls,
+) -> std::process::Command {
     let model = scratch.path("outside/model.gguf");
     let known = LocalFile::at(model, sha256_hex(MODEL)).expect("the setup wrote it");
     let mut list = ModelList::default();
@@ -524,8 +539,8 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) 
     fs::write(&profile_file, profile).expect("the scratch folder is writable");
     let policy = "[checkpoints]\nenabled = false\n[rules]\nlocal_only = true\n";
     fs::write(home(scratch).join("policy.toml"), policy).expect("the home folder is writable");
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_halter"))
-        .args(["run", "Say hello.", "--max-cost-usd", "1", "--profile"])
+    let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_halter"));
+    run.args(["run", "Say hello.", "--max-cost-usd", "1", "--profile"])
         .arg(profile_file)
         .arg("--workspace")
         .arg(scratch.path("work"))
@@ -533,12 +548,17 @@ fn run_a_prompt(scratch: &Scratch, change: (&str, &str), tool_calls: ToolCalls) 
         .arg(scratch.path("outside/sessions"))
         .env("HOME", scratch.path("home"))
         .env("HALTER_HOME", home(scratch))
-        .env("HALTER_BWRAP", scratch.path("outside/bwrap-with-perl"))
-        .output()
-        .expect("halter starts");
-    let mut printed = String::from_utf8_lossy(&run.stdout).into_owned();
-    printed.push_str(&String::from_utf8_lossy(&run.stderr));
-    (printed, run.status.success())
+        .env("HALTER_BWRAP", scratch.path("outside/bwrap-with-perl"));
+    run
+}
+
+/// Whether the program of this test's model runs.
+fn the_program_runs(scratch: &Scratch) -> bool {
+    let found = std::process::Command::new("pgrep")
+        .arg("-f")
+        .arg(format!("^/usr/bin/perl .*{}", socket(scratch).display()))
+        .status();
+    found.expect("pgrep starts").success()
 }
 
 #[test]
@@ -552,11 +572,29 @@ fn a_run_with_a_local_profile_starts_the_model_and_leaves_nothing_running() {
         printed.contains("example-8b 65536 of the maker"),
         "{printed}"
     );
-    let left = std::process::Command::new("pgrep")
-        .arg("-f")
-        .arg(format!("^/usr/bin/perl .*{}", socket(&scratch).display()))
-        .status();
-    assert!(!left.expect("pgrep starts").success());
+    assert!(!the_program_runs(&scratch));
+}
+
+#[test]
+fn a_halter_that_is_killed_leaves_no_model_running_and_the_next_one_starts_it_again() {
+    let scratch = Scratch::new();
+    set_up(&scratch, "slow");
+    let mut halter = prompt_to_run(&scratch, ("", ""), ToolCalls::Work)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("halter starts");
+    // Each look starts a process, so this many take a few seconds.
+    let within = |done: &dyn Fn() -> bool| (0..1_000).any(|_| done());
+    let started = within(&|| the_program_runs(&scratch) && socket(&scratch).exists());
+    halter.kill().expect("it runs");
+    halter.wait().expect("it was killed");
+    assert!(started);
+    assert!(within(&|| !the_program_runs(&scratch)));
+
+    now_does(&scratch, "serve");
+    let (printed, went_well) = run_a_prompt(&scratch, ("", ""), ToolCalls::Work);
+    assert!(went_well, "{printed}");
 }
 
 #[test]

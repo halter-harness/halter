@@ -2,6 +2,7 @@
 //! holds, and every command, resumed ones too, runs inside it.
 
 use std::fs;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 
 use halter_core::boundary::Boundary;
@@ -15,6 +16,7 @@ use serde_json::json;
 
 use crate::model_server::{ModelServer, text, tool_call};
 use crate::scratch::{KEY, Scratch, last_error_line, output};
+use crate::stored_keys::store_a_key_for;
 
 const TASK: &str = "Look around.";
 
@@ -972,5 +974,32 @@ fn after_a_change_of_model_a_command_sees_the_key_of_neither_model() {
         );
         let requests = server.finish();
         assert_eq!(requests[1].body["model"], json!("example-model-2"));
+    }
+}
+
+#[test]
+fn a_command_reaches_neither_the_stored_keys_nor_a_model_that_halter_runs() {
+    for (setting, reaches) in [("outside", true), ("os", false)] {
+        let probe = "cat \"$HOME/.halter/keys\"* | grep -c not-real; \
+                     cd \"$HOME/.halter/llama.cpp/run\" && python3 -c 'import socket; \
+                     socket.socket(socket.AF_UNIX).connect(\"model.sock\"); print(\"connected\")'; \
+                     echo probe-ended";
+        let server = ModelServer::start(vec![
+            tool_call("call_1", "shell", &json!({"command": probe})),
+            text("Done."),
+        ]);
+        let scratch = Scratch::new(&server.base_url);
+        store_a_key_for("http://127.0.0.1:9/v1", &scratch);
+        let runs = scratch.path().join("home/.halter/llama.cpp/run");
+        fs::create_dir_all(&runs).unwrap();
+        let _model = UnixListener::bind(runs.join("model.sock")).unwrap();
+        let run = output(scratch.run(TASK, &["--sandbox", setting]));
+        assert_eq!(run.status.code(), Some(0), "{run:?}");
+
+        let said = &outputs(&scratch)[0];
+        assert!(said.contains("probe-ended"), "{said}");
+        assert_eq!(said.contains("connected"), reaches, "{said}");
+        let keys_read = said.lines().any(|line| line == "1");
+        assert_eq!(keys_read, reaches, "{said}");
     }
 }
