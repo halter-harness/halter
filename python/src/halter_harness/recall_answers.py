@@ -151,9 +151,14 @@ class Answers:
             if not complete and self._spent >= self._cap_usd:
                 stopped = f"the cap of ${self._cap_usd:g} is spent, earlier runs included"
             elif not complete:
-                last = json.dumps(self._failed[-1]) if self._failed else "unknown"
-                stopped = f"{len(self._failed)} calls failed, the last one with {last}"
+                stopped = _told(self._failed)
             return {"complete": complete, "stopped": stopped, "cost_usd": self._spent}
+
+
+def _told(failures: Sequence[Any]) -> str:
+    """How many calls of a run failed, and with what the last one did."""
+    last = f", the last one with {json.dumps(failures[-1])}" if failures else ""
+    return f"failed calls: {len(failures)}{last}"
 
 
 class Spent(Exception):
@@ -378,13 +383,16 @@ def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str)
     good = {name: [] for name in names} | _written(earlier)
     tried = {line["session"] for line in earlier}
     spent = sum(line["cost_usd"] for line in earlier)
+    failures: list[Any] = []
     without, stopped = 0, None
+
+    def lacking() -> list[str]:
+        return [name for name in names if len(good[name]) < DECISIONS_PER_SESSION]
+
     asker = Asker(halter, profile, folder / "with-reasons")
     try:
-        for name in sorted(names, key=lambda name: name in tried):
+        for name in sorted(lacking(), key=lambda name: name in tried):
             for _ in range(MOST_TRIES):
-                if len(good[name]) >= DECISIONS_PER_SESSION or stopped:
-                    break
                 if spent >= cap_usd:
                     stopped = f"the cap of ${cap_usd:g} is spent, earlier runs included"
                     break
@@ -402,18 +410,22 @@ def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str)
                 }
                 with path.open("a") as file:
                     file.write(json.dumps(line, ensure_ascii=False) + "\n")
-                done = sum(len(have) >= DECISIONS_PER_SESSION for have in good.values())
-                so_far = f"{done} of {len(names)} sessions have five questions"
-                print(f"{so_far}, ${spent:.2f} spent", file=sys.stderr, flush=True)
-            without = 0 if len(good[name]) >= DECISIONS_PER_SESSION else without + 1
-            if without == MOST_WITHOUT and not stopped:
-                stopped = f"{without} sessions in a row gave no five good questions"
-            if stopped:
+                so_far = f"{len(names) - len(lacking())} of {len(names)} sessions"
+                print(f"{so_far} have five questions, ${spent:.2f} spent", file=sys.stderr)
+                # The same request right after a failed call would most likely fail again.
+                if reply["failure"]:
+                    failures.append(reply["failure"])
+                    break
+                if name not in lacking():
+                    break
+            without = without + 1 if name in lacking() else 0
+            if stopped or without == MOST_WITHOUT:
                 break
     finally:
         asker.close()
-    complete = all(len(questions) >= DECISIONS_PER_SESSION for questions in good.values())
-    return {"complete": complete, "stopped": stopped, "cost_usd": spent}
+    if lacking() and not stopped:
+        stopped = f"{len(lacking())} sessions have no five good questions, {_told(failures)}"
+    return {"complete": not lacking(), "stopped": stopped, "cost_usd": spent}
 
 
 def _written(lines: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:

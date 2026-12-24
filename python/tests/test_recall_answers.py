@@ -160,7 +160,7 @@ def test_a_run_names_how_its_last_call_failed(
     setup.script({'"notes"': {"failure": {"kind": "refused"}, "text": None}})
     assert setup.main("run") == 1
     stopped = json.loads(capsys.readouterr().out)["stopped"]
-    assert stopped == '2 calls failed, the last one with {"kind": "refused"}'
+    assert stopped == 'failed calls: 2, the last one with {"kind": "refused"}'
 
 
 FAILED = {"failure": {"kind": "timed_out"}, "text": None}
@@ -427,7 +427,7 @@ def test_two_sessions_without_questions_stop_the_writing_and_the_next_run_asks_o
     (setup.folder / "decisions.jsonl").unlink()
     call = {"text": None, "calls": [{"command": "true"}]}
     good = {"text": json.dumps(WRITTEN)}
-    setup.script({"s0": {"text": "no"}, "s1": good, "s2": call, "s3": FAILED})
+    setup.script({"s0": {"text": "no"}, "s1": good, "s2": FAILED, "s3": call})
     assert setup.main("decide") == 1
     shown = capsys.readouterr()
     assert shown.err.splitlines()[2:4] == [
@@ -435,18 +435,38 @@ def test_two_sessions_without_questions_stop_the_writing_and_the_next_run_asks_o
         "1 of 6 sessions have five questions, $4.00 spent",
     ]
     ended = json.loads(shown.out)
-    assert ended["stopped"] == "2 sessions in a row gave no five good questions"
-    assert (ended["complete"], ended["cost_usd"]) == (False, 10.0)
+    assert (ended["complete"], ended["cost_usd"]) == (False, 8.0)
+    assert ended["stopped"] == (
+        "5 sessions have no five good questions, failed calls: 1, "
+        'the last one with {"kind": "timed_out"}'
+    )
     asked = [one["session"] for one in setup.asked()]
-    assert asked == [*["s0"] * 3, "s1", *["s2"] * 3, *["s3"] * 3]
-    assert [decided(setup)[at]["reply"] for at in (0, 4, 7)] == [
+    assert asked == [*["s0"] * 3, "s1", "s2", *["s3"] * 3], "a failed call is not repeated at once"
+    assert [decided(setup)[at]["reply"] for at in (0, 4, 5)] == [
         {"text": "no", "calls": [], "failure": None},
-        {"text": None, "calls": [{"command": "true"}], "failure": None},
         {"text": None, "calls": [], "failure": {"kind": "timed_out"}},
+        {"text": None, "calls": [{"command": "true"}], "failure": None},
     ]
     setup.script({"s": good})
     assert setup.main("decide") == 0
-    assert [one["session"] for one in setup.asked()][10:] == ["s4", "s5", "s0", "s2", "s3"]
+    assert [one["session"] for one in setup.asked()][8:] == ["s4", "s5", "s0", "s2", "s3"]
+
+
+def test_sessions_that_have_their_questions_do_not_hide_failures_in_a_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setup = Setup(tmp_path, sessions=6)
+    (setup.folder / "decisions.jsonl").unlink()
+    good = {"text": json.dumps(WRITTEN)}
+    setup.script({"s": good, "s0": FAILED, "s2": FAILED, "s4": FAILED})
+    assert setup.main("decide") == 1
+    lacking = "3 sessions have no five good questions, failed calls"
+    last = 'the last one with {"kind": "timed_out"}'
+    assert json.loads(capsys.readouterr().out)["stopped"] == f"{lacking}: 3, {last}"
+    assert len(setup.asked()) == 6
+    assert setup.main("decide") == 1
+    assert json.loads(capsys.readouterr().out)["stopped"] == f"{lacking}: 2, {last}"
+    assert [one["session"] for one in setup.asked()][6:] == ["s0", "s2"]
 
 
 def test_writing_questions_stops_at_its_cap_and_goes_on_with_what_is_there(setup: Setup) -> None:
