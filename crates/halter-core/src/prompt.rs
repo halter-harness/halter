@@ -571,15 +571,6 @@ mod tests {
             ("Line for an answer with no text", ANSWERED_WITH_NO_TEXT),
             ("Paragraph about added tools", ADDED_TOOLS_TEXT),
             ("Instructions of an explorer", crate::explorer::INSTRUCTIONS),
-            ("Instructions of the advisor", crate::advisor::INSTRUCTIONS),
-            (
-                "Line for a check that failed twice",
-                crate::advisor::FAILED_TWICE_TEXT,
-            ),
-            (
-                "Refusal of a fourth question to the advisor",
-                crate::advisor::ASKED_TOO_OFTEN,
-            ),
         ];
         texts
             .map(|(name, text)| (name, text.as_bytes().to_vec()))
@@ -605,10 +596,6 @@ mod tests {
             (
                 "Spec of the tool that asks an explorer",
                 bytes(vec![crate::explorer::spec()]),
-            ),
-            (
-                "Spec of the tool that asks the advisor",
-                bytes(vec![crate::advisor::spec()]),
             ),
         ]
     }

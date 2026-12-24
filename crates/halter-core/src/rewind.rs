@@ -6,7 +6,6 @@ mod masked_names;
 pub(crate) mod message;
 mod restoring;
 pub mod session_changes;
-pub(crate) mod work_diff;
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -15,7 +15,6 @@ use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::changed_files::ToSnapshot;
 use crate::checkpoint_store::difference::{SnapshotPair, compare};
 use crate::checkpoint_store::git_program::usable_version;
-use crate::checkpoint_store::ignore_rules::are_ignored;
 use crate::checkpoint_store::names_alike::names_alike;
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{SnapshotProgress, failure, take_snapshot};
@@ -127,12 +126,6 @@ pub enum StoreJob {
         /// The id of the snapshot.
         snapshot: String,
         /// The paths to find others for.
-        paths: Vec<WorkspacePath>,
-    },
-    /// Asks the workspace's ignore rules, as they are now, for paths. The answer says for each one
-    /// whether a rule names it, or is a [`CheckpointFailure`].
-    Ignored {
-        /// The paths.
         paths: Vec<WorkspacePath>,
     },
     /// Reads stored contents by their ids. For each there is a [`ContentsLine`], with the
@@ -261,13 +254,6 @@ pub async fn serve_job(
                 output,
                 &JobLine::Answer(names_alike(&git, &snapshot, &names)),
             )
-        }
-        StoreJob::Ignored { paths: asked } => {
-            let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
-            let answer = WorkspaceGit::new(git, paths.workspace.clone())
-                .map_err(CheckpointFailure::from)
-                .and_then(|git| are_ignored(&git, &asked));
-            write_answer(output, &JobLine::Answer(answer))
         }
         StoreJob::Read { contents } => {
             let git = StoreGit::reading(paths.git.clone(), paths.store.clone());
@@ -459,45 +445,6 @@ mod tests {
         make_store_folder(&paths.store).expect("the scratch folder is writable");
         open(&paths).expect("the store can be made");
         paths
-    }
-
-    #[tokio::test]
-    async fn a_path_is_ignored_by_a_rule_of_any_ignore_file_or_behind_a_link() {
-        let paths = project("ignored-job");
-        let write = |name: &str, text: &str| fs::write(paths.workspace.join(name), text).unwrap();
-        write(".gitignore", "*.env\n/b\n!kept.env\n");
-        write("a/.gitignore", "secret\n");
-        std::os::unix::fs::symlink("a", paths.workspace.join("link")).unwrap();
-        // Whether there is a file at a path makes no difference.
-        let expected = [
-            ("a/0", false),
-            ("x.env", true),
-            ("link/0", true),
-            ("deep/er/x.env", true),
-            ("kept.env", false),
-            ("b/7", true),
-            (":(top)a", false),
-            ("a/secret", true),
-            ("secret", false),
-            ("link", false),
-        ];
-        let job = StoreJob::Ignored {
-            paths: expected
-                .iter()
-                .map(|(path, _)| WorkspacePath::new(*path).unwrap())
-                .collect(),
-        };
-        let mut output = Vec::new();
-        let clock = ManualClock::new(Timestamp::UNIX_EPOCH);
-        let job = serde_json::to_vec(&job).unwrap();
-        let mut job = job.as_slice();
-        let served = serve_job(&paths, &clock, &mut job, &mut output);
-        assert_eq!(served.await, Ok(()));
-        let answer: JobLine<Result<Vec<bool>, CheckpointFailure>> =
-            serde_json::from_slice(&output).unwrap();
-        let ignored: Vec<bool> = expected.iter().map(|(_, ignored)| *ignored).collect();
-        assert_eq!(answer, JobLine::Answer(Ok(ignored)));
-        fs::remove_dir_all(paths.store.parent().unwrap()).unwrap();
     }
 
     #[tokio::test]

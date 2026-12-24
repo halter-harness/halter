@@ -20,9 +20,6 @@ const DESCRIPTION: &str = "Asks a helper a question about the code and returns i
     answer. When you know which file to read, read it yourself. The helper reads the workspace and \
     changes nothing. Several calls in one reply run at the same time, up to four.";
 
-/// What the session's model is told of the question.
-const QUESTION: &str = "Everything the helper has to know. It sees nothing of this conversation.";
-
 /// The most model calls for one question.
 const MAX_TURNS: u32 = 30;
 
@@ -52,7 +49,6 @@ fn helper_tool() -> HelperTool {
     HelperTool {
         name: EXPLORE.to_owned(),
         description: DESCRIPTION.to_owned(),
-        question: QUESTION.to_owned(),
         limit: LIMIT,
     }
 }

@@ -89,7 +89,6 @@ fn explore(profile: Profile, model: impl ModelClient + Send + Sync + 'static) ->
     let tool = HelperTool {
         name: "explore".to_owned(),
         description: "Ask about the code.".to_owned(),
-        question: "Everything it has to know.".to_owned(),
         limit: Duration::from_mins(1),
     };
     tool.asking(helper)

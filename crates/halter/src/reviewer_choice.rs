@@ -122,18 +122,17 @@ pub(crate) fn warn_about_reviewer<M>(reviewer: Option<&Reviewer<M>>, session_mod
     }
 }
 
-/// The key variables a sandboxed command must not see: the session's own, and the keys of the
-/// reviewer and the advisor the policy names, whichever setting the session runs with and whether or
-/// not the advisor is on. A profile that can't be read names no key here; a session set to `review`
-/// then fails to start on the reviewer's, and one with an advisor starts without it.
+/// The key variables a sandboxed command must not see: the session's own, and the key of the
+/// reviewer the policy names, whichever setting the session runs with. A reviewer profile that
+/// can't be read names no key here; a session set to `review` then fails to start on it.
 pub(crate) fn hidden_keys(session_keys: Vec<String>, policy: &Policy) -> Vec<String> {
-    let reviewer = policy.review.as_ref().map(|review| &review.profile);
-    let advisor = policy.advisor.as_ref().map(|advisor| &advisor.profile);
-    let named = reviewer.into_iter().chain(advisor).filter_map(|path| {
-        let text = std::fs::read_to_string(path).ok()?;
-        Profile::from_toml(&text).ok()?.model.api_key_env
-    });
-    session_keys.into_iter().chain(named).collect()
+    let reviewer_key = policy
+        .review
+        .as_ref()
+        .and_then(|review| std::fs::read_to_string(&review.profile).ok())
+        .and_then(|text| Profile::from_toml(&text).ok())
+        .and_then(|profile| profile.model.api_key_env);
+    session_keys.into_iter().chain(reviewer_key).collect()
 }
 
 #[cfg(test)]
@@ -141,7 +140,7 @@ mod tests {
     use halter_core::sandbox_setting::SandboxSetting;
     use std::path::PathBuf;
 
-    use halter_core::policy::{AdvisorSettings, ReviewSettings};
+    use halter_core::policy::ReviewSettings;
 
     use super::*;
     use crate::model_catalog;
@@ -277,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reviewers_and_the_advisors_key_is_hidden_from_commands_whatever_the_setting() {
+    fn the_reviewers_key_is_hidden_from_commands_whatever_the_setting() {
         let path =
             std::env::temp_dir().join(format!("halter-reviewer-{}-keyed.toml", std::process::id()));
         std::fs::write(
@@ -290,17 +289,8 @@ mod tests {
             vec!["EXAMPLE_SESSION_KEY".to_owned()],
             &policy_naming(Some(path.clone())),
         );
-        let advisor = Policy {
-            advisor: Some(AdvisorSettings {
-                profile: path.clone(),
-                enabled: false,
-            }),
-            ..Policy::default()
-        };
-        let hidden_of_the_advisor = hidden_keys(Vec::new(), &advisor);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(hidden, ["EXAMPLE_SESSION_KEY", "EXAMPLE_REVIEWER_KEY"]);
-        assert_eq!(hidden_of_the_advisor, ["EXAMPLE_REVIEWER_KEY"]);
         assert_eq!(
             hidden_keys(vec!["EXAMPLE_SESSION_KEY".to_owned()], &policy_naming(None)),
             ["EXAMPLE_SESSION_KEY"]

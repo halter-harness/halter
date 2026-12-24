@@ -1,7 +1,5 @@
 //! Runs whole sessions with a scripted model, a test clock and the real tools.
 
-#[path = "session/advice.rs"]
-mod advice;
 #[path = "session/checking.rs"]
 mod checking;
 #[path = "session/compacting.rs"]

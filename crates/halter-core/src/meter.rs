@@ -326,7 +326,7 @@ fn apart_row(line: &Line, profile: Option<&Profile>) -> Option<MeterRow> {
 }
 
 /// Every input token of a request: those sent fresh, read from the cache and written to it.
-pub fn tokens_in_request(usage: &Usage) -> u64 {
+fn tokens_in_request(usage: &Usage) -> u64 {
     // The counts come from a provider, so a wild one saturates rather than panics.
     usage
         .input_tokens

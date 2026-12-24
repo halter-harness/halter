@@ -37,8 +37,6 @@ pub(crate) enum SlashCommand {
     Status,
     /// Shows the session's background jobs.
     Jobs,
-    /// Shows the helpers that the session has asked.
-    Helpers,
     /// Shows the places the session can be rewound to.
     Rewind,
     /// Compacts the older turns before the next turn, and has the model keep what this names in its
@@ -176,14 +174,9 @@ static COMMANDS: [Choice; 15] = [
     },
 ];
 
-/// The commands the list shows once a letter of their names is typed. The settings page leads to each
+/// The commands the list shows once a letter of their names is typed. The settings page has each
 /// of them too.
-static TYPED_COMMANDS: [Choice; 5] = [
-    Choice {
-        label: Cow::Borrowed("/helpers"),
-        about: Cow::Borrowed("see the helpers the model asked, and what each one did"),
-        then: Then::Run(SlashCommand::Helpers),
-    },
+static TYPED_COMMANDS: [Choice; 4] = [
     Choice {
         label: Cow::Borrowed("/view"),
         about: Cow::Borrowed("choose how much of each step to show"),

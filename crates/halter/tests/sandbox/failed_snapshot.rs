@@ -24,31 +24,15 @@ pub(crate) const TOKEN: &str = "made-up-token-0123456789";
 /// A store in `folder` that opens and then fails every job, naming a file with `TOKEN` in its
 /// name.
 pub(crate) async fn failing_store(folder: &Path, workspace: PathBuf) -> CheckpointStore {
+    let program = folder.join("snapshots");
     let failed = format!(
         r#"{{"answer":{{"Err":{{"kind":"git_failed","problem":"cannot store {TOKEN}.txt"}}}}}}"#
     );
-    scripted_store(folder, workspace, &format!("*) echo '{failed}';;")).await
-}
-
-/// A store in `folder` that opens and then never ends a job, but for those that `answered` answers,
-/// as arms of a shell's `case` over the job.
-pub(crate) async fn hanging_store(
-    folder: &Path,
-    workspace: PathBuf,
-    answered: &str,
-) -> CheckpointStore {
-    scripted_store(folder, workspace, &format!("{answered} *) exec sleep 60;;")).await
-}
-
-/// A store in `folder` that opens and answers every other job by `arms`, those of a shell's `case`
-/// over the job.
-async fn scripted_store(folder: &Path, workspace: PathBuf, arms: &str) -> CheckpointStore {
-    let program = folder.join("snapshots");
     write_program(
         &program,
         &format!(
             "#!/bin/sh\ncase $(cat) in *'\"job\":\"open\"'*) echo '{{\"answer\":{{\"Ok\":\"2.43.0\"}}}}';; \
-             {arms} esac\n"
+             *) echo '{failed}';; esac\n"
         ),
     );
     let store = folder.join("store");

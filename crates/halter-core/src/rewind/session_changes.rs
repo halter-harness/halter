@@ -13,7 +13,7 @@ use crate::outside_actions::outside_reach;
 use crate::receipt::{FilesUntouched, LeftAlonePath, NotTracked, RewindKind};
 use crate::rewind::differences::{FileDifferences, differences};
 use crate::rewind::masked_names::{masked_reason, masked_receipt};
-use crate::rewind::{PlannedFiles, RewindTo, RewoundSession, by_calls, receipt};
+use crate::rewind::{RewindTo, RewoundSession, by_calls, receipt};
 use crate::rewind_plan::{Include, ends_inside_a_change, latest_snapshot};
 use crate::sandbox::session_sandbox::SessionSandbox;
 use crate::session_checkpoints::CheckpointSetup;
@@ -76,31 +76,7 @@ pub async fn recorded_changes(
     Ok(changes)
 }
 
-/// The rewind that would take back all the session did to files.
-const TO_THE_START: RewindTo = RewindTo {
-    target: 0,
-    kind: RewindKind::Files,
-    include: Include {
-        interrupted: false,
-        job_changes: false,
-    },
-};
-
 impl RewoundSession<'_> {
-    /// The plan of taking back all the session did to files up to the snapshot `now`, which was
-    /// `taken` then, or up to why that one failed. It is none when the session takes no checkpoints.
-    pub(super) async fn plan_to_the_start(
-        self,
-        now: Option<Result<String, CheckpointFailure>>,
-        taken: Timestamp,
-        clock: &impl Clock,
-    ) -> Result<Box<PlannedFiles>, FilesUntouched> {
-        let now = now
-            .ok_or(FilesUntouched::CheckpointsOff)?
-            .map_err(|failure| FilesUntouched::SnapshotFailed { failure })?;
-        self.plan(TO_THE_START, (&now, taken), clock).await
-    }
-
     /// What the session changed up to the snapshot `now`, which was `taken` then, or up to why that
     /// one failed. It is none when the session takes no checkpoints. A file that changed while a command was cut
     /// off has no difference, since anyone may have changed it before the session was resumed.
@@ -120,11 +96,19 @@ impl RewoundSession<'_> {
         taken: Timestamp,
         clock: &impl Clock,
     ) -> Result<SessionChanges, FilesUntouched> {
-        let planned = self.plan_to_the_start(now, taken, clock).await?;
+        let now = now
+            .ok_or(FilesUntouched::CheckpointsOff)?
+            .map_err(|failure| FilesUntouched::SnapshotFailed { failure })?;
+        let to_the_start = RewindTo {
+            target: 0,
+            kind: RewindKind::Files,
+            include: Include::default(),
+        };
+        let planned = self.plan(to_the_start, (&now, taken), clock).await?;
         let files = differences(&planned, self.mask, clock)
             .await
             .map_err(|failure| FilesUntouched::StoreFailed { failure })?;
-        let mut reach = outside_reach(self.lines, TO_THE_START.target, self.workspace);
+        let mut reach = outside_reach(self.lines, to_the_start.target, self.workspace);
         let mut left = receipt(planned.plan, Vec::new());
         left.not_tracked = by_calls(reach.calls, left.not_tracked);
         // Commands can always write to Halter's own folders, so those say nothing here.

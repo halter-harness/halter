@@ -3,7 +3,6 @@
 use std::path::Path;
 
 use crate::event::{CalledServer, Entry, Line};
-use crate::helper_run::HelperRole;
 use crate::outside_actions::outside_reach;
 use crate::tool_findings::never_sent;
 use crate::web_tools::WebTool;
@@ -11,8 +10,8 @@ use crate::web_tools::WebTool;
 /// What a session reached outside the machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftMachine {
-    /// Each command, run of the check, call to a tool and question to the advisor that did, in the
-    /// record's order. One on a branch that a rewind left is here too, since what it sent stays sent.
+    /// Each command, run of the check and call to a tool that did, in the record's order. One on a
+    /// branch that a rewind left is here too, since what it sent stays sent.
     pub calls: Vec<Reaching>,
     /// Whether the record has the hosts of every command and background job. Where Halter's proxy
     /// did not see them, or nobody saw the end, `calls` may lack some.
@@ -43,9 +42,6 @@ pub enum ReachedBy {
     Server(CalledServer),
     /// One of Halter's own web tools.
     Web(WebTool),
-    /// A question to the advisor, with the model that got it. The user's messages, what ran and what
-    /// changed went with it.
-    Advisor(String),
 }
 
 /// What left the machine in the session of `lines`, which works in `workspace`.
@@ -64,31 +60,11 @@ pub(super) fn left_machine(lines: &[Line], workspace: &Path) -> LeftMachine {
     let reached = |call: &Reaching| !call.hosts.is_empty() || !call.credentials.is_empty();
     let mut calls: Vec<Reaching> = commands.filter(reached).collect();
     calls.extend(tool_calls(lines));
-    calls.extend(questions_to_the_advisor(lines));
     calls.sort_by_key(|call| call.seq);
     LeftMachine {
         calls,
         hosts_known: reach.network_known && all_ended,
     }
-}
-
-/// The questions to the advisor. One counts once its helper started, since nobody sees whether its
-/// model got it.
-fn questions_to_the_advisor(lines: &[Line]) -> impl Iterator<Item = Reaching> {
-    lines.iter().filter_map(|line| match &line.entry {
-        Entry::HelperStarted {
-            role: HelperRole::Advisor,
-            model,
-            ..
-        } => Some(Reaching {
-            seq: line.seq,
-            by: ReachedBy::Advisor(model.clone()),
-            hosts: Vec::new(),
-            requests_unnamed: 0,
-            credentials: Vec::new(),
-        }),
-        _ => None,
-    })
 }
 
 /// The calls to MCP servers that reached a host, and the web tools' calls that were sent.

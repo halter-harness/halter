@@ -124,7 +124,7 @@ fn calls_of(
     let known = history.stretches.into_iter().filter_map(|stretch| {
         let between = OtherChanges::Between(stretch.between);
         match stretch.whose {
-            Whose::Session(span) | Whose::Rewind(span) => Some(as_call(between, span)),
+            Whose::Session(span) => Some(as_call(between, span)),
             Whose::CutOff(span) if running == Some(span.began) => {
                 Some(as_call(between, ended(span)))
             }

@@ -5,7 +5,6 @@
 
 pub mod active_path;
 pub mod added_tool;
-pub mod advisor;
 pub mod approval;
 pub mod attached_files;
 pub mod boundary;

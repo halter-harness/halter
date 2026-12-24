@@ -62,7 +62,6 @@ impl Project {
     fn before_an_edit(&self, file: &str) -> String {
         let taken = self.on_copy(&ToSnapshot {
             wanted: vec![path(file)],
-            since_last: Some(Vec::new()),
             ..ToSnapshot::default()
         });
         let taken = taken.expect("the snapshot is taken");
@@ -350,119 +349,6 @@ fn a_change_in_a_folder_not_looked_at_yet_waits_for_its_turn() {
     assert_eq!(project.try_on_copy(&["top"]), Ok(None));
     project.copy_all("one", LATER);
     assert_eq!(project.held(&project.copied("one")), project.on_disk());
-}
-
-/// A project of which the program `one` has not copied the folder `src` yet.
-fn without_src() -> Project {
-    let project = Project::new();
-    for file in ["src/one", "src/two", "top"] {
-        project.write(file, "1");
-    }
-    let mut copy = project.copy("one", GroupSize { files: 1, ..FEW });
-    copy.add_group(&project.on_work(), LATER)
-        .expect("a group is copied");
-    project
-}
-
-/// Where the next snapshot by `program` says that something may have changed unseen, when the
-/// watch told of `since_last` since the one before.
-fn changed_since(
-    project: &Project,
-    since_last: Option<&[&str]>,
-    program: &str,
-) -> Vec<WorkspacePath> {
-    let since_last = since_last.map(|names| names.iter().map(|name| path(name)).collect());
-    let taken = project.on_copy_of(
-        program,
-        &ToSnapshot {
-            since_last,
-            ..ToSnapshot::default()
-        },
-    );
-    let note = project.note(
-        &taken
-            .expect("the snapshot is taken")
-            .expect("the copy has begun"),
-    );
-    note.changed_unknown.places().to_vec()
-}
-
-#[test]
-fn a_snapshot_names_what_changed_where_its_last_one_had_not_looked() {
-    let project = without_src();
-    // Nothing is known of the time before a session's first one.
-    assert_eq!(changed_since(&project, None, "one"), []);
-    let some = ["src/one", "src/two/deep", "top"];
-    let named = [path("src/one"), path("src/two/deep")];
-    assert_eq!(changed_since(&project, Some(&some), "one"), named);
-    assert_eq!(changed_since(&project, Some(&[]), "one"), []);
-    assert_eq!(
-        changed_since(&project, Some(&["src"]), "one"),
-        [path("src")]
-    );
-}
-
-#[test]
-fn more_than_a_thousand_changes_are_named_by_their_folder() {
-    let project = without_src();
-    assert_eq!(changed_since(&project, None, "one"), []);
-    let many: Vec<String> = (0..1_001).map(|number| format!("src/{number}")).collect();
-    let mut many: Vec<&str> = many.iter().map(String::as_str).collect();
-    assert_eq!(changed_since(&project, Some(&many), "one"), [path("src")]);
-    many.pop();
-    assert_eq!(changed_since(&project, Some(&many), "one").len(), 1_000);
-}
-
-#[test]
-fn another_program_names_all_that_the_last_one_did_not_know() {
-    let project = without_src();
-    assert_eq!(changed_since(&project, None, "one"), []);
-    project.copy_all("two", LATER);
-    assert_eq!(changed_since(&project, None, "two"), [path("src")]);
-    // By now everything is known.
-    assert_eq!(changed_since(&project, None, "two"), []);
-}
-
-#[test]
-fn a_snapshot_names_the_other_names_of_what_an_earlier_one_of_another_session_took_in() {
-    let project = Project::new();
-    project.write("src/one", "1");
-    project.write("top", "1");
-    project.link("src/one", "linked");
-    project.copy_all("before", LATER);
-    let mut copy = project.copy("one", GroupSize { files: 1, ..FEW });
-    copy.add_group(&project.on_work(), LATER).unwrap();
-    let since_last = |names: &[&str]| ToSnapshot {
-        since_last: Some(names.iter().map(|name| path(name)).collect()),
-        ..ToSnapshot::default()
-    };
-    let first = project.on_copy(&since_last(&[])).unwrap().unwrap();
-    assert!(project.note(&first).not_known.holds(&path("src/one")));
-    let second = project.on_copy(&since_last(&["linked"])).unwrap().unwrap();
-    assert_eq!(
-        project.note(&second).changed_unknown.places(),
-        [path("src/one")]
-    );
-    // The same change again is told by a snapshot of its own.
-    let third = project.on_copy(&since_last(&["linked"])).unwrap().unwrap();
-    assert_ne!(second, third);
-}
-
-#[test]
-fn a_session_whose_last_snapshot_has_no_readable_note_gets_another_one() {
-    let project = Project::new();
-    project.write("a", "1");
-    project.copy_all("one", LATER);
-    let first = project.try_on_copy(&[]).unwrap().unwrap();
-    let tree = format!("{first}^{{tree}}");
-    let someone = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
-    let commit = ["commit-tree", "-m", "no note", &tree];
-    let made = project.read(&[&someone[..], &commit].concat());
-    let made = String::from_utf8(made).unwrap();
-    let reference = format!("refs/sessions/{SESSION}");
-    project.read(&["update-ref", &reference, made.trim()]);
-    let next = project.try_on_copy(&[]).unwrap().unwrap();
-    assert_eq!(project.held(&next), project.on_disk());
 }
 
 #[test]
