@@ -75,9 +75,9 @@ async fn a_cancel_before_a_compaction_is_written_ends_the_prompt_without_one() {
         )
         .await;
     // The pipe opens once the store reads it.
-    let opened =
-        tokio::task::spawn_blocking(move || fs::OpenOptions::new().write(true).open(pipe).unwrap());
-    let open_pipe = within_3_seconds(opened).await.unwrap();
+    let (opens, opened) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || opens.send(fs::OpenOptions::new().write(true).open(pipe)));
+    let open_pipe = within_3_seconds(opened).await.unwrap().unwrap();
     running.cancel().await;
 
     let (end, lines) = running.end().await;
