@@ -281,6 +281,15 @@ impl Server {
     }
 }
 
+/// Waits until no process of a server holds its `output` any more, which is until each that was
+/// given it is gone. A process that was killed is not gone at once.
+async fn nothing_holds(mut output: BufReader<ChildStdout>) {
+    let mut rest = String::new();
+    within_3_seconds(output.read_to_string(&mut rest))
+        .await
+        .expect("the output is text");
+}
+
 fn shown(path: &Path) -> String {
     format!("'{}'", path.display())
 }
@@ -716,7 +725,7 @@ async fn a_server_that_goes_on_after_its_input_closed_is_killed_with_all_it_star
     let Server {
         running,
         input,
-        mut output,
+        output,
     } = server;
     drop(input);
     let clock = clock();
@@ -727,10 +736,7 @@ async fn a_server_that_goes_on_after_its_input_closed_is_killed_with_all_it_star
         )
     })
     .await;
-    let mut rest = String::new();
-    within_3_seconds(output.read_to_string(&mut rest))
-        .await
-        .expect("the output closes once nothing holds it");
+    nothing_holds(output).await;
 }
 
 #[tokio::test]
