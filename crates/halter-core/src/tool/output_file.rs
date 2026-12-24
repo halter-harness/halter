@@ -120,18 +120,41 @@ impl OutputFolder {
     }
 
     /// Saves `bytes` as `save_file` does, unless the file `name` holds them already. A file of that
-    /// name which holds something else, such as one that was cut off, is replaced.
+    /// name which holds something else, such as one that was cut off, is replaced once the new one is
+    /// whole, so it is still there when this fails.
     pub(crate) fn save_once(&self, name: &str, bytes: &[u8]) -> Result<(), NotSaved> {
         let (path, size) = (self.folder.join(name), bytes.len() as u64);
         if read_unchanged(&path, size, &sha256_hex(bytes)).is_some() {
             return Ok(());
         }
-        if let Err(error) = fs::remove_file(&path)
+        let failed = |error: io::Error| NotSaved::WriteFailed(error.to_string());
+        let old = match fs::symlink_metadata(&path) {
+            Ok(old) => old,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return self.save_file(name, bytes);
+            }
+            Err(error) => return Err(failed(error)),
+        };
+        let new_name = format!("{name}.new");
+        let new = self.folder.join(&new_name);
+        // One that a stopped process left here.
+        if let Err(error) = fs::remove_file(&new)
             && error.kind() != io::ErrorKind::NotFound
         {
-            return Err(NotSaved::WriteFailed(error.to_string()));
+            return Err(failed(error));
         }
-        self.save_file(name, bytes)
+        self.save_file(&new_name, bytes)?;
+        let (gone, moved) = match fs::rename(&new, &path) {
+            Ok(()) if old.is_file() => (old.len(), Ok(())),
+            Ok(()) => (0, Ok(())),
+            Err(error) => {
+                // The next try removes it when this one can't.
+                let _ = fs::remove_file(&new);
+                (size, Err(failed(error)))
+            }
+        };
+        self.used.fetch_sub(gone, Ordering::Relaxed);
+        moved
     }
 
     /// How many more bytes the session may save.

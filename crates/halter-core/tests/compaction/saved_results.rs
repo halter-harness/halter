@@ -283,6 +283,53 @@ fn saving_again_replaces_a_file_that_was_cut_off_and_takes_no_more_room() {
 }
 
 #[test]
+fn a_file_stays_as_it_was_when_what_would_replace_it_has_no_room() {
+    let folder = SessionFolder::new("stays");
+    let mut record = Record::new();
+    let number = record.run("make", 0, &"x".repeat(50));
+    folder.put("2.txt", "the page as it came");
+    assert_eq!(number, 2);
+    let saved = save(&record, &folder.outputs(80), 0);
+    assert_eq!(saved, SavedResults::default());
+    assert_eq!(folder.files(), files(&[("2.txt", "the page as it came")]));
+}
+
+#[test]
+fn a_file_that_is_replaced_no_longer_counts_against_the_sessions_room() {
+    let folder = SessionFolder::new("replaced");
+    let mut record = Record::new();
+    let first = record.run("make", 0, &"x".repeat(38));
+    let second = record.run("make", 0, &"y".repeat(38));
+    folder.put("2.txt", &"z".repeat(50));
+    // What a process that was stopped while it replaced one left behind.
+    folder.put("2.txt.new", "exit");
+    let saved = save(&record, &folder.outputs(105), 0);
+    let whole = SavedResult::Whole;
+    assert_eq!(
+        saved.results,
+        BTreeMap::from([(first, whole), (second, whole)])
+    );
+    let text = |of: &str| format!("exit code 0\n{}", of.repeat(38));
+    assert_eq!(
+        folder.files(),
+        files(&[("2.txt", &text("x")), ("5.txt", &text("y"))])
+    );
+}
+
+#[test]
+fn a_folder_in_the_place_of_a_file_is_left_alone() {
+    let folder = SessionFolder::new("folder");
+    let mut record = Record::new();
+    record.run("make", 0, "ok");
+    let there = folder.0.join("outputs").join("2.txt");
+    fs::create_dir_all(there.join("inside")).expect("the folder can be made");
+    let saved = save(&record, &folder.outputs(ROOM), 0);
+    assert_eq!(saved, SavedResults::default());
+    assert!(there.join("inside").is_dir());
+    assert!(!folder.0.join("outputs").join("2.txt.new").exists());
+}
+
+#[test]
 fn a_short_message_is_a_file_when_the_text_of_one_that_came_with_it_has_no_other() {
     let folder = SessionFolder::new("attached");
     let attached = |text: Option<&str>| {
