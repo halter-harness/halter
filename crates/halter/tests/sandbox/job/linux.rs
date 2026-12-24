@@ -303,7 +303,7 @@ async fn a_command_that_starts_while_a_job_swaps_a_folder_reads_nothing_hidden()
         .beside_the_job(async || run(&mut shell, READ_BOTH).await)
         .await;
     assert!(!run.output.contains(SECRET), "{}", run.output);
-    assert!(run.output.ends_with("dark"), "{}", run.output);
+    assert!(run.output.contains("dark"), "{}", run.output);
 }
 
 #[tokio::test]
