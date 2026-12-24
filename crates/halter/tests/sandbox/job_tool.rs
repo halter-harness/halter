@@ -419,6 +419,42 @@ async fn a_stopped_job_is_gone_when_the_call_returns() {
 }
 
 #[tokio::test]
+async fn the_user_can_stop_a_job_while_the_model_waits_for_it_and_while_no_prompt_runs() {
+    let scratch = Scratch::new();
+    let replies = vec![
+        start_job(LASTING),
+        start_job(LASTING),
+        wait(1),
+        done(),
+        done(),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    open.ask("do it").await;
+    open.let_start(2).await;
+    open.waiting().await;
+    // No job has this number, so nothing comes of it.
+    send(&open.session, Command::StopJob(7)).await;
+    send(&open.session, Command::StopJob(1)).await;
+    assert_eq!(open.end().await, EndReason::Completed);
+    let result = &completed(&scratch)[2];
+    assert!(result.contains("was stopped by the user after"), "{result}");
+
+    send(&open.session, Command::StopJob(2)).await;
+    open.line(|entry| matches!(entry, Entry::JobEnded { .. }))
+        .await;
+    let stopped = JobEnding::StoppedByUser;
+    assert_eq!(endings(&scratch), [(1, stopped.clone()), (2, stopped)]);
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    let request = open.model.requests().pop().unwrap();
+    let line = told(&request)
+        .into_iter()
+        .rfind(|text| text.starts_with("Halter:"));
+    assert!(line.unwrap().contains("job 2 (") && line.unwrap().contains("stopped by the user"));
+    open.close().await;
+}
+
+#[tokio::test]
 async fn a_wait_ends_when_its_text_appears() {
     let scratch = Scratch::new();
     let command = "mkfifo gate; echo up; read -r word < gate; echo ready; exec sleep 1000";

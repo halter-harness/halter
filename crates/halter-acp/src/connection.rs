@@ -30,7 +30,7 @@ use halter_core::clock::Clock;
 use halter_core::event::{EndReason, Entry, Line};
 use halter_core::picture::SavedPicture;
 use halter_core::rewind_targets::unfinished_rewind;
-use halter_core::session::{Command, Event, KeptMessage, OpenSessionHandle};
+use halter_core::session::{Command, Event, KeptMessage, OpenSessionHandle, SessionError};
 use halter_core::session_list::cut_off;
 use halter_core::when_asked::WhenAsked;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -100,6 +100,8 @@ pub struct OpenedSession {
     pub questions: Questions,
     /// Clears away what the session leaves behind. Awaited once it has ended, however it ended.
     pub tidy: BoxFuture<'static, ()>,
+    /// Hears each event of the session, before the editor is told. Dropped once it has ended.
+    pub hears: Box<dyn FnMut(&Event) + Send + Sync>,
 }
 
 /// A skill that the user calls by its name.
@@ -507,6 +509,7 @@ impl Sessions {
             id,
             editor,
             questions: opened.questions,
+            hears: opened.hears,
             prompts,
             folder: opened.folder,
             reads_picture: opened.reads_picture,
@@ -736,6 +739,7 @@ struct Telling {
     id: SessionId,
     editor: ConnectionTo<Client>,
     questions: Questions,
+    hears: Box<dyn FnMut(&Event) + Send + Sync>,
     /// The prompts whose pictures are to be read.
     prompts: Receiver<UnreadPrompt>,
     folder: PathBuf,
@@ -812,6 +816,7 @@ impl Telling {
                 }
             };
             let Some(event) = event else { break };
+            (self.hears)(&event);
             let mut end = None;
             if let Event::Recorded(line) = &event {
                 if let Entry::PromptStarted { .. } | Entry::UserMessage { .. } = &line.entry {
@@ -854,11 +859,7 @@ impl Telling {
         // The prompt is answered before a panic carries on, or the editor would show it as
         // running for good.
         let ended = AssertUnwindSafe(handle.finish()).catch_unwind().await;
-        let problem = match &ended {
-            Ok(Ok(())) => SESSION_ENDED.to_owned(),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => "a bug in Halter ended the session".to_owned(),
-        };
+        let problem = why_ended(&ended);
         // Sending fails once the editor has gone, and then nobody waits for an answer.
         let _ = self
             .session
@@ -1003,6 +1004,15 @@ impl Telling {
         let _ = self
             .editor
             .send_notification(SessionNotification::new(self.id.clone(), update));
+    }
+}
+
+/// What a prompt is answered with once its session has `ended`.
+fn why_ended<P>(ended: &Result<Result<(), SessionError>, P>) -> String {
+    match ended {
+        Ok(Ok(())) => SESSION_ENDED.to_owned(),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => "a bug in Halter ended the session".to_owned(),
     }
 }
 

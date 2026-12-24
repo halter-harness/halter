@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::halter_home::halter_home;
+use crate::keep_awake::KeepAwake;
 use crate::key_test::owner_of;
 use crate::local_run::model_to_test;
 use crate::open_models::{NoOffer, Offer, OpenModels, Wanted};
@@ -274,6 +275,7 @@ impl Download {
         let wanted = model.clone();
         let (begins, tests) = watch::channel(false);
         let task = runtime.spawn(async move {
+            let _awake = KeepAwake::begin();
             models.get(&wanted, &SystemClock, &tell).await?;
             begins.send_replace(true);
             Ok(Came {
