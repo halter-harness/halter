@@ -147,6 +147,22 @@ def test_each_run_of_the_check_goes_on_the_step_after_it():
     assert (ran[1]["exit_code"], ran[1]["output"]) == (2, "1 test failed\n")
 
 
+def test_the_start_and_the_end_of_a_job_go_on_the_step_after_them():
+    lines = read_record(RECORD.with_name("job_record.jsonl"))
+    steps = trace_from_record(lines)["steps"]
+    told = [
+        [(line["type"], line["job"]) for line in step["extra"].get("before_this_step", [])]
+        for step in steps
+        if step["source"] == "agent"
+    ]
+    assert told[:4] == [
+        [],
+        [("job_started", 1), ("job_started", 2)],
+        [("job_ended", 2)],
+        [("job_ended", 1)],
+    ]
+
+
 def test_a_prompt_and_a_message_mid_run_are_user_steps():
     users = steps_by_source("user")
     assert [step["message"] for step in users] == [
