@@ -16,6 +16,7 @@ mod index_update;
 pub mod letter_case;
 mod listing;
 mod names_alike;
+pub mod not_known;
 mod object_reader;
 pub mod repository_state;
 pub mod serve_job;

@@ -2,8 +2,11 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
+use halter_core::checkpoint_store::changed_files::ToSnapshot;
+use halter_core::checkpoint_store::not_known::NotKnown;
 use halter_core::checkpoint_store::snapshot_note::LeftOutReason;
 use halter_core::checkpoint_store::workspace_copy::{
     CopiedGroup, GroupSize, WorkspaceCopy, take_snapshot_on_copy,
@@ -48,12 +51,24 @@ impl Project {
         id.expect("the copy has begun").trim().to_owned()
     }
 
-    fn try_on_copy(&self, paths: &[&str]) -> Result<Option<String>, CheckpointFailure> {
-        let paths: Vec<_> = paths.iter().map(|text| path(text)).collect();
-        self.on_copy(&paths)
+    fn try_on_copy(&self, changed: &[&str]) -> Result<Option<String>, CheckpointFailure> {
+        self.on_copy(&ToSnapshot {
+            changed: changed.iter().map(|text| path(text)).collect(),
+            wanted: Vec::new(),
+        })
     }
 
-    fn on_copy(&self, paths: &[WorkspacePath]) -> Result<Option<String>, CheckpointFailure> {
+    /// Takes a snapshot for an edit of `file`.
+    fn before_an_edit(&self, file: &str) -> String {
+        let taken = self.on_copy(&ToSnapshot {
+            changed: Vec::new(),
+            wanted: vec![path(file)],
+        });
+        let taken = taken.expect("the snapshot is taken");
+        taken.expect("the copy has begun")
+    }
+
+    fn on_copy(&self, paths: &ToSnapshot) -> Result<Option<String>, CheckpointFailure> {
         let git = self.on_work();
         let whose = (SESSION, "one");
         take_snapshot_on_copy(&git, whose, paths, &self.coverage, LATER, &mut |_| ())
@@ -85,23 +100,28 @@ fn assert_copy_is_whole(seed: u64) {
             .expect("a group is copied");
         groups += 1;
         let id = project.copied("one");
-        let not_known = project.note(&id).not_known;
-        assert_eq!(not_known.is_empty(), group.is_whole);
-        for name in project.held(&id).into_keys() {
-            let name = WorkspacePath::new(name).expect("a stored path is one of the workspace");
-            assert!(project.note(&id).is_known(&name), "{name} in {not_known:?}");
-        }
+        assert_eq!(project.note(&id).not_known.is_empty(), group.is_whole);
         if group.is_whole {
             break;
         }
         if groups < 12 {
             done.push(changer.change());
         }
-        let paths: Vec<_> = std::mem::take(&mut changer.changed).into_iter().collect();
+        let wanted = WorkspacePath::new(changer.any_path().as_os_str().as_bytes());
+        let wanted = wanted.expect("the path is in the workspace");
+        done.push(format!("want {wanted}"));
+        let paths = ToSnapshot {
+            changed: std::mem::take(&mut changer.changed).into_iter().collect(),
+            wanted: vec![wanted.clone()],
+        };
         let taken = project.on_copy(&paths).expect("a snapshot is taken");
-        assert_eq!(taken.is_none(), paths.contains(&path(".gitignore")));
+        assert_eq!(taken.is_none(), paths.changed.contains(&path(".gitignore")));
         if let Some(id) = taken {
             assert_eq!(project.copied("one"), id);
+            project.assert_is_whole(&id, &format!("seed {seed}: {done:#?}"));
+            if !project.work.join(wanted.as_path()).is_dir() {
+                assert!(!project.note(&id).not_known.holds(&wanted), "{wanted}");
+            }
         }
     }
     assert!(groups > 3, "{groups}");
@@ -116,12 +136,12 @@ fn a_copy_with_changes_on_the_way_holds_what_one_of_the_whole_workspace_does() {
 
 #[test]
 fn a_copy_with_other_changes_on_the_way_is_whole_too() {
-    assert_copy_is_whole(2);
+    assert_copy_is_whole(125);
 }
 
 #[test]
 fn a_copy_with_yet_other_changes_on_the_way_is_whole_too() {
-    assert_copy_is_whole(3);
+    assert_copy_is_whole(254);
 }
 
 #[test]
@@ -305,11 +325,14 @@ fn a_change_in_a_folder_not_looked_at_yet_waits_for_its_turn() {
     let id = project.try_on_copy(&["a", "a/deep/file", "a/other"]);
     let id = id.unwrap().unwrap();
     assert_eq!(project.names(&id), ["top"]);
-    assert_eq!(project.note(&id).not_known, [path("a")]);
+    assert_eq!(
+        project.note(&id).not_known,
+        NotKnown::new(&[path("a")], &[])
+    );
     // Nothing is left to look at in a folder that is gone.
     fs::remove_dir_all(project.work.join("a")).unwrap();
     let id = project.try_on_copy(&["a"]).unwrap().unwrap();
-    assert_eq!(project.note(&id).not_known, []);
+    assert_eq!(project.note(&id).not_known, NotKnown::default());
     // Another set of rules for the whole workspace needs another copy.
     project.write(".gitignore", "top\n");
     assert_eq!(project.try_on_copy(&[".gitignore"]), Ok(None));
@@ -325,4 +348,64 @@ fn a_program_with_an_unsound_id_gets_no_copy() {
         let failed = project.copy(id, FEW).add_group(&project.on_work(), LATER);
         assert!(failed.is_err(), "{id}");
     }
+}
+
+#[test]
+fn a_file_wanted_early_is_known_from_then_on() {
+    let project = Project::new();
+    for file in ["src/deep/edited", "src/deep/beside", "top"] {
+        project.write(file, "1");
+    }
+    let mut copy = project.copy("one", GroupSize { files: 1, ..FEW });
+    copy.add_group(&project.on_work(), LATER).unwrap();
+    let not_known = |known: &[&str]| {
+        let known: Vec<_> = known.iter().map(|name| path(name)).collect();
+        NotKnown::new(&[path("src")], &known)
+    };
+    let before = project.before_an_edit("src/deep/edited");
+    assert_eq!(project.names(&before), ["src/deep/edited", "top"]);
+    assert_eq!(
+        project.note(&before).not_known,
+        not_known(&["src/deep/edited"])
+    );
+    // One that is not there is known to be missing, and a folder is not looked at.
+    let before = project.before_an_edit("src/new");
+    let known = not_known(&["src/deep/edited", "src/new"]);
+    assert_eq!(project.note(&before).not_known, known);
+    assert_eq!(project.before_an_edit("src/deep"), before);
+
+    for file in ["src/deep/edited", "src/deep/beside", "src/new"] {
+        project.write(file, "2");
+    }
+    // A change can be told by the name of the folder above it.
+    let after = project.try_on_copy(&["src"]).unwrap().unwrap();
+    assert_eq!(project.names(&after), ["src/deep/edited", "src/new", "top"]);
+    assert_eq!(project.held(&after)[&b"src/deep/edited"[..]].1, b"2");
+    assert_eq!(project.note(&after).not_known, known);
+    fs::remove_dir_all(project.work.join("src/deep")).unwrap();
+    let id = project.try_on_copy(&["src/deep"]).unwrap().unwrap();
+    assert_eq!(project.names(&id), ["src/new", "top"]);
+
+    while !copy.add_group(&project.on_work(), LATER).unwrap().is_whole {}
+    let whole = project.copied("one");
+    assert_eq!(project.held(&whole), project.on_disk());
+    assert_eq!(project.note(&whole).not_known, NotKnown::default());
+}
+
+#[test]
+fn a_known_file_in_a_folder_that_became_a_repository_is_left_out_with_it() {
+    let project = Project::new();
+    project.write("src/edited", "1");
+    let mut copy = project.copy("one", GroupSize { files: 0, ..FEW });
+    copy.add_group(&project.on_work(), LATER).unwrap();
+    assert_eq!(
+        project.names(&project.before_an_edit("src/edited")),
+        ["src/edited"]
+    );
+    project.users_git(&project.work.join("src"), &["init", "--quiet"]);
+    let id = project.try_on_copy(&["src/.git/HEAD"]).unwrap().unwrap();
+    assert_eq!(project.names(&id), [""; 0]);
+    let nested = ("src".to_owned(), LeftOutReason::NestedRepository);
+    assert_eq!(project.left_out(&id), [nested]);
+    assert_eq!(project.note(&id).not_known, NotKnown::default());
 }

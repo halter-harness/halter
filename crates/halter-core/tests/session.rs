@@ -1198,6 +1198,41 @@ async fn a_wait_that_would_outlast_the_prompts_time_is_not_started() {
     assert_eq!(model.requests().len(), 1);
 }
 
+#[tokio::test]
+async fn time_the_machine_slept_counts_against_no_limit() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let ready = NamedPipe::new(&scratch, "ready");
+    let model = ScriptedModel::new(vec![
+        Err(ModelFailure::RateLimited {
+            retry_after_ms: Some(1_000),
+        }),
+        reply(
+            StopReason::ToolUse,
+            vec![shell("call_1", &ready.then_sleep())],
+        ),
+        done("never sent"),
+    ]);
+    let short = Limits {
+        max_seconds: 100,
+        ..limits()
+    };
+    let mut running = Running::start(&scratch, short, &clock, model);
+
+    running
+        .line_where(|entry| matches!(entry, Entry::ModelCallFailed { .. }))
+        .await;
+    clock.advance_asleep(Duration::from_hours(8));
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(1))).await;
+    ready.closed().await;
+    // All of the prompt's time but the one second is left to the command.
+    within_3_seconds(clock.advance_through_sleep(Duration::from_secs(99))).await;
+    let ended = running.end().await;
+
+    assert_eq!(ended.end, EndReason::TimeCap);
+    assert_eq!(ended.results()[0].1, ToolStatus::TimedOut);
+}
+
 /// A named pipe a command writes to, so a test can tell when the command got somewhere.
 struct NamedPipe(PathBuf);
 

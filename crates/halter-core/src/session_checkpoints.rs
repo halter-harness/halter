@@ -11,6 +11,7 @@ use tokio::task::JoinSet;
 
 use crate::checkpoint_store::StoreError;
 use crate::checkpoint_store::difference::{Difference, PathChange, SnapshotPair};
+use crate::checkpoint_store::not_known::NotKnown;
 use crate::checkpoint_store::snapshot::SnapshotProgress;
 use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::sorting::SnapshotLimits;
@@ -402,6 +403,16 @@ impl SessionCheckpoints {
             }
         }
         changed
+    }
+
+    /// Where nobody had looked yet when the snapshot `id` was taken, or none when that can't be
+    /// told.
+    ///
+    /// Dropping the future stops the look.
+    pub(crate) async fn not_known(&self, id: &str, clock: &impl Clock) -> Option<NotKnown> {
+        let jobs = self.jobs()?;
+        let notes = jobs.notes(&[id.to_owned()], clock).await.ok()?;
+        Some(notes.into_iter().next()??.not_known)
     }
 
     /// Takes a snapshot as [`Snapshots::take`] does, or returns none when the process takes no
