@@ -1,12 +1,16 @@
 //! How large the next request is, estimated from the record, and which part of it is the largest.
 
+use std::collections::HashSet;
+
 use crate::active_path::active_path;
+use crate::changed_profile::is_same_model;
 use crate::compacted_view::{Covered, compacted_view, is_message};
 use crate::context::{is_complete, opening};
 use crate::event::{Entry, LargestPart, Line, RequestPart};
 use crate::message_file::sent_as_pictures;
 use crate::model::{Provider, Usage};
 use crate::picture_clearing::{cleared_through, pictures_on, results_cleared_through};
+use crate::profile::Profile;
 use crate::tool::ToolSpec;
 
 /// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
@@ -142,26 +146,43 @@ pub(crate) fn bytes_between(path: &[&Line], after_seq: u64, through_seq: u64) ->
 
 /// Which replies go back with their reasoning once older turns have left the view. What comes before
 /// every reply that stays is another then, so no reply of Anthropic's does.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(crate) struct ReasoningSent {
-    /// The newest change of the session's profile. The replies before it can be another model's.
-    profile_changed: u64,
+    /// The `seq` of each reply that another model than the one now gave.
+    of_other_models: HashSet<u64>,
 }
 
 impl ReasoningSent {
     /// In a request right after a compaction.
     pub(crate) fn once_compacted(path: &[&Line]) -> ReasoningSent {
-        let changed = path.iter().rfind(
-            |line| matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some()),
-        );
+        let mut given_under = Vec::new();
+        let mut now = None;
+        for line in path {
+            match &line.entry {
+                Entry::SessionStarted(manifest) => now = Some(&manifest.profile),
+                Entry::SessionChanged(change) => {
+                    now = change.profile.as_ref().map(|new| &new.settings).or(now);
+                }
+                Entry::AssistantMessage { .. } => given_under.push((line.seq, now)),
+                _ => {}
+            }
+        }
+        let is_other = |under: Option<&Profile>| {
+            under
+                .zip(now)
+                .is_some_and(|(under, now)| !is_same_model(under, now))
+        };
         ReasoningSent {
-            profile_changed: changed.map_or(0, |line| line.seq),
+            of_other_models: given_under
+                .into_iter()
+                .filter_map(|(seq, under)| is_other(under).then_some(seq))
+                .collect(),
         }
     }
 
     /// The bytes a line adds to the request. A reply with its reasoning counts by the tokens that the
     /// provider reported for it.
-    pub(crate) fn bytes_of(self, line: &Line) -> u64 {
+    pub(crate) fn bytes_of(&self, line: &Line) -> u64 {
         match &line.entry {
             Entry::AssistantMessage {
                 stop,
@@ -169,7 +190,7 @@ impl ReasoningSent {
                 provider_content,
                 ..
             } if is_complete(*stop)
-                && line.seq > self.profile_changed
+                && !self.of_other_models.contains(&line.seq)
                 && provider_content.provider != Provider::Anthropic =>
             {
                 usage.output_tokens.saturating_mul(BYTES_PER_TOKEN)

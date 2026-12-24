@@ -316,7 +316,7 @@ fn a_reply_that_was_cut_off_is_not_counted_and_takes_the_place_of_no_turn() {
 #[test]
 fn reasoning_that_no_longer_goes_back_is_not_counted_after_a_compaction() {
     let table = json!({"on": true, "limit_tokens": 40_000});
-    let after_a_compaction = |provider: &str, changed: bool| {
+    let after_a_compaction = |provider: &str, models: &[&str]| {
         let mut record = Record::with_profile(Some(128_000), &table);
         record.prompt("Fix the dates.");
         let through = record.turn(5_000, 100, 90_000);
@@ -326,21 +326,28 @@ fn reasoning_that_no_longer_goes_back_is_not_counted_after_a_compaction() {
                 line["provider_content"]["provider"] = json!(provider);
             });
         }
-        if changed {
+        for model in models {
             let first = serde_json::to_value(&record.lines[0]).unwrap();
-            let change = json!({"sha256": "made-up", "settings": first["profile"]});
+            let mut settings = first["profile"].clone();
+            settings["model"]["id"] = json!(model);
+            settings["model"]["effort"] = json!("low");
+            let change = json!({"sha256": "made-up", "settings": settings});
             record.add("session_changed", json!({"profile": change}));
         }
         assert_eq!(compaction(&record).through_seq, through);
         record.compact(through, "Digest 1.", "");
         due_before_turn(&record.lines)
     };
-    assert_eq!(after_a_compaction("anthropic", false), None);
-    assert_eq!(after_a_compaction("openai-compatible", true), None);
-    let Some(Due::TooLarge(Some(largest))) = after_a_compaction("openai-compatible", false) else {
-        panic!("the reply goes back with its reasoning");
-    };
-    assert_eq!((largest.part, largest.tokens), (RequestPart::Reply, 45_000));
+    let (same, other) = ("example-model-1", "example-model-2");
+    assert_eq!(after_a_compaction("anthropic", &[]), None);
+    assert_eq!(after_a_compaction("openai-compatible", &[other]), None);
+    for models in [&[][..], &[same], &[other, same]] {
+        let due = after_a_compaction("openai-compatible", models);
+        let Some(Due::TooLarge(Some(largest))) = due else {
+            panic!("the reply goes back with its reasoning after {models:?}");
+        };
+        assert_eq!((largest.part, largest.tokens), (RequestPart::Reply, 45_000));
+    }
 }
 
 #[test]
