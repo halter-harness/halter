@@ -1,0 +1,49 @@
+
+   ◆ halter   ~/code/dates  on branch main               model deepseek-flash
+
+
+      Add an API key for DeepSeek
+
+      Make a key at platform.deepseek.com/api_keys, then paste it here.
+
+      It takes the place of the key that is saved now.
+
+   ┃   Paste the key
+
+      The key is stored in the macOS Keychain. Commands the model runs can't
+      read it.
+
+      Halter tests the key with one free API request before saving it.
+
+
+
+
+
+      return   test the key and save it
+
+   esc go back without saving            context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+
+
+
+
+
+
+
+

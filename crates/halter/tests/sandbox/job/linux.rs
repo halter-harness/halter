@@ -12,6 +12,7 @@ use halter_core::checkpoint_store::serve_job::StorePaths;
 use halter_core::checkpoint_store::sorting::SnapshotLimits;
 use halter_core::checkpoint_store::store_folder::make_store_folder;
 use halter_core::checkpoint_store::store_jobs::{StoreJobs, StorePlace};
+use halter_core::policy::{PolicyRule, SourcedRule};
 use halter_core::restore_files::{Expected, RestoreStep, StepOutcome};
 use halter_core::sandbox::bubblewrap::Bubblewrap;
 use halter_core::sandbox::file_rules::{FileRules, PolicyPaths, WorkspaceAccess};
@@ -19,7 +20,7 @@ use halter_core::sandbox::session_sandbox::SandboxProgram;
 use halter_core::tool::shell::{Ending, Shell};
 use halter_core::workspace_path::WorkspacePath;
 
-use super::{Gate, LOOK_PAUSE, beside, frozen, job_shell, save_as_new, to_its_end};
+use super::{Gate, LOOK_PAUSE, beside, job_shell, save_as_new, to_its_end};
 use crate::server::Place;
 use crate::support::{SECRET, clock, environment, exit_code, run, write_program};
 
@@ -28,7 +29,8 @@ const LIMITS: SnapshotLimits = SnapshotLimits::DEFAULT;
 /// A home folder with hidden files in it, one below a folder that is not hidden, and links to them.
 fn home_with_keys(place: &Place) {
     for folder in [".cargo/registry", ".config/gh", ".config/editor"] {
-        fs::create_dir_all(place.path("home").join(folder)).unwrap();
+        fs::create_dir_all(place.path("home").join(folder))
+            .expect("the scratch folder is writable");
     }
     for file in [
         ".netrc",
@@ -36,17 +38,17 @@ fn home_with_keys(place: &Place) {
         ".config/gh/hosts.yml",
         ".zsh_history",
     ] {
-        fs::write(place.path("home").join(file), SECRET).unwrap();
+        fs::write(place.path("home").join(file), SECRET).expect("the scratch folder is writable");
     }
     for file in [".cargo/config.toml", ".config/editor/theme"] {
-        fs::write(place.path("home").join(file), "open").unwrap();
+        fs::write(place.path("home").join(file), "open").expect("the scratch folder is writable");
     }
     for (link, target) in [
         ("notes.txt", ".netrc"),
         ("keys", ".ssh"),
         ("cargo", ".cargo"),
     ] {
-        symlink(target, place.path("home").join(link)).unwrap();
+        symlink(target, place.path("home").join(link)).expect("the scratch folder is writable");
     }
 }
 
@@ -109,6 +111,13 @@ async fn a_job_changes_nothing_in_the_home_folder() {
     assert_eq!(own, "written\n");
 }
 
+fn frozen(place: &Place, path: &str) -> Vec<SourcedRule> {
+    vec![SourcedRule {
+        rule: PolicyRule::Frozen(path.into()),
+        from: place.path("home/.halter/policy.toml"),
+    }]
+}
+
 #[tokio::test]
 async fn a_closed_file_that_the_user_replaces_stops_the_job_and_is_named() {
     let mut place = Place::new();
@@ -121,7 +130,9 @@ async fn a_closed_file_that_the_user_replaces_stops_the_job_and_is_named() {
         ("work/later.env", false),
     ] {
         let mut shell = job_shell(&place);
-        let run = to_its_end(&mut shell, "echo ready; sleep 60", async |clock| {
+        // It ignores a polite stop, and the clock never gives it the time for one.
+        let command = "trap '' TERM; echo ready; while :; do :; done";
+        let run = to_its_end(&mut shell, command, async |clock| {
             assert_eq!(place.path(file).exists(), is_there);
             save_as_new(&place.path(file), SECRET);
             clock.advance_through_sleep(LOOK_PAUSE).await;
@@ -131,6 +142,45 @@ async fn a_closed_file_that_the_user_replaces_stops_the_job_and_is_named() {
         let named = format!("something else is at {} now", place.path(file).display());
         assert!(run.output.contains(&named), "{}", run.output);
     }
+}
+
+#[tokio::test]
+async fn a_home_folder_that_is_hidden_or_missing_is_so_for_a_job_too() {
+    let mut place = Place::new();
+    place.policy.hidden = vec![place.path("home")];
+    let diary = place.path("home/diary.txt");
+    let command = format!("cat {} 2>&1; echo there", diary.display());
+    let hidden = run(&mut job_shell(&place), &command).await;
+
+    place.policy.hidden = Vec::new();
+    place.paths.home = place.path("nobody");
+    let missing = run(&mut job_shell(&place), "echo up").await;
+
+    assert!(hidden.output.ends_with("there\n"), "{}", hidden.output);
+    assert!(
+        !hidden.output.contains("the user's own"),
+        "{}",
+        hidden.output
+    );
+    assert_eq!(missing.output, "exit code 0\nup\n");
+}
+
+#[tokio::test]
+async fn a_job_whose_sandbox_fails_to_come_up_says_why() {
+    let mut place = Place::new();
+    let broken = place.path("outside/broken-bwrap");
+    write_program(
+        &broken,
+        "#!/bin/sh\necho 'bwrap: made-up fault' >&2; exit 1\n",
+    );
+    let SandboxProgram::Bubblewrap { program, .. } = &mut place.program else {
+        unreachable!("this is Linux");
+    };
+    *program = broken;
+    // Nothing was put at the missing `.halter`, which is no sign that somebody took it away.
+    let run = run(&mut job_shell(&place), "echo up").await;
+    let why = "bwrap: made-up fault".to_owned();
+    assert_eq!(run.ending, Ending::CouldNotStart(why));
 }
 
 #[tokio::test]
@@ -178,25 +228,26 @@ const SWAP: &str = "mv sub was; mkdir sub; rm -rf sub/config sub/.env; \
 impl Swap {
     fn new() -> Swap {
         let mut place = Place::new();
-        fs::create_dir_all(place.path("work/sub/config")).unwrap();
+        fs::create_dir_all(place.path("work/sub/config")).expect("the scratch folder is writable");
         for (file, text) in [
             ("sub/config/theme", "dark"),
             ("sub/.env", "a hidden value"),
             ("sub/run.sh", "echo hi"),
         ] {
-            fs::write(place.path("work").join(file), text).unwrap();
+            fs::write(place.path("work").join(file), text).expect("the scratch folder is writable");
         }
-        fs::write(place.path("home/.ssh/id_other"), SECRET).unwrap();
+        fs::write(place.path("home/.ssh/id_other"), SECRET)
+            .expect("the scratch folder is writable");
         place.policy.rules = frozen(&place, "sub/config");
         place.policy.hidden = vec![place.path("work/sub/.env")];
         let [go, swapped] = ["go", "swapped"].map(|name| place.path("work").join(name));
         let made = Command::new("mkfifo").args([&go, &swapped]).status();
-        assert!(made.unwrap().success());
+        assert!(made.expect("mkfifo is installed").success());
         Swap { place, go, swapped }
     }
 
     /// What the job runs: it says it is up, waits for the moment, tries the swap and says so.
-    fn job(&self) -> String {
+    fn job() -> String {
         format!(
             "echo ready; read -r _ < go; {{ {SWAP}; }} 2>&1; echo tried; echo > swapped; sleep 60"
         )
@@ -224,7 +275,8 @@ impl Swap {
 
     fn rules(&self) -> FileRules {
         let policy = PolicyPaths::from_policy(&self.place.policy);
-        FileRules::for_session(&self.place.paths, &policy, WorkspaceAccess::Writable).unwrap()
+        FileRules::for_session(&self.place.paths, &policy, WorkspaceAccess::Writable)
+            .expect("the folders are the session's own")
     }
 
     fn shell(&self, bubblewrap: Bubblewrap) -> Shell {
@@ -234,7 +286,7 @@ impl Swap {
     /// Does `work` while the job runs, and checks that the job tried the swap and got nowhere.
     async fn beside_the_job<T>(&self, work: impl AsyncFnOnce() -> T) -> T {
         let mut job = job_shell(&self.place);
-        let (run, done) = beside(&mut job, &self.job(), async |_| work().await).await;
+        let (run, done) = beside(&mut job, &Swap::job(), async |_| work().await).await;
         assert!(run.output.contains("tried"), "{}", run.output);
         assert!(run.output.contains("cannot move 'sub'"), "{}", run.output);
         done

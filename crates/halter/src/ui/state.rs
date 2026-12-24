@@ -46,6 +46,7 @@ use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
 use halter_core::view_tool::{VIEW, asked_for, shown_to_a_person};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool, calls_to, is_first_web_call, search_choice};
+use halter_models::KnownProvider;
 use jiff::{SignedDuration, Timestamp};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -56,11 +57,14 @@ use serde_json::Value;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
+use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
+use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::server_review::ReadServer;
 use crate::skill_commands::SkillCommand;
+use crate::stored_keys::is_key_of;
 use crate::ui::background::Shade;
 use crate::ui::changes_page::ChangesPage;
 use crate::ui::clipboard::Copied;
@@ -347,6 +351,8 @@ pub(crate) enum ModelsAsk {
     Keep,
     /// Open the profile file in the user's editor.
     Edit,
+    /// Test this key with its provider, and store it when it works.
+    TestKey(KeyToAdd, PastedKey),
 }
 
 /// What a key asks of the user's notes about the project.
@@ -519,6 +525,8 @@ pub(crate) struct State {
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
     picked: Option<Box<Picked>>,
+    /// The key that the user pasted, while its provider is asked about it.
+    pub(crate) key_test: Option<KeyTest>,
     /// The model to go on with once the rewind that is under way is done.
     after_the_rewind: Option<Box<Picked>>,
     /// The model that the new session is to go on with, which takes this one's place.
@@ -717,6 +725,7 @@ impl State {
             replaced_by: None,
             joining: BTreeSet::new(),
             picked: None,
+            key_test: None,
             after_the_rewind: None,
             for_new_session: None,
             leaving: false,
@@ -1031,7 +1040,11 @@ impl State {
 
     fn take_line(&mut self, line: Line) {
         if let Entry::Rewound { .. } = line.entry {
-            self.page = None;
+            // The user may be typing a key on the page of models, and the rest of it would land
+            // in the writing area.
+            if !matches!(self.page, Some(Page::Models(_))) {
+                self.page = None;
+            }
             self.rewinding = None;
             self.after_rewind = Some(AfterRewind::default());
             self.picked = self.picked.take().or(self.after_the_rewind.take());
@@ -1700,7 +1713,11 @@ impl State {
             return;
         };
         self.note = None;
-        match page.take_key(code) {
+        let asked = page.take_key(code);
+        if !page.is_testing_a_key() {
+            self.key_test = None;
+        }
+        match asked {
             model_page::Asked::Nothing => {}
             model_page::Asked::Close => self.page = None,
             model_page::Asked::Use(picked) => {
@@ -1712,6 +1729,9 @@ impl State {
             }
             model_page::Asked::Edit => {
                 self.screen_action = Some(ScreenAction::Models(ModelsAsk::Edit));
+            }
+            model_page::Asked::TestKey(of, key) => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::TestKey(of, key)));
             }
             model_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
@@ -1773,6 +1793,58 @@ impl State {
                 self.open_page(Page::Switch(Box::new(page)));
             }
             Err(picked) => self.go_on_with(picked),
+        }
+    }
+
+    /// The page that waits for the answer about a key, or none when something else is shown.
+    fn page_of_the_key_test(&mut self) -> Option<&mut ModelPage> {
+        match &mut self.page {
+            Some(Page::Models(page)) if page.is_testing_a_key() => Some(page),
+            _ => None,
+        }
+    }
+
+    /// Takes in what became of the key for `provider` once it was tested. Returns what to say when
+    /// the page that waited for it is to show that provider's models now.
+    pub(crate) fn take_key_answer(
+        &mut self,
+        provider: &KnownProvider,
+        saved: Result<(), String>,
+    ) -> Option<String> {
+        let said = saved.map(|()| self.key_saved(provider));
+        match (said, self.page_of_the_key_test()) {
+            (Err(why), Some(page)) => page.key_not_saved(why),
+            (Ok(said), Some(_)) => return Some(said),
+            (Ok(said) | Err(said), None) => self.note = Some(said),
+        }
+        None
+    }
+
+    /// Takes in that the user's key for `provider` is stored, and returns what to say of it. A
+    /// session that would get this key opens again with it, since it read the old one when it began.
+    fn key_saved(&mut self, provider: &KnownProvider) -> String {
+        let name = provider.name;
+        let now = profile_now(&self.lines)
+            .filter(|now| owner_of(provider).is_some_and(|owner| is_key_of(&owner, &now.model)));
+        let Some(now) = now else {
+            return format!("The key for {name} is saved.");
+        };
+        if self.picked.is_none() {
+            self.picked = Some(Box::new(Picked {
+                profile: now.clone(),
+                agreed: None,
+                counts: PickedFor::ThisSession,
+                prices: None,
+                window_tokens: None,
+            }));
+        }
+        format!("The key for {name} is saved, and this session uses it from its next prompt on.")
+    }
+
+    /// Goes to the models of the provider called `name` on the page of models.
+    pub(crate) fn show_provider(&mut self, name: &str) {
+        if let Some(Page::Models(page)) = &mut self.page {
+            page.open_provider(name);
         }
     }
 
@@ -2411,6 +2483,7 @@ impl State {
         match code {
             KeyCode::Char('c' | 'd') if control => {
                 self.page = None;
+                self.key_test = None;
                 return true;
             }
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => {
@@ -3486,12 +3559,15 @@ mod tests {
             "the server answered with HTTP status 409 (made-up conflict)"
         );
     }
-    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
+    use crate::model_choices::tests::{
+        made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
+    };
     use crate::ui::sample::{
         changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
     };
     use crate::ui::theme::DARK;
     use halter_core::model::Effort;
+    use halter_models::KNOWN_PROVIDERS;
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent {
@@ -6806,6 +6882,134 @@ mod tests {
             assert_eq!(state.screen_action, None);
             assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
         }
+    }
+
+    #[test]
+    fn a_key_test_belongs_to_its_page() {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        for _ in 0..20 {
+            state.take_key(press(KeyCode::Down));
+        }
+        state.take_key(enter());
+        state.take_key(enter());
+        state.take_paste("made-up-key");
+        assert!(state.page_of_the_key_test().is_none());
+        state.take_key(enter());
+        let asked = state.screen_action.take();
+        let Some(ScreenAction::Models(ModelsAsk::TestKey(of, key))) = asked else {
+            panic!("the key is to be tested: {asked:?}");
+        };
+        assert_eq!((of.provider.name, key.expose()), ("OpenAI", "made-up-key"));
+        assert!(state.page_of_the_key_test().is_some());
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.page_of_the_key_test().is_none());
+    }
+
+    /// The page of models while a pasted key for OpenAI is tested, on a session with DeepSeek.
+    fn testing_a_key() -> State {
+        let mut state = on_a_made_up_model(Vec::new());
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        for _ in 0..20 {
+            state.take_key(press(KeyCode::Down));
+        }
+        state.take_key(enter());
+        state.take_key(enter());
+        state.take_paste("made-up-key");
+        state.take_key(enter());
+        state
+    }
+
+    fn known(name: &str) -> &'static KnownProvider {
+        let mut known = KNOWN_PROVIDERS.iter();
+        known.find(|provider| provider.name == name).unwrap()
+    }
+
+    #[test]
+    fn what_became_of_a_key_is_said_on_its_page_or_in_a_note() {
+        let mut state = testing_a_key();
+        let refused = || Err("It was not saved.".to_owned());
+        assert_eq!(state.take_key_answer(known("OpenAI"), refused()), None);
+        assert_eq!(state.note, None, "the page says it");
+        assert!(state.page_of_the_key_test().is_none());
+
+        let mut state = testing_a_key();
+        let said = Some("The key for OpenAI is saved.".to_owned());
+        assert_eq!(state.take_key_answer(known("OpenAI"), Ok(())), said);
+        state.show_models(made_up_choices(), None);
+        state.show_provider("DeepSeek");
+        assert_eq!(state.due(), None);
+        state.take_key(press(KeyCode::Esc));
+        assert!(
+            matches!(state.page, Some(Page::Models(_))),
+            "all models again"
+        );
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.due(), None);
+        assert_eq!(state.page, None);
+
+        // A question of the session closed the page.
+        assert_eq!(state.take_key_answer(known("OpenAI"), Ok(())), None);
+        assert_eq!(state.note, said);
+        assert_eq!(state.take_key_answer(known("OpenAI"), refused()), None);
+        assert_eq!(state.note.as_deref(), Some("It was not saved."));
+    }
+
+    #[test]
+    fn a_session_that_uses_the_saved_key_opens_again_with_it() {
+        let mut state = on_a_made_up_model(Vec::new());
+        assert_eq!(state.take_key_answer(known("DeepSeek"), Ok(())), None);
+        let note = state.note.clone().unwrap();
+        assert!(note.contains("this session uses it"), "{note}");
+        let Some(Action::ChangeModel(again)) = state.due() else {
+            panic!("the session opens again");
+        };
+        assert_eq!(again.profile, made_up_choices().used[0].profile);
+        assert_eq!(again.counts, PickedFor::ThisSession);
+
+        // A model that waits for the end of the prompt gets the new key too.
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        state.show_models(made_up_choices(), Some("claude"));
+        state.take_key_answer(known("DeepSeek"), Ok(()));
+        state.take_event(prompt_ended(3, "00:01.000"));
+        let Some(Action::ChangeModel(picked)) = state.due() else {
+            panic!("the picked model is still asked for");
+        };
+        assert_eq!(picked.profile.model.id, "claude-example-5");
+    }
+
+    #[test]
+    fn a_rewind_that_ends_leaves_the_page_where_a_key_is_typed() {
+        let mut lines = rewound_lines(20);
+        let rewound = lines.pop().unwrap();
+        let mut state = State::new();
+        for line in lines {
+            state.take_event(Event::Recorded(line));
+        }
+        state.show_models(made_up_choices_with_keys_to_add(), None);
+        state.take_event(Event::Recorded(rewound));
+        assert!(matches!(state.page, Some(Page::Models(_))));
+    }
+
+    #[test]
+    fn a_key_test_goes_on_until_the_user_goes_back() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let test = || KeyTest::that_never_ends(runtime.handle());
+        let mut state = testing_a_key();
+        state.key_test = Some(test());
+        state.take_key(press(KeyCode::Up));
+        assert!(state.key_test.is_some());
+        state.take_key(press(KeyCode::Esc));
+        assert!(state.key_test.is_none());
+
+        let mut state = testing_a_key();
+        state.key_test = Some(test());
+        let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        state.take_key(control_c);
+        assert_eq!(state.page, None);
+        assert!(state.key_test.is_none());
     }
 
     #[test]

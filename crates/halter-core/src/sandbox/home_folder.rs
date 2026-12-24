@@ -34,10 +34,11 @@ pub(super) struct HomeFolder {
 ///
 /// A hidden path inside a folder that a rule shows, such as the workspace, is not left out: that
 /// folder comes in whole. There is none at all, and nothing is left out, when such a folder is the
-/// home folder or lies around it, when the home folder is `/` as in some containers, and when it
-/// has too many entries.
+/// home folder or lies around it, when the home folder is hidden itself or missing, when it is `/`
+/// as in some containers, and when it has too many entries.
 ///
-/// A folder that can't be listed comes out empty.
+/// A folder that can't be listed comes out empty. An entry that can't be looked at, such as a
+/// network disk that has gone away, is left out.
 pub(super) fn without_hidden(home: &Path, rules: &FileRules) -> Option<HomeFolder> {
     let shown: Vec<&Path> = rules
         .all_writable()
@@ -47,7 +48,9 @@ pub(super) fn without_hidden(home: &Path, rules: &FileRules) -> Option<HomeFolde
     let covers_another = MADE_ANEW
         .iter()
         .any(|made| Path::new(made).starts_with(home));
-    if covers_another || shown.iter().any(|folder| home.starts_with(folder)) {
+    let is_hidden = rules.hidden.iter().any(|path| home.starts_with(path));
+    let is_shown = shown.iter().any(|folder| home.starts_with(folder));
+    if covers_another || is_hidden || is_shown || !home.is_dir() {
         return None;
     }
     let mut folder = HomeFolder {
@@ -83,16 +86,16 @@ impl HomeFolder {
                 self.put_together(&path, entries_left)?;
                 continue;
             }
-            let source = fs::read_link(&path).ok();
-            let flag = if source.is_some() {
-                "--symlink"
-            } else {
-                // One that goes away before the sandbox starts is no reason not to start.
-                "--ro-bind-try"
-            };
-            let source = source.unwrap_or_else(|| path.clone());
-            self.arguments
-                .extend([flag.into(), source.into(), path.into()]);
+            if let Ok(target) = fs::read_link(&path) {
+                self.arguments
+                    .extend(["--symlink".into(), target.into(), path.into()]);
+            } else if fs::metadata(&path).is_ok() {
+                // One that goes away before the sandbox starts is no reason not to start. One that
+                // is there and can't be looked at would be.
+                let entry = path.into_os_string();
+                self.arguments
+                    .extend(["--ro-bind-try".into(), entry.clone(), entry]);
+            }
         }
         Some(())
     }
@@ -227,9 +230,15 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_is_missing_comes_out_empty() {
-        let home = Scratch::new("missing");
-        let folder = without_hidden(&home.0.join("nobody"), &home.hiding(&[])).unwrap();
-        assert_eq!(folder.arguments.len(), 2);
+    fn a_home_folder_that_is_hidden_or_missing_is_left_to_the_other_mounts() {
+        let home = Scratch::new("hidden");
+        fs::create_dir(home.0.join("me")).unwrap();
+        for hidden in ["me", ""] {
+            let rules = home.hiding(&["me/.ssh", hidden]);
+            assert_eq!(without_hidden(&home.0.join("me"), &rules), None);
+        }
+        let rules = home.hiding(&["me/.ssh"]);
+        assert!(without_hidden(&home.0.join("me"), &rules).is_some());
+        assert_eq!(without_hidden(&home.0.join("nobody"), &rules), None);
     }
 }

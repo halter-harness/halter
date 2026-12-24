@@ -45,7 +45,9 @@ cargo run -- --version          # prints: halter 0.0.1 (commit <the commit it wa
 
 ## Run it
 
-A profile names the model and the variable that holds its key:
+Type `halter` in a project. The first time, Halter looks for API keys in your environment variables and for model servers on your machine, shows the models it can use and asks which one to start with. Without a key you can paste one there. It writes your choice to `~/.halter/profile.toml`, and `/model` changes it later.
+
+You can also write a profile yourself. It names the model and the variable that holds its key:
 
 ```toml
 schema_version = 1
@@ -85,6 +87,8 @@ When the session has a conversation, Halter asks what becomes of it. You can kee
 Halter closes the session and opens it again with the new model, under the same id. Reasoning that belongs to the old model is left out. Each call is priced with the model that made it, and a rewind keeps the new model. When the model can't be used, for example because its key is missing or the session has a cost cap and the model has no known price, Halter says why and the session stays as it was.
 
 A model server that runs on your machine stands on the page too: Ollama, LM Studio, llama.cpp, vLLM or Docker Model Runner on its usual port, or on the ports in `HALTER_MODEL_PORTS`, such as `8000,11500`. Its list says which models Halter can work with and why not the others. A model needs tool calling and a context window of at least 32K. Ollama and LM Studio often set a smaller one than the model allows, so raise it there. Any program can answer on such a port, so Halter asks before the first conversation goes to one and remembers your yes for that address. It asks each time about a model that Ollama runs in its cloud, and never makes one the model of new sessions.
+
+`Add an API key` on the page takes a key for one of 16 providers. You paste it, Halter tests it with one free request to that provider, and saves it only when the provider takes it: in the macOS Keychain, or on Linux in `~/.halter/keys.json`, which only you can read. The key never shows on the screen or in the session record, and commands can't read it. An environment variable such as `OPENAI_API_KEY` comes before a saved key. With `--sandbox outside` Halter saves no key, since a command could read it there.
 
 From hosted providers the page shows only models with tool calling, since Halter needs it. `w` shows what Halter looked at: your environment variables, the keys Halter stored and those ports. Nothing it finds leaves your machine. `~/.halter/models.toml` holds which models you used last, and never a key.
 

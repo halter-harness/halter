@@ -152,7 +152,7 @@ pub enum Ending {
     Abandoned(String),
     /// Something else is at this path than when the command started, so its sandbox may no longer
     /// close it, and the command was stopped. It could have read or written what is there for up
-    /// to a second.
+    /// to a second, and on a Mac for the 2 seconds more that a command has to stop in.
     ClosedFileOpened(PathBuf),
 }
 
@@ -450,7 +450,8 @@ impl Shell {
     /// - In a sandbox, nothing starts while the workspace holds `HEAD` with `objects` or
     ///   `commondir`, as a bare Git repository does; the run ends as could not start.
     /// - A shell for a job looks once a second whether the paths its sandbox closes are still
-    ///   closed, and stops the command in the same way when one may be open.
+    ///   closed, and stops the command when one may be open: with SIGKILL at once on Linux, and
+    ///   as at a limit on macOS.
     /// - After bash exits on its own, the watchdog is stopped, so a job the command started with
     ///   `&` keeps running, and the output is read for at most `DRAIN` more.
     /// - Dropping the future kills the command's group at once. The watchdog then kills the
@@ -485,7 +486,9 @@ impl Shell {
                 () = cancel => Ending::Cancelled,
             }
         };
-        let (ending, duration) = self.launch(command, clock, stop, &mut output).await;
+        // On the heap, so the future that holds it stays small.
+        let launched = Box::pin(self.launch(command, clock, stop, &mut output));
+        let (ending, duration) = launched.await;
         let CommandOutput { mut cap, mut live } = output;
         cap.end(&mut live);
         let capped = cap.finish();
@@ -623,7 +626,8 @@ impl Shell {
             stop.await;
             Ending::Cancelled
         };
-        let (ending, ran) = self.launch(command, clock, stop, output).await;
+        // On the heap, so the future that holds it stays small.
+        let (ending, ran) = Box::pin(self.launch(command, clock, stop, output)).await;
         JobRun {
             ending,
             ran,

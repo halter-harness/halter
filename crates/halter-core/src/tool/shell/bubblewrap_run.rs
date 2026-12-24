@@ -44,6 +44,8 @@ struct Sandbox {
     bubblewrap: Child,
     // Only the halter binary inside writes it.
     status: Receiver,
+    /// What was read from `status` while the command ran.
+    reported: Vec<u8>,
     // bubblewrap's standard error. A command can write to it too, so it is read only when the
     // command never started.
     messages: Receiver,
@@ -163,6 +165,7 @@ pub(super) fn start(
         sandbox: Sandbox {
             bubblewrap: child,
             status,
+            reported: Vec::new(),
             messages,
             info,
             stop: Some(stop),
@@ -185,8 +188,13 @@ impl Running {
         let ending = {
             let mut read = pin!(read_into(&mut self.output, output));
             let stopped = {
-                let status = &self.sandbox.status;
-                let mut stop = pin!(stopped_by(stop, opened(closed, status, clock)));
+                let Sandbox {
+                    bubblewrap,
+                    status,
+                    reported,
+                    ..
+                } = &mut self.sandbox;
+                let mut stop = pin!(stopped_by(stop, opened(closed, status, reported, clock)));
                 loop {
                     // Biased for the same reasons as a plain command: an end that came with the
                     // limit counts as an end, and a busy output cannot hide the limit.
@@ -200,6 +208,11 @@ impl Running {
             };
             let ending = match stopped {
                 Err(status) => self.sandbox.ending(status, clock).await,
+                // The command could read what is open now for as long as it may tidy up.
+                Ok(ending @ Ending::ClosedFileOpened(_)) => {
+                    self.sandbox.kill().await;
+                    ending
+                }
                 Ok(ending) => {
                     self.sandbox.stop(clock).await;
                     ending
@@ -218,19 +231,22 @@ impl Running {
 
 /// The first path that `closed` had closed and that may be open. None is looked for without it.
 ///
-/// It waits for the first line on `status`, which comes once every mount is in place. Until then
-/// the empty files that close missing paths are not there.
+/// It waits for the first line on `status`, which comes once every mount is in place, and keeps it
+/// in `reported`. Until then the empty files that close missing paths are not there.
 async fn opened(
     closed: Option<&BubblewrapStart>,
-    status: &Receiver,
+    status: &mut Receiver,
+    reported: &mut Vec<u8>,
     clock: &impl Clock,
 ) -> PathBuf {
     let Some(closed) = closed else {
         return pending().await;
     };
-    // A failure means that the sandbox is about to end.
-    let _ = status.readable().await;
-    first_opened(|| closed.first_opened(), clock).await
+    match status.read_buf(reported).await {
+        Ok(1..) => first_opened(|| closed.first_opened(), clock).await,
+        // The sandbox never came up, and how it ended says why.
+        Ok(0) | Err(_) => pending().await,
+    }
 }
 
 impl Sandbox {
@@ -247,7 +263,9 @@ impl Sandbox {
                 "the sandbox ended without saying how the command ended ({status})"
             ))
         };
-        match EntryReport::read(&read_all(&mut self.status, clock).await) {
+        let mut report = String::from_utf8_lossy(&self.reported).into_owned();
+        report.push_str(&read_all(&mut self.status, clock).await);
+        match EntryReport::read(&report) {
             EntryReport::Ended(EntryStatus::Exited(code)) => Ending::Exited(code),
             EntryReport::Ended(EntryStatus::Signalled(signal)) => Ending::Signalled(signal),
             EntryReport::Failed(reason) => Ending::CouldNotStart(reason),
@@ -271,6 +289,11 @@ impl Sandbox {
             _ = self.bubblewrap.wait() => {}
             () = clock.sleep(GRACE) => {}
         }
+        self.kill().await;
+    }
+
+    /// Kills bubblewrap and with it everything inside, and returns once it has exited.
+    async fn kill(&mut self) {
         // A kill to bubblewrap ends everything inside. It fails only when bubblewrap has
         // already been reaped, and then there is nothing left to kill.
         let _ = self.bubblewrap.start_kill();

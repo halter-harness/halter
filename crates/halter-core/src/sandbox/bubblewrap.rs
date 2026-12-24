@@ -14,7 +14,8 @@ use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::sandbox::home_folder::{HomeFolder, without_hidden};
 use crate::sandbox::stand_in::{
-    HeldStandIns, StandInLock, is_left_stand_in, open_parent_to_owner, remove_stand_in,
+    HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, open_parent_to_owner,
+    remove_stand_in,
 };
 use crate::tool::edit_step::EDIT_MODE;
 
@@ -452,6 +453,17 @@ impl Bubblewrap {
             .as_ref()
             .and_then(|home| without_hidden(home, &self.rules))
             .unwrap_or_default();
+        let git = self.rules.workspace.join(".git");
+        let closes_git = self.rules.protected.contains(&git);
+        let made_git = (closes_git && !git.exists()).then_some(git);
+        let held = match held {
+            Some(held) => Some(held.list(made_git.as_slice()).map_err(cannot_lock)?),
+            None => None,
+        };
+        if let Some(git) = &made_git {
+            make_git_folder(git)
+                .map_err(|error| format!("{} cannot be made: {error}", git.display()))?;
+        }
         let mut mounts = mounts(&self.rules);
         mounts.retain(|mount| !home.left_out.iter().any(|path| path == mount.path()));
         let still_there: Vec<PathBuf> = self
@@ -467,6 +479,7 @@ impl Bubblewrap {
                 Mount::Blocked(path) => Some(path.clone()),
                 _ => None,
             })
+            .chain(made_git)
             .collect();
         let undone = mounts
             .iter()
