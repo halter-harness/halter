@@ -114,12 +114,15 @@ async fn a_cancel_while_halter_looks_for_the_ports_starts_nothing() {
     kill(inside, Signal::SIGCONT).expect("it is still there");
     open.close().await;
     assert!(!scratch.0.join("work/ran").exists());
-    let looked = &completed(&scratch)[1];
+    let results = results(&scratch);
+    let statuses: Vec<_> = results.iter().map(|(status, _)| *status).collect();
+    let (ran, not_run) = (ToolStatus::Completed, ToolStatus::NotRun);
+    assert_eq!(statuses, [ran, not_run, not_run, ran]);
     let unknown = format!(
         "exit code 1\n(no output)\nHalter couldn't find out who listens on port {port}, so what \
          started here can't reach it. If it has to, stop it when it still runs and start it once more."
     );
-    assert_eq!(*looked, unknown);
+    assert_eq!(results[3].1, unknown);
 }
 
 #[tokio::test]
