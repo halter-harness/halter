@@ -29,7 +29,7 @@ use crate::support::within_3_seconds;
 
 mod killed;
 mod pause;
-mod ports;
+pub(crate) mod ports;
 mod rewind;
 
 use self::killed::kill_before_an_end;
