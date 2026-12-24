@@ -59,7 +59,7 @@ use crate::server_review::{ReadServer, Started};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
-use crate::stored_keys::stored_keys;
+use crate::stored_keys::{key_for, stored_keys};
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -402,6 +402,10 @@ fn do_with_models(
         }
         ModelsAsk::LookAgain => {
             let in_force = in_force_now(state, facts, handover);
+            if key_came(&in_force, state) {
+                state.takes_new_key();
+                return Ok(None);
+            }
             let why = why_this_one_waits(in_force.only_local, &in_force, state);
             return Ok(state.looked_again(why));
         }
@@ -443,6 +447,11 @@ fn find_models(
         return;
     }
     let in_force = in_force_now(state, facts, handover);
+    if key_came(&in_force, state) {
+        state.takes_new_key();
+    } else if state.holds_prompts() {
+        state.still_held(why_this_one_waits(in_force.only_local, &in_force, state));
+    }
     let (choices, problem) = models_here(
         &handover.runtime,
         state.lines(),
@@ -1256,14 +1265,24 @@ fn why_this_one_waits(
     in_force: &InForce,
     state: &State,
 ) -> Option<HeldPrompts> {
-    let no_key = in_force.no_key.as_deref();
+    if let Some(key) = &in_force.no_key {
+        return Some(HeldPrompts::NoKey(key.clone()));
+    }
     match profile_now(state.lines()) {
-        Some(now) => HeldPrompts::of(&now.model, no_key, only_local),
+        Some(now) => HeldPrompts::of(&now.model, None, only_local),
         // The session's first line comes a moment after its screen does.
         None => only_local.is_on().then(|| HeldPrompts::NotLocal {
             why: "the session is still starting".to_owned(),
         }),
     }
+}
+
+/// Whether the key that the session had to open without is there by now, as when another Halter
+/// saved it.
+fn key_came(in_force: &InForce, state: &State) -> bool {
+    in_force.no_key.is_some()
+        && profile_now(state.lines())
+            .is_some_and(|now| key_for(&now.model, stored_keys(in_force.sandbox).as_ref()).is_ok())
 }
 
 /// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
@@ -1480,6 +1499,9 @@ mod tests {
     use super::*;
     use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
+    use crate::model_choices::tests::made_up_choices;
+    use crate::stored_keys::MissingKey;
+    use crate::ui::sample::changed_to;
     use crate::ui::sample::{prompt_started, reply, session_started, turn_started};
     use crate::ui::settings_page::tests::in_force;
 
@@ -1836,25 +1858,64 @@ mod tests {
         );
     }
 
+    fn missing_key(can_be_added: bool) -> MissingKey {
+        MissingKey {
+            model: "example-1".to_owned(),
+            variable: "MADE_UP".to_owned(),
+            why: "the profile's key variable MADE_UP is not set".to_owned(),
+            can_be_added,
+        }
+    }
+
     #[test]
     fn a_session_without_its_key_takes_no_prompt_and_says_what_helps() {
+        let mut session = in_force();
+        for (can_be_added, note, page) in [
+            (
+                true,
+                "example-1 has no key. /model adds one or picks another.",
+                "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Add a \
+                 key or pick another model.",
+            ),
+            (
+                false,
+                "example-1 has no key. /model picks another model.",
+                "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Pick \
+                 another model, or set MADE_UP and start Halter again.",
+            ),
+        ] {
+            session.no_key = Some(missing_key(can_be_added));
+            // Also before the session's first line is here.
+            let held = why_this_one_waits(OnlyLocal::default(), &session, &State::new()).unwrap();
+            assert_eq!(held.note(), note);
+            assert_eq!(held.on_the_page(), page);
+        }
+        session.no_key = None;
         let mut state = State::new();
         state.take_event(session_started());
-        let mut session = in_force();
-        session.no_key = Some("the profile's key variable MADE_UP is not set".to_owned());
-        let held = why_this_one_waits(OnlyLocal::default(), &session, &state).unwrap();
-        let note = held.note();
-        assert!(
-            note.ends_with(" has no key. /model adds one or picks another."),
-            "{note}"
-        );
-        let says = "Nothing can be sent yet: the profile's key variable MADE_UP is not set. Add a \
-                    key or pick another model.";
-        assert_eq!(held.on_the_page(), says);
-        session.no_key = None;
         assert_eq!(
             why_this_one_waits(OnlyLocal::default(), &session, &state),
             None
         );
+    }
+
+    #[test]
+    fn a_key_came_only_to_a_session_that_opened_without_it() {
+        let state = |variable: &str| {
+            let mut state = State::new();
+            state.take_event(session_started());
+            let mut profile = made_up_choices().used[0].profile.clone();
+            profile.model.api_key_env = Some(variable.to_owned());
+            state.take_event(changed_to(1, "00:00.000", &profile));
+            state
+        };
+        let mut session = in_force();
+        session.sandbox = SandboxSetting::Outside;
+        // Every process of a test has this one.
+        assert!(!key_came(&session, &state("PATH")));
+        session.no_key = Some(missing_key(true));
+        assert!(key_came(&session, &state("PATH")));
+        assert!(!key_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
+        assert!(!key_came(&session, &State::new()));
     }
 }

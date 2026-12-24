@@ -1,13 +1,47 @@
 //! Which API key a model gets: the one in the environment, else the one the user stored.
 
+use std::fmt;
+
 use halter_core::key_address::KeyAddress;
 use halter_core::key_store::{KeyOwner, KeyStore, places_with_keys};
 use halter_core::model::Provider;
 use halter_core::profile::ModelSettings;
 use halter_core::sandbox_setting::SandboxSetting;
-use halter_models::{ANTHROPIC_BASE_URL, OPENAI_BASE_URL};
+use halter_models::{ANTHROPIC_BASE_URL, KNOWN_PROVIDERS, OPENAI_BASE_URL};
 
 use crate::halter_home::halter_home;
+use crate::key_test::owner_of;
+
+/// Why a model does not get its key. Shown, it is the end of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoKey {
+    /// There is none.
+    Missing(MissingKey),
+    /// There may be one, but it can't be read, for this reason.
+    Unreadable(String),
+}
+
+impl fmt::Display for NoKey {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoKey::Missing(key) => out.write_str(&key.why),
+            NoKey::Unreadable(why) => out.write_str(why),
+        }
+    }
+}
+
+/// The key that a model names and that is nowhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MissingKey {
+    /// The model's id.
+    pub(crate) model: String,
+    /// The environment variable its profile names.
+    pub(crate) variable: String,
+    /// Where it was looked for, as the end of a sentence.
+    pub(crate) why: String,
+    /// Whether the page of models has a row where the user can add it.
+    pub(crate) can_be_added: bool,
+}
 
 /// The stored keys a session in `setting` may use, or none in the `outside` setting. There,
 /// commands have the same rights as Halter and could read what it stores.
@@ -27,7 +61,7 @@ pub(crate) fn stored_keys(setting: SandboxSetting) -> Option<KeyStore> {
 pub(crate) fn key_for(
     model: &ModelSettings,
     stored: Option<&KeyStore>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, NoKey> {
     let Some(name) = &model.api_key_env else {
         return Ok(None);
     };
@@ -36,26 +70,56 @@ pub(crate) fn key_for(
         Ok(key) if !key.is_empty() => return Ok(Some(key)),
         Ok(_) | Err(std::env::VarError::NotPresent) => {}
         Err(std::env::VarError::NotUnicode(_)) => {
-            return Err(format!(
+            return Err(NoKey::Unreadable(format!(
                 "the profile's key variable {name} is not valid UTF-8"
-            ));
+            )));
         }
     }
+    let missing = |why: String, can_be_added: bool| {
+        NoKey::Missing(MissingKey {
+            model: model.id.clone(),
+            variable: name.clone(),
+            why,
+            can_be_added,
+        })
+    };
     let not_set = format!("the profile's key variable {name} is not set");
     let (Some(stored), Some(address)) = (stored, address(model)) else {
-        return Err(not_set);
+        return Err(missing(not_set, false));
     };
-    match stored.key_of(&KeyOwner::Address(address.clone())) {
+    let owner = KeyOwner::Address(address.clone());
+    match stored.key_of(&owner) {
         Ok(Some(key)) => Ok(Some(key.expose().to_owned())),
-        Ok(None) => Err(format!("{not_set}, and no key is stored for {address}")),
-        Err(error) => Err(format!("{not_set}, and {error}")),
+        Ok(None) => Err(missing(
+            format!("{not_set}, and no key is stored for {address}"),
+            can_be_added(&owner),
+        )),
+        Err(error) => Err(NoKey::Unreadable(format!("{not_set}, and {error}"))),
     }
+}
+
+/// Whether the page of models takes a key for `owner`: a provider Halter knows, none of whose own
+/// variables is set.
+fn can_be_added(owner: &KeyOwner) -> bool {
+    KNOWN_PROVIDERS.iter().any(|provider| {
+        owner_of(provider).as_ref() == Some(owner)
+            && !provider.key_names.iter().any(|name| is_set(name))
+    })
+}
+
+/// Whether the environment has a value for the variable `name`. An empty one counts as unset.
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+}
+
+/// The environment variable that the key of `model` comes from, when it comes from one.
+pub(crate) fn variable_with_key(model: &ModelSettings) -> Option<&str> {
+    model.api_key_env.as_deref().filter(|name| is_set(name))
 }
 
 /// Whether a key stored for `owner` is the one that `model` gets, since no variable has one.
 pub(crate) fn is_key_of(owner: &KeyOwner, model: &ModelSettings) -> bool {
-    let variable = model.api_key_env.as_ref();
-    variable.is_some_and(|name| std::env::var_os(name).is_none_or(|key| key.is_empty()))
+    model.api_key_env.as_ref().is_some_and(|name| !is_set(name))
         && address(model).is_some_and(|address| KeyOwner::Address(address) == *owner)
 }
 

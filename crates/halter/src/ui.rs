@@ -672,7 +672,7 @@ fn ready_again(
     );
     in_force.hooks = session_hooks(&setup.hooks);
     in_force.reviewer = settings_of(reviewer.as_ref());
-    in_force.no_key = model.why_missing().map(str::to_owned);
+    in_force.no_key = model.missing_key().cloned();
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
@@ -705,7 +705,7 @@ fn ready_again(
     )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
-    let held = HeldPrompts::of(&settings, model.why_missing(), setup.policy.only_local);
+    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -869,7 +869,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .collect(),
             hooks: session_hooks(&setup.hooks),
             reviewer: settings_of(reviewer.as_ref()),
-            no_key: model.why_missing().map(str::to_owned),
+            no_key: model.missing_key().cloned(),
             ..in_force(
                 args,
                 &setup.workspace,
@@ -896,7 +896,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
-    let held = HeldPrompts::of(&settings, model.why_missing(), setup.policy.only_local);
+    let held = HeldPrompts::of(&settings, model.missing_key(), setup.policy.only_local);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -975,6 +975,25 @@ fn more_for(
         let flag = args.when_asked;
         additions::check(&additions, &sessions_folder, &session_id, &granted, flag)?;
         Ok(Ready::Same(Anew::WithMore(additions)))
+    })
+}
+
+/// Checks that the session on the screen could be opened again and gets its model's key by now,
+/// while it stays open. It runs off the async thread, since it can take seconds.
+fn its_key_for(shown: &Shown, args: &Arc<OpenArgs>) -> JoinHandle<Result<Ready, Outcome>> {
+    let args = Arc::clone(args);
+    let session_id = shown.facts.session_id.clone();
+    let model = shown.model.clone();
+    let setting = shown.facts.in_force.sandbox;
+    tokio::task::spawn_blocking(move || {
+        Adapter::new(&model, stored_keys(setting).as_ref()).map_err(Outcome::CannotRun)?;
+        let sessions_folder =
+            sessions_dir(args.session.session_dir.clone()).map_err(Outcome::CannotRun)?;
+        let manifest = first_line(&sessions_folder, &session_id)?;
+        let granted = granted_in_both(&args.session.grant, &manifest);
+        let (nothing, flag) = (BTreeSet::new(), args.when_asked);
+        additions::check(&nothing, &sessions_folder, &session_id, &granted, flag)?;
+        Ok(Ready::Same(Anew::WithItsKey))
     })
 }
 
@@ -1071,16 +1090,6 @@ fn new_session_after(session_id: &str, session_dir: Option<&Path>) -> String {
     }
 }
 
-/// Where the choice of the model came from, out of what is said of a new one and what was said so
-/// far. A session that opened again on the model it had, for a new key, keeps what was said.
-fn said_of_the_model(
-    now: &ModelSettings,
-    before: &ModelSettings,
-    [new, so_far]: [String; 2],
-) -> String {
-    if now == before { so_far } else { new }
-}
-
 /// That a session is new, and that `way_back` opens the one before it.
 fn new_session(way_back: &str) -> String {
     format!("This is a new session. The one before it is saved, and {way_back} opens it again.")
@@ -1155,6 +1164,8 @@ fn show(
 enum Anew {
     /// It is given these.
     WithMore(BTreeSet<Addition>),
+    /// It reads its model's key again.
+    WithItsKey,
     /// It goes on with another model, or with its own at another effort.
     OnAnotherModel(Box<OtherModel>),
 }
@@ -1211,17 +1222,16 @@ async fn started_again(
         let granted = granted_in_both(&args.session.grant, &manifest);
         let (additions, model_from, says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
+            Anew::WithItsKey => {
+                let says = vec!["This session has its new key now.".to_owned()];
+                (BTreeSet::new(), model_from, says)
+            }
             Anew::OnAnotherModel(other) => {
                 make_change(&other.change, &sessions_folder, &session_id)?;
                 let mut says: Vec<String> = Vec::new();
                 says.extend(words_on_the_same_model(&other.change, &before));
                 says.extend(other.says);
-                let from = [other.model_from, model_from];
-                (
-                    BTreeSet::new(),
-                    said_of_the_model(&other.change.settings.model, &before, from),
-                    says,
-                )
+                (BTreeSet::new(), other.model_from, says)
             }
         };
         let mut opening = ready_again(&args, &session_id, &granted, &additions)?;
@@ -1787,6 +1797,7 @@ fn in_place_of(
         Some(Action::NewSession) => Some(new_in_place_of(shown, args)),
         Some(Action::OpenSession(id)) => Some(earlier_in_place_of(shown, args, id.clone())),
         Some(Action::GiveMore(additions)) => Some(more_for(shown, args, additions.clone())),
+        Some(Action::UseNewKey) => Some(its_key_for(shown, args)),
         Some(Action::ChangeModel(to)) => Some(another_model_for(shown, args, (**to).clone())),
         Some(
             Action::Send(_)
@@ -1934,6 +1945,7 @@ fn session_command(action: Option<Action>) -> Option<Command> {
         Action::NewSession
         | Action::OpenSession(_)
         | Action::GiveMore(_)
+        | Action::UseNewKey
         | Action::ChangeModel(_)
         | Action::Quit => Command::Close,
         Action::SendWithFiles(..) | Action::ReadFile(_) | Action::ListFiles(_) => return None,
@@ -2132,25 +2144,5 @@ mod tests {
             with_home_as_tilde(Path::new("/srv/dates"), None),
             "/srv/dates"
         );
-    }
-
-    #[test]
-    fn a_session_that_gets_only_a_new_key_still_says_where_its_model_is_from() {
-        let from = || {
-            [
-                "Chosen with /model.".to_owned(),
-                "Set in a file.".to_owned(),
-            ]
-        };
-        let before = "schema_version = 1\n[model]\nprovider = \"anthropic\"\nid = \"example-model-1\"\nmax_output_tokens = 1000\n";
-        let before = toml::from_str::<Profile>(before).unwrap().model;
-        let now = ModelSettings {
-            id: "example-model-2".to_owned(),
-            ..before.clone()
-        };
-        let same = said_of_the_model(&before, &before, from());
-        assert_eq!(same, "Set in a file.");
-        let another = said_of_the_model(&now, &before, from());
-        assert_eq!(another, "Chosen with /model.");
     }
 }
