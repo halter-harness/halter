@@ -301,6 +301,8 @@ Every command the model writes runs in the operating system's sandbox: bubblewra
 
 Before line 0 of the record is written, Halter checks the sandbox by running commands that must fail: a write outside the workspace, a read of a hidden path, a connection around the proxy. If the sandbox can't start or a check succeeds, the session doesn't start, and the message names the fix. On Linux, install the `bubblewrap` package (0.8 or later). On Ubuntu 24.04 and later, AppArmor stops bubblewrap until `kernel.apparmor_restrict_unprivileged_userns=0` is set or a profile allows it.
 
+Commands can read the files in your project, and those can include a `.env` or a private key. When the terminal UI starts in a project with such files, it lists them and asks. `y` adds them to the project's `hidden` list in your policy file, and `n` adds them to `left_readable`. The question comes back only when a new file like these appears. A link can't be hidden. Halter finds the files by their names and looks at no more than 20,000 files and folders. `halter run` and an editor's session don't ask. They name the files you haven't answered for and go on.
+
 When a container or a virtual machine already holds Halter, pass `--sandbox outside`, or set `sandbox = "outside"` in your policy file. Halter then adds no sandbox, no proxy and no clean environment, and says which of your policy's settings it leaves unapplied. Your `refuse` and `ask` rules still apply, since the gate reads every command in both settings. A rule matches only words Halter can read before the command runs: in the `outside` setting a command whose words are built at run time stops for a decision, and with `--when-asked refuse` or `allow` it runs. Nothing outside keeps a command from editing your policy file either. A stock Docker container blocks what bubblewrap needs, so inside one this is the setting to use. The Harbor adapter uses it, since each benchmark task runs in its own container.
 
 Your policy is `~/.halter/policy.toml`, or `$HALTER_HOME/policy.toml`. In the `os` setting commands can't see that folder, so the agent can't loosen its own rules:
@@ -322,6 +324,8 @@ path = "~/code/shop"                  # these lines apply only to this workspace
 writable = ["~/.cache/shop"]
 allowed_hosts = ["staging.shop.example"]
 public_hosts = ["api.shop.example"]   # more hosts, reached only at public addresses
+hidden = [".env", "deploy/prod.pem"]  # files in the project that commands can't read
+left_readable = [".env.test"]         # files with credentials that commands may read, with no warning
 skills_off = ["pdf"]                  # approved skills that stay off here
 loopback = "open"                     # on macOS: let commands reach the machine's own ports (closed by default)
 

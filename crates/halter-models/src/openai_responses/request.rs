@@ -165,7 +165,7 @@ fn function_call(call_id: &str, name: &str, arguments: &str) -> Value {
 mod tests {
     use super::*;
     use crate::picture_data::made_up_picture;
-    use crate::turn_requests::{turn_requests, with_clears_of};
+    use crate::turn_requests::{compacted_request, turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
     use halter_core::model::Effort;
 
@@ -469,5 +469,32 @@ mod tests {
             let later = after["input"].as_array().expect("a body has input");
             assert!(starts_with(later, earlier), "{before}\n{after}");
         }
+    }
+
+    #[test]
+    fn a_compaction_leaves_each_newer_reply_with_every_item_it_came_with() {
+        let items = |id: &str| {
+            json!([
+                {"type": "reasoning", "id": format!("rs_{id}"), "encrypted_content": "aGlkZGVu"},
+                {"type": "function_call", "id": format!("fc_{id}"), "call_id": id,
+                 "name": "shell", "arguments": "{}"},
+            ])
+        };
+        let reply = |id: &str| ProviderContent {
+            provider: Provider::OpenaiResponses,
+            message: items(id),
+        };
+        let written = body("m", &compacted_request(&reply("call_2"), &reply("call_3")));
+        let result = |id: &str| json!({"type": "function_call_output", "call_id": id, "output": format!("of {id}")});
+        let (before, after) = (items("call_2"), items("call_3"));
+        let sent = written["input"].as_array().expect("a body has input");
+        assert_eq!(
+            json!(sent[1..]),
+            json!([
+                {"role": "user", "content": "Fix it.\n\nDigest 1.\n\nThe words."},
+                before[0], before[1], result("call_2"),
+                after[0], after[1], result("call_3"),
+            ])
+        );
     }
 }

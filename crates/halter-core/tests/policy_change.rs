@@ -865,3 +865,76 @@ async fn a_host_that_no_new_session_could_use_leaves_the_file_as_it_is() {
         assert_eq!(scratch.text(), before);
     }
 }
+
+fn names(files: &[&str]) -> Vec<String> {
+    files.iter().map(|file| (*file).to_owned()).collect()
+}
+
+#[tokio::test]
+async fn files_are_hidden_or_left_readable_in_this_projects_table_alone() {
+    let hide = |files: &[&str]| PolicyChange::HideFiles {
+        files: names(files),
+    };
+    let leave = |files: &[&str]| PolicyChange::LeaveReadable {
+        files: names(files),
+    };
+    let above = "[[project]]\npath = \"~/work\"\nhidden = [\"notes\"]\n";
+    let hidden = format!(
+        "{above}\n[[project]]\npath = \"~/work/shop\"\nhidden = [\".env\", \"deploy/a.pem\"]\n"
+    );
+    assert_change(above, hide(&[".env", "deploy/a.pem"]), &hidden).await;
+    // A file that the list has already is not added twice.
+    let more = hidden.replace("a.pem\"]", "a.pem\", \".npmrc\"]");
+    assert_change(&hidden, hide(&[".env", ".npmrc"]), &more).await;
+    let left = format!("{more}left_readable = [\"web/.env\", \"b.key\"]\n");
+    assert_change(&more, leave(&["web/.env", "b.key"]), &left).await;
+
+    let shop = |scratch: &Scratch, file: &str| scratch.workspace().join(file);
+    let scratch = Scratch::with(&left);
+    let policy = scratch.read();
+    assert_eq!(
+        policy.hidden,
+        [
+            scratch.home().join("work/notes"),
+            shop(&scratch, ".env"),
+            shop(&scratch, "deploy/a.pem"),
+            shop(&scratch, ".npmrc"),
+        ]
+    );
+    assert_eq!(
+        policy.left_readable,
+        [shop(&scratch, "web/.env"), shop(&scratch, "b.key")]
+    );
+    let other = scratch.read_in(&scratch.home().join("work"));
+    assert!(other.left_readable.is_empty(), "{other:?}");
+}
+
+#[tokio::test]
+async fn two_hundred_files_with_any_name_are_hidden_at_once() {
+    let scratch = Scratch::with("# mine\n");
+    let mut files: Vec<String> = (0..199).map(|at| format!("services/{at}/.env")).collect();
+    files.push("a \"quoted\"\n[[project]]\n\u{1b}[2J.pem".to_owned());
+    let hide = PolicyChange::HideFiles {
+        files: files.clone(),
+    };
+    scratch.change(&hide).await.unwrap();
+    let expected: Vec<_> = files
+        .iter()
+        .map(|file| scratch.workspace().join(file))
+        .collect();
+    assert_eq!(scratch.read().hidden, expected);
+    assert!(scratch.text().starts_with("# mine\n"));
+}
+
+#[tokio::test]
+async fn a_file_outside_the_project_can_not_be_named_as_one_of_its_own() {
+    for file in ["../.env", "/etc/shadow", ""] {
+        let scratch = Scratch::with("");
+        let leave = PolicyChange::LeaveReadable {
+            files: names(&[file]),
+        };
+        let outcome = scratch.change(&leave).await;
+        assert!(outcome.is_err(), "{file:?}: {outcome:?}");
+        assert_eq!(scratch.text(), "");
+    }
+}

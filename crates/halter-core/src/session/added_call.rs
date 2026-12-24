@@ -67,7 +67,7 @@ impl SavedAnswer {
     }
 }
 
-impl<C: Clock, M: ModelClient> Session<C, M> {
+impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     /// Runs a call to a tool beyond the shell and the edit tool, and writes its lines. A call
     /// that can't run or is refused gets only its result line, after the question about it if
     /// there was one. A call that was `allowed` before a resume is not asked about again. The

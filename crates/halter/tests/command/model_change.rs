@@ -64,7 +64,7 @@ fn start_without_a_profile(scratch: &Scratch, env: &[(&str, &str)]) -> OnTermina
 }
 
 #[test]
-fn the_first_start_asks_for_a_model_and_makes_the_profile_file() {
+fn the_first_start_asks_for_a_model_and_makes_the_profile_file_before_any_other_question() {
     let models = json!({"data": [
         {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
     ]});
@@ -77,6 +77,7 @@ fn the_first_start_asks_for_a_model_and_makes_the_profile_file() {
     let port = here.base_url.trim_end_matches("/v1");
     let port = port.rsplit(':').next().unwrap();
     let scratch = Scratch::on_disk(&here.base_url);
+    fs::write(scratch.workspace().join(".env"), "SHOP_KEY=made-up\n").unwrap();
     let mut halter = start_without_a_profile(&scratch, &[("HALTER_MODEL_PORTS", port)]);
     halter.written.wait_for_a_row("vLLM on");
     halter.press("\r");
@@ -88,7 +89,11 @@ fn the_first_start_asks_for_a_model_and_makes_the_profile_file() {
     let profile = own_profile(&scratch);
     // A yes that comes too soon doesn't count, so it is pressed until it does.
     halter.press_until("y", || profile.exists());
-    halter.written.wait_for("Type what you want done");
+    // The next question before the session goes on from the same screen.
+    halter
+        .written
+        .wait_for_a_row("Hide files with credentials from commands?");
+    halter.press_once_in_sight("n", "Type what you want done");
     halter.press("\u{3}fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));

@@ -6,6 +6,9 @@
     reason = "the scratch folder's helpers belong to the tests, where a panic is a failed test"
 )]
 
+#[path = "checkpointed_calls/compacting.rs"]
+mod compacting;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
@@ -189,6 +192,7 @@ impl Scratch {
             added_tools: Vec::new(),
             hooks: Vec::new(),
             person: PersonAt::Terminal,
+            job_tool: false,
         }
     }
 }
@@ -286,50 +290,43 @@ struct Running {
 impl Running {
     /// Reads events up to a line that is `wanted`.
     async fn until(&mut self, wanted: impl Fn(&Entry) -> bool) {
-        within_3_seconds(async {
-            loop {
-                if let Event::Recorded(line) = self.handle.events.recv().await.unwrap() {
-                    self.lines.push(line);
-                    if self.lines.last().is_some_and(|line| wanted(&line.entry)) {
-                        return;
-                    }
+        loop {
+            if let Event::Recorded(line) =
+                within_3_seconds(self.handle.events.recv()).await.unwrap()
+            {
+                self.lines.push(line);
+                if self.lines.last().is_some_and(|line| wanted(&line.entry)) {
+                    return;
                 }
             }
-        })
-        .await;
+        }
     }
 
     /// Reads events up to the first that says how far a snapshot is. No line but those before
     /// a call may come first.
     async fn until_progress(&mut self) -> SnapshotProgress {
-        within_3_seconds(async {
-            loop {
-                match self.handle.events.recv().await.unwrap() {
-                    Event::CheckpointProgress(progress) => return progress,
-                    Event::Recorded(line) => self.lines.push(line),
-                    Event::MessageDelta { .. }
-                    | Event::ModelProgress(_)
-                    | Event::ToolOutput { .. }
-                    | Event::CheckpointStore(_)
-                    | Event::RewindPreview { .. }
-                    | Event::RewindDifferences { .. }
-                    | Event::Changes(_)
-                    | Event::RewindRefused { .. } => {}
-                }
+        loop {
+            match within_3_seconds(self.handle.events.recv()).await.unwrap() {
+                Event::CheckpointProgress(progress) => return progress,
+                Event::Recorded(line) => self.lines.push(line),
+                Event::MessageDelta { .. }
+                | Event::ModelProgress(_)
+                | Event::ToolOutput { .. }
+                | Event::CheckpointStore(_)
+                | Event::RewindPreview { .. }
+                | Event::RewindDifferences { .. }
+                | Event::Changes(_)
+                | Event::RewindRefused { .. } => {}
             }
-        })
-        .await
+        }
     }
 
     /// Waits until a command has printed something.
     async fn until_output(&mut self) {
-        within_3_seconds(async {
-            while !matches!(
-                self.handle.events.recv().await.unwrap(),
-                Event::ToolOutput { .. }
-            ) {}
-        })
-        .await;
+        while !matches!(
+            within_3_seconds(self.handle.events.recv()).await.unwrap(),
+            Event::ToolOutput { .. }
+        ) {}
     }
 
     async fn cancel(&self) {
@@ -338,15 +335,15 @@ impl Running {
 
     /// Waits for the prompt's end, and returns why it ended and every line.
     async fn end(mut self) -> (EndReason, Vec<Line>) {
-        within_3_seconds(async {
-            while let Some(event) = self.handle.events.recv().await {
-                if let Event::Recorded(line) = event {
-                    self.lines.push(line);
-                }
+        while let Some(event) = within_3_seconds(self.handle.events.recv()).await {
+            if let Event::Recorded(line) = event {
+                self.lines.push(line);
             }
-            (self.handle.finish().await.unwrap(), self.lines)
-        })
-        .await
+        }
+        (
+            within_3_seconds(self.handle.finish()).await.unwrap(),
+            self.lines,
+        )
     }
 }
 
@@ -871,14 +868,12 @@ async fn the_users_settings_reach_the_store_which_is_tidied_after_the_first_snap
 /// What an open session said of the store, with the number of the last snapshot in place of all
 /// it holds.
 async fn told_of_store(session: &mut OpenSessionHandle) -> Result<u64, CheckpointFailure> {
-    within_3_seconds(async {
-        loop {
-            if let Event::CheckpointStore(told) = session.events.recv().await.unwrap() {
-                return told.map(|store| store.unwrap().files);
-            }
+    loop {
+        if let Event::CheckpointStore(told) = within_3_seconds(session.events.recv()).await.unwrap()
+        {
+            return told.map(|store| store.unwrap().files);
         }
-    })
-    .await
+    }
 }
 
 async fn send(session: &OpenSessionHandle, text: &str) {
@@ -889,15 +884,12 @@ async fn send(session: &OpenSessionHandle, text: &str) {
 /// Closes an open session and returns every event it still sent.
 async fn close(mut session: OpenSessionHandle) -> Vec<Event> {
     session.commands.send(Command::Close).await.unwrap();
-    within_3_seconds(async {
-        let mut events = Vec::new();
-        while let Some(event) = session.events.recv().await {
-            events.push(event);
-        }
-        session.finish().await.unwrap();
-        events
-    })
-    .await
+    let mut events = Vec::new();
+    while let Some(event) = within_3_seconds(session.events.recv()).await {
+        events.push(event);
+    }
+    within_3_seconds(session.finish()).await.unwrap();
+    events
 }
 
 #[tokio::test]
@@ -965,11 +957,11 @@ async fn an_open_session_tells_when_a_snapshot_ran_out_of_the_prompts_time() {
     assert_eq!(told_of_store(&mut session).await, Ok(1));
 
     send(&session, "change it").await;
-    within_3_seconds(async {
-        let events = &mut session.events;
-        while !matches!(events.recv().await.unwrap(), Event::CheckpointProgress(_)) {}
-    })
-    .await;
+    let events = &mut session.events;
+    while !matches!(
+        within_3_seconds(events.recv()).await.unwrap(),
+        Event::CheckpointProgress(_)
+    ) {}
     within_3_seconds(clock.advance_through_sleep(Duration::from_secs(MAX_SECONDS))).await;
     assert_eq!(
         told_of_store(&mut session).await,
@@ -988,14 +980,12 @@ async fn a_store_that_cannot_be_looked_at_is_told_of_without_what_it_holds() {
     let scratch = Scratch::new();
     fs::write(scratch.path("store/no_summary"), "").unwrap();
     let mut session = scratch.open(Vec::new()).await;
-    let told = within_3_seconds(async {
-        loop {
-            if let Event::CheckpointStore(told) = session.events.recv().await.unwrap() {
-                return told;
-            }
+    let told = loop {
+        if let Event::CheckpointStore(told) = within_3_seconds(session.events.recv()).await.unwrap()
+        {
+            break told;
         }
-    })
-    .await;
+    };
     assert_eq!(told, Ok(None));
     close(session).await;
 }
