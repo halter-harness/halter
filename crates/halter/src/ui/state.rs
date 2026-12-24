@@ -6057,7 +6057,7 @@ mod tests {
         state.take_event(inspected(&[]));
         assert_eq!(state.items.len(), before);
         state.take_event(inspected(&["a\u{1b}.db"]));
-        let expected = "The inspection changed these files, and Halter could not put them back: \
+        let expected = "The inspection changed these, and Halter could not put them back: \
                         a\\u{1b}.db.";
         assert!(
             matches!(state.items.last(), Some(Item::Notice { text }) if text == expected),
