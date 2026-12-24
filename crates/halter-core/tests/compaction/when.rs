@@ -52,6 +52,23 @@ fn a_compaction_is_due_from_80_percent_of_the_window_and_400_000_tokens_at_most(
 }
 
 #[test]
+fn the_limit_leaves_room_for_the_longest_reply_down_to_40_000_tokens() {
+    for (window, longest_reply, limit) in [
+        (128_000, 25_600, 102_400),
+        (128_000, 25_601, 102_399),
+        (128_000, 64_000, 64_000),
+        (100_000, 64_000, 40_000),
+        (50_000, 64_000, 40_000),
+    ] {
+        let (mut record, _) = three_turns(Some(window), &NO_TABLE, limit);
+        record.change(0, |first| {
+            first["profile"]["model"]["max_output_tokens"] = json!(longest_reply);
+        });
+        assert_eq!(compaction(&record).limit, limit, "{window} {longest_reply}");
+    }
+}
+
+#[test]
 fn nothing_is_compacted_with_a_limit_below_40_000_or_when_the_profile_says_so() {
     let (small, _) = three_turns(Some(49_999), &NO_TABLE, 49_000);
     assert_eq!(due_before_turn(&small.lines), None);
@@ -253,4 +270,87 @@ fn text_from_outside_still_counts_once_it_has_left_the_view() {
     record.turn(5_000, 100, 40);
     record.compact(through, "Digest 1.", "");
     assert!(has_outside_text(&record.lines));
+}
+
+#[test]
+fn a_reply_that_was_cut_off_is_not_counted_and_takes_the_place_of_no_turn() {
+    let (mut record, ends) = three_turns(Some(128_000), &NO_TABLE, 50_000);
+    record.starts_turn();
+    record.reply("output_limit", &json!([{"type": "text", "text": "Now I"}]));
+    record.count_last(50_100, 60_000);
+    assert_eq!(due_before_turn(&record.lines), None);
+
+    record.prompt(&"p".repeat(300_000));
+    let due = compaction(&record);
+    assert_eq!((due.through_seq, due.tokens_before), (ends[1], 125_100));
+    record.compact(due.through_seq, "Digest 1.", "");
+    assert_eq!(due_before_turn(&record.lines), None);
+}
+
+#[test]
+fn reasoning_that_no_longer_goes_back_is_not_counted_after_a_compaction() {
+    let table = json!({"on": true, "limit_tokens": 40_000});
+    let after_a_compaction = |provider: &str, changed: bool| {
+        let mut record = Record::with_profile(Some(128_000), &table);
+        record.prompt("Fix the dates.");
+        let through = record.turn(5_000, 100, 90_000);
+        let last = record.turn(6_000, 45_000, 40);
+        for reply in [through - 2, last - 2] {
+            record.change(reply, |line| {
+                line["provider_content"]["provider"] = json!(provider);
+            });
+        }
+        if changed {
+            let first = serde_json::to_value(&record.lines[0]).unwrap();
+            let change = json!({"sha256": "made-up", "settings": first["profile"]});
+            record.add("session_changed", json!({"profile": change}));
+        }
+        assert_eq!(compaction(&record).through_seq, through);
+        record.compact(through, "Digest 1.", "");
+        due_before_turn(&record.lines)
+    };
+    assert_eq!(after_a_compaction("anthropic", false), None);
+    assert_eq!(after_a_compaction("openai-compatible", true), None);
+    let Some(Due::TooLarge(Some(largest))) = after_a_compaction("openai-compatible", false) else {
+        panic!("the reply goes back with its reasoning");
+    };
+    assert_eq!((largest.part, largest.tokens), (RequestPart::Reply, 45_000));
+}
+
+#[test]
+fn more_turns_stay_when_their_reasoning_does_not_go_back() {
+    let mut record = Record::with_profile(Some(128_000), &NO_TABLE);
+    record.prompt("Fix the dates.");
+    let ends = [90_000, 4, 4, 4].map(|output| record.turn(100_000, 9_000, output));
+    assert_eq!(compaction(&record).through_seq, ends[1]);
+    for end in &ends[1..] {
+        record.change(end - 2, |line| {
+            line["provider_content"]["provider"] = json!("anthropic");
+        });
+    }
+    assert_eq!(compaction(&record).through_seq, ends[0]);
+}
+
+#[test]
+fn the_projects_instructions_and_what_comes_with_added_tools_count_too() {
+    let table = json!({"on": true, "limit_tokens": 40_000});
+    let fixed_part = |instructions: usize, prompt_end: usize| {
+        let mut record = Record::with_profile(Some(128_000), &table);
+        record.change(0, |first| {
+            first["project_instructions"] = json!({"status": "read",
+                "text": "i".repeat(instructions), "sha256": "made-up", "bytes_cut": 0});
+        });
+        let tools = json!({"specs": [], "prompt_end": "e".repeat(prompt_end)});
+        record.add("session_changed", json!({"more_tools": tools}));
+        record.prompt("Fix the dates.");
+        let through = record.turn(5_000, 100, 40);
+        record.turn(50_000, 100, 40);
+        record.compact(through, "Digest 1.", "");
+        match due_before_turn(&record.lines) {
+            Some(Due::TooLarge(largest)) => largest.map(|largest| largest.part),
+            other => panic!("the request is still too large, but {other:?}"),
+        }
+    };
+    assert_eq!(fixed_part(160_000, 0), Some(RequestPart::Fixed));
+    assert_eq!(fixed_part(0, 160_000), Some(RequestPart::Fixed));
 }

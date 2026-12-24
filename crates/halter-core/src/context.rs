@@ -151,7 +151,7 @@ pub fn build_request(lines: &[Line]) -> Result<ModelRequest, ContextError> {
 
 /// What goes at the top of the first user message: the project instructions, the list of skills
 /// and the notes, in the order of how seldom each changes.
-fn opening(manifest: &Manifest) -> String {
+pub(crate) fn opening(manifest: &Manifest) -> String {
     let instructions = manifest
         .project_instructions
         .as_ref()

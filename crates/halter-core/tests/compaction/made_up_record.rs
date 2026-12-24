@@ -48,13 +48,22 @@ impl Record {
     /// A record whose profile has these settings: its context window and its `[compaction]` table.
     pub(crate) fn with_profile(window: Option<u64>, compaction: &Value) -> Record {
         let mut record = Record::new();
-        let mut first = serde_json::to_value(&record.lines[0]).expect("a line converts to JSON");
-        first["profile"]["model"]["window_tokens"] = json!(window);
-        if !compaction.is_null() {
-            first["profile"]["compaction"] = compaction.clone();
-        }
-        record.lines[0] = serde_json::from_value(first).expect("it is a record line");
+        record.change(0, |first| {
+            first["profile"]["model"]["window_tokens"] = json!(window);
+            first["profile"]["model"]["max_output_tokens"] = json!(8_000);
+            if !compaction.is_null() {
+                first["profile"]["compaction"] = compaction.clone();
+            }
+        });
         record
+    }
+
+    /// Changes the JSON of the line `seq`.
+    pub(crate) fn change(&mut self, seq: u64, change: impl FnOnce(&mut Value)) {
+        let at = usize::try_from(seq).expect("a test has few lines");
+        let mut line = serde_json::to_value(&self.lines[at]).expect("a line converts to JSON");
+        change(&mut line);
+        self.lines[at] = serde_json::from_value(line).expect("it is a record line");
     }
 
     /// Runs one whole turn: a request that the provider counted at `request` tokens, a reply of
@@ -63,14 +72,17 @@ impl Record {
         self.starts_turn();
         let input = json!({"command": "make"});
         self.asks_for("shell", &input);
-        let usage = json!({"input_tokens": request, "cache_read_tokens": 0,
-            "cache_write_tokens": 0, "output_tokens": reply});
-        let line = self.lines.last_mut().expect("the reply was added");
-        let mut with_usage = serde_json::to_value(&*line).expect("a line converts to JSON");
-        with_usage["usage"] = usage;
-        *line = serde_json::from_value(with_usage).expect("it is a record line");
+        self.count_last(request, reply);
         self.starts("shell", &input);
         self.ends("completed", Some(0), &"x".repeat(output))
+    }
+
+    /// Has the provider count the last line's request at `request` tokens and its reply at `reply`.
+    pub(crate) fn count_last(&mut self, request: u64, reply: u64) {
+        self.change(self.lines.len() as u64 - 1, |line| {
+            line["usage"] = json!({"input_tokens": request, "cache_read_tokens": 0,
+                "cache_write_tokens": 0, "output_tokens": reply});
+        });
     }
 
     pub(crate) fn starts_turn(&mut self) -> u64 {

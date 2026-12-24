@@ -2,12 +2,11 @@
 
 use crate::active_path::active_path;
 use crate::compacted_view::{Covered, compacted_view, is_message};
+use crate::context::{is_complete, opening};
 use crate::event::{Entry, LargestPart, Line, RequestPart};
 use crate::message_file::sent_as_pictures;
-use crate::model::Usage;
-use crate::notes;
+use crate::model::{Provider, Usage};
 use crate::picture_clearing::{cleared_through, pictures_on, results_cleared_through};
-use crate::skills;
 use crate::tool::ToolSpec;
 
 /// The bytes Halter counts as one token when it estimates, since it carries no tokenizer.
@@ -33,7 +32,7 @@ pub fn conversation_tokens(lines: &[Line]) -> Option<u64> {
 /// included, plus a token for every 4 bytes of text and 1,600 for every picture the record gained
 /// since, less what was cleared since. With no reported size since the last compaction, or none at
 /// all, everything that the request holds is counted that way, the system prompt, the tool specs,
-/// the list of skills and the user's notes included.
+/// the project's instructions, the list of skills and the user's notes included.
 pub(crate) fn estimated_tokens(path: &[&Line]) -> u64 {
     let last_report = path
         .iter()
@@ -81,6 +80,7 @@ struct Part {
 fn parts(path: &[&Line]) -> Vec<Part> {
     let covered = Covered::on(path);
     let cleared = Cleared::on(path);
+    let reasoning = ReasoningSent::now(path);
     let mut fixed = 0_u64;
     let mut parts = Vec::new();
     for line in path {
@@ -100,7 +100,7 @@ fn parts(path: &[&Line]) -> Vec<Part> {
             parts.push(Part {
                 kind,
                 seq: Some(line.seq),
-                bytes: cleared.left_of(line, sent_bytes(line)),
+                bytes: cleared.left_of(line, reasoning.bytes_of(line)),
             });
         }
     }
@@ -138,14 +138,54 @@ pub(crate) fn bytes_between(path: &[&Line], after_seq: u64, through_seq: u64) ->
         .sum()
 }
 
-/// The bytes a line adds to a request. A reply counts by the tokens that the provider reported, which
-/// hold its reasoning too.
-pub(crate) fn sent_bytes(line: &Line) -> u64 {
-    match &line.entry {
-        Entry::AssistantMessage {
-            usage: Some(usage), ..
-        } => usage.output_tokens.saturating_mul(BYTES_PER_TOKEN),
-        entry => text_bytes(entry),
+/// Which replies go back with their reasoning.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReasoningSent {
+    /// Whether older turns have left the view, which changes what comes before every reply that
+    /// stays.
+    is_compacted: bool,
+    /// The newest change of the session's profile. The replies before it can be another model's.
+    profile_changed: u64,
+}
+
+impl ReasoningSent {
+    /// In the next request.
+    fn now(path: &[&Line]) -> ReasoningSent {
+        let is_compacted = compacted_view(path).is_some();
+        ReasoningSent {
+            is_compacted,
+            ..ReasoningSent::once_compacted(path)
+        }
+    }
+
+    /// In a request right after a compaction.
+    pub(crate) fn once_compacted(path: &[&Line]) -> ReasoningSent {
+        let changed = path.iter().rfind(
+            |line| matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some()),
+        );
+        ReasoningSent {
+            is_compacted: true,
+            profile_changed: changed.map_or(0, |line| line.seq),
+        }
+    }
+
+    /// The bytes a line adds to the request. A reply with its reasoning counts by the tokens that the
+    /// provider reported for it.
+    pub(crate) fn bytes_of(self, line: &Line) -> u64 {
+        match &line.entry {
+            Entry::AssistantMessage {
+                stop,
+                usage: Some(usage),
+                provider_content,
+                ..
+            } if is_complete(*stop)
+                && line.seq > self.profile_changed
+                && !(self.is_compacted && provider_content.provider == Provider::Anthropic) =>
+            {
+                usage.output_tokens.saturating_mul(BYTES_PER_TOKEN)
+            }
+            entry => text_bytes(entry),
+        }
     }
 }
 
@@ -201,10 +241,15 @@ impl Cleared {
 fn reported_tokens(line: &Line) -> Option<u64> {
     let (usage, output) = match &line.entry {
         Entry::AssistantMessage {
+            stop,
+            usage: Some(usage),
+            ..
+        } if is_complete(*stop) => (usage, usage.output_tokens),
+        // A reply that was cut off is not sent again, so only its request counts.
+        Entry::AssistantMessage {
             usage: Some(usage), ..
-        } => (usage, usage.output_tokens),
-        // A failed or stopped call's reply is not sent again, so only its request counts.
-        Entry::ModelCallFailed {
+        }
+        | Entry::ModelCallFailed {
             usage: Some(usage), ..
         }
         | Entry::ModelCallStopped {
@@ -262,28 +307,24 @@ pub(crate) fn picture_bytes(pictures: u64) -> u64 {
 /// tokens.
 fn text_bytes(entry: &Entry) -> u64 {
     match entry {
-        Entry::SessionStarted(manifest) => {
-            let extensions = manifest.extensions.as_ref();
-            let skills = extensions.and_then(|extensions| skills::block(&extensions.skills));
-            let notes = extensions.and_then(|extensions| notes::block(&extensions.notes));
-            byte_count(&manifest.prompt.text)
-                .saturating_add(tool_bytes(&manifest.tools))
-                .saturating_add(skills.as_deref().map_or(0, byte_count))
-                .saturating_add(notes.as_deref().map_or(0, byte_count))
-        }
+        Entry::SessionStarted(manifest) => byte_count(&manifest.prompt.text)
+            .saturating_add(tool_bytes(&manifest.tools))
+            .saturating_add(byte_count(&opening(manifest))),
         Entry::PromptStarted { text, attached, .. } | Entry::UserMessage { text, attached, .. } => {
             byte_count(text)
                 .saturating_add(picture_bytes(widen(sent_as_pictures(attached).count())))
         }
         Entry::GuardMessage { text, .. } => byte_count(text),
         Entry::Rewound { message, .. } => message.as_deref().map_or(0, byte_count),
-        Entry::AssistantMessage { blocks, .. } => {
+        Entry::AssistantMessage { stop, blocks, .. } if is_complete(*stop) => {
             serde_json::to_string(blocks).map_or(0, |json| widen(json.len()))
         }
         Entry::ToolCallFinished {
             output, pictures, ..
         } => byte_count(output).saturating_add(picture_bytes(widen(pictures.len()))),
-        Entry::TurnStarted { .. }
+        // A reply that was cut off is not sent again.
+        Entry::AssistantMessage { .. }
+        | Entry::TurnStarted { .. }
         | Entry::ModelCallFailed { .. }
         | Entry::ModelCallStopped { .. }
         | Entry::ToolCallStarted { .. }
@@ -306,7 +347,10 @@ fn text_bytes(entry: &Entry) -> u64 {
         | Entry::PromptEnded { .. } => 0,
         Entry::SessionChanged(change) => {
             let more = change.more_tools.as_ref();
-            more.map_or(0, |more| tool_bytes(&more.specs))
+            more.map_or(0, |more| {
+                let prompt_end = more.prompt_end.as_deref().map_or(0, byte_count);
+                tool_bytes(&more.specs).saturating_add(prompt_end)
+            })
         }
     }
 }
