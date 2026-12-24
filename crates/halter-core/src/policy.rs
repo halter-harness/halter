@@ -47,10 +47,6 @@ pub const USER_POLICY_FILE: &str = "policy.toml";
 /// Where a project keeps its own rules, relative to the workspace.
 pub const PROJECT_RULES_FILE: &str = ".halter/policy.toml";
 
-/// How many minutes a session with a person at it waits for a model that can't be reached, when
-/// the user's file doesn't say.
-pub const WAIT_FOR_MODEL_MINUTES: u32 = 60;
-
 /// The largest policy file Halter reads. A real one is a few hundred bytes.
 const LARGEST_FILE: u64 = 1024 * 1024;
 
@@ -83,9 +79,6 @@ pub struct Policy {
     pub review: Option<ReviewSettings>,
     /// What the user's file says about checkpoints of the workspace.
     pub checkpoints: CheckpointSettings,
-    /// How many minutes a session with a person at it waits for a model that can't be reached, or
-    /// none when the user's file doesn't say.
-    pub wait_for_model_minutes: Option<u32>,
     /// The hosts commands may reach, as written: the file's own and those of each project table
     /// that applies.
     pub allowed_hosts: Vec<String>,
@@ -126,12 +119,6 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// How many minutes a session with a person at it waits for a model that can't be reached.
-    pub fn wait_for_model(&self) -> u32 {
-        self.wait_for_model_minutes
-            .unwrap_or(WAIT_FOR_MODEL_MINUTES)
-    }
-
     /// Every host commands may reach, as written.
     pub fn reachable_hosts(&self) -> Vec<String> {
         [self.allowed_hosts.as_slice(), &self.public_hosts].concat()
@@ -301,7 +288,6 @@ struct UserFile {
     sandbox: Option<SandboxSetting>,
     when_asked: Option<WhenAsked>,
     review: Option<ReviewTable>,
-    wait_for_model_minutes: Option<u32>,
     #[serde(default)]
     checkpoints: CheckpointsTable,
     #[serde(default)]
@@ -630,7 +616,6 @@ fn apply_user_file(
     }
     policy.when_asked = file.when_asked;
     policy.view_in_container = file.view_in_container;
-    policy.wait_for_model_minutes = file.wait_for_model_minutes;
     policy.checkpoints =
         checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;
     check_hosts(&file.network.allowed_hosts, "network.allowed_hosts")

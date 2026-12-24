@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -143,17 +142,6 @@ def test_unquoted_version_in_plan_is_not_valid_toml(experiments: Path):
 def test_halter_arm_named_by_a_branch_is_reported(experiments: Path):
     edit_plan(experiments, 'commit = "5555555555555555555555555555555555555555"', 'commit = "main"')
     assert "candidate/commit" in problems_of(experiments)
-
-
-def test_a_run_graded_twice_can_not_have_a_comparisons_result(experiments: Path):
-    plan = experiments / NAME / "plan.toml"
-    text = plan.read_text().replace('"comparison"', '"graded-twice"')
-    text = "".join(line for line in text.splitlines(True) if not line.startswith("claim"))
-    text = text.replace("[baseline]", "[alternative]").replace("[candidate]", "[addition]")
-    plan.write_text(re.sub(r'sandbox = "\w+"', 'sandbox = "docker"', text))
-    edit_result(experiments, ["plan_sha256"], hashlib.sha256(plan.read_bytes()).hexdigest())
-
-    assert "only a version 2 comparison plan can have a result" in problems_of(experiments)
 
 
 def test_reference_arm_passes_and_needs_its_model(experiments: Path):

@@ -101,8 +101,8 @@ def measurement_problems(plan: dict[str, Any], label: str) -> list[str]:
 def split_file_of(plan: dict[str, Any]) -> str | None:
     """The split file a plan names, or None for a plan that names none.
 
-    Only a version 2 comparison or run graded twice has one: a task-check or measurement plan has
-    no tasks table, and a version 1 plan's tasks table names a dataset instead.
+    Only a version 2 comparison has one: a task-check or measurement plan has no tasks table, and
+    a version 1 plan's tasks table names a dataset instead.
     """
     tasks = plan.get("tasks")
     split_file = tasks.get("split_file") if isinstance(tasks, dict) else None
@@ -195,7 +195,7 @@ def check_result_against_plan(
 
     Both must already fit their schemas.
     """
-    if split_file_of(plan) is None or plan["kind"] != "comparison":
+    if split_file_of(plan) is None:
         return ["result.json: only a version 2 comparison plan can have a result"]
     problems = split_problems(result, plan, experiments_dir, validators)
     if result["claim"] != plan["claim"]:

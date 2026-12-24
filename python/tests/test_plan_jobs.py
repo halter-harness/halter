@@ -77,14 +77,6 @@ split_file = "splits/example-pool.json"
 split = "dev"
 """
 
-GRADED_TWICE = (
-    PLAN.replace('"comparison"', '"graded-twice"')
-    .replace('claim = "score"\n', "")
-    .replace('"daytona"', '"docker"')
-    .replace("[baseline]", "[alternative]")
-    .replace("[candidate]", "[addition]")
-)
-
 TASK_CHECKS = """
 schema_version = 2
 kind = "task-checks"
@@ -176,15 +168,12 @@ class Repository:
         return str(refused.value)
 
 
-PATCH = 'artifacts = ["/logs/artifacts/model.patch"]\n'
-
-
-def write_task(tasks_folder: Path, name: str, limit: float | None, artifacts: str = PATCH) -> Path:
+def write_task(tasks_folder: Path, name: str, limit: float | None) -> Path:
     """Write a task folder whose task.toml names its agent time limit, if it has one."""
     task = tasks_folder / name.split("/")[1]
     task.mkdir(parents=True)
     agent = f"\n[agent]\ntimeout_sec = {limit}\n" if limit is not None else ""
-    (task / "task.toml").write_text(f'{artifacts}[task]\nname = "{name}"\n{agent}')
+    (task / "task.toml").write_text(f'[task]\nname = "{name}"\n{agent}')
     (task / "instruction.md").write_text("Make the made-up parser accept empty input.\n")
     return task
 
@@ -247,90 +236,6 @@ def test_both_arms_run_under_their_names_with_their_builds_and_caps(repository: 
             ("HalterCandidate", CANDIDATE_COMMIT),
         )
     ]
-
-
-def test_tries_graded_twice_save_their_work_under_each_arms_name(repository: Repository):
-    repository.plan = GRADED_TWICE
-    repository.write()
-
-    job = repository.job("beta-bench")
-    assert (job["n_samples"], job["n_concurrent_trials"]) == (3, 12)
-    assert job["datasets"][0]["task_names"] == ["beta/two", "beta/one"]
-    arms = {agent["import_path"].split(":")[1]: agent for agent in job["agents"]}
-    assert set(arms) == {"HalterBaseline", "HalterCandidate"}
-    for form, commit in (
-        ("HalterBaseline", BASELINE_COMMIT),
-        ("HalterCandidate", CANDIDATE_COMMIT),
-    ):
-        assert arms[form]["kwargs"] == {
-            "binaries": str(repository.builds / commit),
-            "profile": str(repository.profile),
-            "max_seconds": 1500,
-            "max_cost_usd": 1.5,
-            "save_first_done": True,
-        }
-    assert job["environment"]["kwargs"] == {"auto_mounting": True}
-
-
-@pytest.mark.parametrize("artifacts", ["", 'artifacts = ["/logs/artifacts/report.txt"]\n'])
-def test_a_task_that_is_not_graded_by_a_patch_can_not_be_graded_twice(
-    repository: Repository, artifacts: str
-):
-    folder = repository.task_folders["alpha-bench"] / "five"
-    shutil.rmtree(folder)
-    write_task(repository.task_folders["alpha-bench"], "alpha/five", 900.0, artifacts)
-    for task in repository.split["tasks"]:
-        if task["name"] == "alpha/five":
-            task["digest"] = harbor_digest(folder)
-    repository.plan = GRADED_TWICE
-
-    refusal = repository.refusal()
-    assert refusal == "alpha/five: its grader is given no patch, so its work can't be graded twice"
-
-
-def test_only_a_run_graded_twice_has_its_jobs_graded_again(
-    repository: Repository, capsys: pytest.CaptureFixture[str]
-):
-    def printed() -> str:
-        repository.write()
-        folders = [["--tasks", name, str(path)] for name, path in repository.task_folders.items()]
-        options = [word for words in folders for word in words]
-        assert main([str(repository.experiment), "--builds", str(repository.builds), *options]) == 0
-        return capsys.readouterr().out
-
-    assert "grade:" not in printed()
-    repository.plan = GRADED_TWICE
-    job = repository.root / "jobs" / "2027-01-02-shorter-prompt-alpha-bench"
-    tasks = repository.task_folders["alpha-bench"]
-    assert f"  grade:  halter-second-grades {job} --tasks {tasks}\n" in printed()
-
-
-def test_an_addition_runs_alone_when_the_alternative_has_a_result(repository: Repository):
-    without = (
-        GRADED_TWICE.split("[alternative]")[0] + GRADED_TWICE[GRADED_TWICE.index("[addition]") :]
-    )
-    named = 'alternative_result = "2027-01-01-finish-check"\n'
-    repository.plan = without.replace("tries_per_task", named + "tries_per_task")
-    repository.write()
-
-    (agent,) = repository.job("alpha-bench")["agents"]
-    assert agent["import_path"].endswith(":HalterCandidate")
-
-
-def test_a_run_graded_twice_needs_one_alternative_and_not_two(repository: Repository):
-    named = 'alternative_result = "2027-01-01-finish-check"\n'
-    repository.plan = GRADED_TWICE.replace("tries_per_task", named + "tries_per_task")
-    assert "plan.toml" in repository.refusal()
-
-    repository.plan = GRADED_TWICE.replace("[alternative]", "[other]")
-    assert "plan.toml" in repository.refusal()
-
-
-def test_a_missing_build_of_the_alternative_refuses_a_run_graded_twice(repository: Repository):
-    shutil.rmtree(repository.builds / BASELINE_COMMIT)
-    repository.plan = GRADED_TWICE
-
-    assert "alternative: " in repository.refusal()
 
 
 def test_each_job_sets_its_cap_from_its_own_tasks(repository: Repository):
@@ -498,14 +403,14 @@ def test_a_task_changed_after_the_split_was_drawn_is_refused(repository: Reposit
     instruction = repository.task_folders["alpha-bench"] / "one" / "instruction.md"
     instruction.write_text("A changed made-up instruction.\n")
 
-    assert "alpha/one differs from the version the job names" in repository.refusal()
+    assert "alpha/one differs from the split file's" in repository.refusal()
 
 
 @pytest.mark.parametrize("digit", ["0", "f"])
 def test_a_digest_on_either_side_of_the_tasks_is_refused(repository: Repository, digit: str):
     repository.split["tasks"][1]["digest"] = "sha256:" + digit * 64
 
-    assert "alpha/one differs from the version the job names" in repository.refusal()
+    assert "alpha/one differs from the split file's" in repository.refusal()
 
 
 def test_a_task_missing_from_its_folder_is_refused(repository: Repository):

@@ -1,4 +1,4 @@
-"""The Harbor job files of a plan: one per benchmark of its split, or one per dataset for checks.
+"""The Harbor job files of a plan: one per benchmark for a comparison, one per dataset for checks.
 
 Each file is checked by Harbor's own config model before it is returned, so a file Harbor would
 refuse is never written.
@@ -85,8 +85,6 @@ class BenchmarkTasks:
     dataset_version: str
     task_names: tuple[str, ...]
     longest_limit_seconds: float
-    without_patch: tuple[str, ...]
-    """The tasks whose grader looks at more than a patch of the repository."""
 
 
 @dataclass(frozen=True)
@@ -107,36 +105,17 @@ def comparison_job(
     trial_cost_cap_usd: float,
 ) -> dict[str, Any]:
     """The job of one benchmark with both arms, so the two arms of a task start side by side."""
-    max_seconds = _most_seconds(tasks)
+    max_seconds = math.ceil(tasks.longest_limit_seconds) + SECONDS_ABOVE_LONGEST_LIMIT
     agents = [
         _agent(arm_name, arm, max_seconds, trial_cost_cap_usd)
         for arm_name, arm in (("baseline", baseline), ("candidate", candidate))
     ]
-    return _checked_job(run, tasks.benchmark, agents, _dataset(tasks))
-
-
-def graded_twice_job(
-    run: RunSettings,
-    tasks: BenchmarkTasks,
-    addition: HalterArm,
-    alternative: HalterArm | None,
-    trial_cost_cap_usd: float,
-) -> dict[str, Any]:
-    """The job of one benchmark whose tries each save their work at the first "done".
-
-    The addition runs under the candidate's name and the alternative, when there is one, under
-    the baseline's, so the tools that read a trial's arm from its agent's name read these too.
-    """
-    arms = [("baseline", alternative)] if alternative is not None else []
-    agents = []
-    for arm_name, arm in [*arms, ("candidate", addition)]:
-        agent = _agent(arm_name, arm, _most_seconds(tasks), trial_cost_cap_usd)
-        agent["kwargs"]["save_first_done"] = True
-        agents.append(agent)
-    job = _checked_job(run, tasks.benchmark, agents, _dataset(tasks))
-    # Without it Harbor copies a try's record out only once the try is over.
-    job["environment"]["kwargs"] = {"auto_mounting": True}
-    return job
+    dataset = {
+        "name": tasks.dataset_name,
+        "version": tasks.dataset_version,
+        "task_names": list(tasks.task_names),
+    }
+    return _checked_job(run, tasks.benchmark, agents, dataset)
 
 
 def task_check_job(run: RunSettings, dataset_name: str, dataset_version: str) -> dict[str, Any]:
@@ -146,21 +125,7 @@ def task_check_job(run: RunSettings, dataset_name: str, dataset_version: str) ->
     return _checked_job(run, dataset_name.replace("/", "-"), agents, dataset)
 
 
-def _most_seconds(tasks: BenchmarkTasks) -> int:
-    """The adapter's time cap for every trial of the benchmark's job."""
-    return math.ceil(tasks.longest_limit_seconds) + SECONDS_ABOVE_LONGEST_LIMIT
-
-
-def _dataset(tasks: BenchmarkTasks) -> dict[str, Any]:
-    """The benchmark's planned tasks, as Harbor names them."""
-    return {
-        "name": tasks.dataset_name,
-        "version": tasks.dataset_version,
-        "task_names": list(tasks.task_names),
-    }
-
-
-def job_name(run: RunSettings, part: str) -> str:
+def _job_name(run: RunSettings, part: str) -> str:
     """The job's folder name under the jobs folder: the experiment, then the benchmark."""
     return f"{run.experiment}-{part}"
 
@@ -178,11 +143,6 @@ def resume_command(job_folder: Path) -> list[str]:
     """The command that runs a job's lost and cancelled trials again, each class named."""
     removed = [flag for name in RESUMED_CLASSES for flag in ("--filter-error-type", name)]
     return ["harbor", "job", "resume", "--job-path", str(job_folder), *removed]
-
-
-def second_grades_command(job_folder: Path, tasks: Path) -> list[str]:
-    """The command that grades a finished job's tries again, at the first "done" and the end."""
-    return ["halter-second-grades", str(job_folder), "--tasks", str(tasks)]
 
 
 def _agent(
@@ -214,7 +174,7 @@ def _checked_job(
     """The job as Harbor's config model reads it back, so a field it would refuse fails here."""
     job = {
         "schema_version": 2,
-        "job_name": job_name(run, part),
+        "job_name": _job_name(run, part),
         "jobs_dir": str(run.jobs_dir),
         "n_samples": run.tries,
         "n_concurrent_trials": TRIALS_AT_ONCE[run.sandbox],

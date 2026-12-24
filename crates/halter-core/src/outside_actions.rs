@@ -34,8 +34,7 @@ pub(crate) struct OutsideReach {
     /// Those of `folders` that are Halter's own: the session's temporary folder, which goes when
     /// the session is closed, and the project's cache.
     pub(crate) own_folders: Vec<String>,
-    /// Whether Halter's proxy counted the hosts that every command reached. After a helper it is
-    /// false, since the helper's commands stand only in its own record.
+    /// Whether Halter's proxy counted the hosts that every command reached.
     pub(crate) network_known: bool,
 }
 
@@ -134,7 +133,6 @@ pub(crate) fn outside_reach(lines: &[Line], target: u64, workspace: &Path) -> Ou
             Entry::CheckFinished {
                 status, network, ..
             } => end(&mut reach, &mut running, None, *status, network.as_deref()),
-            Entry::HelperStarted { .. } if line.seq > target => reach.network_known = false,
             _ => {}
         }
     }
@@ -954,16 +952,6 @@ mod tests {
         let workspace = Path::new("/work/project");
         assert!(!outside_reach(&lines, 0, workspace).network_known);
         assert_eq!(outside_reach(&lines, 2, workspace).calls, 0);
-    }
-
-    #[test]
-    fn after_a_helper_the_hosts_are_not_known() {
-        let started = json!({"type": "helper_started", "helper": 1, "role": "explorer",
-            "model": "m", "record": "helpers/1/record.jsonl"});
-        let lines = record(vec![started, check_started()]);
-        let workspace = Path::new("/work/project");
-        assert!(!outside_reach(&lines, 0, workspace).network_known);
-        assert!(outside_reach(&lines, 1, workspace).network_known);
     }
 
     #[test]

@@ -148,7 +148,6 @@ fn do_rewind(sessions_dir: &Path, id: &str, to: RewindTo) -> Result<String, Outc
             max_turns: 0,
             max_seconds: 0,
             max_cost_usd: None,
-            wait_for_model_minutes: 0,
         },
         halter: build_info(),
         clock: SystemClock,
