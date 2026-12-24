@@ -168,8 +168,9 @@ impl PauseLine {
     }
 
     /// Waits until something moves in the pause that is on, which was answered with
-    /// [`PauseAnswer::Paused`]. It never resolves when the program inside ends without a word, since
-    /// then nothing is left to move.
+    /// [`PauseAnswer::Paused`]. It never resolves when the program inside ends without a word. On
+    /// Linux nothing is left to move then. On macOS a process that kills that program first goes
+    /// unnoticed.
     pub(crate) fn moved(&self) -> impl Future<Output = ()> + Send + use<> {
         let answers = Arc::clone(&self.answers);
         async move {

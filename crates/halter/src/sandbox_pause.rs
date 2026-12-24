@@ -125,10 +125,11 @@ impl Line {
         (&self.answers).write_all(&[answer.byte()]).is_ok()
     }
 
-    /// Tells Halter that something moved in a pause that it has not asked to end.
-    fn tell_of_a_move(&self) {
+    /// Tells Halter that something moved in a pause, unless it has asked for something else
+    /// meanwhile. Returns whether it did.
+    fn tell_of_a_move(&self) -> bool {
         let phase = self.phase();
-        self.tell_of_a_move_in(*phase);
+        self.tell_of_a_move_in(*phase)
     }
 
     /// Tells Halter that the look it asked for is over. Returns false when Halter reads no more.
@@ -137,11 +138,13 @@ impl Line {
         (&self.answers).write_all(&[LOOKED]).is_ok()
     }
 
-    fn tell_of_a_move_in(&self, phase: Phase) {
-        if matches!(phase, Phase::On { .. }) && !self.has_request() {
+    fn tell_of_a_move_in(&self, phase: Phase) -> bool {
+        let is_told = matches!(phase, Phase::On { .. }) && !self.has_request();
+        if is_told {
             // Nobody is left to tell when Halter has gone.
             let _ = (&self.answers).write_all(&[MOVED]);
         }
+        is_told
     }
 
     /// Ends all talk over the pipes, since this process ends because bash did. Halter hears of it
@@ -223,8 +226,9 @@ impl PausePipes {
         loop {
             if let Some(pause) = &mut pause
                 && pause.moves_before_a_request(line)
+                && line.tell_of_a_move()
             {
-                line.tell_of_a_move();
+                pause.watch = None;
             }
             let Some(request) = line.next() else {
                 break;
@@ -245,8 +249,11 @@ impl PausePipes {
                     }
                 }
                 LOOK => {
-                    if pause.as_mut().is_some_and(Pause::has_moved) {
-                        line.tell_of_a_move();
+                    if let Some(pause) = &mut pause
+                        && pause.has_moved()
+                        && line.tell_of_a_move()
+                    {
+                        pause.watch = None;
                     }
                     if !line.tell_of_a_look() {
                         break;
@@ -271,7 +278,7 @@ struct Pause {
     /// All that are stopped now that it has begun.
     stopped: Vec<Other>,
     holds: Holds,
-    /// Tells when one of them moves, until it did.
+    /// Tells when one of them moves, until Halter was told of that.
     watch: Option<Watch>,
 }
 
@@ -353,22 +360,14 @@ impl Pause {
     }
 
     /// Waits until Halter asks for something over `line`, and returns true when one of the stopped
-    /// processes moved before that. It tells of that once.
-    fn moves_before_a_request(&mut self, line: &Line) -> bool {
-        let moved = self.watch.as_ref().is_some_and(|watch| watch.waits(line));
-        if moved {
-            self.watch = None;
-        }
-        moved
+    /// processes moved before that.
+    fn moves_before_a_request(&self, line: &Line) -> bool {
+        self.watch.as_ref().is_some_and(|watch| watch.waits(line))
     }
 
-    /// Whether one of the stopped processes has moved since. It tells of that once.
-    fn has_moved(&mut self) -> bool {
-        let moved = self.watch.as_ref().is_some_and(Watch::has_moved);
-        if moved {
-            self.watch = None;
-        }
-        moved
+    /// Whether one of the stopped processes has moved and Halter was not told.
+    fn has_moved(&self) -> bool {
+        self.watch.as_ref().is_some_and(Watch::has_moved)
     }
 
     /// Lets every other process go on but those that had stopped before.
@@ -524,7 +523,7 @@ mod tests {
             if asked {
                 halter.write_all(&[GO_ON]).unwrap();
             }
-            line.tell_of_a_move();
+            assert_eq!(line.tell_of_a_move(), told_of);
             assert_eq!(told(line, answers) == [MOVED], told_of);
         }
     }

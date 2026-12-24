@@ -21,10 +21,11 @@ fn dies_at_the_bell() -> String {
     format!("mkfifo bell; {}", perl(&program))
 }
 
-/// A session in which the job runs, and then this call is allowed.
-async fn at_the_bell(scratch: &Scratch, call: Reply) -> Open {
+/// A session in which the job runs, and then this call is allowed. The model gives no more than
+/// `most` replies.
+async fn at_the_bell(scratch: &Scratch, call: Reply, most: usize) -> Open {
     let replies = vec![start_job(&dies_at_the_bell()), call, done(), done()];
-    let mut open = Open::with(setup(scratch), replies);
+    let mut open = Open::held(setup(scratch), replies, most);
     open.ask("do it").await;
     open.let_start(1).await;
     allow(&mut open).await;
@@ -34,7 +35,7 @@ async fn at_the_bell(scratch: &Scratch, call: Reply) -> Open {
 /// The results of such a session.
 async fn after_the_bell(call: Reply) -> Vec<(ToolStatus, String)> {
     let scratch = Scratch::new();
-    let mut open = at_the_bell(&scratch, call).await;
+    let mut open = at_the_bell(&scratch, call, 4).await;
     assert_eq!(open.end().await, EndReason::Completed);
     open.close().await;
     results(&scratch)
@@ -84,7 +85,7 @@ async fn until_asked_to_stop(open: &Open) {
 #[tokio::test]
 async fn the_result_of_a_start_waits_for_the_end_of_a_job_that_is_being_stopped() {
     let scratch = Scratch::new();
-    let mut open = at_the_bell(&scratch, start_job(RINGS_AND_STAYS)).await;
+    let mut open = at_the_bell(&scratch, start_job(RINGS_AND_STAYS), 4).await;
     until_asked_to_stop(&open).await;
     open.ask("and then").await;
     open.clock.advance(FIRST_LOOK);
@@ -99,7 +100,7 @@ async fn the_result_of_a_start_waits_for_the_end_of_a_job_that_is_being_stopped(
 #[tokio::test]
 async fn a_cancel_waits_for_the_end_of_a_job_that_is_being_stopped() {
     let scratch = Scratch::new();
-    let mut open = at_the_bell(&scratch, start_job(RINGS_AND_STAYS)).await;
+    let mut open = at_the_bell(&scratch, start_job(RINGS_AND_STAYS), 2).await;
     until_asked_to_stop(&open).await;
     send(&open.session, Command::Cancel).await;
     assert_eq!(open.end().await, EndReason::Cancelled);
