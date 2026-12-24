@@ -4,7 +4,8 @@
 
       What Halter looked at
 
-      It looks each time you open /model. Nothing it finds leaves this Mac.
+      It looks at the first start and each time you open /model. Nothing it
+      finds leaves this Mac.
 
       Looked at       Found
 
@@ -17,7 +18,6 @@
       Model servers   Ollama on localhost:11434. Halter can use 2 of its 5
                       models. A program Halter doesn't know on
                       localhost:8000. Halter can use its model.
-                      No server on ports 1234, 8080 and 12434.
 
       r   look again
 

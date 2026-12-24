@@ -223,7 +223,7 @@ impl KeyPlace {
 /// Where the models come from that the user can choose from.
 pub(crate) struct Sources<'a> {
     /// The profiles the session has gone by, the first one first and the one of now last, each
-    /// with what Halter filled in it.
+    /// with what Halter filled in it. None before the first session.
     pub(crate) session: &'a [(&'a Profile, Option<&'a ProfileDefaults>)],
     /// The profile of new sessions, when it can be read.
     pub(crate) of_new_sessions: Option<&'a Profile>,
@@ -246,15 +246,17 @@ pub(crate) struct Sources<'a> {
 /// A model of an earlier session is offered only where one of these providers and servers has it,
 /// so that no address in the file they come from is ever sent a key or a conversation.
 pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
-    let (Some((first, _)), Some((now, _))) = (sources.session.first(), sources.session.last())
-    else {
-        return ModelChoices::default();
-    };
+    let starts = new_profile();
+    let first = sources
+        .session
+        .first()
+        .map_or(&starts, |(profile, _)| *profile);
+    let effort = sources.session.last().and_then(|(now, _)| now.model.effort);
     let used = sources.used;
     let hosted = sources
         .providers
         .iter()
-        .map(|with_key| provider_choice(with_key, first, now.model.effort, today));
+        .map(|with_key| provider_choice(with_key, first, effort, today));
     let here = sources
         .servers
         .iter()
@@ -279,7 +281,7 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
             });
         }
     }
-    if let Some(first) = lately.first_mut() {
+    if let (Some(first), Some(_)) = (lately.first_mut(), sources.session.last()) {
         first.last_used = Some(LastUsed::Now);
     }
     for used in used {
@@ -306,6 +308,12 @@ pub(crate) fn model_choices(sources: &Sources, today: &str) -> ModelChoices {
         of_new_sessions: OfNewSessions::default(),
         keys_to_add: KeysToAdd::default(),
     }
+}
+
+/// What a profile that Halter makes says beside its model, which every choice brings along.
+fn new_profile() -> Profile {
+    let text = "schema_version = 1\n[model]\nprovider = \"openai-responses\"\nid = \"none\"";
+    Profile::from_toml(text).expect("this text is a whole profile")
 }
 
 /// The models of one provider, for a session that began with the profile `first` and now asks for
@@ -738,6 +746,54 @@ pub(crate) mod tests {
             of_new_sessions: OfNewSessions::Saved(Some(now.model.clone())),
             ..model_choices(&sources, TODAY)
         }
+    }
+
+    #[test]
+    fn before_the_first_session_every_model_makes_a_whole_profile() {
+        let sources = Sources {
+            session: &[],
+            of_new_sessions: None,
+            used: &[],
+            providers: &providers(),
+            servers: &servers(),
+            agreed: &[],
+            machine: "this Mac",
+            listed: &on_the_lists,
+        };
+        let choices = model_choices(&sources, TODAY);
+        assert_eq!(choices.used, []);
+        assert_eq!(choices.providers.len(), 4);
+        for choice in choices.all() {
+            let model = &choice.profile.model;
+            assert_eq!(
+                choice.profile.check().map_err(|why| why.to_string()),
+                Ok(())
+            );
+            assert_eq!(
+                (model.max_turns, choice.last_used),
+                (None, None),
+                "{}",
+                model.id
+            );
+        }
+        // The last model used stays on top, without being the one in use.
+        let used = [used(
+            "deepseek-flash",
+            Provider::OpenaiCompatible,
+            Some("https://api.deepseek.com"),
+            "2026-12-19T10:00:00Z",
+        )];
+        let choices = model_choices(
+            &Sources {
+                used: &used,
+                ..sources
+            },
+            TODAY,
+        );
+        assert_eq!(
+            choices.used[0].last_used,
+            Some(LastUsed::At(used[0].last_used))
+        );
     }
 
     #[test]
