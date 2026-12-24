@@ -113,7 +113,7 @@ pub(crate) fn workspace_losses(command: &str, workspace: &Path) -> Vec<Workspace
 /// A part that can't be read may do anything. So may a wrapper that starts its command elsewhere,
 /// as `env -C` and `chroot` do. What a program like `make` moves by itself is not looked for, as
 /// what it deletes by itself is not either.
-fn keeps_names(walk: &Walk) -> bool {
+pub(crate) fn keeps_names(walk: &Walk) -> bool {
     let moves_or_links = |word: &str| {
         let mut parts = word.split(|part: char| part.is_whitespace() || ";&|()".contains(part));
         parts.any(|part| matches!(program_name(part), "mv" | "ln" | "rsync" | "rename"))
@@ -360,7 +360,7 @@ fn own_place(path: &Path) -> PathBuf {
 }
 
 /// An absolute path with the links on it followed, as far as it exists.
-fn links_followed(path: &Path) -> PathBuf {
+pub(crate) fn links_followed(path: &Path) -> PathBuf {
     let found = path
         .ancestors()
         .find_map(|there| Some((there.canonicalize().ok()?, path.strip_prefix(there).ok()?)));
@@ -371,7 +371,7 @@ fn links_followed(path: &Path) -> PathBuf {
 }
 
 /// An absolute path with its `.` and `..` parts worked out from the words alone.
-fn without_dots(path: &Path) -> PathBuf {
+pub(crate) fn without_dots(path: &Path) -> PathBuf {
     let mut plain = PathBuf::new();
     for part in path.components() {
         match part {

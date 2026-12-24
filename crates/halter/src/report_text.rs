@@ -1111,7 +1111,7 @@ mod tests {
         };
         assert_eq!(
             look(&inspected),
-            "The inspection changed these files, and Halter could not put them back: a.db."
+            "The inspection changed these, and Halter could not put them back: a.db."
         );
         assert_eq!(
             rewound(RewindKind::Files, true),

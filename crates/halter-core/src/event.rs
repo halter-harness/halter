@@ -679,12 +679,13 @@ pub enum Entry {
         dropped: Vec<DroppedFault>,
         /// The files of the workspace that it changed and Halter put back.
         put_back: Vec<String>,
-        /// The files that it changed and Halter could not put back.
-        // Left out of the line when there are none, as it nearly always is.
+        /// The files that it changed and that may not be as they were. For those that no snapshot
+        /// covers, such as in an ignored folder, the folder stands in their place.
+        // Left out of the line when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_put_back: Vec<String>,
-        /// Whether the project's repository stands somewhere else than before it, such as on
-        /// another commit.
+        /// Whether the project's repository is not as it was before it: its commit, a branch,
+        /// a tag, a stash or what is staged.
         repository_moved: bool,
         /// The snapshot of the workspace taken once the files were put back, or none when there is
         /// none.

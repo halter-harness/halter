@@ -1198,9 +1198,9 @@ mod tests {
              | a test of the project fails: tests/test_dates.py\n  \
              | ran: python -m pytest tests/test_dates.py\n  \
              | printed: 1 failed\n\
-             The inspection changed these files, and Halter could not put them back: \
-             src/dates.db. The inspection moved the project's repository, such as to another \
-             commit, and Halter does not move it back.\n\
+             The inspection changed these, and Halter could not put them back: \
+             src/dates.db. The inspection changed the project's repository, such as its \
+             commit or what is staged, and Halter does not change it back.\n\
              advisor 4 started: example-advisor-1\n\
              helper 4 ended: cut off, 1 turns, 1500 tokens in, 200 out, $0.0125\n"
         );

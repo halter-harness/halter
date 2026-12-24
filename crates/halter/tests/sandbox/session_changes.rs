@@ -33,7 +33,7 @@ use crate::store::halter;
 use crate::support::within_3_seconds;
 
 /// A store of its own for the workspace of `scratch`.
-async fn real_store(scratch: &Scratch, clock: &ManualClock) -> CheckpointStore {
+pub(crate) async fn real_store(scratch: &Scratch, clock: &ManualClock) -> CheckpointStore {
     let store = scratch.0.join("store");
     make_store_folder(&store).expect("the scratch folder is writable");
     let paths = StorePaths {
