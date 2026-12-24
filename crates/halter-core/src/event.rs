@@ -55,7 +55,9 @@ pub const FIRST_VERSION_WITH_CHECKPOINTS: u32 = 3;
 pub enum Guard {
     /// Asks the model to check its work once, when a prompt would end as completed.
     FinishCheck,
-    /// Sends the model the output of the user's check when that failed.
+    /// Tells the model once of the user's check, after Halter ran it before the work.
+    CheckSet,
+    /// Sends the model the output of the user's check when that failed on its work.
     Check,
     /// Tells the model once in a prompt that it would end while jobs are still running.
     RunningJobs,
@@ -498,6 +500,11 @@ pub enum Entry {
         cost_usd: Option<f64>,
         /// Why there are no notes, or none when there are.
         failure: Option<NotesFailure>,
+        /// What the user asked the model to keep in them, or none when they did not say.
+        // Left out of the line when absent, so the schema has no null for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "String")]
+        asked_to_keep: Option<String>,
     },
     /// The older turns left the model's view to keep the requests inside its window. From here on,
     /// each request has the texts of this line in place of the lines up to `through_seq`. Those
