@@ -471,7 +471,7 @@ fn the_job_record_holds_every_way_a_job_can_end() {
         })
         .collect();
     let exited = |exit_code, signal| JobEnding::Exited { exit_code, signal };
-    let reason = "no such folder: /home/dev/dates\u{1b}".to_owned();
+    let reason = "no such folder: /home/dev/dates\u{1b}\n\tjob 9 ended".to_owned();
     let path = "/home/dev/dates/.env".to_owned();
     assert_eq!(
         ended,

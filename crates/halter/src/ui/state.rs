@@ -21,6 +21,7 @@ use halter_core::event::{
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
+use halter_core::job_ending::JobEnding;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -939,11 +940,13 @@ impl State {
             _ => None,
         })?;
         // A process that opened the session and left the prompt as it was adds only its own line,
-        // and one for each setting that the user changed meanwhile.
+        // one for each job that was cut off, and one for each setting that the user changed
+        // meanwhile. A job can also end by itself while the prompt does something else.
         let last_line = path.iter().rfind(|line| {
             !matches!(
                 line.entry,
                 Entry::SessionResumed { .. }
+                    | Entry::JobEnded { .. }
                     | Entry::SessionChanged(_)
                     | Entry::RewindStarted { .. }
                     | Entry::Rewound { .. }
@@ -1517,8 +1520,11 @@ impl State {
         match self.activity {
             Activity::Idle => false,
             Activity::Waiting(_) | Activity::CutOff => true,
+            // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
-                self.items.last(),
+                self.items
+                    .iter()
+                    .rfind(|item| !matches!(item, Item::Notice { .. })),
                 Some(Item::Command { end: None, .. } | Item::Edit { end: None, .. })
             ),
         }
@@ -3384,13 +3390,19 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
 }
 
 /// How much of the time between `before` and `line`, which follows it, was no time of the
-/// prompt they are in: all of it around the line a new process writes and the lines of a rewind,
+/// prompt they are in: all of it around the lines a new process writes and the lines of a rewind,
 /// since nothing ran before they came and the user then said when to go on.
 fn time_away(before: &Line, line: &Line) -> SignedDuration {
     let waits = |line: &Line| {
         matches!(
             line.entry,
-            Entry::SessionResumed { .. } | Entry::RewindStarted { .. } | Entry::Rewound { .. }
+            Entry::SessionResumed { .. }
+                | Entry::JobEnded {
+                    ending: JobEnding::CutOff,
+                    ..
+                }
+                | Entry::RewindStarted { .. }
+                | Entry::Rewound { .. }
         )
     };
     if waits(before) || waits(line) {
@@ -5091,6 +5103,20 @@ mod tests {
     }
 
     #[test]
+    fn a_running_command_keeps_counting_when_a_job_ends_beside_it() {
+        let mut state = State::new();
+        let mut events = a_prompt_with_a_command();
+        let ended = events.split_off(5).remove(0);
+        for event in events {
+            state.take_event(event);
+        }
+        state.take_event(job_cut_off(9, "00:01.500"));
+        assert!(state.counting());
+        state.take_event(ended);
+        assert!(!state.counting());
+    }
+
+    #[test]
     fn a_job_is_shown_when_it_starts_and_when_it_ends() {
         let mut state = working();
         state.take_event(line(
@@ -6196,6 +6222,13 @@ mod tests {
         let mut events = a_prompt_with_a_command();
         events.truncate(count);
         opened_again(events)
+    }
+
+    fn job_cut_off(seq: u64, at: &str) -> Event {
+        let fields = serde_json::json!({
+            "job": 1, "ending": "cut_off", "ran_ms": null, "output_bytes": null,
+        });
+        line(seq, at, "job_ended", fields)
     }
 
     fn session_resumed(seq: u64, at: &str, more: &Value) -> Event {
@@ -8025,6 +8058,7 @@ mod tests {
                 "30:00.000",
                 &serde_json::json!({}),
             ));
+            events.push(job_cut_off(count as u64 + 1, "30:00.001"));
 
             let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
 
@@ -8050,6 +8084,7 @@ mod tests {
                     "cost_usd": null
                 }),
             ));
+            events.push(job_cut_off(4, "30:00.000"));
             let cut_off = opened_again(events).cut_off.expect("the prompt is cut off");
             assert_eq!(cut_off.doing, doing);
         }
@@ -8122,9 +8157,10 @@ mod tests {
         events.truncate(3);
         events.extend([
             session_resumed(3, "30:00.010", &serde_json::json!({})),
-            turn_started(4, "40:00.010"),
-            reply(5, "40:01.010", "Done.", 0),
-            prompt_ended(6, "40:05.010"),
+            job_cut_off(4, "30:00.020"),
+            turn_started(5, "40:00.010"),
+            reply(6, "40:01.010", "Done.", 0),
+            prompt_ended(7, "40:05.010"),
         ]);
 
         let state = opened_again(events);

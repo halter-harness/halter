@@ -15,8 +15,8 @@ use crate::rewind::masked_failure;
 /// What the model or the user wrote stays as it was written, a hook's command included. A
 /// question's script files are only ones with no credential in their paths, since others are
 /// refused before it is asked. The receipt of a rewind is masked where it is made, since a preview
-/// shows one with no line. So are a result's hosts, since a second pass would write the names that
-/// stand in for the values in lower case.
+/// shows one with no line. So are the hosts of a result, of the check and of a job, since a second
+/// pass would write the names that stand in for the values in lower case.
 pub(super) fn masked_line(mut entry: Entry, mask: &Mask) -> Entry {
     match &mut entry {
         Entry::ToolCallFinished {

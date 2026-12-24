@@ -1154,7 +1154,7 @@
           "minimum": 0
         },
         "network": {
-          "description": "The hosts it reached and was refused through its proxy, or none when there is no proxy\nor it asked for no host.",
+          "description": "The hosts it reached and was refused through its proxy, or none when there is no proxy\nor it asked for no host. Whoever makes the line hides the granted credentials in them,\nas for a call.",
           "$ref": "#/$defs/NetworkUse"
         },
         "output_bytes": {

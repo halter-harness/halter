@@ -1,7 +1,8 @@
 //! What the conversation says when a background job starts and when it ends.
 
 use halter_core::event::Entry;
-use halter_core::unseen_characters::with_unseen_written_out;
+
+use crate::text_log::in_one_row;
 
 /// What `entry` says of a background job, or none when it is neither the start nor the end of one.
 pub(crate) fn job_words(entry: &Entry) -> Option<String> {
@@ -18,7 +19,7 @@ pub(crate) fn job_words(entry: &Entry) -> Option<String> {
             ran_ms,
             ..
         } => {
-            let words = with_unseen_written_out(&ending.words(*ran_ms));
+            let words = in_one_row(&ending.words(*ran_ms));
             Some(format!("Job {job} {words}."))
         }
         _ => None,
@@ -29,7 +30,7 @@ pub(crate) fn job_words(entry: &Entry) -> Option<String> {
 /// of its command.
 fn started(job: u32, command: &str, ports: &[u16]) -> String {
     let mut lines = command.trim().lines();
-    let first = with_unseen_written_out(lines.next().unwrap_or_default());
+    let first = in_one_row(lines.next().unwrap_or_default());
     let cut = if lines.next().is_some() { " …" } else { "" };
     let addresses: Vec<String> = ports
         .iter()
@@ -68,7 +69,7 @@ mod tests {
         let entry = Entry::JobEnded {
             job: 1,
             ending: JobEnding::FailedToStart {
-                reason: "no folder a\u{1b}[2J".to_owned(),
+                reason: "no folder a\u{1b}[2J\nb".to_owned(),
             },
             ran_ms: None,
             output_bytes: None,
@@ -77,7 +78,7 @@ mod tests {
         };
         assert_eq!(
             job_words(&entry).unwrap(),
-            "Job 1 could not start: no folder a\\u{1b}[2J."
+            "Job 1 could not start: no folder a\\u{1b}[2J\\nb."
         );
     }
 }

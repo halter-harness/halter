@@ -593,7 +593,8 @@ pub enum Entry {
         /// How many bytes it printed, or none when nobody counted them.
         output_bytes: Option<u64>,
         /// The hosts it reached and was refused through its proxy, or none when there is no proxy
-        /// or it asked for no host.
+        /// or it asked for no host. Whoever makes the line hides the granted credentials in them,
+        /// as for a call.
         // Left out of the line when absent, so the schema has no null for it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "NetworkUse")]
