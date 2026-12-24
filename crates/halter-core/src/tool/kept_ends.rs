@@ -1,5 +1,7 @@
 //! Keeps the start and the end of an output as it arrives, so a long one never sits in memory.
 
+use crate::tool::error_lines::ErrorLines;
+
 /// How much of the start and of the end of an output is kept.
 pub(crate) const KEPT_BYTES: usize = 8 * 1024;
 
@@ -11,6 +13,8 @@ pub(crate) struct KeptEnds {
     tail: Vec<u8>,
     start: usize,
     total: u64,
+    /// The lines after the head that name an error.
+    errors: ErrorLines,
 }
 
 /// An output as it is shown, with its middle left out when it is long.
@@ -20,6 +24,8 @@ pub(crate) struct Shown {
     pub(crate) text: String,
     /// How many bytes are left out after `text`.
     pub(crate) left_out: u64,
+    /// The first lines of what is left out that name an error.
+    pub(crate) error_lines: Vec<String>,
     /// The end of the output, after what is left out. Empty when nothing is.
     pub(crate) end: String,
 }
@@ -32,6 +38,7 @@ impl KeptEnds {
         let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
         self.head.extend_from_slice(to_head);
         bytes = rest;
+        self.errors.push(bytes);
         if bytes.len() >= KEPT_BYTES {
             self.tail.clear();
             self.tail
@@ -63,14 +70,17 @@ impl KeptEnds {
             return Shown {
                 text: output_text(&self.head),
                 left_out: 0,
+                error_lines: Vec::new(),
                 end: String::new(),
             };
         }
         let head = &self.head[..whole_chars_end(&self.head)];
         let tail = &self.tail[whole_chars_start(&self.tail)..];
+        let after_head = self.total - self.head.len() as u64;
         Shown {
             text: output_text(head),
             left_out: self.total - (head.len() + tail.len()) as u64,
+            error_lines: self.errors.within(after_head - tail.len() as u64),
             end: output_text(tail),
         }
     }

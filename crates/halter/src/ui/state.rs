@@ -56,6 +56,7 @@ use halter_core::session::{
 };
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
+use halter_core::tool::edit::named_file;
 use halter_core::tool_findings::has_outside_text;
 use halter_core::tool_word::ToolWord;
 use halter_core::totals::session_totals;
@@ -4241,7 +4242,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
                 name: name.clone(),
                 input: input.to_string(),
                 command: input["command"].as_str().map(str::to_owned),
-                path: input["path"].as_str().map(str::to_owned),
+                path: named_file(input),
             }),
             Block::MalformedToolCall {
                 id,
@@ -5798,7 +5799,7 @@ mod tests {
     #[test]
     fn an_edit_refused_before_it_starts_is_a_failed_edit() {
         let mut state = working();
-        let edit = serde_json::json!({"path": "src/dates.py", "old_text": "gone", "new_text": "x"});
+        let edit = serde_json::json!({"file_path": "src/dates.py", "old_string": "gone", "new_string": "x"});
         state.take_event(crate::ui::sample::reply_with_calls(
             3,
             "00:01.000",
