@@ -350,6 +350,7 @@ impl Running {
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
                 | Event::NotesDone
+                | Event::WorkspaceCopy(_)
                 | Event::RewindRefused { .. } => {}
             }
         }

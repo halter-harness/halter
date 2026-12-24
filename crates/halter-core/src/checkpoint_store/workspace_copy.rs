@@ -267,6 +267,7 @@ impl WorkspaceCopy {
                 left_out: Vec::new(),
                 unnamed: 0,
                 not_known: NotKnown::default(),
+                not_watched: 0,
                 changed_unknown: NotKnown::default(),
                 modes: FileModes::from_most(stored.modes.iter().map(|(_, mode)| *mode)),
                 repository: None,

@@ -216,6 +216,7 @@ mod tests {
                 reason: LeftOutReason::IgnoredFolder,
             }],
             unnamed: 1,
+            not_watched: 0,
             bytes: 5,
             oldest_second: None,
         };

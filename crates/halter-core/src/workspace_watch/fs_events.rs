@@ -44,7 +44,7 @@ impl Watcher {
         let is_on_other_disk = !inside.is_empty()
             || statfs(workspace)?.filesystem_id() != statfs(markers)?.filesystem_id();
         let remote = inside.into_iter().filter(|disk| !disk.is_local);
-        reports.cannot_watch(remote.map(|disk| disk.at).collect());
+        reports.cannot_watch(remote.map(|disk| disk.at).collect(), false);
         let told = Told {
             workspace: workspace.to_owned(),
             is_open: AtomicBool::new(can_look_into(workspace)),

@@ -447,6 +447,8 @@ fn a_changed_model_goes_on_with_the_copy_of_the_workspace_that_the_first_one_beg
         .arg("--git-dir")
         .arg(store(&scratch))
         .args(["for-each-ref", "refs/programs"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output();
     let copies = String::from_utf8(copies.unwrap().stdout).unwrap();
     assert_eq!(copies.lines().count(), 1, "{copies}");

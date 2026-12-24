@@ -289,7 +289,8 @@ impl SessionCheckpoints {
     }
 
     /// Tells the client what the store holds from now on: after the first snapshot, after the
-    /// tidying, and each time [`SessionCheckpoints::tell_newest`] is called. It looks at the store
+    /// tidying, and each time [`SessionCheckpoints::tell_newest`] is called. It also tells how far
+    /// the copy of the workspace is. It looks at the store
     /// in the background, so nothing waits for it, and skips what is out of date by its turn.
     /// Credentials that `mask` knows are hidden in the names it tells.
     pub(crate) fn keep_telling<C: Clock + Clone + 'static>(&mut self, clock: &C, mask: Mask) {
@@ -303,6 +304,10 @@ impl SessionCheckpoints {
             return;
         };
         let (store, clock, events) = (store.clone(), clock.clone(), events.clone());
+        let copy = store.copy.clone();
+        let (copy_clock, copy_events, copy_mask) = (clock.clone(), events.clone(), mask.clone());
+        self.background
+            .spawn(async move { copy.tell(&copy_events, &copy_clock, &copy_mask).await });
         let mut told = told.subscribe();
         // What was set before this counts too.
         told.mark_changed();

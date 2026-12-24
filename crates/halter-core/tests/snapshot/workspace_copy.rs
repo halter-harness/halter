@@ -492,7 +492,9 @@ fn a_snapshot_does_not_know_what_is_where_nobody_tells_of_changes() {
     };
     let first = project.on_copy(&paths).unwrap().unwrap();
     // What no snapshot holds anyway is not named.
-    assert_eq!(project.note(&first).not_known.places(), [path("far")]);
+    let note = project.note(&first);
+    assert_eq!(note.not_known.places(), [path("far")]);
+    assert_eq!(note.not_watched, 1);
     let second = project.on_copy(&paths).unwrap().unwrap();
     let note = project.note(&second);
     assert_eq!(note.changed_unknown.places(), [path("far")]);

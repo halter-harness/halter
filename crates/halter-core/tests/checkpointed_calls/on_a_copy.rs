@@ -6,11 +6,13 @@ use std::time::Duration;
 use halter_core::checkpoints::{CheckpointFailure, KEPT_FREE};
 use halter_core::clock::ManualClock;
 use halter_core::event::{EndReason, Entry};
+use halter_core::live_copy::{CopyStage, CopyState};
 use halter_core::policy::{CheckpointSettings, Policy};
 use halter_core::receipt::RewindKind;
 use halter_core::resume::rewind;
 use halter_core::rewind::RewindTo;
 use halter_core::rewind_plan::Include;
+use halter_core::session::{Event, OpenSessionHandle};
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
 use halter_core::when_asked::WhenAsked;
 use serde_json::{Value, json};
@@ -258,6 +260,81 @@ async fn a_nearly_full_disk_is_said_and_holds_no_command_up() {
             finished("call_1", DONE, None),
         ]
     );
+}
+
+/// How far the copy is, as an open session tells next.
+async fn told_of_copy(session: &mut OpenSessionHandle) -> CopyState {
+    newest_on_copy(session).await.expect("there is a copy")
+}
+
+/// The same, or none when there is no copy any more.
+async fn newest_on_copy(session: &mut OpenSessionHandle) -> Option<CopyState> {
+    loop {
+        let event = within_3_seconds(session.events.recv()).await.unwrap();
+        if let Event::WorkspaceCopy(state) = event {
+            return state;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_open_session_tells_how_far_the_copy_is_and_that_it_waits_for_room() {
+    let scratch = Scratch::watched();
+    let next = scratch.path("next");
+    let wait = format!("until [ -e {} ]; do :; done", next.display());
+    let low_disk = r#"echo '{"progress":{"low_disk":{"free":7}}}'"#;
+    scratch.copying(&format!(
+        "{BEGUN}\n{wait}\n{BEGUN}\n{low_disk}\nexec sleep 100"
+    ));
+    let clock = clock();
+    let mut session = scratch.open_at(&clock, Vec::new()).await;
+    let state = |stage, files| CopyState {
+        stage,
+        files,
+        watches_to_allow: None,
+    };
+
+    // What comes in quick succession is told of once.
+    let mut told = told_of_copy(&mut session).await;
+    while told != state(CopyStage::Copying, 1) {
+        assert_eq!(told, state(CopyStage::Starting, 0));
+        clock
+            .advance_through_sleep(Duration::from_millis(250))
+            .await;
+        told = told_of_copy(&mut session).await;
+    }
+    fs::write(next, "").unwrap();
+    while told != state(CopyStage::LowDisk { free: 7 }, 2) {
+        assert_eq!(told.stage, CopyStage::Copying);
+        clock
+            .advance_through_sleep(Duration::from_millis(250))
+            .await;
+        told = told_of_copy(&mut session).await;
+    }
+}
+
+#[tokio::test]
+async fn an_open_session_tells_that_there_is_no_copy_once_the_watch_ends() {
+    let scratch = Scratch::watched();
+    let clock = clock();
+    let mut session = scratch.open_at(&clock, Vec::new()).await;
+    while told_of_copy(&mut session).await.stage != CopyStage::Whole {
+        clock
+            .advance_through_sleep(Duration::from_millis(250))
+            .await;
+    }
+    let workspace = scratch.path("workspace");
+    fs::rename(&workspace, scratch.path("elsewhere")).unwrap();
+    fs::create_dir(&workspace).unwrap();
+    // How far it is can be told once more before the watch notices.
+    let mut told = Some(CopyStage::Whole);
+    while told.is_some() {
+        assert_eq!(told, Some(CopyStage::Whole));
+        clock
+            .advance_through_sleep(Duration::from_millis(250))
+            .await;
+        told = newest_on_copy(&mut session).await.map(|copy| copy.stage);
+    }
 }
 
 #[tokio::test]

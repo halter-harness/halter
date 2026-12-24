@@ -21,6 +21,9 @@ pub struct SnapshotNote {
     /// Where nobody had looked yet. The snapshot tells nothing of it.
     #[serde(flatten)]
     pub not_known: NotKnown,
+    /// How many of those files and folders the system can't watch. The others are copied later.
+    #[serde(default, skip_serializing_if = "is_none_of_them")]
+    pub not_watched: u64,
     /// Where something may have changed since the session's last snapshot before this one, in what
     /// that one did not know. Elsewhere, what a snapshot does not know is as a later one finds it.
     #[serde(default, skip_serializing_if = "NotKnown::is_empty")]
@@ -78,6 +81,14 @@ impl SnapshotNote {
         let is_one = |entry: &LeftOut| unreadable(entry) && entry.path.is_in(folder);
         self.unnamed > 0 || self.left_out.iter().any(is_one)
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+fn is_none_of_them(not_watched: &u64) -> bool {
+    *not_watched == 0
 }
 
 /// One path a snapshot does not cover.
@@ -261,6 +272,7 @@ mod tests {
             ],
             unnamed: 0,
             not_known: NotKnown::default(),
+            not_watched: 0,
             changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
@@ -288,6 +300,7 @@ mod tests {
             ],
             unnamed: 0,
             not_known: NotKnown::default(),
+            not_watched: 0,
             changed_unknown: NotKnown::default(),
             modes: FileModes::new(0o644),
             repository: None,
@@ -320,6 +333,7 @@ mod tests {
             ],
             unnamed: 0,
             not_known: NotKnown::default(),
+            not_watched: 0,
             changed_unknown: NotKnown::default(),
             modes,
             repository: None,

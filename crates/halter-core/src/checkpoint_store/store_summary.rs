@@ -22,6 +22,9 @@ pub struct StoreSummary {
     pub left_out: Vec<LeftOut>,
     /// How many more there are than `left_out` names.
     pub unnamed: u64,
+    /// How many files and folders it does not cover since the system can't watch them. What is in
+    /// one of them does not count again.
+    pub not_watched: u64,
     /// The size of the whole store, with every session's snapshots, in bytes.
     pub bytes: u64,
     /// When the oldest snapshot in the store was taken, in seconds since 1970, or none when some
@@ -49,6 +52,7 @@ pub(crate) fn summarize(
         files: count_files(git, snapshot)?,
         left_out: note.left_out,
         unnamed: note.unnamed,
+        not_watched: note.not_watched,
         bytes,
         // Damage to another session's snapshots takes nothing from what this one covers.
         oldest_second: oldest_second(git).ok(),

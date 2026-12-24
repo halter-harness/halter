@@ -40,6 +40,7 @@ struct Told {
     /// Whether there were too many changes to name, so that no more are kept.
     is_full: bool,
     not_watched: BTreeSet<WorkspacePath>,
+    ran_out: bool,
 }
 
 impl Reports {
@@ -74,9 +75,12 @@ impl Reports {
         self.markers_up_to(last_marker);
     }
 
-    /// These are all the folders that cannot be watched now.
-    pub(super) fn cannot_watch(&self, folders: BTreeSet<WorkspacePath>) {
-        self.told().not_watched = folders;
+    /// These are all the folders that cannot be watched now, some of them because the system
+    /// `ran_out` of watches.
+    pub(super) fn cannot_watch(&self, folders: BTreeSet<WorkspacePath>, ran_out: bool) {
+        let mut told = self.told();
+        told.not_watched = folders;
+        told.ran_out = ran_out;
     }
 
     /// Every folder is watched that can be.
@@ -136,6 +140,10 @@ impl Reports {
 
     pub(super) fn not_watched(&self) -> Vec<WorkspacePath> {
         self.told().not_watched.iter().cloned().collect()
+    }
+
+    pub(super) fn ran_out(&self) -> bool {
+        self.told().ran_out
     }
 
     fn told(&self) -> MutexGuard<'_, Told> {

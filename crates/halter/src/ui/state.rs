@@ -35,6 +35,7 @@ use halter_core::hook::failure_after_a_call;
 use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
 use halter_core::job_input::{self, ports_of_a_start};
+use halter_core::live_copy::CopyState;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
@@ -689,6 +690,8 @@ pub(crate) struct State {
     pub(crate) note: Option<String>,
     /// How far a snapshot that is still storing files got, until it is done or the next step.
     pub(crate) storing: Option<SnapshotProgress>,
+    /// How far the copy of the workspace is, as the session last said. None where there is none.
+    pub(crate) copy: Option<CopyState>,
     /// What the session last said the checkpoint store holds, or why its last snapshot could not
     /// be taken.
     pub(crate) store: Result<Option<Box<StoreSummary>>, CheckpointFailure>,
@@ -928,6 +931,7 @@ impl State {
             after_rewind: None,
             note: None,
             storing: None,
+            copy: None,
             store: Ok(None),
             scrolled_to: None,
             last_view: ConversationView::default(),
@@ -1013,6 +1017,7 @@ impl State {
             Event::CheckpointProgress(done) => {
                 self.storing = (done.stored < done.files).then_some(done);
             }
+            Event::WorkspaceCopy(copy) => self.copy = copy,
             Event::CheckpointStore(told) => {
                 self.storing = None;
                 self.store = told;
@@ -7875,6 +7880,7 @@ mod tests {
                 | Event::ToolOutput { .. }
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
+                | Event::WorkspaceCopy(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)

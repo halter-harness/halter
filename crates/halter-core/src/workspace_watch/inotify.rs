@@ -79,6 +79,7 @@ impl Watcher {
             is_open: true,
             not_watched: BTreeSet::new(),
             not_watched_is_new: false,
+            ran_out: false,
             reports: Arc::clone(reports),
             waiting,
             is_stopped: Arc::clone(&is_stopped),
@@ -219,6 +220,8 @@ struct Folders {
     /// Whether the reports hold other folders than `not_watched`. There can be tens of thousands,
     /// so they are handed over once for each marker and not for each event.
     not_watched_is_new: bool,
+    /// Whether Linux refused to watch one of those because this user watches as many as it allows.
+    ran_out: bool,
     reports: Arc<Reports>,
     waiting: Arc<Waiting>,
     is_stopped: Arc<AtomicBool>,
@@ -329,6 +332,7 @@ impl Folders {
         self.not_watched.clear();
         self.not_watched_is_new = true;
         self.is_open = can_look_into(&self.workspace);
+        self.ran_out = false;
         self.watch_all_below(None);
         for watch in before.keys() {
             if !self.by_watch.contains_key(watch) {
@@ -340,7 +344,8 @@ impl Folders {
 
     fn hand_over_not_watched(&mut self) {
         if std::mem::take(&mut self.not_watched_is_new) {
-            self.reports.cannot_watch(self.not_watched.clone());
+            let ran_out = self.ran_out && !self.not_watched.is_empty();
+            self.reports.cannot_watch(self.not_watched.clone(), ran_out);
         }
     }
 
@@ -401,7 +406,10 @@ impl Folders {
             (io::ErrorKind::PermissionDenied, Some(folder)) => {
                 self.closed.insert(folder);
             }
-            (_, Some(folder)) => self.cannot_watch(folder),
+            (kind, Some(folder)) => {
+                self.ran_out |= kind == io::ErrorKind::StorageFull;
+                self.cannot_watch(folder);
+            }
             (_, None) => {
                 let problem = format!("the workspace cannot be listed: {error}");
                 self.reports.failed(problem);
@@ -599,6 +607,7 @@ mod tests {
                 is_open: true,
                 not_watched: BTreeSet::new(),
                 not_watched_is_new: false,
+                ran_out: false,
                 reports: Arc::clone(reports),
                 waiting: Arc::default(),
                 is_stopped: Arc::default(),
@@ -616,6 +625,21 @@ mod tests {
 
     fn path(path: &str) -> WorkspacePath {
         WorkspacePath::new(path).unwrap()
+    }
+
+    #[test]
+    fn only_a_refusal_for_too_many_watches_says_that_the_system_ran_out() {
+        let scratch = Scratch::new("ran-out");
+        let reports = Arc::new(Reports::default());
+        let mut folders = scratch.folders(&reports);
+        let mut ran_out_after = |name: &str, kind: io::ErrorKind| {
+            folders.not_listed(Some(path(name)), &kind.into());
+            folders.hand_over_not_watched();
+            reports.ran_out()
+        };
+        assert!(!ran_out_after("a", io::ErrorKind::Other));
+        assert!(ran_out_after("b", io::ErrorKind::StorageFull));
+        assert!(ran_out_after("c", io::ErrorKind::Other));
     }
 
     #[tokio::test]
