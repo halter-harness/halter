@@ -17,7 +17,7 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(20);
 /// The system lets go of the lock when the last process with the file open ends, however it
 /// ends, so a killed Halter never leaves one behind.
 #[derive(Debug)]
-pub(crate) struct FileLock {
+pub struct FileLock {
     file: File,
 }
 
@@ -46,7 +46,7 @@ impl FileLock {
 
     /// Takes the lock on the file at `path`, which is made when missing, or returns none while
     /// another process holds it.
-    pub(crate) fn try_take(path: &Path) -> io::Result<Option<FileLock>> {
+    pub fn try_take(path: &Path) -> io::Result<Option<FileLock>> {
         let file = OpenOptions::new()
             .create(true)
             .append(true)

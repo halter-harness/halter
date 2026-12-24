@@ -1314,9 +1314,12 @@ dependencies = [
  "futures-util",
  "halter-core",
  "http",
+ "jiff 1.1.1",
  "reqwest",
+ "rustix",
  "rustls",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
 ]

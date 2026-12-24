@@ -39,7 +39,7 @@ pub(crate) fn plain_local_client() -> Result<reqwest::Client, SetupError> {
     built(builder().no_proxy().tls_certs_only([]))
 }
 
-fn is_on_this_machine(url: &Url) -> bool {
+pub(crate) fn is_on_this_machine(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     host == "localhost"
         || host
