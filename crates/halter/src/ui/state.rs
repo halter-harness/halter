@@ -5016,8 +5016,10 @@ mod tests {
     fn control_d_quits_only_when_nothing_is_written() {
         let mut state = State::new();
         typed(&mut state, "x");
+        state.take_key(press(KeyCode::Home));
         assert_eq!(state.take_key(control('d')), None);
-        state.take_key(press(KeyCode::Backspace));
+        assert_eq!(written(&state), "x", "the key deletes nothing");
+        state.take_key(press(KeyCode::Delete));
         assert_eq!(state.take_key(control('d')), Some(Action::Quit));
     }
 
