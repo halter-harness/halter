@@ -113,9 +113,9 @@ impl Shell {
 
     /// Lets `before` count as there before for the next undo too, after an undo that may have come
     /// too early for something that still writes.
-    pub(crate) async fn count_as_before(&self, before: Arc<Repositories>) {
+    pub(crate) async fn count_as_before(&self, before: Repositories) {
         if let Some(watch) = &self.git_watch {
-            *watch.look.before.lock().await = Some(before);
+            *watch.look.before.lock().await = Some(Arc::new(before));
         }
     }
 

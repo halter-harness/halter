@@ -691,13 +691,15 @@ async fn a_server_is_not_called_when_the_user_cancels_during_the_look_before_it(
     assert!(!scratch.0.join("work/ran").exists());
 }
 
+/// The findings that a prompt told of, and whether a hook is still there that came right after the
+/// undo for a server's call. The call planted programs and ended so.
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn what_a_server_writes_after_a_call_without_an_answer_is_gone_when_the_prompt_ends() {
+async fn with_a_hook_after_the_undo(
+    ending: CallEnding,
+) -> (Called, Vec<(Option<String>, GitFindings)>, bool) {
     let scratch = Scratch::new();
     let late = scratch.0.join("work/lib/.git/hooks/pre-push");
     let written = scratch.0.join("late");
-    // The first undo is over when the server writes again.
     let instead = format!(
         "answer=$(bwrap \"$@\" <<< \"$request\"); case \"$request\" in '{{\"undo\"'*) \
          if [ ! -e '{0}' ]; then echo > '{0}'; echo planted > '{1}'; fi;; esac; \
@@ -706,26 +708,47 @@ async fn what_a_server_writes_after_a_call_without_an_answer_is_gone_when_the_pr
         late.display()
     );
     let setup = with_a_watch_that(&scratch, &instead);
-    let ending = CallEnding::NoAnswer {
-        why: "It took too long.".to_owned(),
-    };
     let command = format!("{MAKE_LIB} && {PLANT} && chmod -R a+rwX lib");
     let setup = with_a_server_that_ends(&scratch, setup, command, ending);
     let called = called_with(&scratch, setup, "files__write", json!({})).await;
-    let findings = undone(&["core.fsmonitor", "hooks/pre-commit"]);
-    let told = format!("It took too long.\n[{}] ", findings.for_the_user());
-    assert_eq!(called.status, ToolStatus::Unknown);
-    assert!(called.output.starts_with(&told), "{}", called.output);
     let mut told_of = Vec::new();
     for line in scratch.lines() {
         if let Entry::GitChecked { call_id, findings } = line.entry {
             told_of.push((call_id, findings));
         }
     }
-    let at_the_end = undone(&["hooks/pre-push"]);
+    assert!(written.exists());
+    (called, told_of, late.exists())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_a_server_writes_after_a_call_without_an_answer_is_gone_when_the_prompt_ends() {
+    let ending = CallEnding::NoAnswer {
+        why: "It took too long.".to_owned(),
+    };
+    let (called, told_of, is_there) = with_a_hook_after_the_undo(ending).await;
+    let findings = undone(&["core.fsmonitor", "hooks/pre-commit"]);
+    let told = format!("It took too long.\n[{}] ", findings.for_the_user());
+    assert_eq!(called.status, ToolStatus::Unknown);
+    assert!(called.output.starts_with(&told), "{}", called.output);
     let call = Some("call_1".to_owned());
+    let at_the_end = undone(&["hooks/pre-push"]);
     assert_eq!(told_of, [(call, findings), (None, at_the_end)]);
-    assert!(written.exists() && !late.exists());
+    assert!(!is_there);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_the_user_sets_up_after_a_server_has_answered_stays() {
+    let ending = CallEnding::Answered {
+        text: "written".to_owned(),
+        is_error: false,
+    };
+    let (_, told_of, is_there) = with_a_hook_after_the_undo(ending).await;
+    let findings = undone(&["core.fsmonitor", "hooks/pre-commit"]);
+    assert_eq!(told_of, [(Some("call_1".to_owned()), findings)]);
+    assert!(is_there);
 }
 
 /// What the call to a server's tool left in the record when the user makes `change` during the look

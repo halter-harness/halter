@@ -523,9 +523,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             let Some(before) = before else {
                 return (answer, GitFindings::default());
             };
-            let findings = shell.undo_in_git(Arc::clone(&before), clock).await;
-            if matches!(answer.ending, CallEnding::NoAnswer { .. }) {
-                shell.count_as_before(before).await;
+            // A copy, since an undo forgets a state that only it still holds.
+            let kept = matches!(answer.ending, CallEnding::NoAnswer { .. })
+                .then(|| Repositories::clone(&before));
+            let findings = shell.undo_in_git(before, clock).await;
+            if let Some(kept) = kept {
+                shell.count_as_before(kept).await;
             }
             (answer, findings)
         };
