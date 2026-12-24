@@ -13,7 +13,7 @@ use crate::checkpoint_store::index_file::IndexFile;
 use crate::checkpoint_store::index_update::{drop_paths, next_batch, store_files};
 use crate::checkpoint_store::listing::list_workspace;
 use crate::checkpoint_store::repository_state::repository_state;
-use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
+use crate::checkpoint_store::snapshot_note::{FileModes, LeftOut, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, sort_paths};
 use crate::checkpoint_store::store_folder::{SESSION_REFERENCES, remove_leftovers, write_whole};
 use crate::checkpoint_store::store_git::{StoreGit, output_of, why_it_failed};
@@ -29,7 +29,7 @@ const MODES_FILE: &str = "modes.json";
 
 /// How long an unchanged workspace gives the same snapshot. Sessions are dropped by the age of
 /// their newest one, after days.
-const REUSED_FOR: SignedDuration = SignedDuration::from_hours(24);
+pub(crate) const REUSED_FOR: SignedDuration = SignedDuration::from_hours(24);
 
 /// How far a long snapshot is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,15 +150,20 @@ fn update_store(
 
     let mut left_out = sorted.left_out;
     left_out.extend(refused);
-    left_out.sort();
-    let unnamed = left_out.len().saturating_sub(NAMED_LEFT_OUT) as u64;
-    left_out.truncate(NAMED_LEFT_OUT);
+    let (left_out, no_room) = name_left_out(left_out);
     Ok(SnapshotNote {
         left_out,
-        unnamed,
+        unnamed: no_room.len() as u64,
         modes,
         repository: repository_state(git.workspace()),
     })
+}
+
+/// The paths a note names of those that were left out, sorted, and those it has no room for.
+pub(crate) fn name_left_out(mut left_out: Vec<LeftOut>) -> (Vec<LeftOut>, Vec<LeftOut>) {
+    left_out.sort();
+    let no_room = left_out.split_off(left_out.len().min(NAMED_LEFT_OUT));
+    (left_out, no_room)
 }
 
 /// The files `store` holds and their permission bits, which are none before a first snapshot.
@@ -193,7 +198,7 @@ fn write_modes(store: &Path, modes: &FileModes) -> Result<(), CheckpointFailure>
 ///
 /// Fails for an id that is not plain letters, digits, `-` and `_`: any other could name a
 /// place outside the sessions' own folder.
-fn session_reference(session: &str) -> Result<String, CheckpointFailure> {
+pub(crate) fn session_reference(session: &str) -> Result<String, CheckpointFailure> {
     let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
     if session.is_empty() || !session.bytes().all(is_plain) {
         return Err(failure("the session's id cannot name its snapshots"));
@@ -201,28 +206,33 @@ fn session_reference(session: &str) -> Result<String, CheckpointFailure> {
     Ok(format!("{SESSION_REFERENCES}/{session}"))
 }
 
-/// A session's newest snapshot.
-pub(crate) struct LastSnapshot {
-    id: String,
-    tree: String,
-    message: String,
+/// A snapshot as the store keeps it.
+pub(crate) struct StoredSnapshot {
+    pub(crate) id: String,
+    pub(crate) tree: String,
+    pub(crate) message: String,
     pub(crate) taken: Timestamp,
+}
+
+impl StoredSnapshot {
+    /// What the snapshot says about itself.
+    pub(crate) fn note(&self) -> Result<SnapshotNote, CheckpointFailure> {
+        serde_json::from_str(&self.message).map_err(|_| has_no_note(&self.id))
+    }
+}
+
+/// The failure of a snapshot whose note is damaged.
+pub(crate) fn has_no_note(id: &str) -> CheckpointFailure {
+    failure(&format!("the snapshot {id} has no note that can be read"))
 }
 
 /// The snapshot that `reference` names, or none when the session has none yet.
 fn last_snapshot(
     git: &StoreGit,
     reference: &str,
-) -> Result<Option<LastSnapshot>, CheckpointFailure> {
-    // Every session's reference stays a file of its own, since git never packs them here.
-    let id = match fs::read(git.store().join(reference)) {
-        Ok(bytes) => id_from(&bytes),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(failure(&format!(
-                "reading the last snapshot failed: {error}"
-            )));
-        }
+) -> Result<Option<StoredSnapshot>, CheckpointFailure> {
+    let Some(id) = last_id(git.store(), reference)? else {
+        return Ok(None);
     };
     let job = "reading the last snapshot";
     let commit = output_of(
@@ -238,13 +248,25 @@ fn last_snapshot(
     Ok(Some(last))
 }
 
+/// The id of the snapshot that `reference` names in `store`, or none when it names none yet.
+pub(crate) fn last_id(store: &Path, reference: &str) -> Result<Option<String>, CheckpointFailure> {
+    // Every session's reference stays a file of its own, since git never packs them here.
+    match fs::read(store.join(reference)) {
+        Ok(bytes) => Ok(Some(id_from(&bytes))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(failure(&format!(
+            "reading the last snapshot failed: {error}"
+        ))),
+    }
+}
+
 /// Reads the text of the commit `id`, as [`write_commit`] had git write it.
-pub(crate) fn read_commit(id: String, commit: &str) -> Option<LastSnapshot> {
+pub(crate) fn read_commit(id: String, commit: &str) -> Option<StoredSnapshot> {
     let (header, message) = commit.split_once("\n\n")?;
     let field = |name: &str| header.lines().find_map(|line| line.strip_prefix(name));
     // The time comes before the zone: `Halter <> 1700000000 +0000`.
     let seconds = field("committer ")?.rsplit(' ').nth(1)?.parse().ok()?;
-    Some(LastSnapshot {
+    Some(StoredSnapshot {
         tree: field("tree ")?.to_owned(),
         message: message.to_owned(),
         taken: Timestamp::from_second(seconds).ok()?,

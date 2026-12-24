@@ -7,6 +7,8 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use crate::checkpoint_store::names_alike::loose_part;
+
 /// Whether file names in `workspace` ignore letter case, as they do on a Mac's default disk.
 ///
 /// It looks one existing name up in the other case and writes nothing. The store can lie on
@@ -27,6 +29,36 @@ pub fn ignores_letter_case(workspace: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The name among `names`, which `folder` lists, that the disk takes for `name`. None when there is
+/// none, as when nothing is there.
+pub(crate) fn listed_name<'a>(
+    folder: &Path,
+    names: &'a BTreeSet<OsString>,
+    name: &OsStr,
+) -> Option<&'a OsStr> {
+    if let Some(same) = names.get(name) {
+        return Some(same);
+    }
+    let loose = loose_part(name.as_bytes());
+    let is_it = |listed: &&OsString| {
+        // Another link to the same file is another name.
+        loose_part(listed.as_bytes()) == loose
+            && same_file(&folder.join(listed), &folder.join(name)).unwrap_or(false)
+    };
+    names.iter().find(is_it).map(OsString::as_os_str)
+}
+
+/// Whether `name` and `other` are two spellings of one name in `folder`, or none when nothing is
+/// at `name`. Two links to one file are two names, and the folder lists both.
+pub(crate) fn is_one_name(folder: &Path, name: &OsStr, other: &OsStr) -> Option<bool> {
+    let is_one_file = same_file(&folder.join(name), &folder.join(other))?;
+    let are_both_listed = || {
+        let names = names_in(folder);
+        names.contains(name) && names.contains(other)
+    };
+    Some(is_one_file && !are_both_listed())
+}
+
 /// Whether the disk that lists `names` in one folder ignores letter case, or none when no name
 /// can tell. `is_same_file` says whether a listed name and another one lead to one file.
 fn judged_by_names(
@@ -44,7 +76,7 @@ fn judged_by_names(
 }
 
 /// The names `folder` lists, or none of them when it cannot be read.
-fn names_in(folder: &Path) -> BTreeSet<OsString> {
+pub(crate) fn names_in(folder: &Path) -> BTreeSet<OsString> {
     fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -70,7 +102,7 @@ fn swapped_case(name: &OsStr) -> Option<OsString> {
 
 /// Whether the two names lead to one file on disk. A link is looked at itself. None when the
 /// first name leads to nothing, as when its file was removed since it was listed.
-fn same_file(listed: &Path, other: &Path) -> Option<bool> {
+pub(crate) fn same_file(listed: &Path, other: &Path) -> Option<bool> {
     let listed = fs::symlink_metadata(listed).ok()?;
     let is_same = fs::symlink_metadata(other)
         .is_ok_and(|other| (listed.dev(), listed.ino()) == (other.dev(), other.ino()));
@@ -106,6 +138,27 @@ mod tests {
         assert_eq!(judged(&["gone", "readme"]), Some(true));
         assert_eq!(judged(&["1234", "gone"]), None);
         assert_eq!(judged(&["README", "readme"]), Some(false));
+    }
+
+    #[test]
+    fn a_name_is_found_as_the_folder_lists_it() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("listed-name-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("key"), "").unwrap();
+        fs::write(folder.join("note"), "").unwrap();
+        // The first is another link to the same file. The second is what a disk that ignores letter
+        // case makes of `key`.
+        fs::hard_link(folder.join("key"), folder.join("backup")).unwrap();
+        #[cfg(target_os = "linux")]
+        fs::hard_link(folder.join("key"), folder.join("KEY")).unwrap();
+        let names = ["backup", "key", "note"].map(OsString::from).into();
+        let listed = |name: &str| listed_name(&folder, &names, name.as_ref());
+        assert_eq!(listed("KEY"), Some("key".as_ref()));
+        assert_eq!(listed("backup"), Some("backup".as_ref()));
+        assert_eq!(listed("gone"), None);
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
