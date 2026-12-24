@@ -316,7 +316,7 @@ mod tests {
             let (prompt, session) = prompt_and_session_totals(&lines[..at]);
             assert_same(prompt, *prompt_totals);
             assert_same(session, *session_totals);
-            assert_same(helper_totals(&lines[..at]).unwrap(), *share);
+            assert_same(helper_totals(&lines[..at]).unwrap(), **share);
         }
         assert_eq!(helper_totals(&lines[..5]), None, "no helper has ended");
         assert_eq!(helper_totals(&lines[..30]), None, "the last one was before");

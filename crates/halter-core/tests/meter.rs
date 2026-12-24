@@ -634,6 +634,10 @@ fn a_helper_gets_one_row_for_all_its_calls_and_no_share_of_the_sessions_window()
     assert_eq!((helper.cost_usd, helper.window_share), (Some(0.25), None));
     assert_eq!(rows[2].session_cost_usd, Some(0.875));
     assert_eq!(rows[2].cold, None);
+
+    record.lines.truncate(5);
+    let now = meter_now(&record.lines).unwrap();
+    assert_eq!((now.outcome, now.window_share), (CallOutcome::Helper, None));
 }
 
 const PRICES: Prices = Prices {

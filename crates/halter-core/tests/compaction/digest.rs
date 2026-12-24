@@ -524,10 +524,10 @@ fn an_inspection_in_the_list_names_each_fault_with_the_command_that_shows_it() {
         [
             "#1 an inspection of your work showed no fault".to_owned(),
             "#2 an inspection of your work showed 1 fault".to_owned(),
-            format!("    It is negative. (shown by `python check.py`)"),
+            "    It is negative. (shown by `python check.py`)".to_owned(),
             "#3 an inspection of your work showed 2 faults".to_owned(),
-            format!("    It is negative. (shown by `python check.py`)"),
-            format!("    It is late. (shown by `python check.py`)"),
+            "    It is negative. (shown by `python check.py`)".to_owned(),
+            "    It is late. (shown by `python check.py`)".to_owned(),
         ]
     );
 }

@@ -7,13 +7,15 @@ branch that a rewind left included: its tokens were paid for and its commands ra
 write the folder a record sits in, so every field read is checked for its type before it is used.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from halter_harness.atif_trace import RecordNotTraceable
 from halter_harness.atif_trace import read_record as read_lines
+from halter_harness.trial_files import MOST_RECORD_BYTES, unreadable_reason
 
 # The lines that carry the usage of one model call: a reply, a call that failed after it spent
 # tokens, and a call stopped part way.
@@ -26,9 +28,9 @@ _USAGE_LINES = (
 # The line that carries the usage of one review: a question put to the reviewer model, which may
 # be another model at other prices.
 _REVIEW_LINE = "approval_reviewed"
-# The line that adds up the calls of a helper, which may run on another model too.
-_HELPER_LINE = "helper_ended"
 _USAGE_KEYS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+
+_Lines = list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -48,7 +50,8 @@ class SessionRecord:
     `tokens` are the session's own model calls. A reviewer's calls are kept apart in
     `reviewer_tokens` with the cost Halter recorded for them, since the reviewer may be another
     model that the plan's prices don't cover. So are the calls of the helpers, in `helper_tokens`.
-    `recorded_cost_usd` holds all of them.
+    `recorded_cost_usd` holds all of them. `commands` holds those of the helpers too, after the
+    session's own.
     """
 
     version: str
@@ -82,6 +85,10 @@ def read_record(path: Path) -> SessionRecord | str | None:
     before any prompt ended. A record whose first line is not the session's start, or names a
     format this package does not know, is refused. So is one whose model was changed part way: a
     result belongs to one profile, and the plan's prices cover that one alone.
+
+    Each helper has a record of its own beside this one, which is read too. One that a kill left
+    without a line, or without its file, had done nothing yet. One that can't be read makes the
+    whole record unreadable.
     """
     try:
         lines = read_lines(path)
@@ -94,13 +101,61 @@ def read_record(path: Path) -> SessionRecord | str | None:
     if lines[0].get("type") != "session_started":
         return f"{path}: does not start with the session's first line"
     try:
-        return _session_record(lines)
+        return _session_record(lines, _helper_records(path.parent, lines))
     except _WrongShape as error:
         return f"{path}: {error}"
 
 
-def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
-    """Read the parts a result needs from a record's lines. Raises _WrongShape."""
+def _helper_records(session: Path, lines: Sequence[dict[str, Any]]) -> dict[int, _Lines]:
+    """Return the lines of each helper's own record, by the helper's number. Raises _WrongShape."""
+    records: dict[int, _Lines] = {}
+    for line in lines:
+        if line.get("type") != "helper_started":
+            continue
+        number = _field(line, "helper", int)
+        path = session / "helpers" / str(number) / "record.jsonl"
+        if not path.exists() and not path.is_symlink():
+            records[number] = []
+            continue
+        reason = unreadable_reason(path, session, MOST_RECORD_BYTES)
+        if reason is not None:
+            raise _WrongShape(f"the record of helper {number} {reason}")
+        try:
+            records[number] = read_lines(path)
+        except (OSError, RecordNotTraceable) as error:
+            raise _WrongShape(f"the record of helper {number} can't be read: {error}") from error
+    return records
+
+
+def _helper_usage(
+    lines: Sequence[dict[str, Any]], helpers: Mapping[int, _Lines]
+) -> list[dict[str, Any]]:
+    """Return what the helpers' calls used, as lines with a usage and a cost. Raises _WrongShape.
+
+    The line that ends a helper adds its calls up. A session killed while one ran has no such line,
+    so those calls come from the helper's own record.
+    """
+    ended = {
+        _field(line, "helper", int): _field(line, "used", dict)
+        for line in lines
+        if line.get("type") == "helper_ended"
+    }
+    left = (record for number, record in helpers.items() if number not in ended)
+    calls = (line for record in left for line in record if _has_usage(line))
+    return [*ended.values(), *calls]
+
+
+def _has_usage(line: dict[str, Any]) -> bool:
+    return line.get("type") in (*_USAGE_LINES, _REVIEW_LINE)
+
+
+def _session_record(
+    lines: Sequence[dict[str, Any]], helper_records: Mapping[int, _Lines]
+) -> SessionRecord:
+    """Read the parts a result needs from a record's lines and those of its helpers.
+
+    Raises _WrongShape.
+    """
     first = lines[0]
     if any(line.get("type") == "session_changed" and "profile" in line for line in lines):
         raise _WrongShape("its model was changed part way, so it is no run of one profile")
@@ -108,7 +163,7 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
     replies = [line for line in lines if line.get("type") == "assistant_message"]
     usage_lines = [line for line in lines if line.get("type") in _USAGE_LINES]
     review_lines = [line for line in lines if line.get("type") == _REVIEW_LINE]
-    helpers = [_field(line, "used", dict) for line in lines if line.get("type") == _HELPER_LINE]
+    helpers = _helper_usage(lines, helper_records)
     ended = [line for line in lines if line.get("type") == "prompt_ended"]
     return SessionRecord(
         version=_field(build, "version", str),
@@ -127,7 +182,7 @@ def _session_record(lines: Sequence[dict[str, Any]]) -> SessionRecord:
         backend_ids=frozenset(
             _field(line, "backend", str) for line in replies if line.get("backend") is not None
         ),
-        commands=_commands(lines),
+        commands=_commands([*lines, *chain(*helper_records.values())]),
         refused_calls=_refused_calls(lines),
         guard_messages=sum(line.get("type") == "guard_message" for line in lines),
     )

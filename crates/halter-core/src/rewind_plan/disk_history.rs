@@ -29,6 +29,9 @@ pub(super) struct DiskHistory {
     pub(super) unfinished: Option<Timestamp>,
     /// The background jobs that ran after the target, those that were running there too.
     pub(super) job_runs: Vec<JobRun>,
+    /// When each inspection ran that ended. What it changed is mostly put back before its second
+    /// snapshot, so no stretch shows it.
+    pub(super) inspections: Vec<Span>,
 }
 
 /// The time between two snapshots.
@@ -46,10 +49,12 @@ pub(super) enum Whose {
     /// Those of a call of the session, or of a rewind of it.
     Session(Span),
     /// Those of a call or a rewind that was cut off, and of anyone who changed a file before a
-    /// later process took its second snapshot.
+    /// later process took its second snapshot. Or those of an inspection that Halter could not all
+    /// put back, and of anyone who changed a file meanwhile.
     CutOff(Span),
     /// Those of a background job of the session and of anyone else, which nobody can tell apart.
-    /// A job ran for the whole time, and no call of the session with a snapshot before it.
+    /// A job ran for the whole time, and no call of the session with a snapshot before it. Or a job
+    /// ran at some moment of an inspection.
     BesideJobs(Span),
     /// Those of anyone else.
     Others,
@@ -179,6 +184,7 @@ impl DiskHistory {
             without_both: reader.without_both,
             unfinished: began,
             job_runs,
+            inspections: reader.inspections,
         }
     }
 }
@@ -261,6 +267,9 @@ struct Reader {
     /// before or after all of them.
     had_no_job: bool,
     job_runs: Vec<JobRun>,
+    inspections: Vec<Span>,
+    /// Whether the inspection that has not ended left a change that Halter could not put back.
+    left_a_change: bool,
 }
 
 /// The latest snapshot a reader has come to.
@@ -349,9 +358,12 @@ impl Reader {
                 }
             }
             Entry::Inspected {
-                workspace_after, ..
+                workspace_after,
+                not_put_back,
+                ..
             } => {
                 if let Some(begun) = self.unfinished.take() {
+                    self.left_a_change = !not_put_back.is_empty();
                     self.end(&begun, workspace_after.as_deref(), false, line.ts);
                 }
             }
@@ -374,8 +386,17 @@ impl Reader {
             // Its changes can't be told from those made before it.
             (None, _) => Whose::Others,
             (Some(_), true) => Whose::CutOff(span),
-            // What the inspection changed was put back, so what is left is someone else's.
-            (Some(_), false) if begun.what == What::Inspection => Whose::Others,
+            (Some(_), false) if begun.what == What::Inspection => {
+                self.inspections.push(span);
+                if self.left_a_change {
+                    Whose::CutOff(span)
+                } else if self.ran_since.is_empty() {
+                    // What the inspection changed was put back, so what is left is someone else's.
+                    Whose::Others
+                } else {
+                    Whose::BesideJobs(span)
+                }
+            }
             (Some(_), false) => Whose::Session(span),
         };
         if let Some(after) = after {

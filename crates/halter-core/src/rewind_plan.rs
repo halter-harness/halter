@@ -640,10 +640,8 @@ mod tests {
         CallThatCannotWrite,
         CallThatNeverEnded(&'static str),
         CheckThatNeverEnded(&'static str),
-        Inspection(&'static str, &'static str),
-        InspectionThatNeverEnded(&'static str),
-        /// An explorer runs, which has no snapshots.
-        Explorer,
+        /// These two lines of a helper.
+        Helper([Value; 2]),
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
         RewindWithNoSnapshotAfter(u64, &'static str),
@@ -673,6 +671,59 @@ mod tests {
         Timestamp::UNIX_EPOCH + SignedDuration::from_secs(i64::try_from(seq).unwrap())
     }
 
+    fn helper(role: &str, before: Option<&str>) -> Value {
+        let mut line = json!({"type": "helper_started", "helper": 1, "role": role, "model": "m",
+            "record": "helpers/1/record.jsonl"});
+        if let Some(before) = before {
+            line["workspace_before"] = json!(before);
+        }
+        line
+    }
+
+    fn inspected(after: &str, not_put_back: &[&str]) -> Value {
+        json!({"type": "inspected", "helper": 1, "points": [], "findings": [], "dropped": [],
+            "put_back": [], "not_put_back": not_put_back, "repository_moved": false,
+            "workspace_after": after})
+    }
+
+    fn check_started(before: &str) -> Value {
+        json!({"type": "check_started", "command": "make test", "workspace_before": before})
+    }
+
+    /// A line that changes nothing on the disk.
+    fn prompt() -> Value {
+        json!({"type": "prompt_started", "prompt": 1, "text": "Go"})
+    }
+
+    impl Did {
+        fn inspection(before: &str, after: &str) -> Did {
+            Did::Helper([helper("inspector", Some(before)), inspected(after, &[])])
+        }
+
+        /// One that changed a file that could not be put back.
+        fn inspection_that_left_a_change(before: &str, after: &str) -> Did {
+            Did::Helper([helper("inspector", Some(before)), inspected(after, &["x"])])
+        }
+
+        fn inspection_that_never_ended(before: &str) -> Did {
+            Did::Helper([helper("inspector", Some(before)), prompt()])
+        }
+
+        /// One whose last line comes later.
+        fn inspection_starts(before: &str) -> Did {
+            Did::Helper([prompt(), helper("inspector", Some(before))])
+        }
+
+        fn inspection_ends(after: &str) -> Did {
+            Did::Helper([inspected(after, &[]), prompt()])
+        }
+
+        /// An explorer runs, which has no snapshots.
+        fn explorer() -> Did {
+            Did::Helper([helper("explorer", None), prompt()])
+        }
+    }
+
     /// A record in which each thing the session did has two lines, after a line 0 that stands
     /// for all that came before.
     fn record(did: &[Did]) -> Vec<Line> {
@@ -682,7 +733,8 @@ mod tests {
         };
         let finished = |after: Option<&str>, late: bool| {
             json!({"type": "tool_call_finished", "call_id": "c", "status": "completed",
-                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0, "workspace_after": after, "closed_late": late})
+                "output": "", "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
+                "workspace_after": after, "closed_late": late})
         };
         let rewind = |target: u64, kind: &str, before: Option<&str>, after: Option<&str>, late| {
             let receipt: Value = serde_json::from_str(RECEIPT).unwrap();
@@ -694,7 +746,7 @@ mod tests {
             ]
         };
         let both = "files_and_conversation";
-        let prompt = json!({"type": "prompt_started", "prompt": 1, "text": "Go"});
+        let prompt = prompt();
         let resumed = json!({"type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
             "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
             "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null}});
@@ -706,15 +758,6 @@ mod tests {
                 line[name] = json!(snapshot);
             }
             line
-        };
-        let helper = |role: &str, before: Option<&str>| {
-            let line = json!({"type": "helper_started", "helper": 1, "role": role, "model": "m",
-                "record": "helpers/1/record.jsonl"});
-            named(line, "workspace_before", before)
-        };
-        let inspected = |after: &str| {
-            json!({"type": "inspected", "helper": 1, "points": [], "findings": [], "dropped": [],
-                "put_back": [], "repository_moved": false, "workspace_after": after})
         };
         let job_started = |job: u32, before: Option<&str>| {
             let line = json!({"type": "job_started", "job": job, "call_id": "c",
@@ -730,17 +773,12 @@ mod tests {
             Did::Call(before, after) => [started(Some(before)), finished(Some(after), false)],
             Did::CutOffCall(before, after) => [started(Some(before)), finished(Some(after), true)],
             Did::Check(before, after) => [
-                json!({"type": "check_started", "command": "make test",
-                    "workspace_before": before}),
+                check_started(before),
                 json!({"type": "check_finished", "status": "completed", "output": "",
                     "exit_code": 0, "duration_ms": 1, "bytes_left_out": 0,
                     "workspace_after": after}),
             ],
-            Did::Inspection(before, after) => [helper("inspector", Some(before)), inspected(after)],
-            Did::InspectionThatNeverEnded(before) => {
-                [helper("inspector", Some(before)), prompt.clone()]
-            }
-            Did::Explorer => [helper("explorer", None), prompt.clone()],
+            Did::Helper(ref lines) => lines.clone(),
             Did::CallWithNoSnapshotAfter(before) => [started(Some(before)), finished(None, false)],
             Did::CallWithNoSnapshot => [started(None), finished(None, false)],
             Did::CallThatCannotWrite => {
@@ -749,11 +787,7 @@ mod tests {
                 [started, finished(None, false)]
             }
             Did::CallThatNeverEnded(before) => [started(Some(before)), prompt.clone()],
-            Did::CheckThatNeverEnded(before) => [
-                json!({"type": "check_started", "command": "make test",
-                    "workspace_before": before}),
-                prompt.clone(),
-            ],
+            Did::CheckThatNeverEnded(before) => [check_started(before), prompt.clone()],
             Did::Rewind(target, before, after) => {
                 rewind(target, both, Some(before), Some(after), false)
             }
@@ -1236,7 +1270,7 @@ mod tests {
             ],
             vec![
                 Did::Call("a", "b"),
-                Did::Inspection("b", "c"),
+                Did::inspection("b", "c"),
                 Did::Call("c", "d"),
             ],
         );
@@ -1246,10 +1280,38 @@ mod tests {
     }
 
     #[test]
+    fn what_an_inspection_changed_for_good_goes_back_only_with_what_was_interrupted() {
+        let mut story = Story::new(
+            &[("a", &[("x", "1")]), ("b", &[("x", "2")])],
+            vec![Did::inspection_that_left_a_change("a", "b")],
+        );
+        assert_eq!(
+            left_alone(&story.plan("b")),
+            [left("x", LeftAloneReason::CutOff)]
+        );
+        story.include.interrupted = true;
+        assert_eq!(restored(&story.plan("b")), [put_back("x", "2", "1")]);
+    }
+
+    #[test]
+    fn what_a_job_changed_that_ended_during_an_inspection_is_still_beside_the_job() {
+        let story = Story::new(
+            &[("a", &[("x", "1")]), ("b", &[("x", "2")])],
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::inspection_starts("a"),
+                Did::JobEnds(1, Some("b")),
+                Did::inspection_ends("b"),
+            ],
+        );
+        assert_eq!(left_alone(&story.plan("b")), [left("x", beside(&[1]))]);
+    }
+
+    #[test]
     fn an_explorer_is_no_part_of_what_happened_to_the_disk() {
-        let history = DiskHistory::since(&record(&[Did::Explorer]), 0, "a");
+        let history = DiskHistory::since(&record(&[Did::explorer()]), 0, "a");
         assert_eq!((history.unfinished, history.without_both), (None, vec![]));
-        let did = [Did::CallThatNeverEnded("a"), Did::Explorer];
+        let did = [Did::CallThatNeverEnded("a"), Did::explorer()];
         assert!(ends_inside_a_change(&record(&did)));
     }
 
@@ -1268,7 +1330,7 @@ mod tests {
         for (cut_short, again) in [
             (Did::CheckThatNeverEnded("b"), Did::Check("c", "d")),
             (Did::CheckThatNeverEnded("b"), Did::Call("c", "d")),
-            (Did::InspectionThatNeverEnded("b"), Did::Call("c", "d")),
+            (Did::inspection_that_never_ended("b"), Did::Call("c", "d")),
         ] {
             let did = vec![Did::Call("a", "b"), cut_short, again];
             let history = DiskHistory::since(&record(&did), 0, "d");
@@ -1292,7 +1354,7 @@ mod tests {
 
     #[test]
     fn an_inspection_names_the_latest_snapshot() {
-        let lines = record(&[Did::Call("a", "b"), Did::Inspection("c", "d")]);
+        let lines = record(&[Did::Call("a", "b"), Did::inspection("c", "d")]);
         assert_eq!(latest_snapshot(&lines, 0), Some("d"));
         // Killed while it ran.
         assert_eq!(latest_snapshot(&lines[..4], 0), Some("c"));

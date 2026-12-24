@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::event::{Entry, Line};
+use crate::model::Usage;
 use crate::totals::RunningCost;
 
 /// What one model cost.
@@ -44,7 +45,7 @@ pub(super) fn model_costs(lines: &[Line]) -> Vec<ModelCost> {
             }
             Entry::HelperEnded { helper, used, .. } => {
                 let model = helpers.get(helper).copied().unwrap_or(in_force);
-                (model, used.turns > 0)
+                (model, used.turns > 0 || used.usage != Usage::default())
             }
             _ => continue,
         };

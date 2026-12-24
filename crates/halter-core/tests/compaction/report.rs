@@ -173,6 +173,21 @@ fn a_helpers_time_and_cost_go_where_they_belong() {
 }
 
 #[test]
+fn a_helper_that_failed_on_its_first_call_still_costs_its_model_something() {
+    let mut record = Record::new();
+    let started = json!({"helper": 1, "role": "advisor", "model": "adviser", "record": "helpers/1/record.jsonl"});
+    record.add("helper_started", started);
+    let usage = json!({"input_tokens": 5, "cache_read_tokens": 0, "cache_write_tokens": 0,
+        "output_tokens": 0});
+    let used = json!({"turns": 0, "usage": usage, "cost_usd": 0.5});
+    let ended = json!({"helper": 1, "outcome": "cut_off", "used": used});
+    record.add("helper_ended", ended);
+    let models = session_report(&record.lines, None).models;
+    let adviser = models.iter().find(|model| model.model == "adviser");
+    assert_eq!(adviser.and_then(|model| model.cost_usd), Some(0.5));
+}
+
+#[test]
 fn a_rewound_session_names_what_was_taken_back_and_what_stays_unknown() {
     let report = report(REWOUND_RECORD);
 
@@ -526,6 +541,29 @@ fn a_file_counts_as_changed_since_the_check_only_when_something_says_so() {
     assert_eq!(since(&record), SinceLastRun::NothingChanged);
     call(&mut record, "shell", None, None);
     assert_eq!(since(&record), SinceLastRun::NotKnown);
+}
+
+#[test]
+fn an_inspection_since_the_check_counts_by_what_it_left() {
+    let started = |role: &str| json!({"helper": 1, "role": role, "model": "m", "record": "helpers/1/record.jsonl"});
+    let mut record = checked();
+    record.add("helper_started", started("explorer"));
+    assert_eq!(since(&record), SinceLastRun::NothingChanged);
+    record.add("helper_started", started("inspector"));
+    assert_eq!(since(&record), SinceLastRun::NotKnown);
+    for (after, expected) in [
+        ("two", SinceLastRun::Changed),
+        ("one", SinceLastRun::NothingChanged),
+    ] {
+        let inspected = json!({"helper": 1, "points": [], "findings": [], "dropped": [],
+            "put_back": [], "repository_moved": false, "workspace_after": after});
+        record.add("inspected", inspected);
+        assert_eq!(since(&record), expected);
+    }
+    let mut from_another = started("inspector");
+    from_another["workspace_before"] = json!("two");
+    record.add("helper_started", from_another);
+    assert_eq!(since(&record), SinceLastRun::Changed);
 }
 
 #[test]

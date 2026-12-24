@@ -1298,6 +1298,7 @@ impl State {
                 | Entry::ModelCallFailed { .. }
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
+                | Entry::HelperEnded { .. }
         );
         match line.entry {
             Entry::Compacted { .. } => self.just_sent = false,
@@ -4454,6 +4455,7 @@ mod tests {
     use halter_core::attached_files::{Attached, with_attached};
     use halter_core::extensions::HookTime;
     use halter_core::file_reader::request::FileKind;
+    use halter_core::meter::CallOutcome;
     use halter_core::picked_file::NotPicked;
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
@@ -7814,6 +7816,27 @@ mod tests {
             fields[name] = value.clone();
         }
         line(seq, at, "session_resumed", fields)
+    }
+
+    #[test]
+    fn the_meter_counts_a_helper_as_soon_as_it_ends() {
+        let record = include_str!("../../../halter-core/tests/fixtures/helper_record.jsonl");
+        let lines: Vec<Line> = record
+            .lines()
+            .map(|text| serde_json::from_str(text).expect("the fixture is valid"))
+            .collect();
+        let mut state = State::new();
+        for line in lines {
+            let ended = matches!(line.entry, Entry::HelperEnded { .. });
+            state.take_event(Event::Recorded(line));
+            if ended {
+                assert_eq!(state.meter, meter_now(&state.lines));
+                assert_eq!(
+                    state.meter.as_ref().map(|row| row.outcome),
+                    Some(CallOutcome::Helper)
+                );
+            }
+        }
     }
 
     #[test]

@@ -68,11 +68,7 @@ pub(super) fn section(
                     continue;
                 };
                 if !profile.is_some_and(|before| is_same_model(before, changed)) {
-                    let model = one_line(&changed.model.id, CALL_CHARACTERS);
-                    add(&format!(
-                        "#{} the user changed the model to {model}\n",
-                        line.seq
-                    ));
+                    add(&changed_model_item(line.seq, &changed.model.id));
                 }
                 profile = Some(changed);
             }
@@ -352,6 +348,12 @@ fn check_item(
         .and_then(|again| output.strip_prefix(&again))
         .unwrap_or(output);
     item + &set_in(&end_of_output(output).join("\n"))
+}
+
+/// The user's change to the model `id`.
+fn changed_model_item(seq: u64, id: &str) -> String {
+    let model = one_line(id, CALL_CHARACTERS);
+    format!("#{seq} the user changed the model to {model}\n")
 }
 
 /// One inspection of the work, and below it each fault it showed.

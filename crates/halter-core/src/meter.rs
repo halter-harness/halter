@@ -215,9 +215,12 @@ pub fn meter_now(lines: &[Line]) -> Option<MeterRow> {
         row.cache_read_share = None;
         row.cold = None;
     }
-    if row.outcome != CallOutcome::Review {
-        row.window_share = window_share(row.request_tokens, Some(now));
-    }
+    row.window_share = match row.outcome {
+        CallOutcome::Review | CallOutcome::Helper => None,
+        CallOutcome::Reply | CallOutcome::Failed | CallOutcome::Stopped | CallOutcome::Notes => {
+            window_share(row.request_tokens, Some(now))
+        }
+    };
     Some(row)
 }
 

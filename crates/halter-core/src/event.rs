@@ -738,7 +738,7 @@ pub enum Entry {
         // Left out of the line when absent, so a prompt without one writes the line as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(with = "Totals")]
-        helper_totals: Option<Totals>,
+        helper_totals: Option<Box<Totals>>,
         /// The faults that the prompt's last inspection showed and that nobody has fixed since.
         // Left out of the line when there are none, so a prompt without one writes the line as
         // before.

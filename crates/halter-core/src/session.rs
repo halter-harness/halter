@@ -3374,7 +3374,7 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             end: end.clone(),
             prompt_totals,
             session_totals,
-            helper_totals: helper_totals(&self.log.lines),
+            helper_totals: helper_totals(&self.log.lines).map(Box::new),
             open_findings: Vec::new(),
         })
         .await?;
