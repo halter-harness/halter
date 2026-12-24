@@ -375,7 +375,10 @@ def test_only_good_questions_are_taken_from_a_reply() -> None:
     assert good_questions(text, {"why 0?", "why 3?"}) == [WRITTEN[1], WRITTEN[2], WRITTEN[4]]
 
 
-@pytest.mark.parametrize("text", [None, "I can't.", "[1, 2]", "[{]", "[]"])
+HALF = json.dumps([{**WRITTEN[0], "text": "why \ud83d?"}])
+
+
+@pytest.mark.parametrize("text", [None, "I can't.", "[1, 2]", "[{]", "[]", HALF])
 def test_a_reply_without_a_list_of_questions_gives_none(text: str | None) -> None:
     assert good_questions(text) == []
 

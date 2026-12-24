@@ -450,7 +450,9 @@ def good_questions(text: str | None, there: Collection[str] = ()) -> list[dict[s
     found = re.search(r"\[.*\]", text or "", re.DOTALL)
     try:
         written = json.loads(found[0]) if found else []
-    except json.JSONDecodeError:
+        # JSON can escape half a character, which no file or later request could hold.
+        json.dumps(written, ensure_ascii=False).encode()
+    except (json.JSONDecodeError, UnicodeEncodeError):
         return []
     good: dict[str, dict[str, Any]] = {}
     for item in written:
