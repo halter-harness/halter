@@ -2,14 +2,15 @@
 
 use std::fmt;
 
+use halter_core::model::ModelFailure;
 use halter_core::server_url::ServerUrl;
 use reqwest::header::{
-    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_RANGE, HeaderValue, LOCATION, RANGE,
+    ACCEPT_ENCODING, AUTHORIZATION, CONTENT_LENGTH, CONTENT_RANGE, HeaderValue, LOCATION, RANGE,
 };
 use reqwest::{Response, StatusCode, Url};
 
-use super::SITE;
-use crate::client::{bearer, client_for};
+use super::{RepositoryFile, SITE};
+use crate::client::{bearer, client_for, is_on_this_machine, transport_failure};
 use crate::setup_error::SetupError;
 
 /// The most redirects that are followed to one file. The site sends a request for a large file on
@@ -45,6 +46,10 @@ pub(crate) enum FileRefusal {
     NotAllowed,
     /// The answer leads to an address that isn't encrypted, or on and on.
     UnsafeRedirect,
+    /// The server's certificate isn't trusted, for this reason.
+    Certificate(String),
+    /// The answer holds a file of another size, such as a page that a proxy put in its place.
+    OtherSize,
     /// The server answered with another status.
     Status(u16),
 }
@@ -77,28 +82,35 @@ impl HubFiles {
         })
     }
 
-    /// Opens the file at `path` in the version `commit` of the model `id`, from the byte `from` on.
+    /// Opens `file` in the version `commit` of the model `id`, from the byte `from` on.
     ///
-    /// A server that can't begin part way gives the whole file, and `FileBytes` says so.
+    /// An answer that doesn't say that the whole file has the listed size is refused. A server that can't begin part way gives the whole file, and `FileBytes` says so.
     /// Dropping the future gives the request up.
     pub(crate) async fn open(
         &self,
         id: &str,
         commit: &str,
-        path: &str,
+        file: &RepositoryFile,
         from: u64,
     ) -> Result<FileBytes, FileRefusal> {
-        let mut url = self.address(id, commit, path);
+        let mut url = self.address(id, commit, &file.path);
         for _ in 0..=MOST_REDIRECTS {
             let response = self.ask(url, from).await?;
             let status = response.status();
-            if status == StatusCode::OK {
-                return Ok(FileBytes { from: 0, response });
-            }
-            if status == StatusCode::PARTIAL_CONTENT {
-                return match first_byte(&response) {
-                    Some(first) if first == from => Ok(FileBytes { from, response }),
-                    Some(_) | None => Err(FileRefusal::Status(status.as_u16())),
+            let part = match status {
+                StatusCode::OK => Some((0, size_in(&response))),
+                StatusCode::PARTIAL_CONTENT => Some(part_in(&response)),
+                _ => None,
+            };
+            if let Some((first, size)) = part {
+                return match size {
+                    Some(size) if size == file.bytes && (first == 0 || first == from) => {
+                        Ok(FileBytes {
+                            from: first,
+                            response,
+                        })
+                    }
+                    Some(_) | None => Err(FileRefusal::OtherSize),
                 };
             }
             if !status.is_redirection() {
@@ -119,7 +131,8 @@ impl HubFiles {
         if from > 0 {
             request = request.header(RANGE, format!("bytes={from}-"));
         }
-        request.send().await.map_err(|_| FileRefusal::NotNow)
+        let sent = request.send().await;
+        sent.map_err(|error| no_answer(transport_failure(&error)))
     }
 
     /// The address of the file. Each step of it is encoded, so none can lead elsewhere.
@@ -138,17 +151,42 @@ impl HubFiles {
     fn next(&self, response: &Response) -> Option<Url> {
         let to = response.headers().get(LOCATION)?.to_str().ok()?;
         let to = response.url().join(to).ok()?;
-        // Only a stand-in on this machine is itself reached without encryption.
-        let is_allowed = to.scheme() == "https" || to.scheme() == self.root.scheme();
-        is_allowed.then_some(to)
+        may_follow(&self.root, &to).then_some(to)
     }
 }
 
-/// Where in the file the part that `response` holds begins, by its `Content-Range`.
-fn first_byte(response: &Response) -> Option<u64> {
-    let range = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
-    let (first, _) = range.strip_prefix("bytes ")?.split_once('-')?;
-    first.parse().ok()
+/// Whether a file of the site at `root` may come from `to`. Only a stand-in on this machine is itself
+/// reached without encryption, and it leads to others there.
+fn may_follow(root: &Url, to: &Url) -> bool {
+    let is_stand_in = root.scheme() == "http" && to.scheme() == "http" && is_on_this_machine(to);
+    to.scheme() == "https" || is_stand_in
+}
+
+/// What a request that got no answer means.
+fn no_answer(failure: ModelFailure) -> FileRefusal {
+    if let ModelFailure::CertificateRejected { message } = failure {
+        FileRefusal::Certificate(message)
+    } else {
+        FileRefusal::NotNow
+    }
+}
+
+/// How large the file is that `response` holds whole.
+fn size_in(response: &Response) -> Option<u64> {
+    let size = response.headers().get(CONTENT_LENGTH)?.to_str().ok()?;
+    size.parse().ok()
+}
+
+/// Where in the file the part that `response` holds begins, and how large the whole file is, by
+/// its `Content-Range`.
+fn part_in(response: &Response) -> (u64, Option<u64>) {
+    let read = || {
+        let range = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+        let (range, size) = range.strip_prefix("bytes ")?.split_once('/')?;
+        let (first, _) = range.split_once('-')?;
+        Some((first.parse().ok()?, size.parse().ok()?))
+    };
+    read().map_or((0, None), |(first, size)| (first, Some(size)))
 }
 
 fn refusal(status: StatusCode) -> FileRefusal {
@@ -157,5 +195,36 @@ fn refusal(status: StatusCode) -> FileRefusal {
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => FileRefusal::NotNow,
         other if other.is_server_error() => FileRefusal::NotNow,
         other => FileRefusal::Status(other.as_u16()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_never_comes_over_a_connection_without_encryption() {
+        let site = Url::parse(SITE).unwrap();
+        let stand_in = Url::parse("http://127.0.0.1:8000").unwrap();
+        for (root, to, may) in [
+            (&site, "https://files.example/a", true),
+            (&site, "http://huggingface.co/a", false),
+            (&site, "http://127.0.0.1/a", false),
+            (&stand_in, "http://127.0.0.1:9000/a", true),
+            (&stand_in, "http://files.example/a", false),
+            (&stand_in, "ftp://127.0.0.1/a", false),
+        ] {
+            assert_eq!(may_follow(root, &Url::parse(to).unwrap()), may, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_certificate_that_is_not_trusted_is_no_reason_to_wait() {
+        let message = "the certificate has expired".to_owned();
+        let failure = ModelFailure::CertificateRejected {
+            message: message.clone(),
+        };
+        assert_eq!(no_answer(failure), FileRefusal::Certificate(message));
+        assert_eq!(no_answer(ModelFailure::ConnectionLost), FileRefusal::NotNow);
     }
 }

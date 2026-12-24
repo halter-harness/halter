@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -350,12 +351,30 @@ async fn a_file_that_was_whole_but_unchecked_is_only_checked() {
 
 #[tokio::test]
 async fn a_server_that_cannot_begin_part_way_gives_the_whole_file_again() {
-    let server = StandIn::start([Reply::whole(b"0123456789")]).await;
+    let bytes = made_up_bytes(200_000);
+    let server = StandIn::start([Reply::whole(&bytes)]).await;
     let scratch = Scratch::new();
-    scratch.keep("a.gguf.part", b"0123");
-    let model = model(&[("a.gguf", b"0123456789")]);
+    scratch.keep("a.gguf.part", &bytes[..150_000]);
+    let model = model(&[("a.gguf", &bytes)]);
     let places = scratch.download(&model, &server.files(None)).await.unwrap();
-    assert_eq!(fs::read(&places[0]).unwrap(), b"0123456789");
+    assert!(fs::read(&places[0]).unwrap() == bytes);
+}
+
+#[tokio::test]
+async fn what_is_here_stays_when_the_whole_file_that_comes_again_breaks_off() {
+    let bytes = made_up_bytes(1_000);
+    let again = Reply::whole(&bytes).cut_after(100);
+    let server = StandIn::start([again, Reply::new(404, "", b"")]).await;
+    let scratch = Scratch::new();
+    scratch.keep("a.gguf.part", &bytes[..400]);
+    let model = model(&[("a.gguf", &bytes)]);
+    let (files, clock) = (server.files(None), clock());
+    let downloading = scratch.download_on(&model, &files, &clock);
+    let waiting = clock.advance_through_sleep(Duration::from_secs(1));
+    let (outcome, ()) = tokio::join!(downloading, waiting);
+    assert_eq!(outcome, Err(ModelDownloadError::Status(404)));
+    let kept = fs::read(scratch.place("a.gguf.part")).unwrap();
+    assert_eq!(kept, bytes[..400]);
 }
 
 #[tokio::test]
@@ -365,8 +384,51 @@ async fn a_part_from_another_place_in_the_file_is_refused() {
     scratch.keep("a.gguf.part", b"0123");
     let model = model(&[("a.gguf", b"0123456789")]);
     let outcome = scratch.download(&model, &server.files(None)).await;
-    assert_eq!(outcome, Err(ModelDownloadError::Status(206)));
+    assert_eq!(outcome, Err(ModelDownloadError::OtherSize));
     assert_eq!(fs::read(scratch.place("a.gguf.part")).unwrap(), b"0123");
+}
+
+#[tokio::test]
+async fn an_answer_of_another_size_is_refused_before_it_is_written() {
+    let bytes = made_up_bytes(1_000);
+    let longer = made_up_bytes(1_001);
+    let page = b"<html>Sign in to the network</html>";
+    for reply in [Reply::whole(page), Reply::rest(&longer, 400)] {
+        let server = StandIn::start([reply]).await;
+        let scratch = Scratch::new();
+        scratch.keep("a.gguf.part", &bytes[..400]);
+        let model = model(&[("a.gguf", &bytes)]);
+        let outcome = scratch.download(&model, &server.files(None)).await;
+        assert_eq!(outcome, Err(ModelDownloadError::OtherSize));
+        assert_eq!(scratch.folder.kept(&model), 400);
+    }
+}
+
+#[tokio::test]
+async fn a_link_in_the_place_of_an_unfinished_file_stops_the_download() {
+    let scratch = Scratch::new();
+    let model = model(&[("a.gguf", b"the file")]);
+    let elsewhere = scratch.path.join("elsewhere");
+    fs::write(&elsewhere, b"mine").unwrap();
+    scratch.keep("b.gguf", b"");
+    symlink(&elsewhere, scratch.place("a.gguf.part")).unwrap();
+    let server = StandIn::start([Reply::whole(b"the file")]).await;
+    let outcome = scratch.download(&model, &server.files(None)).await;
+    assert!(matches!(outcome, Err(ModelDownloadError::Disk(_))));
+    assert_eq!(server.asked(), []);
+    assert_eq!(fs::read(&elsewhere).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn another_size_of_the_model_can_be_downloaded_at_the_same_time() {
+    let scratch = Scratch::new();
+    scratch.keep("large.gguf.part", b"");
+    let lock = FileLock::try_take(&scratch.place("large.gguf.lock")).unwrap();
+    let server = StandIn::start([Reply::whole(b"the file")]).await;
+    let model = model(&[("small.gguf", b"the file")]);
+    let places = scratch.download(&model, &server.files(None)).await.unwrap();
+    assert_eq!(places, [scratch.place("small.gguf")]);
+    drop(lock);
 }
 
 #[tokio::test]
@@ -418,8 +480,10 @@ async fn a_broken_connection_waits_longer_each_time_and_goes_on() {
 async fn a_file_with_a_wrong_checksum_is_deleted() {
     let scratch = Scratch::new();
     let model = model(&[("a.gguf", b"the file")]);
-    for wrong in [b"not this".as_slice(), b"the file and more"] {
-        let server = StandIn::start([Reply::whole(wrong)]).await;
+    // The second comes after a longer file was left there.
+    for left in [b"".as_slice(), b"the file and more"] {
+        scratch.keep("a.gguf.part", left);
+        let server = StandIn::start([Reply::whole(b"not this")]).await;
         let outcome = scratch.download(&model, &server.files(None)).await;
         let path = "a.gguf".to_owned();
         assert_eq!(outcome, Err(ModelDownloadError::WrongChecksum { path }));
@@ -521,7 +585,7 @@ async fn a_second_session_shows_the_progress_of_the_first_and_then_has_the_files
     let scratch = Scratch::new();
     let model = model(&[("a.gguf", b"the file")]);
     scratch.keep("a.gguf.part", b"the");
-    let lock = FileLock::try_take(&scratch.place("download.lock")).unwrap();
+    let lock = FileLock::try_take(&scratch.place("a.gguf.lock")).unwrap();
     let server = StandIn::start([]).await;
     let (files, clock, progress) = (server.files(None), clock(), progress());
     let first = async {

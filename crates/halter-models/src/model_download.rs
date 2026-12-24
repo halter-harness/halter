@@ -78,6 +78,12 @@ pub enum ModelDownloadError {
     /// Hugging Face answered with a status that trying again won't change.
     #[error("Hugging Face answered with status {0}")]
     Status(u16),
+    /// The server's certificate isn't trusted, so nothing was sent or read.
+    #[error("the certificate of the download server isn't trusted: {0}")]
+    Certificate(String),
+    /// The server has a file of another size than Hugging Face lists, such as the page of a proxy.
+    #[error("the server gave a file of another size than Hugging Face lists")]
+    OtherSize,
     /// The site led to an address that isn't encrypted, or on and on.
     #[error("Hugging Face led to an address that Halter doesn't download from")]
     UnsafeRedirect,
@@ -127,7 +133,11 @@ impl ModelFolder {
     pub fn kept(&self, model: &WantedModel) -> u64 {
         let files = model.files.iter().map(|file| {
             let place = self.place_of(model, file);
-            let kept = size_of(&place).or_else(|| size_of(&unfinished(&place)));
+            if is_whole(&place, file) {
+                return file.bytes;
+            }
+            // One that can't be read stops the download itself, and is as good as missing here.
+            let kept = size_of(&unfinished(&place)).ok().flatten();
             kept.unwrap_or(0)
         });
         files.fold(0, u64::saturating_add)
@@ -161,7 +171,7 @@ impl ModelFolder {
         let mut places = Vec::new();
         for file in &model.files {
             let place = self.place_of(model, file);
-            if size_of(&place) != Some(file.bytes) {
+            if !is_whole(&place, file) {
                 download.fetch(file, &place, &lock).await?;
             }
             places.push(place);
@@ -187,11 +197,16 @@ struct Unfinished {
 }
 
 impl<C: Clock> Download<'_, C> {
-    /// Waits until no other session downloads the model.
+    /// Waits until no other session downloads the same files. Each size of a model has its own lock.
     async fn lock(&self) -> Result<FileLock, ModelDownloadError> {
-        let home = self.folder.home_of(self.model);
-        make_folder(&home).map_err(|error| disk(&error))?;
-        let path = home.join("download.lock");
+        let Some(first) = self.model.files.first() else {
+            return Err(ModelDownloadError::Disk("no file is wanted".to_owned()));
+        };
+        let place = self.folder.place_of(self.model, first);
+        if let Some(parent) = place.parent() {
+            make_folder(parent).map_err(|error| disk(&error))?;
+        }
+        let path = place.with_added_extension("lock");
         loop {
             if let Some(lock) = FileLock::try_take(&path).map_err(|error| disk(&error))? {
                 return Ok(lock);
@@ -214,8 +229,8 @@ impl<C: Clock> Download<'_, C> {
         }
         let mut wait = FIRST_WAIT;
         loop {
-            let had = size_of(&unfinished).unwrap_or(0);
-            if had >= file.bytes && unfinished.exists() {
+            let had = kept_of(&unfinished)?;
+            if had >= file.bytes {
                 break;
             }
             self.check_space()?;
@@ -223,7 +238,7 @@ impl<C: Clock> Download<'_, C> {
             match self.receive(file, &unfinished, had, lock).await {
                 Ok(()) => {}
                 Err(Stop::NotNow) => {
-                    if size_of(&unfinished).unwrap_or(0) > had {
+                    if kept_of(&unfinished)? > had {
                         wait = FIRST_WAIT;
                     }
                     self.tell(DownloadStage::WaitingForTheServer);
@@ -245,18 +260,20 @@ impl<C: Clock> Download<'_, C> {
         lock: &Arc<FileLock>,
     ) -> Result<(), Stop> {
         let (id, commit) = (&self.model.id, &self.model.commit);
-        let opening = self.from.open(id, commit, &file.path, had);
+        let opening = self.from.open(id, commit, file, had);
         let opened = self.in_time(opening).await?.map_err(Stop::from)?;
         let mut written = Unfinished {
-            file: open(unfinished, opened.from < had)?,
+            file: open(unfinished)?,
             lock: Arc::clone(lock),
         };
         let mut response = opened.response;
-        let mut size = opened.from;
+        let mut size = had;
+        // A server that can't begin part way sends again what is here already.
+        let mut skip = had - opened.from;
         let mut gathered = Vec::with_capacity(AT_ONCE);
         loop {
             // What came before the connection broke is kept as well.
-            let piece = self.gather(&mut response, &mut gathered).await;
+            let piece = self.gather(&mut response, &mut skip, &mut gathered).await;
             size += piece.as_ref().copied().unwrap_or(0) as u64;
             let goes_on = matches!(piece, Ok(1..)) && size <= file.bytes;
             if gathered.len() < AT_ONCE && goes_on {
@@ -275,16 +292,23 @@ impl<C: Clock> Download<'_, C> {
         }
     }
 
-    /// Adds the next bytes of `response` to `gathered` and returns how many came, which is none at the
-    /// end.
-    async fn gather(&self, response: &mut Response, gathered: &mut Vec<u8>) -> Result<usize, Stop> {
+    /// Adds the next bytes of `response` after the first `skip` to `gathered` and returns how many came,
+    /// which is none at the end.
+    async fn gather(
+        &self,
+        response: &mut Response,
+        skip: &mut u64,
+        gathered: &mut Vec<u8>,
+    ) -> Result<usize, Stop> {
         let had = gathered.len();
         loop {
             let piece = self.in_time(response.chunk()).await?;
             let Some(piece) = piece.map_err(|_| Stop::NotNow)? else {
                 return Ok(0);
             };
-            gathered.extend_from_slice(&piece);
+            let skipped = usize::try_from(*skip).map_or(piece.len(), |skip| skip.min(piece.len()));
+            *skip -= skipped as u64;
+            gathered.extend_from_slice(&piece[skipped..]);
             if gathered.len() > had {
                 return Ok(gathered.len() - had);
             }
@@ -379,6 +403,8 @@ impl From<FileRefusal> for Stop {
             FileRefusal::NotNow => return Stop::NotNow,
             FileRefusal::NotAllowed => ModelDownloadError::NotAllowed,
             FileRefusal::UnsafeRedirect => ModelDownloadError::UnsafeRedirect,
+            FileRefusal::Certificate(message) => ModelDownloadError::Certificate(message),
+            FileRefusal::OtherSize => ModelDownloadError::OtherSize,
             FileRefusal::Status(status) => ModelDownloadError::Status(status),
         })
     }
@@ -396,18 +422,14 @@ impl Unfinished {
     }
 }
 
-/// Opens the unfinished file at `path` to add to it, from its start when `anew`.
-fn open(path: &Path, anew: bool) -> Result<File, ModelDownloadError> {
-    let file = OpenOptions::new()
+/// Opens the unfinished file at `path` to add to it.
+fn open(path: &Path) -> Result<File, ModelDownloadError> {
+    OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(path)
-        .map_err(|error| disk(&error))?;
-    if anew {
-        file.set_len(0).map_err(|error| disk(&error))?;
-    }
-    Ok(file)
+        .map_err(|error| disk(&error))
 }
 
 /// The name of the file at `place` while it isn't whole.
@@ -415,9 +437,26 @@ fn unfinished(place: &Path) -> PathBuf {
     place.with_added_extension("part")
 }
 
-fn size_of(path: &Path) -> Option<u64> {
-    let found = fs::symlink_metadata(path).ok()?;
-    found.is_file().then_some(found.len())
+/// The size of the file at `path`, or none when nothing is there. What is no file of its own, such as a
+/// link, is a failure.
+fn size_of(path: &Path) -> io::Result<Option<u64>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => Ok(Some(found.len())),
+        Ok(_) => Err(io::Error::other(format!("{} is no file", path.display()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// How many bytes of a file are at `unfinished`, from which a download goes on.
+fn kept_of(unfinished: &Path) -> Result<u64, ModelDownloadError> {
+    let size = size_of(unfinished).map_err(|error| disk(&error))?;
+    Ok(size.unwrap_or(0))
+}
+
+/// Whether all of `file` is at `place`, where only a file that was checked gets.
+fn is_whole(place: &Path, file: &RepositoryFile) -> bool {
+    size_of(place).is_ok_and(|size| size == Some(file.bytes))
 }
 
 fn make_folder(path: &Path) -> io::Result<()> {
