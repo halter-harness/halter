@@ -41,14 +41,6 @@ impl ProfilePlace {
         })
     }
 
-    /// The place for a command that takes none of those flags.
-    pub(crate) fn without_flags() -> Result<ProfilePlace, String> {
-        Ok(ProfilePlace {
-            path: profile_path(None)?,
-            flag: None,
-        })
-    }
-
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

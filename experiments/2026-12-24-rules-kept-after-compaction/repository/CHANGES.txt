@@ -1,2 +1,0 @@
-Prices of the catalogue go by material, thing and size
-A cancelled order puts its items back

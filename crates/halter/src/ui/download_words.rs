@@ -3,15 +3,12 @@
 use halter_core::duration_words::duration;
 use halter_models::DownloadStage;
 
-use crate::hub_work::{Loading, Step};
+use crate::hub_work::Loading;
 use crate::page_lines::size_words;
 
 /// How far `loading` is, such as `9.4 / 22.0 GB   35 MB/s   6m left`.
 pub(crate) fn progress_words(loading: &Loading) -> String {
-    let progress = match loading.step {
-        Step::Download(progress) => progress,
-        Step::Test => return "making a test tool call".to_owned(),
-    };
+    let progress = loading.progress;
     let how_far = how_far(progress.done, progress.total);
     let says = match progress.stage {
         DownloadStage::Downloading => match loading.per_second {
@@ -62,7 +59,6 @@ mod tests {
     use halter_models::DownloadProgress;
 
     use super::*;
-    use crate::hub_work::tests::made_up_loading;
 
     #[test]
     fn a_download_says_how_far_it_is_and_what_it_waits_for() {
@@ -70,11 +66,11 @@ mod tests {
             progress_words(&Loading {
                 id: "example-8b".to_owned(),
                 file_sha256: "a".repeat(64),
-                step: Step::Download(DownloadProgress {
+                progress: DownloadProgress {
                     done: 9_400_000_000,
                     total: 22_000_000_000,
                     stage,
-                }),
+                },
                 per_second,
             })
         };
@@ -104,9 +100,6 @@ mod tests {
         ] {
             assert_eq!(words(stage, per_second), says);
         }
-        let mut tests = made_up_loading();
-        tests.step = Step::Test;
-        assert_eq!(progress_words(&tests), "making a test tool call");
     }
 
     #[test]

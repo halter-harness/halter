@@ -12,7 +12,6 @@ use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
-use halter_core::job_input::JOB;
 use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
 use halter_core::picture::SavedPicture;
@@ -387,8 +386,7 @@ impl EventUpdates {
                     continue;
                 }
                 Block::ToolCall { id, name, input } => {
-                    let is_run = matches!(name.as_str(), "shell" | JOB);
-                    let command = input["command"].as_str().filter(|_| is_run);
+                    let command = input["command"].as_str().filter(|_| name == "shell");
                     let called_with = command.map_or_else(|| input.to_string(), str::to_owned);
                     self.called_with.insert(id.clone(), called_with);
                     asked(&self.shown_id(&id), &name, &input, &self.workspace)
@@ -1013,39 +1011,6 @@ mod tests {
             panic!("the editor is asked: {told:?}");
         };
         asked.boundary.as_ref().unwrap().allowed_hosts.clone()
-    }
-
-    #[test]
-    fn a_job_is_shown_as_the_calls_about_it_and_its_question_names_its_command() {
-        let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
-        let call = |id: &str, input: Value| Block::ToolCall {
-            id: id.to_owned(),
-            name: "job".to_owned(),
-            input,
-        };
-        let start = call(
-            "call_1",
-            json!({"action": "start", "command": "npm run dev"}),
-        );
-        let stop = call("call_2", json!({"action": "stop", "job": 1}));
-        let told = updates.of(replied(ReplyStop::ToolUse, vec![start, stop]));
-        let titles: Vec<&str> = told
-            .iter()
-            .filter_map(|told| match told {
-                Told::Update(update) => match update.as_ref() {
-                    SessionUpdate::ToolCall(call) => Some(call.title.as_str()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        assert_eq!(titles, ["Start job: npm run dev", "Stop job 1"]);
-
-        let told = updates.of(recorded(requested("call_1", about_a_command())));
-        let [Told::Question(asked)] = told.as_slice() else {
-            panic!("the editor is asked: {told:?}");
-        };
-        assert_eq!(asked.called_with, "npm run dev");
     }
 
     #[test]

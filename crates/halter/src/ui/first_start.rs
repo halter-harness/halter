@@ -224,13 +224,11 @@ impl FirstStart {
         self.set_loading(now);
         self.look_at_downloads_again();
         match ended {
-            Ok(came) => {
+            Ok(id) => {
                 if self.page.a_model_came() {
-                    let place = self.page.place();
                     self.look_again(machine);
-                    self.page.go_back_to(&place);
                 }
-                self.note.get_or_insert(came.in_short());
+                self.note.get_or_insert(format!("{id} is ready."));
             }
             Err(why) => self.note = self.page.say_of_the_download(why),
         }
@@ -292,7 +290,6 @@ mod tests {
 
     use super::*;
     use crate::hub_work::HubAnswer;
-    use crate::hub_work::tests::made_up_came;
     use crate::local_models::WhyNot;
     use crate::model_choices::PickedFor;
     use crate::model_choices::tests::{
@@ -605,7 +602,7 @@ mod tests {
         assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
 
         // The end of a download does not take the user away from what they look at.
-        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(made_up_came())));
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(())));
         assert!(start.take_hub_news(&machine, at(7)));
         let screen = text(&drawn(&mut start, 100, 30, at(7)));
         assert!(screen.contains("Download Example-Coder-30B?"), "{screen}");
@@ -624,7 +621,7 @@ mod tests {
         assert!(screen.contains("It stopped."), "{screen}");
 
         // On the first list a model that came is shown at once.
-        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(made_up_came())));
+        start.hub = HubWork::that_is_done(&runtime, None, Some(Ok(())));
         assert!(start.take_hub_news(&machine, at(9)));
         let screen = text(&drawn(&mut start, 100, 30, at(9)));
         assert!(screen.contains("Choose a model"), "{screen}");
@@ -652,7 +649,7 @@ mod tests {
         assert!(start.page.waits_for_the_hub());
         let answered = || {
             let answer = HubAnswer::Looked(Ok(Box::new(made_up_offer())));
-            HubWork::that_is_done(&runtime, Some(answer), Some(Ok(made_up_came())))
+            HubWork::that_is_done(&runtime, Some(answer), Some(Ok(())))
         };
         start.hub = answered();
         press(&mut start, &machine, &[KeyCode::Down]);
