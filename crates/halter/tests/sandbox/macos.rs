@@ -15,8 +15,8 @@ use halter_core::sandbox::startup_check::LoopbackPorts;
 
 use crate::local_server::{SERVED, Task, local_server};
 use crate::support::{
-    Scratch, check_with_loopback, clock, exit_code, run, run_letting_time_pass, swap_for_a_link,
-    without_and_with,
+    Scratch, check_with_loopback, clock, exit_code, look_for_in_the_start_of, run,
+    run_letting_time_pass, swap_for_a_link, without_and_with,
 };
 
 /// Halter's proxy on a free loopback port, letting commands reach `allowed` only.
@@ -126,6 +126,36 @@ async fn ps_cannot_show_halters_environment() {
     let command = format!("ps eww -p {} | grep -q PATH=", std::process::id());
     let run = without_and_with(&scratch, &command).await;
     assert_ne!(exit_code(&run), 0);
+}
+
+#[tokio::test]
+async fn a_command_cannot_ask_the_system_how_halter_was_started() {
+    let scratch = Scratch::new();
+    let look = look_for_in_the_start_of("PATH=", &std::process::id().to_string());
+    let plain = run(&mut scratch.unsandboxed(), &look).await;
+    assert_eq!(plain.output, "exit code 0\nshown\nshown\n");
+    let sandboxed = run(&mut scratch.sandboxed(), &look).await;
+    assert_eq!(sandboxed.output, "exit code 0\n(no output)");
+}
+
+#[tokio::test]
+async fn a_command_can_ask_about_a_process_it_started() {
+    let scratch = Scratch::new();
+    let look = look_for_in_the_start_of("2.75", "$!");
+    let run = run(
+        &mut scratch.sandboxed(),
+        &format!("sleep 2.75 & {look}; kill $!"),
+    )
+    .await;
+    assert_eq!(run.output, "exit code 0\nshown\nshown\n");
+}
+
+#[tokio::test]
+async fn a_command_cannot_ask_launchd_about_the_users_jobs() {
+    let scratch = Scratch::new();
+    let user = nix::unistd::getuid();
+    let run = without_and_with(&scratch, &format!("launchctl print user/{user} > jobs")).await;
+    assert_ne!(exit_code(&run), 0, "{}", run.output);
 }
 
 fn rules_with_git_files(scratch: &Scratch) -> halter_core::sandbox::file_rules::FileRules {
