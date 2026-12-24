@@ -74,10 +74,10 @@ pub const LARGEST_SCRIPT: u64 = 64 * 1024 * 1024;
 /// is larger than [`LARGEST_SCRIPT`], or its path starts with `~`, which bash would expand to a
 /// home folder this read does not know.
 ///
-/// A file beside a script counts when it is anything but a link and a command could have written
-/// it. A folder changes when an entry is made in it, so a package planted beside a script shows as
-/// its folder. A folder that can't be listed lists nothing, since what it holds is shown, not
-/// checked.
+/// A file beside a script counts when it is a regular file, a folder or a named pipe, not itself a
+/// link, that a command could have written. A folder changes when an entry is made in it, so a
+/// package planted beside a script shows as its folder. A folder that can't be listed lists
+/// nothing, since what it holds is shown, not checked.
 pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     let workspace = fs::canonicalize(&request.workspace).unwrap_or(request.workspace.clone());
     let writable: Option<Vec<PathBuf>> = request.writable.as_ref().map(|folders| {
@@ -122,7 +122,7 @@ pub fn read_scripts(request: &ScriptRequest) -> Result<ReadScripts, String> {
     })
 }
 
-/// The files and folders in `folder`, not links, that changed at or after `since` and
+/// The files, folders and named pipes in `folder`, not links, that changed at or after `since` and
 /// that a command could have written, each a path and whether it is a folder.
 fn changed_in(
     folder: &Path,
@@ -138,7 +138,10 @@ fn changed_in(
         .filter_map(|path| {
             let details = fs::symlink_metadata(&path).ok()?;
             let changed = (details.ctime(), details.ctime_nsec()) >= since;
-            (changed && !details.is_symlink() && may_write(&path, writable))
+            let kind = details.file_type();
+            // A device is a stand-in of the sandbox, since no command can make one.
+            let kind_counts = kind.is_file() || kind.is_dir() || kind.is_fifo();
+            (changed && kind_counts && may_write(&path, writable))
                 .then_some((path, details.is_dir()))
         })
         .collect()
