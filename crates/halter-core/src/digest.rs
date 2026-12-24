@@ -38,6 +38,9 @@ pub struct ToDigest<'a> {
     /// What is saved of each call's result, by the call's number. Nothing is of one that is not
     /// here.
     pub saved: &'a BTreeMap<u64, SavedResult>,
+    /// The command of the user's check, or none when there is none. A rewind takes no setting back,
+    /// so `check_now` reads it from the whole record and not from the path.
+    pub check: Option<&'a str>,
     /// The model's notes, or none when it wrote none.
     pub notes: Option<DigestNotes<'a>>,
 }

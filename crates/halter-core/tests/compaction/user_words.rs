@@ -86,9 +86,13 @@ fn a_file_that_came_with_a_message_is_named_with_its_saved_copy_and_a_called_ski
          $HALTER_OUTPUTS/attached-3.txt\n\
          [2] \"b.png\" at \"file:///work/b.png\", saved as $HALTER_OUTPUTS/attached-2.png\n\
          [3] \"c.png\" at \"file:///work/c.png\", saved as $HALTER_OUTPUTS/attached-4.png\n\
-         [4] \"d.txt\" at \"file:///work/d.txt\"\n#2 {called}\n"
+         [4] \"d.txt\" at \"file:///work/d.txt\", whose text is gone\n#2 {called}\n"
     );
     assert_eq!(written(&record, 1_000, &[]).0, expected);
+    let (text, _) = written(&record, 1_000, &[1]);
+    let in_the_message = "d.txt\", with its text in $HALTER_OUTPUTS/1.txt\n";
+    assert!(text.contains(in_the_message), "{text}");
+    assert_eq!(text.matches("$HALTER_OUTPUTS/1.txt").count(), 1, "{text}");
 }
 
 #[test]

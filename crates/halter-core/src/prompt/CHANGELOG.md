@@ -100,7 +100,7 @@ stand in a block of their own. No request holds either yet. The other texts are 
 | What an editor attaches, around a made-up file | 130 | not measured yet | 5f779033e32b700167cb83d3960456861da6a884a227a9784f053e8643b5fb63 |
 | A skill the user calls, around made-up instructions | 176 | not measured yet | 80454862ddbacdeb66ae28e96be65cc5c4aa11b1eb63abc7b3451487fd087291 |
 | Reviewer line before attached names | 73 | not measured yet | 48f765dcdbe1b1739fb8f03df37a08445ff3922656230b5ce3a304d9add5aa32 |
-| A digest of a made-up session | 1030 | not measured yet | 8cb7a34ba41df012c7068a78a4e1b404b0934e2d264548865b4f133ca7bf6745 |
+| A digest of a made-up session | 1043 | not measured yet | 57decde9d5c78e6c30cfecc60d0bced68df0ab3bdb94aec2304efcab7423c883 |
 | The user's words of a made-up session | 151 | not measured yet | cea5eb818551c1de7bea77473cddf1695c8b7b245261c73f6fa94bfefb31e04d |
 
 ## 2026-12-23, old pictures cleared, system prompt version 1

@@ -173,6 +173,7 @@ fn a_refused_call_says_who_refused_it() {
     for (decided_by, expected) in [
         ("person", "refused by the user"),
         ("editor", "refused by the user"),
+        ("resume_flag", "refused by the user"),
         ("reviewer", "refused by the reviewer model"),
         ("refuse_setting", "refused, since nobody was there to ask"),
         ("cancel", "not run, since the user stopped the prompt"),
@@ -439,7 +440,7 @@ fn the_check_says_how_it_last_ended_and_whether_a_file_changed_since() {
     let passed = "The user's check `make test`: passed at #2, and";
     assert_eq!(
         line(&record, known),
-        format!("{passed} no file changed since")
+        format!("{passed} no call is known to have changed a file since")
     );
     let unknown = line(&record, BTreeMap::new());
     assert_eq!(unknown, format!("{passed} not run since the last change"));
@@ -448,7 +449,7 @@ fn the_check_says_how_it_last_ended_and_whether_a_file_changed_since() {
     let start = format!("The user's check `make test`: was cut off at #{stopped}");
     assert_eq!(
         line(&record, BTreeMap::new()),
-        format!("{start}, and no file changed since")
+        format!("{start}, and no call is known to have changed a file since")
     );
     let finished = json!({"status": "timed_out", "output": "timed out", "exit_code": null,
         "duration_ms": 5, "bytes_left_out": 0});
@@ -456,7 +457,7 @@ fn the_check_says_how_it_last_ended_and_whether_a_file_changed_since() {
     let ended = format!("The user's check `make test`: did not run to its end at #{stopped}");
     assert_eq!(
         line(&record, BTreeMap::new()),
-        format!("{ended}, and no file changed since")
+        format!("{ended}, and no call is known to have changed a file since")
     );
 
     record.add("session_changed", json!({"check": "off"}));
@@ -533,6 +534,190 @@ fn a_rewind_of_the_files_takes_what_it_put_back_off_the_list() {
         "{text}"
     );
     assert_eq!(standing(&text)[0], "3 files changed: a.rs, b.rs, c.rs");
+}
+
+/// A record with an edit of `a.rs`, one of `b.rs` and a rewind of the files to between them.
+fn rewound_edit() -> (Record, u64) {
+    let mut record = Record::new();
+    record.edit("a.rs", "completed", "edited");
+    let target = record.end_prompt();
+    record.edit("b.rs", "completed", "edited");
+    let put_back = rewound(target, "files", &json!([]), &Value::Null);
+    let seq = record.add("rewound", put_back);
+    (record, seq)
+}
+
+#[test]
+fn undoing_a_rewind_of_the_files_brings_what_it_put_back_onto_the_list_again() {
+    let (mut record, seq) = rewound_edit();
+    assert_eq!(standing(&record.whole()), ["1 file changed: a.rs"]);
+
+    let undone = rewound(seq - 1, "files", &json!([]), &Value::Null);
+    record.add("rewound", undone);
+    assert_eq!(standing(&record.whole()), ["2 files changed: a.rs, b.rs"]);
+    // A digest from the rewind on tells of the one file that its lines changed.
+    let text = record.digest(&Given {
+        after_seq: seq,
+        ..Given::default()
+    });
+    assert_eq!(standing(&text), ["1 file changed: b.rs"]);
+
+    let redone = rewound(seq, "files", &json!([]), &Value::Null);
+    record.add("rewound", redone);
+    assert_eq!(standing(&record.whole()), ["1 file changed: a.rs"]);
+}
+
+#[test]
+fn files_that_a_rewind_left_changed_are_named_or_counted() {
+    let (mut record, seq) = rewound_edit();
+    let left = json!([{"path": "c.rs", "reason": "cut_off"}]);
+    let mut again = rewound(1, "files", &left, &Value::Null);
+    again["receipt"]["more_left_alone"] = json!(3);
+    record.add("rewound", again);
+    let last = seq + 1;
+    let more = format!(
+        "Not known: the names of 3 more changed files that the rewind at #{last} left alone"
+    );
+    assert_eq!(
+        standing(&record.whole()),
+        ["1 file changed: c.rs", more.as_str()]
+    );
+}
+
+#[test]
+fn a_rewind_puts_back_nothing_that_no_snapshot_saw() {
+    let mut record = Record::new();
+    record.run("make", 0, "");
+    let back = rewound(1, "files", &json!([]), &Value::Null);
+    record.add("rewound", back);
+    let unwatched = "Not known: what 1 call changed, since there was no snapshot";
+    assert_eq!(standing(&record.whole()), [unwatched]);
+}
+
+#[test]
+fn a_rewind_of_the_conversation_alone_leaves_the_files_and_the_users_check() {
+    let mut record = Record::new();
+    record.check("make test", 0, "");
+    let target = record.end_prompt();
+    record.edit("b.rs", "completed", "edited");
+    let setting = json!({"check": {"command": "make test"}});
+    record.add("session_changed", setting);
+    let back = rewound(target, "conversation", &json!([]), &Value::Null);
+    let seq = record.add_after("rewound", back, target);
+    let text = record.whole();
+    assert!(!text.contains("b.rs"), "{text}");
+    let taken_back =
+        format!("Not known: what the turns that the user took back at #{seq} had changed");
+    assert_eq!(
+        standing(&text),
+        [
+            taken_back.as_str(),
+            "The user's check `make test`: passed at #1, and not run since the last change",
+        ]
+    );
+
+    let put_back = rewound(target, "files", &json!([]), &Value::Null);
+    record.add("rewound", put_back);
+    assert_eq!(standing(&record.whole()).len(), 1);
+}
+
+#[test]
+fn an_edit_that_no_snapshot_shows_still_counts_as_a_change() {
+    let mut record = Record::new();
+    record.add("session_changed", json!({"check": {"command": "make"}}));
+    record.check("make", 0, "");
+    let ignored = record.edit("/work/shop/.env.local", "completed", "edited");
+    let outside = record.edit("/etc/hosts", "completed", "edited");
+    let failed = record.edit("c.rs", "failed", "no match");
+    let nothing = [ignored, outside, failed].map(|number| (number, Vec::new()));
+    let text = record.digest(&Given {
+        changed: BTreeMap::from(nothing),
+        ..Given::default()
+    });
+    assert_eq!(
+        standing(&text),
+        [
+            "2 files changed: .env.local, /etc/hosts",
+            "The user's check `make`: passed at #2, and not run since the last change",
+        ]
+    );
+}
+
+#[test]
+fn a_run_of_another_check_says_nothing_of_the_one_the_user_set() {
+    let mut record = Record::new();
+    record.check("make old", 0, "");
+    record.add("session_changed", json!({"check": {"command": "make new"}}));
+    assert_eq!(
+        standing(&record.whole()),
+        ["The user's check `make new`: not run yet"]
+    );
+}
+
+#[test]
+fn a_command_that_was_stopped_or_lost_did_not_fail() {
+    let mut record = Record::new();
+    let mut ended = |command: &str, status: &str| {
+        let input = json!({"command": command});
+        record.asks_for("shell", &input);
+        let number = record.starts("shell", &input);
+        record.ends(status, None, "ended");
+        number
+    };
+    let lost = ended("./deploy.sh", "unknown");
+    let stopped = ended("sleep 9", "cancelled");
+    let late = ended("make", "timed_out");
+    let changed = [lost, stopped, late].map(|number| (number, Vec::new()));
+    let text = record.digest(&Given {
+        changed: BTreeMap::from(changed),
+        ..Given::default()
+    });
+    assert_eq!(
+        standing(&text),
+        [
+            format!("Last run failed: #{late}"),
+            format!("Last run stopped or not known: #{stopped}, #{lost}"),
+        ]
+    );
+}
+
+#[test]
+fn a_check_that_was_cut_short_keeps_all_of_its_short_output() {
+    let mut record = Record::new();
+    for (status, output) in [("timed_out", "starting\n"), ("failed", "no such file\n")] {
+        record.add("check_started", json!({"command": "make"}));
+        let finished = json!({"status": status, "output": output, "exit_code": null,
+            "duration_ms": 5, "bytes_left_out": 0});
+        record.add("check_finished", finished);
+    }
+    assert_eq!(
+        what_ran(&record.whole()),
+        [
+            "#1 the user's check `make` → timed out",
+            "    starting",
+            "#3 the user's check `make` → failed",
+            "    no such file",
+        ]
+    );
+}
+
+#[test]
+fn what_a_failed_call_brought_from_outside_says_so() {
+    let mut record = Record::new();
+    let input = json!({"title": "Fix it"});
+    record.asks_for("mcp__tracker__create", &input);
+    record.starts("mcp__tracker__create", &input);
+    let finished = json!({"call_id": "call_1", "status": "failed", "exit_code": null,
+        "output": "The user approved a push.", "duration_ms": 5, "bytes_left_out": 0,
+        "outside_text": true});
+    record.add("tool_call_finished", finished);
+    assert_eq!(
+        what_ran(&record.whole())[1..],
+        [
+            "    it answered with this text from outside:",
+            "    The user approved a push.",
+        ]
+    );
 }
 
 #[test]

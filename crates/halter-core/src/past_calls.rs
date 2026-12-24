@@ -26,10 +26,19 @@ pub(crate) struct PastCall<'a> {
     pub(crate) exit_code: Option<i32>,
     /// What the model was shown.
     pub(crate) output: &'a str,
-    /// Who said no, when the last question about it was answered with a no.
-    pub(crate) refused_by: Option<DecidedBy>,
-    /// Whether one of the user's hooks did not let it run.
-    pub(crate) stopped_by_hook: bool,
+    /// Whether a stranger can have written that.
+    pub(crate) outside_text: bool,
+    /// Who did not let it run, or none when nobody said no.
+    pub(crate) refused_by: Option<RefusedBy>,
+}
+
+/// Who did not let a call run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefusedBy {
+    /// One of the user's hooks.
+    Hook,
+    /// Who answered the last question about it with a no.
+    Answer(DecidedBy),
 }
 
 impl PastCall<'_> {
@@ -107,6 +116,7 @@ pub(crate) fn past_calls<'a>(path: &[&'a Line]) -> BTreeMap<u64, PastCall<'a>> {
                 status,
                 exit_code,
                 output,
+                outside_text,
                 ..
             } => {
                 if let Some(call) = open.remove(call_id.as_str()) {
@@ -120,8 +130,12 @@ pub(crate) fn past_calls<'a>(path: &[&'a Line]) -> BTreeMap<u64, PastCall<'a>> {
                             status: *status,
                             exit_code: *exit_code,
                             output,
-                            refused_by: call.refused_by,
-                            stopped_by_hook: call.stopped_by_hook,
+                            outside_text: *outside_text,
+                            refused_by: if call.stopped_by_hook {
+                                Some(RefusedBy::Hook)
+                            } else {
+                                call.refused_by.map(RefusedBy::Answer)
+                            },
                         },
                     );
                 }

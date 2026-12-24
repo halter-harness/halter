@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::attached_files::{attached_list, own_words, without_called_skill};
+use crate::attached_files::{attached_list, numbers_with_text, own_words, without_called_skill};
 use crate::cut_text::both_ends;
 use crate::event::{Entry, Line};
 use crate::message_file::{MessageFile, MessageFileKind};
@@ -24,7 +24,8 @@ pub struct UserWords {
 /// The user's messages on `path` up to the line `through_seq`, oldest first, each with its number.
 ///
 /// Each stands word for word, with the text of a skill it called. The text of a file that came with
-/// it gives way to the file's name and its saved copy. A message of more than `most_characters` keeps
+/// it gives way to the file's name and its saved copy. Without a copy it names the file of the whole
+/// message, when `saved` has its number, or says that the text is gone. A message of more than `most_characters` keeps
 /// its start and its end, and names the file with all of it when `saved` has its number. What one of
 /// Halter's guards or a rewind told the model is not in it.
 #[must_use]
@@ -49,12 +50,13 @@ pub fn user_words(
         }
         messages += 1;
         let seq = line.seq;
-        let rest_is_in = if saved.contains(&seq) {
-            format!(". All of it is in $HALTER_OUTPUTS/{seq}.txt")
-        } else {
-            String::new()
-        };
-        let words = without_files(written, attached);
+        let whole = saved
+            .contains(&seq)
+            .then(|| format!("$HALTER_OUTPUTS/{seq}.txt"));
+        let rest_is_in = whole
+            .as_ref()
+            .map_or_else(String::new, |file| format!(". All of it is in {file}"));
+        let words = without_files(written, attached, whole.as_deref());
         let words = both_ends(&words, most_characters, &rest_is_in);
         // Writing to a String cannot fail.
         let _ = writeln!(text, "#{seq} {how}{words}");
@@ -63,17 +65,19 @@ pub fn user_words(
 }
 
 /// A message without the texts of the files that came with it, which are named below the words.
-fn without_files(written: &str, attached: &[MessageFile]) -> String {
+/// `whole` is the file that holds the message as it came, when there is one.
+fn without_files(written: &str, attached: &[MessageFile], whole: Option<&str>) -> String {
     let words = own_words(written);
     let called_skill = &written[without_called_skill(written).len()..];
     let mut text = words.to_owned();
-    let names = attached_list(written);
-    for (at, name) in names.iter().enumerate() {
+    let with_text = numbers_with_text(written);
+    for (at, name) in attached_list(written).iter().enumerate() {
         let copies = attached.get(at).map_or_else(Vec::new, saved_copies);
-        let saved = if copies.is_empty() {
-            String::new()
-        } else {
-            format!(", saved as {}", copies.join(" and "))
+        let saved = match whole {
+            _ if !copies.is_empty() => format!(", saved as {}", copies.join(" and ")),
+            _ if !with_text.contains(&(at + 1)) => String::new(),
+            Some(whole) => format!(", with its text in {whole}"),
+            None => ", whose text is gone".to_owned(),
         };
         let _ = write!(text, "\n{name}{saved}");
     }

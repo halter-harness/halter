@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use halter_core::active_path::active_path;
 use halter_core::digest::{DigestNotes, SavedResult, ToDigest, digest};
 use halter_core::event::Line;
+use halter_core::user_check::check_now;
 use serde_json::{Value, json};
 
 const LONG_RUN_RECORD: &str = include_str!("../fixtures/long_run_record.jsonl");
@@ -28,10 +29,15 @@ impl Record {
     }
 
     /// Adds a line and gives its number.
-    pub(crate) fn add(&mut self, kind: &str, mut fields: Value) -> u64 {
+    pub(crate) fn add(&mut self, kind: &str, fields: Value) -> u64 {
+        self.add_after(kind, fields, self.lines.len() as u64 - 1)
+    }
+
+    /// Adds a line that comes after the line `parent` in the conversation, and gives its number.
+    pub(crate) fn add_after(&mut self, kind: &str, mut fields: Value, parent: u64) -> u64 {
         let seq = self.lines.len() as u64;
         fields["seq"] = json!(seq);
-        fields["parent"] = json!(seq - 1);
+        fields["parent"] = json!(parent);
         fields["ts"] = json!("2027-01-10T09:00:00.000Z");
         fields["type"] = json!(kind);
         let line = serde_json::from_value(fields).expect("it is a record line");
@@ -116,6 +122,7 @@ impl Record {
             through_seq: given.through_seq.unwrap_or(self.lines.len() as u64 - 1),
             changed: &given.changed,
             saved: &given.saved,
+            check: check_now(&self.lines),
             notes: given.notes,
         })
     }

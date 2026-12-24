@@ -126,6 +126,7 @@ mod tests {
         LEFT_OUT_NOT_SAVED_LINE, LEFT_OUT_PART_SAVED_LINE, LEFT_OUT_SAVED_LINE,
     };
     use crate::tool::tool_specs;
+    use crate::user_check::check_now;
     use crate::user_words::user_words;
     use crate::viewed::{
         FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
@@ -254,6 +255,7 @@ mod tests {
             through_seq,
             changed: &BTreeMap::new(),
             saved: &BTreeMap::from([(11, SavedResult::Whole)]),
+            check: check_now(&lines),
             notes: Some(DigestNotes {
                 text: "Next: the docs.",
                 written_at: through_seq,

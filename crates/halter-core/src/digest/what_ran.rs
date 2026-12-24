@@ -9,7 +9,7 @@ use crate::context::is_complete;
 use crate::cut_text::{both_ends, last_lines, one_line};
 use crate::event::{Entry, Line, ToolStatus};
 use crate::model::Block;
-use crate::past_calls::PastCall;
+use crate::past_calls::{PastCall, RefusedBy};
 use crate::receipt::{Receipt, RewindKind};
 use crate::tool_call::{Checked, check};
 use crate::view_input::{VIEW, ViewInput};
@@ -84,12 +84,15 @@ pub(super) fn section(
             } => {
                 if let Some((seq, command)) = check_started.take() {
                     let command = one_line(command, CALL_CHARACTERS);
-                    let end = shell_end(*status, *exit_code, output)
-                        .unwrap_or_else(|| "exit 0, so it passed".to_owned());
+                    let end = check_end(*status, *exit_code);
                     add(&format!("#{seq} the user's check `{command}` → {end}\n"));
                     if *exit_code != Some(0) {
-                        let output = end_of_output(below_the_ending(*exit_code, output));
-                        add(&set_in(&output.join("\n")));
+                        // The output can start with a line that says the exit code again.
+                        let again = exit_code.map(|code| format!("exit code {code}\n"));
+                        let output = again
+                            .and_then(|again| output.strip_prefix(&again))
+                            .unwrap_or(output);
+                        add(&set_in(&end_of_output(output).join("\n")));
                     }
                 }
             }
@@ -260,6 +263,16 @@ fn shell_end(status: ToolStatus, exit_code: Option<i32>, output: &str) -> Option
     }
 }
 
+/// How a run of the user's check ended.
+fn check_end(status: ToolStatus, exit_code: Option<i32>) -> String {
+    match (status, exit_code) {
+        (ToolStatus::Completed, Some(0)) => "exit 0, so it passed".to_owned(),
+        (ToolStatus::Completed, Some(code)) => format!("exit {code}"),
+        (ToolStatus::Completed, None) => "no exit code".to_owned(),
+        (status, _) => status_words(status).to_owned(),
+    }
+}
+
 fn status_words(status: ToolStatus) -> &'static str {
     match status {
         ToolStatus::Completed => "done",
@@ -275,17 +288,18 @@ fn status_words(status: ToolStatus) -> &'static str {
 
 /// Who refused a call, in words.
 fn refused(call: &PastCall<'_>) -> &'static str {
-    if call.stopped_by_hook {
-        return "refused by a hook of the user's";
-    }
-    match call.refused_by {
-        Some(DecidedBy::Person | DecidedBy::Editor) => "refused by the user",
-        Some(DecidedBy::Reviewer) => "refused by the reviewer model",
-        Some(DecidedBy::Cancel) => "not run, since the user stopped the prompt",
-        Some(DecidedBy::RefuseSetting | DecidedBy::AllowSetting | DecidedBy::ResumeFlag) => {
+    let answered = match call.refused_by {
+        None => return status_words(ToolStatus::RefusedByBoundary),
+        Some(RefusedBy::Hook) => return "refused by a hook of the user's",
+        Some(RefusedBy::Answer(answered)) => answered,
+    };
+    match answered {
+        DecidedBy::Person | DecidedBy::Editor | DecidedBy::ResumeFlag => "refused by the user",
+        DecidedBy::Reviewer => "refused by the reviewer model",
+        DecidedBy::Cancel => "not run, since the user stopped the prompt",
+        DecidedBy::RefuseSetting | DecidedBy::AllowSetting => {
             "refused, since nobody was there to ask"
         }
-        None => status_words(ToolStatus::RefusedByBoundary),
     }
 }
 
@@ -294,7 +308,7 @@ fn why(call: &PastCall<'_>) -> Vec<String> {
     let says_more = match call.status {
         ToolStatus::Completed => call.is_command() && call.exit_code != Some(0),
         ToolStatus::NotRun | ToolStatus::Unknown => false,
-        ToolStatus::RefusedByBoundary => call.refused_by.is_none(),
+        ToolStatus::RefusedByBoundary => !matches!(call.refused_by, Some(RefusedBy::Answer(_))),
         ToolStatus::Failed
         | ToolStatus::TimedOut
         | ToolStatus::Cancelled
@@ -304,25 +318,20 @@ fn why(call: &PastCall<'_>) -> Vec<String> {
         return Vec::new();
     }
     // The first line of a command's output says how it ended.
-    end_of_output(if call.is_command() && call.started {
-        below_the_ending(call.exit_code, call.output)
+    let below_the_ending = || call.output.split_once('\n').map_or("", |(_, rest)| rest);
+    let mut lines = end_of_output(if call.is_command() && call.started {
+        below_the_ending()
     } else {
         call.output
-    })
+    });
+    if call.outside_text && !lines.is_empty() {
+        lines.insert(0, "it answered with this text from outside:".to_owned());
+    }
+    lines
 }
 
 fn end_of_output(output: &str) -> Vec<String> {
     last_lines(output, FAILURE_LINES, FAILURE_CHARACTERS)
-}
-
-/// A command's output without the line at its top that says how the command ended.
-fn below_the_ending(exit_code: Option<i32>, output: &str) -> &str {
-    let (first, rest) = output.split_once('\n').unwrap_or((output, ""));
-    match exit_code {
-        // The output of the user's check can come without that line.
-        Some(code) if first != format!("exit code {code}") => output,
-        Some(_) | None => rest,
-    }
 }
 
 /// A rewind that the conversation went on after, with what the model was told of it.

@@ -113,6 +113,7 @@ pub mod totals;
 mod unchanged_file;
 mod unknown_key;
 pub mod unseen_characters;
+pub mod user_check;
 pub mod user_words;
 mod view_input;
 pub mod view_tool;
