@@ -19,6 +19,7 @@ use halter_core::receipt::{Receipt, RestoreAction, RewindKind};
 use halter_core::record::{Record, read_lines};
 use halter_core::resume::{ResumeSetup, StoppedSession, rewind};
 use halter_core::rewind::RewindTo;
+use halter_core::rewind_plan::Include;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::SessionSandbox;
 use halter_core::session_checkpoints::{CheckpointSetup, CheckpointStore};
@@ -146,7 +147,10 @@ async fn rewound(
     let to = RewindTo {
         target: 0,
         kind,
-        include_interrupted: true,
+        include: Include {
+            interrupted: true,
+            job_changes: false,
+        },
     };
     let stopped = StoppedSession::open(&sessions(scratch), ID).expect("the session opens");
     let wait = clock.advance_through_sleep(UNTIL_GONE);

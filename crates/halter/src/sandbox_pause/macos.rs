@@ -4,7 +4,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::mem;
 use std::os::fd::{AsFd, RawFd};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use clap::Args;
 use halter_core::sandbox::process_lists::{ProcessList, read_list};
@@ -27,6 +28,10 @@ const STARTS_IN_A_MS: u128 = 40;
 
 /// How many milliseconds to wait between two looks at processes that should stay stopped.
 const BETWEEN_WATCHES: u8 = 10;
+
+/// How long the search for processes that are left may take. Halter gives a job that has to end two
+/// seconds, and the wait for one that takes no `SIGTERM` uses one of them.
+const SEARCH_LIMIT: Duration = Duration::from_millis(800);
 
 /// What macOS calls a process that a signal or a debugger stopped, `SSTOP` in its own headers.
 const STOPPED: u32 = 4;
@@ -150,6 +155,90 @@ impl Processes {
     }
 }
 
+/// Kills all other processes that are in the sandbox now at one moment, since a stopped one can run
+/// again when another ends. The caller has made sure that this process's signals can't leave the
+/// sandbox.
+pub(crate) fn kill_all_at_once() {
+    let others: Vec<Other> = every_other().collect();
+    for other in others {
+        signal(other.pid, Signal::SIGKILL);
+    }
+}
+
+/// Kills every other process in the sandbox until it finds none, or for [`SEARCH_LIMIT`]. The caller
+/// has made sure that this process's signals can't leave the sandbox.
+///
+/// One signal to all of them would end this process too, and it misses a process that is just being
+/// made. A program that starts its successor and ends, again and again, could so outlive it.
+pub(crate) fn kill_every_other() {
+    // This runs in its own process, outside the clock Halter passes around.
+    let end = Instant::now() + SEARCH_LIMIT;
+    loop {
+        let mut found = false;
+        for other in every_other() {
+            found = true;
+            kill_with_successors(other.pid, end);
+        }
+        if !found || Instant::now() >= end {
+            return;
+        }
+    }
+}
+
+/// Kills the process `pid`, and each that one of those killed here was starting then.
+///
+/// A killed process first finishes the system call that it is in. So one that was starting another
+/// is gone only once the other shows, with one of the next numbers.
+fn kill_with_successors(pid: Pid, end: Instant) {
+    let mut left = vec![pid];
+    while let Some(pid) = left.pop() {
+        // This runs in its own process, outside the clock Halter passes around.
+        let killed = Instant::now();
+        signal(pid, Signal::SIGKILL);
+        while look_inside(pid).is_some() {
+            if Instant::now() >= end {
+                return;
+            }
+            thread::yield_now();
+        }
+        let number = pid.as_raw().unsigned_abs();
+        left.extend(started_since((number, killed)).map(|other| other.pid));
+    }
+}
+
+/// Every other process in the sandbox, found by asking for each number there is.
+///
+/// Each new process gets the next free number, and this goes through them faster than programs can
+/// start others. A process shows before the one that made it can end. So this finds one of a row of
+/// programs that start one another. It goes on past the number that it began with, for those that
+/// started meanwhile.
+fn every_other() -> impl Iterator<Item = Other> {
+    // This runs in its own process, outside the clock Halter passes around.
+    let began = Instant::now();
+    let me = Pid::this().as_raw().cast_unsigned();
+    let count = usize::try_from(LAST_PID).unwrap_or(usize::MAX);
+    numbers_after(me)
+        .take(count)
+        .chain(
+            numbers_after(me)
+                .zip(1..)
+                .map_while(move |(number, count)| {
+                    (count <= most_started_since(began)).then_some(number)
+                }),
+        )
+        .filter_map(|number| look_inside(Pid::from_raw(number.cast_signed())))
+}
+
+/// All numbers that a process can have, in the order in which macOS gives them after `number`.
+fn numbers_after(number: u32) -> impl Iterator<Item = u32> {
+    (number + 1..=LAST_PID).chain(1..=number.min(LAST_PID))
+}
+
+/// More processes than can have started since `then`.
+fn most_started_since(then: Instant) -> u128 {
+    (then.elapsed().as_millis() + 1) * STARTS_IN_A_MS
+}
+
 /// What the process `pid` does when it is in the sandbox, has not ended and is not this one.
 fn look_inside(pid: Pid) -> Option<Other> {
     if pid == Pid::this() || kill(pid, None).is_err() {
@@ -173,10 +262,9 @@ fn look_inside(pid: Pid) -> Option<Other> {
 /// next free number, so to ask for the numbers after `reader` one by one overtakes it. This asks for
 /// more of them than can have been given out by the time it ends.
 fn started_since((reader, asked): (u32, Instant)) -> impl Iterator<Item = Other> {
-    let after = (reader + 1..=LAST_PID).chain(1..=reader.min(LAST_PID));
-    after
+    numbers_after(reader)
         .zip(1..)
-        .take_while(move |&(_, count)| count <= (asked.elapsed().as_millis() + 1) * STARTS_IN_A_MS)
+        .take_while(move |&(_, count)| count <= most_started_since(asked))
         .filter_map(|(number, _)| look_inside(Pid::from_raw(number.cast_signed())))
 }
 
@@ -271,8 +359,6 @@ mod tests {
     use std::io::Read;
     use std::os::fd::OwnedFd;
     use std::process::Command;
-    use std::thread;
-    use std::time::Duration;
 
     use nix::sys::wait::{WaitPidFlag, waitpid};
 
@@ -387,6 +473,25 @@ mod tests {
         );
         assert!(!moved_at_first);
         assert!(moved);
+    }
+
+    #[test]
+    fn how_long_a_search_takes() {
+        for _ in 0..5 {
+            let began = Instant::now();
+            let count = every_other().count();
+            println!("SEARCH {count} in {:?}", began.elapsed());
+        }
+    }
+
+    #[test]
+    fn the_lowest_numbers_come_after_the_highest_and_each_comes_once() {
+        let next: Vec<_> = numbers_after(LAST_PID - 1).take(3).collect();
+        assert_eq!(next, [LAST_PID, 1, 2]);
+
+        let mut all: Vec<_> = numbers_after(500).collect();
+        all.sort_unstable();
+        assert!(all.into_iter().eq(1..=LAST_PID));
     }
 
     #[test]
