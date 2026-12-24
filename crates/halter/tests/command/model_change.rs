@@ -69,7 +69,7 @@ fn the_first_start_asks_for_a_model_and_makes_the_profile_file() {
         {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
     ]});
     // It is asked whether it is Ollama, then for its models, and then to answer the prompt.
-    let here = ModelServer::start(vec![
+    let here = ModelServer::start_to_be_found(vec![
         Reply::Status(404, json!({})),
         Reply::Status(200, models),
         text("The dates are fixed."),
@@ -255,7 +255,7 @@ fn a_model_server_on_this_machine_is_found_asked_about_and_remembered() {
         {"id": "example-here", "owned_by": "vllm", "max_model_len": 65_536}
     ]});
     // It is asked whether it is Ollama, then for its models, and then to answer the prompt.
-    let here = ModelServer::start(vec![
+    let here = ModelServer::start_to_be_found(vec![
         Reply::Status(404, json!({})),
         Reply::Status(200, models),
         text("The dates are fixed."),

@@ -2,8 +2,11 @@
 //! text only: control characters are escaped and tabs are spaces, so nothing a model or a
 //! command printed can move the cursor or redraw the screen.
 
+use std::ops::Range;
+
 pub(crate) use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, Totals};
+use halter_core::picture::SavedPicture;
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -13,10 +16,10 @@ use crate::ui::layout::{Layout, Spacing, View};
 use crate::ui::outline_lines;
 use crate::ui::reply_text::reply_rows;
 use crate::ui::rewind_receipt;
-use crate::ui::state::{Activity, Item, SentFile, seconds_between};
+use crate::ui::state::{Activity, Item, SentFile, newest_picture, seconds_between};
 use crate::ui::step_lines::{
     Run, Unended, command_lines, cut, edit_lines, message_lines, not_run_lines, notice_lines,
-    rewound_lines, sent_rows,
+    picture_hint_rows, rewound_lines, sent_rows,
 };
 use crate::ui::theme::{Theme, marks};
 
@@ -41,6 +44,8 @@ pub(crate) struct Conversation {
     /// Each piece of text a click copies: every prompt, reply and command, and each closed
     /// code block in a reply.
     pub(crate) copies: Vec<Copyable>,
+    /// Each line that shows a picture or its step, with the picture that a click on it opens.
+    pub(crate) pictures: Vec<(usize, SavedPicture)>,
 }
 
 /// Text in the conversation that a click on its copy icon copies.
@@ -74,6 +79,10 @@ pub(crate) fn conversation_lines(
     let mut lines = Vec::new();
     let mut item_starts = Vec::with_capacity(items.len());
     let mut copies = Vec::new();
+    let mut pictures = Vec::new();
+    let newest = items
+        .iter()
+        .rposition(|item| newest_picture(item).is_some());
     // The outline and compact spacing leave out the empty rail rows between steps.
     let gap = layout.view != View::Outline && layout.spacing == Spacing::Roomy;
     for (index, item) in items.iter().enumerate() {
@@ -106,8 +115,14 @@ pub(crate) fn conversation_lines(
             }
             (View::Folded | View::Full, _) => {
                 lines.extend(item_lines(item, unended, width, layout, theme));
+                if let (Some(hint), Item::Command { .. }) = (layout.picture_hint, item)
+                    && newest == Some(index)
+                {
+                    lines.extend(picture_hint_rows(hint, width, theme));
+                }
             }
         }
+        pictures.extend(pictures_of(item, layout, first..lines.len()));
     }
     if let Activity::Waiting(since) = activity {
         if gap {
@@ -119,7 +134,38 @@ pub(crate) fn conversation_lines(
         lines,
         item_starts,
         copies,
+        pictures,
     }
+}
+
+/// Which of the `lines` of `item` show a picture, and which one: each line of a step that showed one,
+/// and the line of each picture that came with a message.
+fn pictures_of(item: &Item, layout: Layout, lines: Range<usize>) -> Vec<(usize, SavedPicture)> {
+    let (files, below) = match item {
+        Item::Command { .. } => {
+            let picture = newest_picture(item);
+            return picture.map_or_else(Vec::new, |picture| {
+                lines.map(|line| (line, picture.clone())).collect()
+            });
+        }
+        Item::Prompt { files, .. } => (files, usize::from(layout.spacing.padding())),
+        Item::Message { files, .. } => (files, 0),
+        Item::Reply { .. }
+        | Item::Edit { .. }
+        | Item::NotRun { .. }
+        | Item::Notice { .. }
+        | Item::Rewound { .. }
+        | Item::End { .. } => return Vec::new(),
+    };
+    if layout.view == View::Outline {
+        return Vec::new();
+    }
+    // The rows of the files end the item.
+    let first = lines.end.saturating_sub(below + files.len());
+    (first..)
+        .zip(files)
+        .filter_map(|(line, file)| Some((line, file.picture.clone()?)))
+        .collect()
 }
 
 /// The column of the copy icon beside a prompt, a reply or a command, where no text can reach:
@@ -695,6 +741,7 @@ mod tests {
         let layout = Layout {
             view: View::Outline,
             spacing: Spacing::Roomy,
+            picture_hint: None,
         };
         let row = |text: &str| {
             let items = [Item::Prompt {
@@ -736,6 +783,7 @@ mod tests {
             let layout = Layout {
                 view,
                 spacing: Spacing::Compact,
+                picture_hint: None,
             };
             let now = Timestamp::UNIX_EPOCH;
             let drawn = conversation_lines(&items, Activity::Idle, now, 60, layout, &DARK);

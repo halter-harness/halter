@@ -9,7 +9,8 @@ use halter_core::approval::Decision;
 use halter_core::checkpoints::CheckpointsOff;
 use halter_core::host_rule::{HostReach, HostRule};
 use halter_core::notes::PROPOSE_NOTE;
-use halter_core::policy::{CheckpointSettings, Policy, PolicyChange, PolicyError};
+use halter_core::policy::{CheckpointSettings, OnlyLocal, Policy, PolicyChange, PolicyError};
+use halter_core::profile::ModelSettings;
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::session_skills::SessionSkill;
 use halter_core::skills::FoundSkill;
@@ -45,6 +46,7 @@ mod add_server;
 mod allowed_hosts;
 mod hooks;
 mod joining;
+mod local_models;
 mod note_proposals;
 mod reviewed;
 mod server_steps;
@@ -118,6 +120,7 @@ pub(crate) fn saved(change: &PolicyChange, policy: &Policy, in_force: &InForce) 
             return tool_permission::saved_tool(server, tool, *word, in_force);
         }
         PolicyChange::Search(on) => return web_search::saved_search(*on, in_force),
+        PolicyChange::OnlyLocal(on) => return local_models::saved_only_local(*on, in_force),
         PolicyChange::NoteProposals(on) => return note_proposals::saved_proposals(*on, in_force),
     };
     match flag {
@@ -214,10 +217,14 @@ pub(crate) struct InForce {
     pub(crate) when_asked: WhenAsked,
     /// Whether that was given as a flag, which each session Halter starts goes by.
     pub(crate) when_asked_is_a_flag: bool,
+    /// The model that answers for the user, when one does.
+    pub(crate) reviewer: Option<ModelSettings>,
     /// Why the session takes no checkpoints, when it doesn't.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
     pub(crate) keep_days: u32,
+    /// Whether it allows only models that run on this machine, and which files say so.
+    pub(crate) only_local: OnlyLocal,
 }
 
 impl InForce {
@@ -426,6 +433,8 @@ enum Question {
     ReplaceKey(Box<NewServer>, Vec<String>),
     /// Whether a hook that can block calls may be turned off.
     HookOff(HookOff),
+    /// Whether models that run elsewhere may be used again.
+    HostedModels,
     /// Whether checkpoints may be turned off.
     CheckpointsOff,
     /// Whether a model may answer approvals.
@@ -524,6 +533,7 @@ impl Question {
             }
             Question::AllowHost(_) => "Allow this host in every session?",
             Question::SearchOn | Question::SearchOnHere => "Turn the web search on?",
+            Question::HostedModels => "Allow hosted models?",
             Question::CheckpointsOff => "Turn checkpoints off?",
             Question::ReviewerAnswers => "Let the reviewer model answer?",
             Question::UnreadableRuns => "Let commands run that Halter can't read?",
@@ -552,6 +562,7 @@ impl Question {
             ),
             Question::SearchOn => web_search::what_turning_it_on_means(in_force),
             Question::SearchOnHere => web_search::what_turning_it_on_here_means(),
+            Question::HostedModels => local_models::what_hosted_models_mean(policy),
             Question::CheckpointsOff => "New sessions won't save your files before they change \
                 them, so /rewind can't bring files back in those sessions."
                 .to_owned(),
@@ -610,6 +621,7 @@ impl Question {
             Question::SearchOnHere => {
                 return ("turn it on".to_owned(), OnReturn::SwitchSearch(true));
             }
+            Question::HostedModels => ("allow them", PolicyChange::OnlyLocal(false)),
             Question::CheckpointsOff => ("turn them off", PolicyChange::Checkpoints(false)),
             Question::ReviewerAnswers => {
                 ("let it answer", PolicyChange::WhenAsked(WhenAsked::Review))
@@ -630,6 +642,7 @@ impl Question {
             Question::WithCredentials(..) => LEAVE_IT_OFF,
             Question::CheckpointsOff => "keep them on",
             Question::Unasked(_)
+            | Question::HostedModels
             | Question::SearchOn
             | Question::SearchOnHere
             | Question::ReviewerAnswers
@@ -1318,8 +1331,22 @@ impl PageLines {
 
     /// The lines for a window with room for `rows` of them. All that a yes covers is in sight where
     /// it fits. Where the chosen row and the words about it don't both fit, a mark takes the place
-    /// of the rows just above the words.
+    /// of the rows just above the words. Where a single row is missing for the whole page, one of the
+    /// two empty rows above the words goes, rather than the title.
     pub(crate) fn folded_into(mut self, rows: usize) -> PageLines {
+        if self.words_from > 0 && self.lines.len() == rows + 1 {
+            self.words_from -= 1;
+            self.lines.remove(self.words_from);
+            let moved = |line: usize| {
+                if line > self.words_from {
+                    line - 1
+                } else {
+                    line
+                }
+            };
+            self.in_sight = moved(self.in_sight.start)..moved(self.in_sight.end);
+            self.yes_covers_from = moved(self.yes_covers_from);
+        }
         if self.all_fits_in(rows) {
             self.in_sight.start = self.yes_covers_from;
             return self;
@@ -1640,6 +1667,7 @@ fn settings_rows(
             more: Vec::new(),
             removes: None,
         },
+        local_models::settings_row(policy, in_force),
     ]
 }
 
@@ -2049,6 +2077,32 @@ pub(crate) mod tests {
     use crate::ui::key_names::MAC;
     use crate::ui::theme::DARK;
 
+    #[test]
+    fn a_page_that_lacks_one_row_gives_up_an_empty_one_above_the_words() {
+        let page = |yes_covers_from| PageLines {
+            lines: (0..10).map(|line| Line::from(line.to_string())).collect(),
+            in_sight: 4..8,
+            yes_covers_from,
+            hides_a_column: false,
+            first_row: 0,
+            words_from: 6,
+        };
+        // What stands under the row that goes moves up by one, and that row's own place stays.
+        for (yes_covers_from, moved) in [(0, 0), (4, 4), (5, 5), (6, 5), (7, 6)] {
+            let folded = page(yes_covers_from).folded_into(9);
+            assert_eq!(folded.lines.len(), 9);
+            assert_eq!(folded.lines[5], Line::from("6"));
+            assert_eq!(folded.yes_covers_from, moved);
+            assert_eq!(folded.in_sight, moved..7);
+        }
+        assert_eq!(page(0).folded_into(10).lines.len(), 10);
+        let without_a_table = PageLines {
+            words_from: 0,
+            ..page(1)
+        };
+        assert_eq!(without_a_table.folded_into(9).lines.len(), 10);
+    }
+
     /// What the page knows of a policy file that holds `text`, where `/project` stands for the
     /// session's project. A table counts only for a folder that is there.
     pub(crate) fn file(text: &str) -> PolicyFile {
@@ -2098,8 +2152,10 @@ pub(crate) mod tests {
             sandbox: SandboxSetting::Os,
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,
+            reviewer: None,
             checkpoints_off: None,
             keep_days: 30,
+            only_local: OnlyLocal::default(),
         }
     }
 
@@ -2356,6 +2412,7 @@ pub(crate) mod tests {
         let plain = in_force();
         let flags = InForce {
             when_asked_is_a_flag: true,
+            reviewer: None,
             checkpoints_off: Some(CheckpointsOff::Flag),
             ..in_force()
         };

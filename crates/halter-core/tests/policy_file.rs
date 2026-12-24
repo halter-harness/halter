@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use halter_core::grant_use::GrantUse;
 use halter_core::policy::{
-    CheckpointSettings, Policy, PolicyError, PolicyRule, ReviewSettings, read_policy,
+    CheckpointSettings, OnlyLocal, Policy, PolicyError, PolicyRule, ReviewSettings, read_policy,
 };
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_core::sha256::sha256_hex;
@@ -786,5 +786,29 @@ fn the_users_file_sets_what_checkpoints_keep_and_leaves_the_rest_at_halters_own(
     ] {
         scratch.write_user(text);
         assert_eq!(scratch.read().unwrap().checkpoints, expected, "{text}");
+    }
+}
+
+#[test]
+fn either_file_allows_only_local_models_and_the_project_never_lifts_it() {
+    let on = "[rules]\nlocal_only = true\n";
+    let off = "[rules]\nlocal_only = false\n";
+    for (user, project, by_user, by_project) in [
+        ("", "", false, false),
+        (on, "", true, false),
+        ("", on, false, true),
+        (on, off, true, false),
+        (off, on, false, true),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write_user(user);
+        scratch.write_project(project);
+        let only_local = scratch.read().unwrap().only_local;
+        let expected = OnlyLocal {
+            by_user,
+            by_project,
+        };
+        assert_eq!(only_local, expected, "{user}{project}");
+        assert_eq!(only_local.is_on(), by_user || by_project);
     }
 }
