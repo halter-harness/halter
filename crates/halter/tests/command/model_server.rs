@@ -67,6 +67,7 @@ impl ModelServer {
     }
 
     /// Starts a server that answers each of `count` requests with what `reply_to` makes of it.
+    #[cfg(feature = "crash-points")]
     pub(crate) fn start_answering(
         count: usize,
         reply_to: impl FnMut(&Request) -> Reply + Send + 'static,
