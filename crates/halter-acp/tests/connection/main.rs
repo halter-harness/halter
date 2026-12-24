@@ -5,6 +5,7 @@
     reason = "a helper that panics is a failed test, as in a test function"
 )]
 
+mod pictures;
 mod questions;
 mod sessions;
 
@@ -379,6 +380,8 @@ fn new_session(id: &str, handle: OpenSessionHandle) -> OpenedSession {
             answered: Box::new(|question, _| panic!("nothing was asked: {question:?}")),
         },
         tidy: Box::pin(std::future::ready(())),
+        folder: PathBuf::new(),
+        reads_picture: Arc::new(|name, _| panic!("no picture is read here: {name}")),
     }
 }
 
@@ -424,7 +427,7 @@ async fn halter_introduces_itself_and_what_it_takes() {
     );
     let takes = &result["agentCapabilities"];
     assert_eq!(takes["promptCapabilities"]["embeddedContext"], true);
-    assert_eq!(takes["promptCapabilities"]["image"], false);
+    assert_eq!(takes["promptCapabilities"]["image"], true);
     assert_eq!(takes["loadSession"], true);
     assert_eq!(
         takes["sessionCapabilities"],
@@ -715,7 +718,7 @@ async fn a_request_that_can_not_be_met_says_why() {
     let mut editor = editor(&scratch, model);
     editor.open(&scratch).await;
 
-    let picture = json!([{"type": "image", "mimeType": "image/png", "data": "aGk="}]);
+    let sound = json!([{"type": "audio", "mimeType": "audio/wav", "data": "aGk="}]);
     let missing = scratch.0.join("missing");
     for (method, params, code, why) in [
         (
@@ -738,7 +741,7 @@ async fn a_request_that_can_not_be_met_says_why() {
         ),
         (
             "session/prompt",
-            json!({"sessionId": "s1", "prompt": picture}),
+            json!({"sessionId": "s1", "prompt": sound}),
             -32602,
             "Halter takes text",
         ),

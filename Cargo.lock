@@ -1228,12 +1228,14 @@ name = "halter-acp"
 version = "0.0.1"
 dependencies = [
  "agent-client-protocol",
+ "base64",
  "futures-util",
  "halter-core",
  "jiff 1.1.1",
  "serde_json",
  "thiserror",
  "tokio",
+ "url",
 ]
 
 [[package]]
