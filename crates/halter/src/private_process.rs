@@ -13,8 +13,9 @@ pub(crate) fn make_private() -> Result<(), String> {
         .map_err(|error| format!("cannot hide the process from its commands: {error}"))
 }
 
-/// Does nothing. Systems other than Linux get no such switch here, so a command may still read
-/// the environment, as `ps eww` shows it on macOS.
+/// Does nothing. Systems other than Linux get no such switch here. On macOS the sandbox's profile
+/// lets a command ask only about processes in its own sandbox. A command outside a sandbox may
+/// still read the environment, as `ps eww` shows it.
 #[cfg(not(target_os = "linux"))]
 #[expect(
     clippy::unnecessary_wraps,

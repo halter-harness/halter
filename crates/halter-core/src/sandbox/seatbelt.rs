@@ -22,7 +22,11 @@ pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// What everything in a sandbox may do, whatever the rules for its files.
 ///
-/// Processes, signals and process information stay within what the sandbox allows.
+/// Processes, signals and process information stay within what the sandbox allows. Denying
+/// everything leaves process information open, so it has a rule of its own, as in Apple's
+/// profiles. That rule also decides what launchd tells of its jobs. macOS shows what a process
+/// started with when either that rule or the one for system values lets it, so no system value
+/// listed here may start with `kern.procargs`.
 /// A command may write to its own open files by name, as `echo x > /dev/stderr` does: opening
 /// one of those names only copies a file the command already holds.
 /// The system values and services listed are the ones ordinary tools read at start: the
@@ -32,6 +36,7 @@ const BASE_RULES: &str = r#"(version 1)
 (deny default)
 (allow process-fork)
 (allow signal (target same-sandbox))
+(deny process-info*)
 (allow process-info* (target same-sandbox))
 (allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))
 (allow file-write-data

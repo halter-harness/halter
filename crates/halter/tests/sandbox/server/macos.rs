@@ -7,8 +7,8 @@ use std::process::Command;
 
 use halter_core::policy::ServerWorkspace;
 
-use super::{NOT_SEEN, NOT_WRITTEN, OBEYS, Place, shown};
-use crate::support::{SECRET, write_program};
+use super::{NOT_SEEN, NOT_WRITTEN, OBEYS, Place, TOKEN, TOKEN_NAME, shown};
+use crate::support::{SECRET, look_for_in_the_start_of, run, write_program};
 
 #[tokio::test]
 async fn a_hidden_file_saved_as_a_new_file_or_made_later_stays_hidden() {
@@ -63,6 +63,29 @@ async fn a_server_that_kills_what_holds_it_is_ended_all_the_same() {
         .output()
         .unwrap();
     assert!(!left.status.success(), "{sleeps} still runs");
+}
+
+#[tokio::test]
+async fn a_server_and_a_command_cannot_ask_how_the_other_or_halter_was_started() {
+    let place = Place::new();
+    let mut settings = place.settings();
+    settings.credentials = vec![TOKEN_NAME.to_owned()];
+    let mut server = place.start(&settings);
+    // The halter binary that started the server holds what the server was given.
+    let holder = server.does("echo $PPID").await;
+    let holder = holder.lines().next().expect("a process id");
+
+    let look = look_for_in_the_start_of(TOKEN, holder);
+    let plain = run(&mut place.scratch.unsandboxed(), &look).await;
+    assert_eq!(plain.output, "exit code 0\nshown\nshown\n");
+    let from_a_command = place.command(&look).await;
+    assert_eq!(from_a_command, "exit code 0\n");
+
+    let look = look_for_in_the_start_of("PATH=", &std::process::id().to_string());
+    let plain = run(&mut place.scratch.unsandboxed(), &look).await;
+    assert_eq!(plain.output, "exit code 0\nshown\nshown\n");
+    assert_eq!(server.does(&look).await, "0");
+    server.end().await;
 }
 
 #[tokio::test]
