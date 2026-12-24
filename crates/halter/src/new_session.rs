@@ -38,7 +38,7 @@ use crate::reviewer_choice::{fallback, hidden_keys, reviewer, reviewer_warnings}
 use crate::run::{profile, utc_day};
 use crate::sandbox_choice::{sandbox_setting, unapplied_settings_warning};
 use crate::session_hooks::{hooks_for_a_session, with_hooks};
-use crate::skills_setup::FoundAndApproved;
+use crate::skills_setup::{FoundAndApproved, sandbox_with, skills_in};
 use crate::stored_keys::{readable_keys_warning, stored_keys};
 use crate::view_setup::view_for_a_new_session;
 use crate::web_search_setup::{AskingAboutSearch, web_tools_for_a_new_session, with_search};
@@ -179,7 +179,7 @@ fn ready_as(
         policy,
         environment_names: environment_names(),
         gate_environment: gate_environment(),
-        os_sandbox,
+        os_sandbox: sandbox_with(skills_in(extensions.as_ref()), os_sandbox),
         credential_files,
         checkpoints,
         extensions: added.listed_in(extensions),
