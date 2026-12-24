@@ -4,11 +4,11 @@
 //! the same as the process that stopped.
 
 use crate::active_path::active_path;
-use crate::changed_profile::profile_now;
-use crate::clearing::{can_clear_after_too_long, retry_promised};
+use crate::changed_profile::{ChangedProfile, profile_now};
+use crate::clearing::{batch_before_turn, can_clear_after_too_long, retry_promised};
 use crate::compacted_view::compacted_view;
 use crate::context::goes_back;
-use crate::event::{CompactionCause, Entry, LargestPart, Line};
+use crate::event::{CompactionCause, Entry, LargestPart, Line, SessionChange};
 use crate::model::ModelFailure;
 use crate::profile::Profile;
 use crate::request_estimate::{
@@ -126,6 +126,44 @@ pub fn due_when_asked(lines: &[Line]) -> Option<Compaction> {
         CompactionCause::Asked
     };
     compaction(lines, &path, because, limit)
+}
+
+/// What a compaction takes out before the next turn once the session of `lines` has changed to the
+/// profile `to`, when nothing else comes first. None when nothing is due then.
+pub fn due_after_change(lines: &[Line], to: &ChangedProfile) -> Option<Compaction> {
+    let to = to.applied_over(profile_now(lines)?);
+    let clearing = to.settings.context.zip(to.settings.model.window_tokens);
+    let mut lines = lines.to_vec();
+    follow(
+        &mut lines,
+        Entry::SessionChanged(Box::new(SessionChange {
+            profile: Some(Box::new(to)),
+            ..SessionChange::default()
+        })),
+    );
+    if let Some((settings, window)) = clearing
+        && let Some(batch) = batch_before_turn(&lines, &settings, window)
+    {
+        follow(&mut lines, batch.line());
+    }
+    match due_before_turn(&lines)? {
+        Due::Compact(compaction) => Some(compaction),
+        Due::TooLarge(_) => None,
+    }
+}
+
+/// Puts `entry` at the end of `lines`, as if it had just been written.
+fn follow(lines: &mut Vec<Line>, entry: Entry) {
+    let Some(last) = lines.last() else {
+        return;
+    };
+    let next = Line {
+        seq: last.seq + 1,
+        parent: Some(last.seq),
+        ts: last.ts,
+        entry,
+    };
+    lines.push(next);
 }
 
 /// The compaction of a session that is kept under `limit` tokens, or none when no older turn is left
