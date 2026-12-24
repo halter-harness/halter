@@ -31,13 +31,6 @@ pub struct Receipt {
     pub left_alone: Vec<LeftAlonePath>,
     /// How many more paths were left as they are than `left_alone` names.
     pub more_left_alone: u64,
-    /// How many of the paths left as they are changed between two calls while a background job ran,
-    /// those that `left_alone` does not name too. A rewind that includes them puts them back.
-    #[serde(default, skip_serializing_if = "crate::approval::is_zero")]
-    pub left_beside_jobs: u64,
-    /// The background jobs that were running, which the rewind stopped.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stopped_jobs: Vec<StoppedJob>,
     /// What no snapshot covers.
     pub not_tracked: NotTracked,
     /// Where the user's own repository stood at the target and stands now, or none when nothing
@@ -62,15 +55,6 @@ pub struct Receipt {
     pub files_unfinished: Option<FilesUntouched>,
 }
 
-/// A background job that a rewind stopped.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct StoppedJob {
-    /// Its number.
-    pub job: u32,
-    /// The command.
-    pub command: String,
-}
-
 /// One path a rewind put back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RestoredPath {
@@ -78,9 +62,6 @@ pub struct RestoredPath {
     pub path: String,
     /// What was done to it.
     pub action: RestoreAction,
-    /// The background jobs that ran while it changed, by number, so the change may be theirs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub beside_jobs: Vec<u32>,
 }
 
 /// What a rewind did to a path it put back.
@@ -115,12 +96,6 @@ pub enum LeftAloneReason {
     CoverageChanged,
     /// It changed while a command was cut off, so nobody can tell who changed it.
     CutOff,
-    /// It changed between two calls while background jobs of the session ran, so nobody can tell
-    /// whether a job changed it or someone else did.
-    ChangedBesideJobs {
-        /// The jobs that ran, by number.
-        jobs: Vec<u32>,
-    },
     /// Another session changed it, or may have, while one of this session's calls ran.
     OtherSession {
         /// The other session's id.
@@ -187,9 +162,6 @@ pub struct OutsideAction {
     pub call_seq: u64,
     /// The command.
     pub command: String,
-    /// The number of the background job that the command ran as, if it did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<u32>,
     /// The hosts it reached, as the proxy counted them.
     pub hosts: Vec<String>,
     /// How many more requests it sent once `hosts` had no room left. Some of them may have been

@@ -3,7 +3,7 @@
 //! allows again only what the person allowed.
 
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -28,7 +28,6 @@ use halter_core::receipt::RewindKind;
 use halter_core::resume::{ResumeSetup, StoppedSession, reopen, resume};
 use halter_core::reviewer::{Fallback, Reviewer};
 use halter_core::rewind::RewindTo;
-use halter_core::rewind_plan::Include;
 use halter_core::sandbox::file_rules::{SessionPaths, WorkspaceAccess};
 use halter_core::sandbox::session_sandbox::{SandboxProgram, SessionSandbox};
 use halter_core::sandbox_setting::SandboxSetting;
@@ -234,15 +233,19 @@ fn fetch(id: &str, port: u16) -> Result<ModelReply, ModelFailure> {
     )
 }
 
-/// A port nothing listens on. Nothing is reached in these tests: an allowed name still has
-/// its addresses checked, and this machine's are refused.
+/// A port that nothing listens on and that no other test gets. The system gives out none of these by
+/// itself, so no proxy or connection takes it meanwhile. Nothing is reached in the tests about hosts:
+/// an allowed name still has its addresses checked, and this machine's are refused.
 pub(crate) fn port() -> u16 {
-    let listener =
-        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
-    listener
-        .local_addr()
-        .expect("a bound listener has an address")
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        // Another run of the tests on this machine starts somewhere else.
+        let next = std::process::id() * 100 + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 10_000 + u16::try_from(next % 20_000).expect("it is less than 20,000");
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Reads events until the session asks about hosts, and returns the call and the hosts.
@@ -518,7 +521,7 @@ async fn rewind_after_a_host_was_taken_back(later: impl FnOnce(Command) -> [Comm
     let rewind = Command::Rewind(RewindTo {
         target,
         kind: RewindKind::Conversation,
-        include: Include::default(),
+        include_interrupted: false,
     });
     send(&session, rewind).await;
     let taken_back = Command::Change(SessionChange {
@@ -997,7 +1000,7 @@ async fn a_host_allowed_in_what_a_rewind_leaves_is_asked_about_again() {
         let to = RewindTo {
             target: 0,
             kind: RewindKind::Conversation,
-            include: Include::default(),
+            include_interrupted: false,
         };
         send(&session, Command::Rewind(to)).await;
         send(&session, Command::Message("fetch the page".to_owned())).await;

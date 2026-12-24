@@ -14,17 +14,17 @@ use serde_json::json;
 use crate::made_up_record::Record;
 
 /// A session folder that is gone when the test ends.
-pub(crate) struct SessionFolder(PathBuf);
+struct SessionFolder(PathBuf);
 
 impl SessionFolder {
-    pub(crate) fn new(name: &str) -> SessionFolder {
+    fn new(name: &str) -> SessionFolder {
         let name = format!("halter-saved-results-{name}-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).expect("the folder can be made");
         SessionFolder(path)
     }
 
-    pub(crate) fn outputs(&self, per_session: u64) -> OutputFolder {
+    fn outputs(&self, per_session: u64) -> OutputFolder {
         let limits = OutputLimits {
             per_session,
             ..OutputLimits::DEFAULT
@@ -33,7 +33,7 @@ impl SessionFolder {
     }
 
     /// The names of the files in the outputs folder with what each holds.
-    pub(crate) fn files(&self) -> BTreeMap<String, String> {
+    fn files(&self) -> BTreeMap<String, String> {
         let Ok(entries) = fs::read_dir(self.0.join("outputs")) else {
             return BTreeMap::new();
         };

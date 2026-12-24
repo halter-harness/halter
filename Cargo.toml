@@ -42,7 +42,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm_0
 ratatui-textarea = { version = "0.9", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13", default-features = false }
 # Waits on a process Halter did not start, through a pidfd, which nix does not offer.
-rustix = { version = "1.1", default-features = false, features = ["std", "event", "process"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "event", "net", "process"] }
 # The protocol's own client. It changes often, so a new version is read before it is taken.
 rmcp = { version = "=3.16.0", default-features = false }
 rustls = { version = "0.23", default-features = false }

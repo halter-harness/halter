@@ -21,7 +21,6 @@ pub(crate) fn masked_receipt(mut receipt: Receipt, mask: &Mask) -> Receipt {
             LeftAloneReason::ChangedOutsideHalter
             | LeftAloneReason::CoverageChanged
             | LeftAloneReason::CutOff
-            | LeftAloneReason::ChangedBesideJobs { .. }
             | LeftAloneReason::OtherSession { .. }
             | LeftAloneReason::RefusedByBoundary
             | LeftAloneReason::ChangedDuringRewind => {}
@@ -66,7 +65,7 @@ pub(crate) fn masked_failure(failure: CheckpointFailure, mask: &Mask) -> Checkpo
 
 /// The same for what a session changed.
 pub(super) fn masked_changes(mut changed: ChangedBySession, mask: &Mask) -> ChangedBySession {
-    for path in changed.paths.iter_mut().chain(&mut changed.beside_jobs) {
+    for path in &mut changed.paths {
         mask_path(path, mask);
     }
     mask_not_tracked(&mut changed.not_tracked, mask);
@@ -172,7 +171,6 @@ mod tests {
         };
         Receipt {
             restored: vec![RestoredPath {
-                beside_jobs: Vec::new(),
                 path: format!("back/{name}.txt"),
                 action: RestoreAction::Removed,
             }],
@@ -231,12 +229,9 @@ mod tests {
         let changes = |name: &str| {
             let (not_tracked, repository) = not_covered(name);
             // The last byte makes the name no text.
-            let path = |folder: &[u8]| {
-                WorkspacePath::new([folder, name.as_bytes(), b"\xff"].concat()).unwrap()
-            };
+            let path = [b"out/", name.as_bytes(), b"\xff"].concat();
             ChangedBySession {
-                paths: vec![path(b"out/")],
-                beside_jobs: vec![path(b"log/")],
+                paths: vec![WorkspacePath::new(path).unwrap()],
                 calls_without_checkpoint: 0,
                 not_tracked,
                 repository: Some(repository),
