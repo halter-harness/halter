@@ -113,7 +113,6 @@ fn setup(scratch: &Scratch, id: &str, workspace: PathBuf) -> SessionSetup<Manual
             max_turns: 3,
             max_seconds: 7200,
             max_cost_usd: None,
-            wait_for_model_minutes: 0,
         },
         sessions_dir: scratch.0.join("sessions"),
         halter: BuildInfo {

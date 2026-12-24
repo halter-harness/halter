@@ -67,34 +67,6 @@ pub(crate) struct Sides {
     pub(crate) after: &'static str,
 }
 
-/// How many lines the files that have text on both sides gained and lost.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LinesChanged {
-    pub(crate) added: usize,
-    pub(crate) removed: usize,
-    /// How many files that counts.
-    pub(crate) files: usize,
-}
-
-/// What `files` gained and lost from `then` to `now`, or none when none of them has text on both sides.
-pub(crate) fn lines_changed(files: &[FileDifference]) -> Option<LinesChanged> {
-    let counted = files.iter().filter_map(|file| {
-        let then = text_of(file.then.as_ref())?;
-        let now = text_of(file.now.as_ref())?;
-        let diff = whole_file_diff(then, now);
-        Some(LinesChanged {
-            added: diff.added,
-            removed: diff.removed,
-            files: 1,
-        })
-    });
-    counted.reduce(|all, one| LinesChanged {
-        added: all.added + one.added,
-        removed: all.removed + one.removed,
-        files: all.files + one.files,
-    })
-}
-
 /// The rows for the change of one file.
 pub(crate) struct ChangeRows {
     pub(crate) lines: Vec<Line<'static>>,
@@ -255,33 +227,6 @@ mod tests {
             shown("old", None, text("back\n")),
             ["old   recreated, because it was deleted since", "1 + back"]
         );
-    }
-
-    #[test]
-    fn the_lines_are_counted_with_how_many_files_have_text() {
-        let changed = |now: Option<HeldFile>, then: Option<HeldFile>| FileDifference {
-            path: "made-up".to_owned(),
-            now,
-            then,
-        };
-        let link = || {
-            Some(HeldFile::Link {
-                target: Some("elsewhere".to_owned()),
-            })
-        };
-        let files = [
-            changed(Some(text("one\nnew\n")), Some(text("one\ntwo\nthree\n"))),
-            changed(link(), None),
-            changed(Some(text("made\n")), None),
-            changed(None, Some(text("gone\n"))),
-        ];
-        let counted = LinesChanged {
-            added: 2,
-            removed: 3,
-            files: 3,
-        };
-        assert_eq!(lines_changed(&files), Some(counted));
-        assert_eq!(lines_changed(&files[1..2]), None);
     }
 
     #[test]
