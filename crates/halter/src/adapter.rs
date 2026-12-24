@@ -4,6 +4,7 @@ use halter_core::key_store::KeyStore;
 use halter_core::model::{
     DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Provider,
 };
+use halter_core::person_at::PersonAt;
 use halter_core::profile::ModelSettings;
 use halter_models::{AnthropicModel, OpenaiCompatibleModel, OpenaiResponsesModel};
 
@@ -15,6 +16,8 @@ pub(crate) enum Adapter {
     Anthropic(AnthropicModel),
     OpenaiCompatible(OpenaiCompatibleModel),
     OpenaiResponses(OpenaiResponsesModel),
+    /// None, since it could not be set up, for this reason.
+    Missing(String),
 }
 
 impl Adapter {
@@ -51,6 +54,31 @@ impl Adapter {
         };
         setup.map_err(|error| error.to_string())
     }
+
+    /// Does what [`Adapter::new`] does for a session where `person` is. At Halter's own terminal they can
+    /// add a key or pick another model once the session is open, so there an adapter that can't be set
+    /// up is `Missing`, and every call to it fails.
+    pub(crate) fn for_a_person(
+        model: &ModelSettings,
+        stored: Option<&KeyStore>,
+        person: &PersonAt,
+    ) -> Result<Adapter, String> {
+        let adapter = Adapter::new(model, stored);
+        match person {
+            PersonAt::Terminal => Ok(adapter.unwrap_or_else(Adapter::Missing)),
+            PersonAt::Nowhere | PersonAt::Editor(_) | PersonAt::PerhapsEditor(_) => adapter,
+        }
+    }
+
+    /// Why no call can be made, when none can.
+    pub(crate) fn why_missing(&self) -> Option<&str> {
+        match self {
+            Adapter::Missing(why) => Some(why),
+            Adapter::Anthropic(_) | Adapter::OpenaiCompatible(_) | Adapter::OpenaiResponses(_) => {
+                None
+            }
+        }
+    }
 }
 
 impl ModelClient for Adapter {
@@ -63,6 +91,7 @@ impl ModelClient for Adapter {
             Adapter::Anthropic(model) => model.call(request, deltas).await,
             Adapter::OpenaiCompatible(model) => model.call(request, deltas).await,
             Adapter::OpenaiResponses(model) => model.call(request, deltas).await,
+            Adapter::Missing(_) => Err(ModelFailure::AuthFailed),
         }
     }
 }

@@ -238,7 +238,7 @@ fn open_and_check(sessions_dir: &Path, asked: AskedOfAResume) -> Result<ReadyToR
         Some(hooks) => hooks,
         None => hooks_for_a_session(&policy, os_sandbox.as_ref())?,
     };
-    let model = recorded_model(stopped.manifest(), os_sandbox.as_ref())?;
+    let model = recorded_model(stopped.manifest(), os_sandbox.as_ref(), &person)?;
     let workspace = Path::new(&stopped.manifest().workspace);
     let (checkpoints, no_checkpoints) =
         checkpoint_setup(no_checkpoints, &policy, workspace, os_sandbox.as_ref());
@@ -316,9 +316,11 @@ fn prepare_where(
 fn recorded_model(
     manifest: &Manifest,
     sandbox: Option<&SessionSandbox>,
+    person: &PersonAt,
 ) -> Result<Adapter, Outcome> {
     let stored = stored_keys(setting_of(sandbox));
-    Adapter::new(&manifest.profile.model, stored.as_ref()).map_err(Outcome::CannotRun)
+    Adapter::for_a_person(&manifest.profile.model, stored.as_ref(), person)
+        .map_err(Outcome::CannotRun)
 }
 
 /// Halter's own tools that the session can still use, but for those of the web.

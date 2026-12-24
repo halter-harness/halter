@@ -210,6 +210,8 @@ pub(crate) struct InForce {
     pub(crate) when_asked_is_a_flag: bool,
     /// The model that answers for the user, when one does.
     pub(crate) reviewer: Option<ModelSettings>,
+    /// Why its model can't be called, when the key could not be read.
+    pub(crate) no_key: Option<String>,
     /// Why the session takes no checkpoints, when it doesn't.
     pub(crate) checkpoints_off: Option<CheckpointsOff>,
     /// How many days it keeps checkpoints.
@@ -1991,6 +1993,7 @@ pub(crate) mod tests {
             when_asked: WhenAsked::Ask,
             when_asked_is_a_flag: false,
             reviewer: None,
+            no_key: None,
             checkpoints_off: None,
             keep_days: 30,
             only_local: OnlyLocal::default(),
@@ -2251,6 +2254,7 @@ pub(crate) mod tests {
         let flags = InForce {
             when_asked_is_a_flag: true,
             reviewer: None,
+            no_key: None,
             checkpoints_off: Some(CheckpointsOff::Flag),
             ..in_force()
         };

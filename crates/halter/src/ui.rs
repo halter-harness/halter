@@ -110,6 +110,7 @@ use crate::closed_session::tidy_closed_session;
 use crate::earlier_session::{first_line, flag_it_breaks, granted_in_both, is_read_only};
 use crate::exit::{CANCELLED, Outcome};
 use crate::halter_home::{ProfilePlace, halter_home, home_folder, sessions_dir, ui_settings_path};
+use crate::held_prompts::HeldPrompts;
 use crate::kept_model::keep_for_new_sessions;
 use crate::listed_hooks::session_hooks;
 use crate::model_change::{OpensWith, check_change, make_change, words_on_the_same_model};
@@ -117,7 +118,6 @@ use crate::model_choices::{Picked, PickedFor};
 use crate::models_here::models_here;
 use crate::new_session::{ReadyToStart, absolute_workspace, ready_to_start};
 use crate::notes_setup::granted_values;
-use crate::only_local::why_prompts_wait;
 use crate::policy_file::check_policy;
 use crate::policy_settings::PolicySettings;
 use crate::project_notes::ProjectNotes;
@@ -375,8 +375,8 @@ struct Begins {
     in_place_of: Vec<String>,
     /// Warnings found before the session started, which the screen shows first.
     start_notices: Vec<String>,
-    /// Why its model may not be sent a prompt, as the end of a sentence.
-    not_local: Option<String>,
+    /// Why it takes no prompt yet.
+    held: Option<HeldPrompts>,
     /// What there is to show of it already.
     before: Before,
     /// The user's notes about the project, or why there is nowhere to keep them.
@@ -668,6 +668,7 @@ fn ready_again(
     );
     in_force.hooks = session_hooks(&setup.hooks);
     in_force.reviewer = settings_of(reviewer.as_ref());
+    in_force.no_key = model.why_missing().map(str::to_owned);
     in_force.skills = skills_given(manifest, &offered);
     let first = manifest.extensions.iter().flat_map(|first| &first.servers);
     in_force.first_servers = first.map(|server| server.name.clone()).collect();
@@ -700,7 +701,7 @@ fn ready_again(
     )?;
     let earlier = stopped.lines().to_vec();
     let settings = manifest.profile.model.clone();
-    let not_local = why_prompts_wait(setup.policy.only_local, &settings);
+    let held = HeldPrompts::of(&settings, model.why_missing(), setup.policy.only_local);
     let read_only = is_read_only(manifest);
     Ok(Opening {
         start: Box::new(move || reopen(stopped, setup, model, reviewer)),
@@ -715,7 +716,7 @@ fn ready_again(
         begins: Begins {
             in_place_of: Vec::new(),
             start_notices,
-            not_local,
+            held,
             before: Before::Earlier(earlier),
             notes,
             public_hosts,
@@ -785,6 +786,7 @@ fn in_force(
         when_asked,
         when_asked_is_a_flag: args.when_asked.is_some(),
         reviewer: None,
+        no_key: None,
         checkpoints_off: match checkpoints {
             CheckpointSetup::On(_) => None,
             CheckpointSetup::Off(reason) => Some(reason.clone()),
@@ -861,6 +863,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
                 .collect(),
             hooks: session_hooks(&setup.hooks),
             reviewer: settings_of(reviewer.as_ref()),
+            no_key: model.why_missing().map(str::to_owned),
             ..in_force(
                 args,
                 &setup.workspace,
@@ -887,7 +890,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
         &setup.workspace,
         &setup.sessions_dir.join(&setup.session_id),
     )?;
-    let not_local = why_prompts_wait(setup.policy.only_local, &settings);
+    let held = HeldPrompts::of(&settings, model.why_missing(), setup.policy.only_local);
     Ok(Opening {
         start: Box::new(move || open_session(setup, model, reviewer)),
         shown: Shown {
@@ -903,7 +906,7 @@ fn ready_new(args: &OpenArgs, workspace: &Path) -> Result<Opening, Outcome> {
             // Printed before the screen is taken over, they would be hidden at once, so the
             // session shows them as its first notices.
             start_notices: notices,
-            not_local,
+            held,
             before: Before::Nothing,
             notes,
             public_hosts,
@@ -1574,7 +1577,7 @@ fn show_session(
         drawn.state.start_says = begins.in_place_of;
     }
     drawn.state.add_notices(begins.start_notices);
-    drawn.state.hold_prompts(begins.not_local);
+    drawn.state.hold_prompts(begins.held);
     let thread = thread::spawn(move || {
         driver::run_screen(
             &mut drawn.screen,

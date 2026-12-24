@@ -42,6 +42,7 @@ use tokio::sync::mpsc::Sender;
 
 use crate::additions::Addition;
 use crate::halter_home::ProfilePlace;
+use crate::held_prompts::HeldPrompts;
 use crate::hook_scripts;
 use crate::kept_model::keep_for_new_sessions;
 use crate::key_test::KeyTest;
@@ -50,7 +51,6 @@ use crate::listed_servers::listed_servers;
 use crate::listed_skills::listed_skills;
 use crate::model_choices::ModelChoices;
 use crate::models_here::models_here;
-use crate::only_local::why_prompts_wait;
 use crate::own_runtime::wait_here;
 use crate::policy_settings::{PolicySettings, keep_answer};
 use crate::project_notes::ProjectNotes;
@@ -398,8 +398,8 @@ fn do_with_models(
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
         ModelsAsk::LookAgain => {
-            let only_local = in_force_now(state, facts, handover).only_local;
-            let why = why_this_one_waits(only_local, state);
+            let in_force = in_force_now(state, facts, handover);
+            let why = why_this_one_waits(in_force.only_local, &in_force, state);
             return Ok(state.looked_again(why));
         }
     }
@@ -1239,14 +1239,19 @@ fn switch_search_here(on: bool, state: &mut State, in_force: &InForce) -> Switch
     join(Addition::WebSearch, on, state, in_force)
 }
 
-/// Why the session's own model may take no prompt while `only_local` holds, as the end of a sentence.
-fn why_this_one_waits(only_local: OnlyLocal, state: &State) -> Option<String> {
+/// Why the open session takes no prompt while `only_local` holds, or none when it does.
+fn why_this_one_waits(
+    only_local: OnlyLocal,
+    in_force: &InForce,
+    state: &State,
+) -> Option<HeldPrompts> {
+    let no_key = in_force.no_key.as_deref();
     match profile_now(state.lines()) {
-        Some(now) => why_prompts_wait(only_local, &now.model),
+        Some(now) => HeldPrompts::of(&now.model, no_key, only_local),
         // The session's first line comes a moment after its screen does.
         None => only_local
             .is_on()
-            .then(|| "the session is still starting".to_owned()),
+            .then(|| HeldPrompts::NotLocal("the session is still starting".to_owned())),
     }
 }
 
@@ -1257,7 +1262,7 @@ fn keep_to_local_models(on: bool, state: &mut State, in_force: &InForce) -> Swit
         by_user: on,
         ..in_force.only_local
     };
-    state.keep_to_local_models(on, why_this_one_waits(only_local, state));
+    state.keep_to_local_models(on, why_this_one_waits(only_local, in_force, state));
     if on {
         switch_search_here(false, state, in_force)
     } else {
@@ -1779,7 +1784,7 @@ mod tests {
             state.take_key_at(KeyEvent::from(code), Timestamp::UNIX_EPOCH)
         };
         let ask = Some(ScreenAction::Models(ModelsAsk::LookAgain));
-        let why = |why: &str| Some(why.to_owned());
+        let why = |why: &str| Some(HeldPrompts::NotLocal(why.to_owned()));
         let mut state = State::new();
         state.take_event(session_started());
         state.hold_prompts(why("no server answers on port 8000"));
@@ -1809,7 +1814,27 @@ mod tests {
             by_project: true,
         };
         let state = State::new();
-        assert!(why_this_one_waits(only_local, &state).is_some());
-        assert_eq!(why_this_one_waits(OnlyLocal::default(), &state), None);
+        assert!(why_this_one_waits(only_local, &in_force(), &state).is_some());
+        assert_eq!(
+            why_this_one_waits(OnlyLocal::default(), &in_force(), &state),
+            None
+        );
+    }
+
+    #[test]
+    fn a_session_without_its_key_takes_no_prompt_and_says_what_helps() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        let mut session = in_force();
+        session.no_key = Some("the profile's key variable MADE_UP is not set".to_owned());
+        let held = why_this_one_waits(OnlyLocal::default(), &session, &state);
+        let says = "Nothing can be sent to this session's model: the profile's key variable MADE_UP \
+                    is not set. /model takes a key or picks another.";
+        assert_eq!(held.map(|held| held.says()).as_deref(), Some(says));
+        session.no_key = None;
+        assert_eq!(
+            why_this_one_waits(OnlyLocal::default(), &session, &state),
+            None
+        );
     }
 }

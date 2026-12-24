@@ -56,6 +56,7 @@ use serde_json::Value;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
+use crate::held_prompts::HeldPrompts;
 use crate::key_test::{KeyTest, KeyToAdd, owner_of};
 use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
@@ -352,7 +353,7 @@ pub(crate) enum ModelsAsk {
     /// Test this key with its provider, and store it when it works.
     TestKey(KeyToAdd, PastedKey),
     /// Look again where the session's model runs, since the user wants to send it something that
-    /// `not_local` keeps back, and give the answer to `looked_again`.
+    /// `held` keeps back, and give the answer to `looked_again`.
     LookAgain,
 }
 
@@ -511,8 +512,8 @@ pub(crate) struct State {
     pub(crate) settings_changed: bool,
     /// Whether the user allowed only local models in this session or no longer, once they did.
     keeps_to_local: Option<bool>,
-    /// Why the model in use may not be sent a prompt, as the end of a sentence.
-    not_local: Option<String>,
+    /// Why the session takes no prompt, when it takes none.
+    held: Option<HeldPrompts>,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -723,7 +724,7 @@ impl State {
             start_says: Vec::new(),
             settings_changed: false,
             keeps_to_local: None,
-            not_local: None,
+            held: None,
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -1859,9 +1860,11 @@ impl State {
     fn go_on_with(&mut self, picked: Box<Picked>) {
         if self.busy_with().is_some() || self.cut_off.is_some() {
             let id = plain(&picked.profile.model.id);
-            self.note = Some(format!(
-                "{id} takes over when Halter is done with this prompt."
-            ));
+            self.note = Some(if self.cut_off.is_some() {
+                format!("{id} takes over once the prompt that was cut off has ended.")
+            } else {
+                format!("{id} takes over when Halter is done with this prompt.")
+            });
         }
         self.picked = Some(picked);
     }
@@ -2669,41 +2672,36 @@ impl State {
         }
     }
 
-    /// Allows only local models from now on, or no longer. `not_local` is why the one in use is none
-    /// while only those are allowed, and with it the session takes no prompt.
-    pub(crate) fn keep_to_local_models(&mut self, on: bool, not_local: Option<String>) {
+    /// Allows only local models from now on, or no longer. `held` is why the session takes no prompt
+    /// then, if it takes none.
+    pub(crate) fn keep_to_local_models(&mut self, on: bool, held: Option<HeldPrompts>) {
         self.keeps_to_local = Some(on);
-        self.not_local = not_local;
+        self.held = held;
     }
 
-    /// Lets the session take no prompt while `not_local` says why its model is none that a policy file
-    /// allows. The page of models opens for it, unless the user picked another already.
-    pub(crate) fn hold_prompts(&mut self, not_local: Option<String>) {
-        self.not_local = not_local;
-        if self.picked.is_none()
-            && let Some(says) = self.says_not_local()
-        {
-            self.note = Some(says);
+    /// Lets the session take no prompt while `held` says why. The page of models opens for it, unless
+    /// the user picked another already.
+    pub(crate) fn hold_prompts(&mut self, held: Option<HeldPrompts>) {
+        self.held = held;
+        if self.picked.is_none() && self.held.is_some() {
+            self.note = self.says_held();
             self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
         }
     }
 
-    /// Takes in what came of looking again where the model runs. When nothing keeps it from being
+    /// Takes in what came of looking again at the session's model. When nothing keeps it from being
     /// used, what the user wanted to send goes to it.
-    pub(crate) fn looked_again(&mut self, not_local: Option<String>) -> Option<Action> {
-        self.not_local = not_local;
-        self.note = self.says_not_local();
-        if self.not_local.is_some() {
+    pub(crate) fn looked_again(&mut self, held: Option<HeldPrompts>) -> Option<Action> {
+        self.held = held;
+        self.note = self.says_held();
+        if self.held.is_some() {
             return None;
         }
         self.take_key(KeyEvent::from(KeyCode::Enter))
     }
 
-    fn says_not_local(&self) -> Option<String> {
-        let why = plain(self.not_local.as_ref()?);
-        Some(format!(
-            "Only local models are allowed, and {why}. /model picks another."
-        ))
+    fn says_held(&self) -> Option<String> {
+        self.held.as_ref().map(HeldPrompts::says)
     }
 
     /// Whether the user's file allows only local models in this session, which `began` so.
@@ -2711,13 +2709,13 @@ impl State {
         self.keeps_to_local.unwrap_or(began)
     }
 
-    /// Says why nothing can be sent to the model in use, where only local ones are allowed and it
-    /// is none, and has that looked at again, since its server may have started meanwhile.
+    /// Says why nothing can be sent to the session's model, when nothing can, and has that looked at
+    /// again, since a local model's server may have started meanwhile.
     fn may_not_be_sent(&mut self) -> bool {
-        if self.not_local.is_none() {
+        if self.held.is_none() {
             return false;
         }
-        self.note = self.says_not_local();
+        self.note = self.says_held();
         self.screen_action = Some(ScreenAction::Models(ModelsAsk::LookAgain));
         true
     }
@@ -3506,7 +3504,26 @@ fn failed_call_words(attempt: u32, failure: &ModelFailure, retry_in_ms: Option<u
             wait.div_ceil(1000),
             attempt + 1
         ),
-        None => format!("The model call failed: {why}."),
+        None => format!("The model call failed: {why}.{}", what_helps(failure)),
+    }
+}
+
+/// What the user can do about a call that is not tried again, as a sentence after a space.
+fn what_helps(failure: &ModelFailure) -> &'static str {
+    match failure {
+        ModelFailure::AuthFailed => " /model takes another key or picks another model.",
+        ModelFailure::RateLimited { .. }
+        | ModelFailure::Overloaded
+        | ModelFailure::ServerError
+        | ModelFailure::ConnectionLost
+        | ModelFailure::Stalled
+        | ModelFailure::QuotaExhausted
+        | ModelFailure::ModelNotFound { .. }
+        | ModelFailure::CertificateRejected { .. }
+        | ModelFailure::BadRequest { .. }
+        | ModelFailure::UnexpectedStatus { .. }
+        | ModelFailure::BadReply { .. } => " /model picks another model.",
+        ModelFailure::ContextTooLong => " /model can pick one with a larger context window.",
     }
 }
 
@@ -8699,5 +8716,19 @@ mod tests {
 
         assert_eq!(state.file_list(), None);
         assert_eq!(state.named_files(), Vec::<&NamedFile>::new());
+    }
+
+    #[test]
+    fn a_call_that_is_given_up_says_what_helps() {
+        let words = |failure| failed_call_words(5, &failure, None);
+        let refused = words(ModelFailure::AuthFailed);
+        assert!(
+            refused.ends_with("/model takes another key or picks another model."),
+            "{refused}"
+        );
+        let busy = words(ModelFailure::Overloaded);
+        assert!(busy.ends_with("/model picks another model."), "{busy}");
+        let retried = failed_call_words(1, &ModelFailure::Overloaded, Some(1000));
+        assert!(!retried.contains("/model"), "{retried}");
     }
 }
