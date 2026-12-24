@@ -122,7 +122,9 @@ async fn a_closed_file_that_the_user_replaces_stops_the_job_and_is_named() {
         ("work/later.env", false),
     ] {
         let mut shell = job_shell(&place);
-        let run = to_its_end(&mut shell, "echo ready; sleep 60", async |clock| {
+        // It ignores a polite stop, and the clock never gives it the time for one.
+        let command = "trap '' TERM; echo ready; while :; do :; done";
+        let run = to_its_end(&mut shell, command, async |clock| {
             assert_eq!(place.path(file).exists(), is_there);
             save_as_new(&place.path(file), SECRET);
             clock.advance_through_sleep(LOOK_PAUSE).await;
@@ -132,6 +134,45 @@ async fn a_closed_file_that_the_user_replaces_stops_the_job_and_is_named() {
         let named = format!("something else is at {} now", place.path(file).display());
         assert!(run.output.contains(&named), "{}", run.output);
     }
+}
+
+#[tokio::test]
+async fn a_home_folder_that_is_hidden_or_missing_is_so_for_a_job_too() {
+    let mut place = Place::new();
+    place.policy.hidden = vec![place.path("home")];
+    let diary = place.path("home/diary.txt");
+    let command = format!("cat {} 2>&1; echo there", diary.display());
+    let hidden = run(&mut job_shell(&place), &command).await;
+
+    place.policy.hidden = Vec::new();
+    place.paths.home = place.path("nobody");
+    let missing = run(&mut job_shell(&place), "echo up").await;
+
+    assert!(hidden.output.ends_with("there\n"), "{}", hidden.output);
+    assert!(
+        !hidden.output.contains("the user's own"),
+        "{}",
+        hidden.output
+    );
+    assert_eq!(missing.output, "exit code 0\nup\n");
+}
+
+#[tokio::test]
+async fn a_job_whose_sandbox_fails_to_come_up_says_why() {
+    let mut place = Place::new();
+    let broken = place.path("outside/broken-bwrap");
+    write_program(
+        &broken,
+        "#!/bin/sh\necho 'bwrap: made-up fault' >&2; exit 1\n",
+    );
+    let SandboxProgram::Bubblewrap { program, .. } = &mut place.program else {
+        unreachable!("this is Linux");
+    };
+    *program = broken;
+    // Nothing was put at the missing `.halter`, which is no sign that somebody took it away.
+    let run = run(&mut job_shell(&place), "echo up").await;
+    let why = "bwrap: made-up fault".to_owned();
+    assert_eq!(run.ending, Ending::CouldNotStart(why));
 }
 
 #[tokio::test]

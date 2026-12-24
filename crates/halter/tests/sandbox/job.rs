@@ -170,6 +170,68 @@ async fn git_s_folder_that_the_user_works_in_doesn_t_stop_the_job() {
     assert_eq!(run.ending, Ending::Cancelled, "{}", run.output);
 }
 
+/// Runs Git in the workspace as the user does, outside every sandbox. Returns whether it worked and
+/// what it said.
+fn git_of_the_user(place: &Place, arguments: &[&str]) -> (bool, String) {
+    let output = std::process::Command::new("git")
+        .args(arguments)
+        .current_dir(place.path("work"))
+        .env("HOME", place.path("home"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CEILING_DIRECTORIES", place.path(""))
+        .output()
+        .expect("git is installed");
+    let said = [output.stdout, output.stderr].concat();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&said).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_job_in_a_folder_with_no_repository_can_t_make_one_and_the_user_can() {
+    let place = Place::new();
+    fs::remove_dir_all(place.path("work/.git")).unwrap();
+    // The settings would have Git run a program of the job's.
+    let command = format!(
+        "mkdir objects refs; echo 'ref: refs/heads/main' > HEAD; mkdir -p .git/objects; \
+         printf '[core]\\n\\tworktree = .\\n\\tfsmonitor = \"touch ran\"\\n' > config; {}",
+        "echo ready; sleep 60"
+    );
+    let mut shell = job_shell(&place);
+    let (run, (before, command_beside, made, after)) =
+        beside(&mut shell, &command, async |clock| {
+            let before = git_of_the_user(&place, &["status"]);
+            let mut other = place.scratch.sandboxed();
+            let command_beside = run(&mut other, "echo beside").await;
+            let made = git_of_the_user(&place, &["init", "-q"]);
+            let after = git_of_the_user(&place, &["status", "--short"]);
+            clock.advance_through_sleep(LOOK_PAUSE).await;
+            clock.advance_through_sleep(LOOK_PAUSE).await;
+            (before, command_beside, made, after)
+        })
+        .await;
+
+    assert!(before.1.contains("not a git repository"), "{}", before.1);
+    assert_eq!(exit_code(&command_beside), 0, "{}", command_beside.output);
+    assert!(made.0 && after.0, "{} {}", made.1, after.1);
+    assert!(after.1.contains("?? config"), "{}", after.1);
+    assert_eq!(run.ending, Ending::Cancelled, "{}", run.output);
+    assert!(!place.path("work/ran").exists());
+    assert!(!place.path("work/HEAD").exists());
+    assert!(place.path("work/.git/config").exists());
+}
+
+#[tokio::test]
+async fn a_job_in_a_folder_with_no_repository_leaves_none() {
+    let place = Place::new();
+    fs::remove_dir_all(place.path("work/.git")).unwrap();
+    let run = run(&mut job_shell(&place), "ls -A").await;
+    assert_eq!(exit_code(&run), 0, "{}", run.output);
+    assert!(!place.path("work/.git").exists());
+    assert!(!place.path("work/HEAD").exists());
+}
+
 #[tokio::test]
 async fn what_a_job_asks_its_proxy_for_is_counted_for_the_job_alone() {
     let place = Place::new();
