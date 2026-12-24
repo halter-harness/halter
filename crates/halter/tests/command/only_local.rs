@@ -90,7 +90,7 @@ fn only_local_models_are_not_switched_on_under_a_hosted_reviewer() {
 
     halter.press("/settings\r");
     halter.written.wait_for_a_row("Approvals");
-    halter.press(&"\u{1b}[B".repeat(9));
+    halter.press(&"\u{1b}[B".repeat(10));
     halter.written.wait_for_a_row("Local only");
     halter.press_until_a_row("\r", "example-reviewer runs");
     let (ended, written) = halter.end_with(Last::Keys("\u{1b}\u{4}"));

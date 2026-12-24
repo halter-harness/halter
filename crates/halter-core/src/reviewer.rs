@@ -924,6 +924,7 @@ mod tests {
                     max_turns: 10,
                     max_seconds: 60,
                     max_cost_usd: None,
+                    wait_for_model_minutes: 0,
                 },
                 boundary: None,
                 checkpoints: None,
