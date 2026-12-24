@@ -12,17 +12,15 @@
 #
 # The experiments run one after another, in the order given. It first asks for each model key
 # their profiles read that this server doesn't hold yet, and lists each key's models at its host,
-# so a key the host refuses, or a host it can't reach, stops the batch before anything is built. For
-# a comparison or a run graded twice it then builds each Halter commit the plan names as a static
-# binary and downloads the datasets of its
+# so a key the host refuses, or a host it can't reach, stops the batch before anything is built. For a comparison it then
+# builds each Halter commit the plan names as a static binary and downloads the datasets of its
 # split file. The jobs are planned here, so a plan that can't run is refused before anything
 # starts. Then the batch starts itself again as a systemd unit, so it keeps going when
 # the SSH session ends or Ctrl+C is pressed, and a deadline timer ends the batch if it hangs.
 # Each job runs, then gets its one resume, which also runs again the trials a crashed run cut
-# off. A crashed resume's cut-off trials are left for a person, and the watch counts them. The
-# tries of a run graded twice are then graded again by halter-second-grades. Every
+# off. A crashed resume's cut-off trials are left for a person, and the watch counts them. Every
 # 10 minutes a watch counts the running job, and when two checks in a row find its setup broken
-# it stops the batch and ends it. A run on the held-out split is a confirm: the
+# it stops the batch and ends it. A comparison on the held-out split is a confirm: the
 # batch also asks for the judge's Anthropic key, kept apart from the arms' keys, and once the
 # confirm's jobs end, halter-judge-passes reads their passing tries. Its verdicts go to the
 # experiment's folder and, as analysis.md, into each of the confirm's job folders, since that is a
@@ -201,7 +199,7 @@ plan_batch() {
   for experiment in "$@"; do
     fetch_inputs "${needs_of[$experiment]}"
     planned="$(cd "$repo/python" && uv run halter-plan-jobs "$experiment" "${fetched_options[@]}")"
-    run_lines="$(sed -n 's/^  \(run\|resume\|grade\): *//p' <<<"$planned")"
+    run_lines="$(sed -n 's/^  \(run\|resume\): *//p' <<<"$planned")"
     if [ -z "$run_lines" ]; then
       continue
     fi
@@ -348,14 +346,6 @@ run_batch() {
     if [ "${words[0]}" = halter-judge-passes ]; then
       rm -f "$current_job"
       run_judge "${words[@]}"
-      continue
-    fi
-    # Only this server holds the images and tasks the tries are graded with. A grading that fails
-    # is named and the batch goes on, since it can run again from the jobs on Harbor Hub.
-    if [ "${words[0]}" = halter-second-grades ]; then
-      rm -f "$current_job"
-      echo "== ${words[*]}"
-      uv run "${words[@]}" </dev/null || echo "== not every try was graded a second time"
       continue
     fi
     # A run line names its job only by its job file, and the resume line after it names the

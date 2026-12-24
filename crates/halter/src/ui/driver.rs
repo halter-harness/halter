@@ -236,7 +236,6 @@ pub(crate) fn run_screen(
                 Err(TryRecvError::Disconnected) => return Ok(()),
             }
         }
-        state.note_sleep(clock.now(), clock.awake());
         changed |= state.time_passed(clock.now());
         if let Some(action) = state.due() {
             changed = true;
@@ -335,7 +334,7 @@ fn do_screen_action(
             let text = scripts_text(&facts.workspace, &files);
             show_in_pager(screen, state, handover, &text)?;
         }
-        ScreenAction::ReadText(text) => {
+        ScreenAction::ReadDigest(text) => {
             let text = state.glyphs.text(plain(&text));
             show_in_pager(screen, state, handover, &text)?;
         }
@@ -1433,7 +1432,6 @@ fn switch_here(
         PolicyChange::WhenAsked(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::WaitForModel(_)
         | PolicyChange::NewServer { .. }
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. }
@@ -1577,7 +1575,6 @@ fn holds_unsaved(change: &PolicyChange) -> Option<&'static str> {
         | PolicyChange::OnlyLocal(_)
         | PolicyChange::Checkpoints(_)
         | PolicyChange::CheckpointDays(_)
-        | PolicyChange::WaitForModel(_)
         | PolicyChange::NewServer { .. }
         | PolicyChange::ToolsOff { .. }
         | PolicyChange::Host { .. }

@@ -137,11 +137,6 @@ pub(crate) fn make_session_temp(session_id: &str) -> Result<(), Outcome> {
         .map_err(|error| cannot(format!("cannot make {}: {error}", temp.display())))
 }
 
-/// Whether the session has a temporary folder, as while it runs or after it was cut off.
-pub(crate) fn has_session_temp(session_id: &str) -> bool {
-    halter_home().is_ok_and(|halter_home| temp_folder(&halter_home, session_id).exists())
-}
-
 /// Removes the session's temporary folder and those of its servers, once the session no longer
 /// runs commands, and the copy of the skills when the session never started and so never took
 /// it. A failure leaves a folder in Halter's home, which the next run of the same session uses
