@@ -98,12 +98,14 @@ impl<W: AsyncWrite + Unpin> Printer<W> {
             }
             // The plain log shows a reply's text once it is whole, since a failed attempt's
             // text belongs to no reply. Live output is for watching: a command's output is in
-            // its result line, which both forms print. What snapshots do is for watching too.
+            // its result line, which both forms print. What snapshots do and how far a
+            // model is are for watching too.
             // A run takes no rewind.
             (OutputForm::Text, Event::MessageDelta { .. })
             | (
                 OutputForm::Json | OutputForm::Text,
                 Event::ToolOutput { .. }
+                | Event::ModelProgress(_)
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }

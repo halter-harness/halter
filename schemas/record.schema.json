@@ -2083,13 +2083,13 @@
           "type": "object",
           "properties": {
             "bytes": {
-              "description": "How many bytes they hold.",
+              "description": "How many bytes they hold, or 0 when the files were so many that none was looked at.",
               "type": "integer",
               "format": "uint64",
               "minimum": 0
             },
             "files": {
-              "description": "How many files there are to store.",
+              "description": "How many files there are to store. When `bytes` is 0 it is how many are listed, and some\nof them could be too big or unreadable.",
               "type": "integer",
               "format": "uint64",
               "minimum": 0
@@ -3605,6 +3605,24 @@
           ]
         },
         {
+          "description": "The program that runs the model on this machine did not start, or ended twice.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local_model_stopped"
+            },
+            "message": {
+              "description": "Why, or the last words of the program.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
           "description": "The reply could not be understood.",
           "type": "object",
           "properties": {
@@ -3652,6 +3670,10 @@
               "type": "null"
             }
           ]
+        },
+        "file_sha256": {
+          "description": "The SHA-256 checksum of the model's file, or of its first part, in small letters. Only a\nmodel that Halter runs has one, in place of an endpoint and a key.",
+          "type": "string"
         },
         "id": {
           "description": "The model id the provider knows it by.",
@@ -4309,6 +4331,11 @@
           "description": "Any server that speaks OpenAI's Responses format, OpenAI's own API included.",
           "type": "string",
           "const": "openai-responses"
+        },
+        {
+          "description": "A model file on this machine, which Halter runs itself.",
+          "type": "string",
+          "const": "local"
         }
       ]
     },
