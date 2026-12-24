@@ -117,6 +117,9 @@ pub struct Policy {
     pub rules: Vec<SourcedRule>,
     /// The servers, the hooks, the search and the notes, which only the user's file sets up.
     pub extensions: ExtensionSettings,
+    /// Whether the model of a session at the terminal can ask explorers about the code. Only the
+    /// user's file says so.
+    pub explore: bool,
     /// Whether the model gets the tool that shows it pictures and PDFs in the `outside` setting too.
     pub view_in_container: bool,
     /// Whether only models that run on this machine may be used.
@@ -321,8 +324,16 @@ struct UserFile {
     hooks: Vec<HookTable>,
     #[serde(default)]
     notes: NotesTable,
+    explore: Option<ExploreTable>,
     #[serde(default)]
     view_in_container: bool,
+}
+
+/// The switch for the explorers, which are on once there is a table unless it says otherwise.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExploreTable {
+    enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -630,6 +641,9 @@ fn apply_user_file(
     }
     policy.when_asked = file.when_asked;
     policy.view_in_container = file.view_in_container;
+    policy.explore = file
+        .explore
+        .is_some_and(|table| table.enabled.unwrap_or(true));
     policy.wait_for_model_minutes = file.wait_for_model_minutes;
     policy.checkpoints =
         checkpoint_settings(&file.checkpoints).map_err(|(key, problem)| bad(key, problem))?;

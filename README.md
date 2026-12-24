@@ -138,6 +138,10 @@ A snapshot leaves out ignored folders such as `node_modules/`, ignored files ove
 
 `--no-checkpoints` switches them off for one session, and `enabled = false` under `[checkpoints]` in your policy file for all of them. With checkpoints switched off that way, nobody is asked about such commands.
 
+## Explorers
+
+With `[explore]` and `enabled = true` in `~/.halter/policy.toml`, the model in the terminal UI can ask an explorer about the code, such as "where is the retry limit read?". An explorer is a second conversation with the same model. It searches and reads in the sandbox, where it can't change the workspace, and only its answer reaches your session, with files and line numbers. Up to four run at the same time, each for at most 30 model calls and 10 minutes. What they spend counts toward the session's cost and its cap. They are off unless you turn them on, and `halter run`, editors and `--sandbox outside` have none.
+
 ## Notes
 
 A note is one line about a project, such as "Tests need `docker compose up db` first, or they hang." Each new session in that project's folder gets your kept notes with its first message, after its `AGENTS.md`: the newest first, at most 40 of them and 8 KiB. A session that is already open, or that you resume, keeps the notes it began with.

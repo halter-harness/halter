@@ -33,6 +33,7 @@ pub mod digest;
 pub mod disk_room;
 pub mod duration_words;
 pub mod event;
+pub mod explorer;
 pub mod extension_install;
 pub mod extensions;
 mod file_decoder;
