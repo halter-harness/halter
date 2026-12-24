@@ -493,7 +493,7 @@ fn percent_read(read: u64, tokens: u64) -> u64 {
 }
 
 /// Why a prompt ended, in a sentence.
-fn why_it_ended(end: &EndReason) -> Cow<'static, str> {
+pub(crate) fn why_it_ended(end: &EndReason) -> Cow<'static, str> {
     let words = match end {
         EndReason::Completed => "Done.",
         EndReason::TurnCap => "Halter stopped at the turn limit.",
