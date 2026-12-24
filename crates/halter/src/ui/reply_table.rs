@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use crate::ui::inline_text::inline;
-use crate::ui::item_lines::display_width;
+use crate::ui::item_lines::{display_width, most_columns};
 use crate::ui::theme::{Theme, marks};
 use crate::ui::wrapped_runs::{Row, Run, natural_width, widest_word, wrapped};
 
@@ -16,8 +16,11 @@ use crate::ui::wrapped_runs::{Row, Run, natural_width, widest_word, wrapped};
 const AROUND: usize = 3;
 
 /// The columns a long word can claim before it may be broken, so that one path or address doesn't
-/// push the other columns out.
-const WORD_KEEPS: usize = 20;
+/// push the other columns out. Where the grid doesn't fit with the first, the second is tried.
+const WORD_KEEPS: [usize; 2] = [20, 12];
+
+/// The character between those of one emoji, such as a family's, which asks to draw them as one.
+const JOINER: char = '\u{200d}';
 
 /// The side a column's values stand on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,10 +152,12 @@ pub(crate) fn table_rows(table: &Table, width: usize, theme: &Theme) -> Vec<Row>
         .clone()
         .map(|column| widest(column, &natural_width))
         .collect();
-    let least: Vec<usize> = columns
-        .map(|column| widest(column, &widest_word).min(WORD_KEEPS))
-        .collect();
-    let Some(widths) = widths(&natural, least, width) else {
+    let words: Vec<usize> = columns.map(|column| widest(column, &widest_word)).collect();
+    let fitted = WORD_KEEPS.iter().find_map(|keeps| {
+        let least = words.iter().map(|word| *word.min(keeps)).collect();
+        widths(&natural, least, width)
+    });
+    let Some(widths) = fitted else {
         return stacked(&headings, &rows, width);
     };
     if widths.iter().all(|width| *width == 0) {
@@ -233,7 +238,8 @@ impl Grid<'_> {
             .map(|index| {
                 let mut laid = vec![Span::styled(marks::RAIL, self.line)];
                 for (lines, width, side) in &columns {
-                    let words = lines.get(index).cloned().unwrap_or_default();
+                    let words = lines.get(index).into_iter().flatten().flat_map(unjoined);
+                    let words: Row = words.collect();
                     let used: usize = words.iter().map(|span| display_width(&span.content)).sum();
                     let free = width.saturating_sub(used);
                     let before = match side {
@@ -250,6 +256,33 @@ impl Grid<'_> {
             })
             .collect()
     }
+}
+
+/// `span` as pieces that take as many columns in every terminal. Some terminals join characters, such
+/// as those of an Arabic pair or a family emoji, and others don't, which would move the line after
+/// them. Each of those gets a piece of its own here, so that none joins.
+fn unjoined(span: &Span<'static>) -> Vec<Span<'static>> {
+    if display_width(&span.content) >= most_columns(&span.content) {
+        return vec![span.clone()];
+    }
+    let mut pieces: Vec<String> = Vec::new();
+    for character in span
+        .content
+        .chars()
+        .filter(|character| *character != JOINER)
+    {
+        match pieces.last_mut() {
+            // An accent stays with its letter.
+            Some(piece) if most_columns(character.encode_utf8(&mut [0; 4])) == 0 => {
+                piece.push(character);
+            }
+            _ => pieces.push(character.to_string()),
+        }
+    }
+    let pieces = pieces.into_iter();
+    pieces
+        .map(|piece| Span::styled(piece, span.style))
+        .collect()
 }
 
 /// The table with one value to a row, each after its heading, and an empty row between two rows of
@@ -284,6 +317,10 @@ fn stacked(headings: &[Value], rows: &[Vec<Value>], width: usize) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::text::Line;
+
     use super::*;
     use crate::ui::theme::DARK;
 
@@ -363,6 +400,43 @@ mod tests {
                 "└─────┴────────────────────┘",
             ]
         );
+    }
+
+    #[test]
+    fn a_word_that_some_terminals_join_is_whole_and_leaves_the_lines_straight() {
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}";
+        let no = "\u{644}\u{627}\u{64b}";
+        let row = format!("| {no} | {family} |");
+        let rows = laid(&["| a | b |", "|---|---|", &row], 40);
+
+        let area = Rect::new(0, 0, 40, 5);
+        let mut buffer = Buffer::empty(area);
+        for (y, row) in (0..).zip(&rows) {
+            buffer.set_line(0, y, &Line::from(row.clone()), area.width);
+        }
+        let shown = |x: u16| buffer[(x, 3)].symbol().to_owned();
+        assert_eq!([shown(2), shown(3)], ["\u{644}", "\u{627}\u{64b}"]);
+        assert_eq!(
+            [shown(7), shown(9), shown(11)],
+            ["\u{1f468}", "\u{1f469}", "\u{1f466}"]
+        );
+        for (x, corner) in [(0, "├"), (5, "┼"), (14, "┤")] {
+            assert_eq!(buffer[(x, 2)].symbol(), corner);
+            assert_eq!(shown(x), "│");
+        }
+    }
+
+    #[test]
+    fn a_long_word_gives_way_before_the_grid_does() {
+        let lines = ["| Topic | n |", "|---|---|", "| Retrieval-Augmented | 1 |"];
+
+        assert_eq!(
+            values_of(&laid(&lines, 27))[1..],
+            ["Retrieval-Augmented / 1"]
+        );
+        let narrow = values_of(&laid(&lines, 20));
+        assert_eq!(narrow[1..], ["Retrieval- / 1", "Augmented /"]);
+        assert_eq!(text(&laid(&lines, 18))[1], "  Retrieval-");
     }
 
     #[test]

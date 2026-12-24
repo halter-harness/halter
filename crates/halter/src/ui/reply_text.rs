@@ -630,6 +630,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_word_breaks_after_a_hyphen_where_the_rest_fits_the_next_row() {
+        assert_eq!(
+            text(&reply_rows("abc-defghi", 7, &DARK).0),
+            ["abc-", "defghi"]
+        );
+        assert_eq!(
+            text(&reply_rows("- a-bcdef", 6, &DARK).0),
+            ["• a-", "  bcde", "  f"]
+        );
+        assert_eq!(text(&reply_rows("abc-", 3, &DARK).0), ["abc", "-"]);
+    }
+
+    #[test]
     fn a_table_stands_between_the_words_around_it() {
         let reply = "Here:\n| a | b |\n|---|---|\n| 1 | 2 |\n- after | it";
         let rows = reply_rows(reply, 40, &DARK).0;
