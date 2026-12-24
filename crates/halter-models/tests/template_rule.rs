@@ -11,8 +11,9 @@ mod made_up_site;
 use std::time::Duration;
 
 use halter_models::{
-    ChatTemplate, HeaderError, HubError, HubFiles, MakerTemplate, ModelFile, ModelFileError,
-    ModelPage, RepositoryFile, TemplateRule, WhyReading, template_in, template_rule,
+    ChatTemplate, ConversationMemory, HeaderError, HubError, HubFiles, MakerTemplate, ModelFile,
+    ModelFileError, ModelPage, RepositoryFile, TemplateRule, WhyReading, template_in,
+    template_rule,
 };
 use made_up_site::{COMMIT, MadeUpSite, page_answer, path_of};
 use serde_json::json;
@@ -57,6 +58,7 @@ fn file_with(templates: &[(Option<&str>, &str)]) -> ModelFile {
         chat_templates: templates.iter().map(template).collect(),
         memory_bytes: 0,
         left_on_disk_bytes: 0,
+        conversation: ConversationMemory::default(),
         part: None,
     }
 }
