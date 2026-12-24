@@ -10,7 +10,7 @@ pub enum KnownPublisher {
 }
 
 /// The accounts and the names of the companies and institutes behind them.
-const MAKERS: [(&str, &str); 24] = [
+const MAKERS: [(&str, &str); 25] = [
     ("allenai", "Ai2"),
     ("arcee-ai", "Arcee AI"),
     ("baidu", "Baidu"),
@@ -23,6 +23,7 @@ const MAKERS: [(&str, &str); 24] = [
     ("internlm", "InternLM"),
     ("LiquidAI", "Liquid AI"),
     ("meta-llama", "Meta"),
+    ("meta-models", "Meta"),
     ("microsoft", "Microsoft"),
     ("MiniMaxAI", "MiniMax"),
     ("mistralai", "Mistral"),
