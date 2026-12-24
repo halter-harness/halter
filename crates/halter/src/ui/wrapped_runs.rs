@@ -65,7 +65,7 @@ pub(crate) fn widest_word(runs: &[Run]) -> usize {
 }
 
 /// `runs` broken into rows no wider than `width` columns. The first row starts with `first` and
-/// the rest with `hanging`. Only a word wider than a row is broken itself.
+/// the rest with `hanging`. Only a word wider than a row is broken itself, after a hyphen where it can.
 pub(crate) fn wrapped(runs: &[Run], width: usize, first: &str, hanging: &str) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut row: Row = vec![Span::raw(first.to_owned())];
@@ -90,12 +90,17 @@ pub(crate) fn wrapped(runs: &[Run], width: usize, first: &str, hanging: &str) ->
             for character in text.chars() {
                 let wide = most_columns(character.encode_utf8(&mut [0; 4]));
                 if !at_start && used + wide > width {
-                    row.push(Span::styled(std::mem::take(&mut fits), style));
+                    let hyphen = fits.rfind('-').map_or(fits.len(), |hyphen| hyphen + 1);
+                    let mut rest = fits.split_off(hyphen);
+                    if most_columns(hanging) + most_columns(&rest) + wide > width {
+                        fits.push_str(&std::mem::take(&mut rest));
+                    }
+                    row.push(Span::styled(std::mem::replace(&mut fits, rest), style));
                     rows.push(std::mem::replace(
                         &mut row,
                         vec![Span::raw(hanging.to_owned())],
                     ));
-                    used = most_columns(hanging);
+                    used = most_columns(hanging) + most_columns(&fits);
                 }
                 fits.push(character);
                 used += wide;
@@ -106,4 +111,27 @@ pub(crate) fn wrapped(runs: &[Run], width: usize, first: &str, hanging: &str) ->
     }
     rows.push(row);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(words: &str, width: usize) -> Vec<String> {
+        let rows = wrapped(&[(words.to_owned(), Style::new())], width, "", "  ");
+        let text = |row: &Row| row.iter().map(|span| span.content.as_ref()).collect();
+        rows.iter().map(text).collect()
+    }
+
+    #[test]
+    fn the_spaces_between_words_count_towards_the_width() {
+        assert_eq!(rows("aa bb cc", 8), ["aa bb cc"]);
+        assert_eq!(rows("aa bb cc", 7), ["aa bb", "  cc"]);
+    }
+
+    #[test]
+    fn a_word_breaks_after_its_hyphen_only_where_the_rest_fits_beside_the_hanging_start() {
+        assert_eq!(rows("ab-cdefg", 7), ["ab-", "  cdefg"]);
+        assert_eq!(rows("a-bcdefg", 7), ["a-bcdef", "  g"]);
+    }
 }
