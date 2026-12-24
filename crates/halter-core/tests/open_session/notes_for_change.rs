@@ -168,6 +168,30 @@ async fn no_notes_are_written_when_there_is_no_use_or_no_room_for_them() {
 }
 
 #[tokio::test]
+async fn what_the_last_prompt_used_of_its_turns_and_time_stops_no_notes() {
+    let scratch = Scratch::new();
+    let mut setup = setup(&scratch);
+    // As many as the long prompt takes.
+    setup.limits.max_turns = 5;
+    let (clock, most) = (setup.clock.clone(), setup.limits.max_seconds);
+    let model = ScriptedModel::new(long_prompt(vec![done("The dates are fixed.")]));
+    let mut session = after_a_long_prompt(setup, model).await;
+    clock.advance(Duration::from_secs(2 * most));
+    let ask = Command::WriteNotesFor(Box::new(to_a_window_of(50_000)));
+    session.send(ask).await;
+    let lines = until_notes_are_done(&mut session).await;
+    assert!(
+        matches!(
+            &lines[..],
+            [Line { entry: Entry::NotesWritten { failure: None, text, .. }, .. }]
+                if text == "The dates are fixed."
+        ),
+        "{lines:?}"
+    );
+    session.close().await;
+}
+
+#[tokio::test]
 async fn a_cancel_stops_the_notes_and_what_came_meanwhile_is_done_after_them() {
     let scratch = Scratch::new();
     let model = HeldModel {
@@ -213,7 +237,7 @@ async fn a_message_sent_during_the_notes_is_answered_though_no_sender_is_left() 
         permits: Arc::new(Semaphore::new(6)),
         called: Arc::new(Semaphore::new(0)),
     };
-    let mut session = after_a_long_prompt(setup(&scratch), model.clone()).await;
+    let session = after_a_long_prompt(setup(&scratch), model.clone()).await;
     let ask = Command::WriteNotesFor(Box::new(to_a_window_of(50_000)));
     session.send(ask).await;
     within_patience(model.called.acquire_many(7))
