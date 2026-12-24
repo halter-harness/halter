@@ -201,6 +201,7 @@ fn ready_new(args: &AcpArgs, workspace: &Path, person: PersonAt) -> Result<Ready
         reviewer,
         notices,
         profile_file: _,
+        credentials: _,
     } = ready_to_start(&args.session, workspace, args.when_asked, person)?;
     Ok(Ready {
         id: setup.session_id.clone(),
@@ -271,6 +272,7 @@ fn ready_again(
         reviewer,
         no_checkpoints: _,
         extension_notices: _,
+        credentials: _,
     } = ready;
     Ok(Ready {
         id,
