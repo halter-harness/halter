@@ -38,7 +38,8 @@ fn writing_sections(keys: &KeyNames) -> Vec<Section> {
                 ("↑ ↓".to_owned(), "recall an earlier prompt"),
                 (keys.editor.to_owned(), "write in your editor"),
                 ("/".to_owned(), "list the commands"),
-                ("tab".to_owned(), "complete a command"),
+                ("@".to_owned(), "add a file, such as a picture or a PDF"),
+                ("tab".to_owned(), "complete a command or a file's name"),
                 (
                     format!("{} {}", keys.escape, keys.escape),
                     "rewind, if nothing is typed",

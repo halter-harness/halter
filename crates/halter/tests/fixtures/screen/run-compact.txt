@@ -18,7 +18,7 @@
    ●  Fixed. valid now checks the day against the real length of the month, leap years         ⧉
    │  included. All 6 tests pass.
    ╰─ Done. It took 42s and cost $0.0041.
-   ┃    Type what you want done next
+   ┃    Type what you want done next, or @ to add a file
    return send   ? all keys   / commands           context ━━━━━━━━ 2%   cache 96%   cost $0.0164
 --- fills
 

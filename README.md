@@ -268,6 +268,8 @@ A session with `--sandbox outside` gets no web tools, and neither does one whose
 
 The model has a tool, `view`, that shows it a picture (PNG, JPEG, GIF or WebP) or a PDF. A PDF comes as the text of all its pages, and the model can look at one page as a picture. A large picture is shrunk to at most 1,568 pixels a side, and the model can ask for a part of it at full size. Words in a PDF that can't be seen on the page, such as white text on white, are marked `[not visible: ...]`, since they may be meant for the model alone.
 
+In the terminal UI, type `@` in a message to send a file with it. A list of the project's files opens and narrows as you type, `return` adds the chosen one, and a path that starts with `~/`, `/` or `../` leads anywhere else. Files that `.gitignore` leaves out and names that start with a dot aren't in the list, but you can type them. Under the message box Halter says what will be sent of each file before you send it. A picture goes along itself, a PDF as its text, and any other file as its path alone, since the model can read it there. A file that is hidden from commands is never opened.
+
 The tool opens what a command could open and nothing more. A separate process with no files, no network and no other programs decodes the file, so a file made to break a decoder gets nowhere.
 
 A picture is sent only when the model reads pictures. Halter takes that from the [models.dev](https://models.dev) list. For a model that isn't there, say it in the profile, under `[model]`:
