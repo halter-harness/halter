@@ -313,6 +313,27 @@ fn around_jobs(scratch: &Scratch) -> (Vec<Option<String>>, Vec<Option<String>>) 
 }
 
 #[tokio::test]
+async fn no_snapshot_is_taken_after_a_job_that_never_started() {
+    let scratch = Scratch::new();
+    let mut open = opened(&scratch, vec![start_job(LASTING), done()]).await;
+    // Halter starts nothing in a folder that git takes for a repository of its own.
+    write(&scratch, "HEAD", "ref: refs/heads/main\n");
+    for folder in ["objects", "refs"] {
+        fs::create_dir(scratch.0.join("work").join(folder)).unwrap();
+    }
+    assert_eq!(open.prompt(0).await, EndReason::Completed);
+    open.close().await;
+    let ended = endings(&scratch);
+    assert!(
+        matches!(ended[..], [(1, JobEnding::FailedToStart { .. })]),
+        "{ended:?}"
+    );
+    let (before, after) = around_jobs(&scratch);
+    assert!(before[0].is_some());
+    assert_eq!(after, [None]);
+}
+
+#[tokio::test]
 async fn a_snapshot_is_taken_after_a_job_that_ends_and_after_one_that_the_model_stops() {
     let scratch = Scratch::new();
     let replies = vec![
