@@ -7,6 +7,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -95,6 +96,9 @@ struct Repository {
     // Not a path, since one that is no UTF-8 can't be written as JSON.
     path: OsString,
     id: FolderId,
+    /// When the folder was made, where the disk keeps it. A new one can get the number of one that
+    /// was just removed.
+    made: Option<SystemTime>,
     settings: [Settings; 2],
     hooks: Hooks,
     /// Each `core.worktree` with the folder it led to.
@@ -155,13 +159,15 @@ impl Repositories {
         })
     }
 
-    /// The folders of the repositories that a sandbox can close to a job. One whose settings or hooks
-    /// are a link is not among them, since what it leads to would stay open.
-    pub(crate) fn closed_to_a_job(&self) -> Vec<PathBuf> {
+    /// The folders of the repositories that a sandbox can close to a job.
+    ///
+    /// One whose settings or hooks are a link is not among them, since what it leads to would stay
+    /// open. Neither is one with a name other than `.git`, which can hold the files that the job works
+    /// on, as a bare repository with its worktrees in it does.
+    pub(crate) fn to_close_to_a_job(&self) -> Vec<PathBuf> {
         let own_folders = self.found.iter().filter(|found| found.has_no_links());
-        own_folders
-            .map(|found| PathBuf::from(&found.path))
-            .collect()
+        let paths = own_folders.map(|found| PathBuf::from(&found.path));
+        paths.filter(|path| path.ends_with(".git")).collect()
     }
 
     /// What counts as there before a command that runs beside jobs, when this is there now, `then`
@@ -175,8 +181,9 @@ impl Repositories {
         then: &Repositories,
         closed: &BTreeSet<PathBuf>,
     ) -> Repositories {
-        let is_same =
-            |now: &&Repository, old: &Repository| now.id == old.id && now.path == old.path;
+        let is_same = |now: &&Repository, old: &Repository| {
+            now.id == old.id && now.made == old.made && now.path == old.path
+        };
         let as_before = |old: &Repository| {
             let is_closed = closed.contains(Path::new(&old.path));
             // One that was moved or replaced may be open.
@@ -332,6 +339,9 @@ impl Repository {
             links: links_out(&folder.path, places),
             path: folder.path.clone().into_os_string(),
             id: folder.id,
+            made: fs::metadata(&folder.path)
+                .and_then(|folder| folder.created())
+                .ok(),
             settings,
             hooks: Hooks::read(&folder.path.join(HOOKS)),
         }

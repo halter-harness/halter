@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::masked_line::masked_line;
@@ -147,6 +147,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
                 None => Ok(()),
             }
         }
+    }
+
+    /// The session's temporary folder, which each job has too, or none without a sandbox.
+    pub(super) fn temporary_folder(&self) -> Option<&Path> {
+        Some(&self.sandbox.as_ref()?.rules().temp)
     }
 
     /// Whether no job serves one of `ports`, and Halter itself could listen on each.
@@ -570,6 +575,49 @@ pub(super) fn recorded_job(lines: &[Line], number: u32) -> Option<RecordedJob<'_
         }
     }
     found
+}
+
+/// The calls that started the jobs of a prompt with no end that ended by themselves in it or were
+/// stopped there, so nobody can say whether the Git repositories were looked at after them. One that
+/// the user was told of is left out.
+pub(super) fn calls_of_jobs_not_looked_after(lines: &[Line]) -> Vec<String> {
+    let mut calls = Vec::new();
+    let mut in_a_prompt = false;
+    for line in lines {
+        match &line.entry {
+            Entry::PromptStarted { .. } => in_a_prompt = true,
+            Entry::PromptEnded { .. } => {
+                in_a_prompt = false;
+                calls.clear();
+            }
+            Entry::JobEnded { job, ending, .. } if in_a_prompt && ran_unwatched(ending) => {
+                calls.extend(call_of_job(lines, *job));
+            }
+            Entry::GitChecked {
+                call_id: Some(told),
+                findings,
+            } if findings.not_looked.is_some() => calls.retain(|call| call != told),
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// Whether a job with this ending ran, and nobody looked at the Git repositories before its line was
+/// written.
+fn ran_unwatched(ending: &JobEnding) -> bool {
+    match ending {
+        JobEnding::Exited { .. }
+        | JobEnding::StoppedByModel
+        | JobEnding::StoppedByUser
+        | JobEnding::DiskLimit
+        | JobEnding::ClosedFileOpened { .. }
+        | JobEnding::PausedJobMoved { .. } => true,
+        JobEnding::SessionClosed
+        | JobEnding::Rewound
+        | JobEnding::FailedToStart { .. }
+        | JobEnding::CutOff => false,
+    }
 }
 
 /// The numbers of the jobs that have started and have no line about their end, in order.

@@ -331,8 +331,8 @@ async fn a_rewind_after_a_kill_puts_back_what_changed_beside_the_job_only_when_a
             since_the_resume(&scratch),
             [
                 "session_resumed",
-                "job_ended",
                 "git_checked",
+                "job_ended",
                 "rewind_started",
                 "rewound"
             ]

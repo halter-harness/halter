@@ -33,7 +33,10 @@ use tokio::task::JoinHandle;
 
 pub use self::file_keeper::{FileKeeper, KeptMessage, MessagePart};
 pub use self::inspecting::inspect;
-use self::session_jobs::{OthersPorts, SessionJobs, Starts, call_of_job, jobs_without_an_end};
+use self::session_jobs::{
+    OthersPorts, SessionJobs, Starts, call_of_job, calls_of_jobs_not_looked_after,
+    jobs_without_an_end,
+};
 use crate::active_path::active_path;
 use crate::added_tool::{
     AddedTool, CUT_OFF_BY_A_STOP, MAY_HAVE_BEEN_DONE, OwnTool, SAFE_TO_REPEAT, ToolRunner,
@@ -1409,7 +1412,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 WhileIdle::Preview(to) => self.preview_rewind(to).await?,
                 WhileIdle::Differences(to) => self.tell_differences(to).await,
                 WhileIdle::Changes => self.tell_changes().await?,
-                WhileIdle::Line(entry) => self.write(entry).await?,
+                WhileIdle::Line(entry) => {
+                    if matches!(entry, Entry::JobEnded { .. }) {
+                        self.undo_of_jobs_in_git().await?;
+                    }
+                    self.write(entry).await?;
+                }
                 WhileIdle::Rewind(to) => self.rewind_or_tell(to).await?,
                 WhileIdle::NotesFor(change) => self.write_notes_for(&change).await?,
             }
@@ -1468,10 +1476,17 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
 
     /// Writes that each job was cut off that ran when an earlier process was killed. The jobs were
     /// killed with it, and none is started again. No snapshot is taken for them: a rewind takes what
-    /// changed up to the next one for changes beside them. Nobody looked at the Git repositories after
-    /// them either, which the user is told.
+    /// changed up to the next one for changes beside them. The user is told too when nobody looked at
+    /// the Git repositories after these jobs and after others that ended in the prompt that was cut
+    /// off.
     pub(crate) async fn write_cut_off_jobs(&mut self) -> Result<(), SessionError> {
+        for call_id in calls_of_jobs_not_looked_after(&self.log.lines) {
+            self.write_nobody_looked(Some(&call_id)).await?;
+        }
         for job in jobs_without_an_end(&self.log.lines) {
+            // First, since a job with an end is not told of again.
+            let call_id = call_of_job(&self.log.lines, job);
+            self.write_nobody_looked(call_id.as_deref()).await?;
             self.write(Entry::JobEnded {
                 job,
                 ending: JobEnding::CutOff,
@@ -1481,8 +1496,6 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 workspace_after: None,
             })
             .await?;
-            let call_id = call_of_job(&self.log.lines, job);
-            self.write_nobody_looked(call_id.as_deref()).await?;
         }
         Ok(())
     }

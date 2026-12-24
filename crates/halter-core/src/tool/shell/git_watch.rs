@@ -2,7 +2,7 @@
 //! through the halter binary's git watch mode.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
@@ -44,6 +44,7 @@ pub(crate) struct SharedLook {
 #[derive(Debug, Clone)]
 struct BeforeJobs {
     /// Before the first of them started.
+    // Not the one that commands share, which goes by how many hold it.
     then: Arc<Repositories>,
     /// The repositories' own folders that none of them can write.
     closed: BTreeSet<PathBuf>,
@@ -99,12 +100,13 @@ impl Shell {
 
     /// Looks at the repositories before a job starts, and returns the folders of those that it must
     /// not write. What it adds to others is taken away by the undo after a command that runs beside
-    /// it, and by [`Shell::undo_of_jobs`].
+    /// it, and by [`Shell::undo_of_jobs`]. `temp` is the session's temporary folder.
     ///
     /// Fails with why nobody can say what is there, also after `LOOK_LIMIT`, and then the job must
     /// not start.
     pub(crate) async fn look_before_a_job(
         &self,
+        temp: &Path,
         clock: &impl Clock,
     ) -> Result<Vec<PathBuf>, String> {
         let Some(watch) = &self.git_watch else {
@@ -115,14 +117,17 @@ impl Shell {
         let now: Repositories = asked
             .unwrap_or_else(|()| Err(TOO_LONG.to_owned()))
             .map_err(|why| could_not_look(&why))?;
-        let closed = now.closed_to_a_job();
+        let mut closed = now.to_close_to_a_job();
+        // The job reaches that folder by another name too, which would stay open.
+        closed.retain(|folder| !folder.starts_with(temp));
         let mut before = if let Some(before) = watch.look.before_jobs() {
             before
         } else {
             // After an undo that failed, what is there now is not what was there before.
-            let not_undone = watch.look.before.lock().await.clone();
+            let not_undone = watch.look.before.lock().await;
+            let not_undone = not_undone.as_deref().cloned();
             BeforeJobs {
-                then: not_undone.unwrap_or_else(|| Arc::new(now)),
+                then: Arc::new(not_undone.unwrap_or(now)),
                 closed: closed.iter().cloned().collect(),
             }
         };

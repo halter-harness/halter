@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::time::Duration;
 
@@ -226,7 +226,10 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
     async fn repositories_to_close(
         &mut self,
     ) -> Result<Result<Vec<PathBuf>, String>, SessionError> {
-        let look = self.shell.look_before_a_job(&self.clock);
+        let Some(temp) = self.inbox.jobs.temporary_folder().map(Path::to_path_buf) else {
+            return Ok(Ok(Vec::new()));
+        };
+        let look = self.shell.look_before_a_job(&temp, &self.clock);
         let looked = unless_cancelled(
             look,
             &mut self.inbox,
