@@ -798,7 +798,15 @@ pub(crate) mod tests {
             assert_eq!(given(value), None, "{value}");
         }
         for value in [
-            "made-up", "x1", "yours", "mystery", " made up ", "<made", "up>", "[made", "up]",
+            "made-up",
+            "x1",
+            "yours",
+            "mystery",
+            " made up ",
+            "<made",
+            "up>",
+            "[made",
+            "up]",
         ] {
             assert_eq!(given(value), Some(hidden(value.trim())));
         }

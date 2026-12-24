@@ -25,6 +25,7 @@ mod hooks;
 mod hosted_servers;
 mod inherited_files;
 mod install_facts;
+mod kept_model;
 mod key_in_word;
 mod listed_hooks;
 mod listed_servers;

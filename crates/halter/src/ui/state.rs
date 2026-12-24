@@ -55,7 +55,7 @@ use serde_json::Value;
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
-use crate::model_choices::{ModelChoices, Picked, is_one_model};
+use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
 use crate::server_config::ServerConfig;
@@ -72,6 +72,7 @@ use crate::ui::glyphs::Glyphs;
 use crate::ui::item_lines::plain;
 use crate::ui::layout::{Spacing, View};
 use crate::ui::model_facts::ModelFacts;
+use crate::ui::model_page::switch::{self, SwitchPage};
 use crate::ui::model_page::{self, ModelPage, Named};
 use crate::ui::named_files::NamedFiles;
 use crate::ui::notes_page::{self, NotesPage};
@@ -322,9 +323,8 @@ pub(crate) enum ScreenAction {
     Remember(Setting),
     /// Read or change the user's notes about the project.
     Notes(NotesAsk),
-    /// Find the models that the session can change to, and give them to `show_models` with this,
-    /// what the user typed of a name.
-    Models(Option<String>),
+    /// Find the models that the session can change to, or change where the choice is saved.
+    Models(ModelsAsk),
     /// Read or change the user's policy file.
     Settings(SettingsAsk),
     /// Keep this answer to a question in the user's policy file. It holds in the open session
@@ -335,6 +335,18 @@ pub(crate) enum ScreenAction {
     Sessions,
     /// Ring the terminal's bell, so a window out of sight shows that Halter is done.
     Bell,
+}
+
+/// What a key asks of the models that Halter can work with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ModelsAsk {
+    /// Find those that the session can change to, and give them to `show_models` with this, what
+    /// the user typed of a name.
+    Show(Option<String>),
+    /// Make the model that the session uses the one new sessions start with.
+    Keep,
+    /// Open the profile file in the user's editor.
+    Edit,
 }
 
 /// What a key asks of the user's notes about the project.
@@ -436,6 +448,8 @@ pub(crate) enum Page {
     Notes(NotesPage),
     /// The models the session can change to.
     Models(Box<ModelPage>),
+    /// What becomes of the conversation when another model goes on.
+    Switch(Box<SwitchPage>),
     /// Halter's settings.
     Settings(Box<SettingsPage>),
     /// What Halter changed in the session.
@@ -510,6 +524,10 @@ pub(crate) struct State {
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
     picked: Option<Box<Picked>>,
+    /// The model to go on with once the rewind that is under way is done.
+    after_the_rewind: Option<Box<Picked>>,
+    /// The model that the new session is to go on with, which takes this one's place.
+    for_new_session: Option<Box<Picked>>,
     // Whether the user has asked to leave, while the session still closes.
     leaving: bool,
     /// The wait before the send key counts after a rewind.
@@ -704,6 +722,8 @@ impl State {
             replaced_by: None,
             joining: BTreeSet::new(),
             picked: None,
+            after_the_rewind: None,
+            for_new_session: None,
             leaving: false,
             after_rewind: None,
             note: None,
@@ -790,8 +810,11 @@ impl State {
             }
             Event::RewindPreview { to, receipt } => {
                 let own = self.halter_home();
-                if let Some(Page::Rewind(page)) = &mut self.page {
-                    page.would(to, Box::new(without_own_folders(&receipt, own.as_deref())));
+                let receipt = Box::new(without_own_folders(&receipt, own.as_deref()));
+                match &mut self.page {
+                    Some(Page::Rewind(page)) => page.would(to, receipt),
+                    Some(Page::Switch(page)) => page.would(to, receipt),
+                    _ => {}
                 }
             }
             Event::RewindDifferences { to, differences } => {
@@ -812,8 +835,10 @@ impl State {
                     .rewinding
                     .take_if(|rewinding| *rewinding == to)
                     .is_some();
+                let keeps_model = chosen && self.after_the_rewind.take().is_some();
                 match &mut self.page {
                     Some(Page::Rewind(page)) => page.cannot(to, why),
+                    Some(Page::Switch(page)) => page.cannot(to, why),
                     Some(
                         Page::Keys
                         | Page::Status
@@ -825,7 +850,12 @@ impl State {
                     | None
                         if chosen =>
                     {
-                        self.note = Some(format!("Halter didn't rewind, because {why}."));
+                        let model = if keeps_model {
+                            " This session keeps its model."
+                        } else {
+                            ""
+                        };
+                        self.note = Some(format!("Halter didn't rewind, because {why}.{model}"));
                     }
                     // What it would do was asked, and the user has left the page since.
                     Some(
@@ -1007,6 +1037,7 @@ impl State {
             self.page = None;
             self.rewinding = None;
             self.after_rewind = Some(AfterRewind::default());
+            self.picked = self.picked.take().or(self.after_the_rewind.take());
         }
         // Taken out so that the state can change while the line before is read.
         let mut lines = std::mem::take(&mut self.lines);
@@ -1502,8 +1533,13 @@ impl State {
             return self.key_in_question(key);
         }
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        if let Some(Page::Rewind(_) | Page::Notes(_) | Page::Models(_) | Page::Settings(_)) =
-            &self.page
+        if let Some(
+            Page::Rewind(_)
+            | Page::Notes(_)
+            | Page::Models(_)
+            | Page::Switch(_)
+            | Page::Settings(_),
+        ) = &self.page
             && !control
         {
             // Some terminals send Option and an arrow as Alt and a letter.
@@ -1595,6 +1631,7 @@ impl State {
                 self.key_in_models(code);
                 None
             }
+            Some(Page::Switch(_)) => self.key_in_switch(code),
             Some(Page::Settings(_)) => self.key_in_settings(code),
             Some(Page::Keys | Page::Status | Page::Changes(_)) | None => None,
         }
@@ -1633,6 +1670,7 @@ impl State {
                 | Page::Status
                 | Page::Rewind(_)
                 | Page::Models(_)
+                | Page::Switch(_)
                 | Page::Settings(_)
                 | Page::Changes(_),
             )
@@ -1656,7 +1694,10 @@ impl State {
                 self.pick(picked);
             }
             model_page::Asked::LookAgain => {
-                self.screen_action = Some(ScreenAction::Models(None));
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(None)));
+            }
+            model_page::Asked::Edit => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Edit));
             }
             model_page::Asked::NotInSight => {
                 self.note = Some("Make the window bigger to answer this.".to_owned());
@@ -1669,7 +1710,7 @@ impl State {
         let Some(now) = profile_now(&self.lines) else {
             // Asked again once the session's first line is here, moments after the screen is up.
             let name = name.map(str::to_owned);
-            self.screen_action = Some(ScreenAction::Models(name));
+            self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
             return;
         };
         let mut page = ModelPage::new(now.clone(), choices);
@@ -1686,6 +1727,7 @@ impl State {
     /// Takes in the model that the session is to go on with. A prompt that runs ends on the one it
     /// has.
     fn pick(&mut self, picked: Box<Picked>) {
+        self.after_the_rewind = None;
         let profile = &picked.profile;
         let id = plain(&profile.model.id);
         let is_same = |now: &Profile| {
@@ -1693,15 +1735,83 @@ impl State {
         };
         if profile_now(&self.lines).is_some_and(is_same) {
             self.picked = None;
-            self.note = Some(format!("This session uses {id} already."));
+            match picked.counts {
+                PickedFor::NewSessionsToo => {
+                    self.screen_action = Some(ScreenAction::Models(ModelsAsk::Keep));
+                }
+                PickedFor::ThisSession => {
+                    self.note = Some(format!("This session uses {id} already."));
+                }
+            }
             return;
         }
-        self.picked = Some(picked);
-        if self.busy_with().is_some() {
+        let is_another =
+            profile_now(&self.lines).is_some_and(|now| !is_one_model(&now.model, &profile.model));
+        if !is_another || self.busy_with().is_some() {
+            self.go_on_with(picked);
+            return;
+        }
+        match SwitchPage::about(picked, &self.lines) {
+            Ok(page) => {
+                // One that waited for the prompt's end gives way to this one, also when the user
+                // stays with the model of now.
+                self.picked = None;
+                self.open_page(Page::Switch(Box::new(page)));
+            }
+            Err(picked) => self.go_on_with(picked),
+        }
+    }
+
+    /// Changes to the model that was picked, with the whole conversation, once nothing runs.
+    fn go_on_with(&mut self, picked: Box<Picked>) {
+        if self.busy_with().is_some() || self.cut_off.is_some() {
+            let id = plain(&picked.profile.model.id);
             self.note = Some(format!(
                 "{id} takes over when Halter is done with this prompt."
             ));
         }
+        self.picked = Some(picked);
+    }
+
+    /// Takes a key while the question of what becomes of the conversation is shown.
+    fn key_in_switch(&mut self, code: KeyCode) -> Option<Action> {
+        let Some(Page::Switch(page)) = &mut self.page else {
+            return None;
+        };
+        self.note = None;
+        match page.take_key(code) {
+            switch::Asked::Nothing => None,
+            switch::Asked::Stay => {
+                self.page = None;
+                None
+            }
+            switch::Asked::Keep(picked) => {
+                self.page = None;
+                self.go_on_with(picked);
+                None
+            }
+            switch::Asked::TryAgain(picked, to) => {
+                self.page = None;
+                self.after_the_rewind = Some(picked);
+                Some(self.rewind_to(to))
+            }
+            switch::Asked::NewSession(picked) => {
+                self.page = None;
+                self.for_new_session = Some(picked);
+                self.wait_for(ReplacedBy::NewSession);
+                Some(Action::NewSession)
+            }
+        }
+    }
+
+    /// Starts the rewind `to`.
+    fn rewind_to(&mut self, to: RewindTo) -> Action {
+        // The session ends a prompt that was cut off before it goes back.
+        if self.cut_off.take().is_some() {
+            self.activity = Activity::Idle;
+        }
+        self.rewinding = Some(to);
+        Action::Rewind(to)
     }
 
     /// The record of the session so far.
@@ -1965,14 +2075,7 @@ impl State {
             }
             Asked::Preview(to) => Some(Action::PreviewRewind(to)),
             Asked::Differences(to) => Some(Action::ReadDifferences(to)),
-            Asked::Rewind(to) => {
-                // The session ends a prompt that was cut off before it goes back.
-                if self.cut_off.take().is_some() {
-                    self.activity = Activity::Idle;
-                }
-                self.rewinding = Some(to);
-                Some(Action::Rewind(to))
-            }
+            Asked::Rewind(to) => Some(self.rewind_to(to)),
         }
     }
 
@@ -2140,6 +2243,12 @@ impl State {
             return None;
         }
         if let (None, Some(Page::Models(page))) = (&self.question, &self.page)
+            && !control
+            && !page.takes_key_at(key.code, now)
+        {
+            return None;
+        }
+        if let (None, Some(Page::Switch(page))) = (&self.question, &self.page)
             && !control
             && !page.takes_key_at(key.code, now)
         {
@@ -2428,7 +2537,9 @@ impl State {
                 self.screen_action = Some(ScreenAction::Settings(SettingsAsk::Show));
             }
             SlashCommand::Notes => self.ask_of_notes(NotesAsk::Show),
-            SlashCommand::Model(name) => self.screen_action = Some(ScreenAction::Models(name)),
+            SlashCommand::Model(name) => {
+                self.screen_action = Some(ScreenAction::Models(ModelsAsk::Show(name)));
+            }
             SlashCommand::Remember(text) => self.ask_of_notes(NotesAsk::Remember(text)),
             SlashCommand::Skill { words, message } => {
                 return Some(self.send_message(words, message));
@@ -2479,7 +2590,14 @@ impl State {
 
     /// Asks for the session to be given what the user turned on, or else to go on with the model
     /// they picked, once it is at rest. A session that is being left gets nothing.
+    ///
+    /// Before that it asks what a rewind would do that the page on the screen offers.
     pub(crate) fn due(&mut self) -> Option<Action> {
+        if let Some(Page::Switch(page)) = &mut self.page
+            && let Some(to) = page.asks_about()
+        {
+            return Some(Action::PreviewRewind(to));
+        }
         if let Some(action) = self.due_for_files() {
             return Some(action);
         }
@@ -2523,6 +2641,7 @@ impl State {
     /// Says that the session that was asked for could not start, since `why`, and that this one
     /// goes on.
     pub(crate) fn not_replaced(&mut self, why: &str) {
+        self.for_new_session = None;
         let failed = match self.replaced_by.take() {
             Some(ReplacedBy::EarlierSession) => {
                 "That session could not be opened, so you are still in this one"
@@ -2567,7 +2686,12 @@ impl State {
             glyphs: self.glyphs,
             focus: self.focus,
             clicks: self.clicks,
-            picked: self.picked.filter(|_| same_session),
+            picked: self
+                .picked
+                .filter(|_| same_session)
+                .or(self.for_new_session),
+            // The prompt that was taken back still stands in the writing area.
+            after_rewind: self.after_rewind.map(|_| AfterRewind::default()),
             ..State::new()
         }
     }
@@ -6462,7 +6586,7 @@ mod tests {
         typed(&mut state, "/model");
         assert_eq!(state.take_key(enter()), None);
         let asked = state.screen_action.take();
-        assert_eq!(asked, Some(ScreenAction::Models(None)));
+        assert_eq!(asked, Some(ScreenAction::Models(ModelsAsk::Show(None))));
         state.show_models(made_up_choices(), None);
         state.take_key(press(KeyCode::Down));
         state.take_key(press(KeyCode::Down));
@@ -6474,7 +6598,7 @@ mod tests {
         assert_eq!(state.note.as_deref(), Some(note));
         assert_eq!(state.due(), None);
         state.take_event(prompt_ended(3, "00:01.000"));
-        let claude = made_up_choices().used[2].picked();
+        let claude = made_up_choices().used[2].picked(PickedFor::NewSessionsToo);
         assert_eq!(state.due(), Some(Action::ChangeModel(Box::new(claude))));
         assert_eq!(state.due(), None, "it was asked for already");
         assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
@@ -6496,7 +6620,9 @@ mod tests {
         let asked = state.screen_action.take();
         assert_eq!(
             asked,
-            Some(ScreenAction::Models(Some("claude 5".to_owned())))
+            Some(ScreenAction::Models(ModelsAsk::Show(Some(
+                "claude 5".to_owned()
+            ))))
         );
         state.show_models(made_up_choices(), Some("claude 5"));
         assert_eq!(state.page, None);
@@ -6508,7 +6634,9 @@ mod tests {
         let mut state = State::new();
         state.show_models(ModelChoices::default(), Some("claude"));
         assert_eq!(state.page, None);
-        let again = Some(ScreenAction::Models(Some("claude".to_owned())));
+        let again = Some(ScreenAction::Models(ModelsAsk::Show(Some(
+            "claude".to_owned(),
+        ))));
         assert_eq!(state.screen_action, again);
     }
 
@@ -6516,10 +6644,24 @@ mod tests {
     fn the_model_in_use_is_changed_only_for_another_effort() {
         let mut state = on_a_made_up_model(Vec::new());
         state.show_models(made_up_choices(), None);
-        state.take_key(enter());
+        state.take_key(press(KeyCode::Char('s')));
         let note = "This session uses deepseek-flash already.";
         assert_eq!(state.note.as_deref(), Some(note));
         assert_eq!(state.due(), None);
+        assert_eq!(state.screen_action, None);
+
+        // New sessions may use another.
+        state.show_models(made_up_choices(), None);
+        state.take_key(enter());
+        let kept = Some(ScreenAction::Models(ModelsAsk::Keep));
+        assert_eq!(state.screen_action.take(), kept);
+        assert_eq!(state.due(), None);
+
+        state.show_models(made_up_choices(), None);
+        state.take_key(press(KeyCode::Char('e')));
+        let opened = Some(ScreenAction::Models(ModelsAsk::Edit));
+        assert_eq!(state.screen_action.take(), opened);
+        assert!(state.page.is_some(), "the page stays behind the editor");
 
         state.show_models(made_up_choices(), None);
         state.take_key(press(KeyCode::Right));
@@ -6589,7 +6731,10 @@ mod tests {
         assert!(!page(&mut state).shows_looked());
         state.take_key(press(KeyCode::Char('w')));
         state.take_key(press(KeyCode::Char('r')));
-        assert_eq!(state.screen_action.take(), Some(ScreenAction::Models(None)));
+        assert_eq!(
+            state.screen_action.take(),
+            Some(ScreenAction::Models(ModelsAsk::Show(None)))
+        );
         state.show_models(made_up_choices_with_servers(), None);
         assert!(page(&mut state).shows_looked());
     }
@@ -6601,8 +6746,166 @@ mod tests {
             prompt_ended(3, "00:01.000"),
         ]);
         state.show_models(made_up_choices(), Some("claude"));
+        state.take_key(enter());
         state.set_text("/new");
         assert_eq!(state.take_key(enter()), Some(Action::NewSession));
+        assert_eq!(state.for_the_next_session().picked, None);
+    }
+
+    /// A session with one finished prompt, where `claude` was picked to go on with.
+    fn asked_what_becomes_of_the_conversation() -> State {
+        let mut state = on_a_made_up_model(vec![
+            prompt_started(2, "00:00.000", "go"),
+            prompt_ended(3, "00:01.000"),
+        ]);
+        state.show_models(made_up_choices(), Some("claude"));
+        assert!(matches!(state.page, Some(Page::Switch(_))));
+        state
+    }
+
+    #[test]
+    fn a_kept_conversation_goes_on_with_the_picked_model_and_escape_stays() {
+        let mut state = asked_what_becomes_of_the_conversation();
+        state.take_key(enter());
+        assert_eq!(state.page, None);
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+
+        let mut state = asked_what_becomes_of_the_conversation();
+        state.take_key(press(KeyCode::Esc));
+        assert_eq!(state.page, None);
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
+    fn staying_with_the_model_also_drops_one_that_waited_for_the_prompts_end() {
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        state.show_models(made_up_choices(), Some("claude"));
+        state.show_models(made_up_choices(), None);
+        state.take_event(prompt_ended(3, "00:01.000"));
+        state.take_key(press(KeyCode::Down));
+        state.take_key(enter());
+        assert!(matches!(state.page, Some(Page::Switch(_))));
+
+        state.take_key(press(KeyCode::Esc));
+
+        assert_eq!(state.due(), None);
+    }
+
+    #[test]
+    fn an_answer_counts_once_the_question_of_the_conversation_was_seen() {
+        let mut state = asked_what_becomes_of_the_conversation();
+        let at = |time: &str| format!("2026-12-22T14:05:{time}Z").parse().unwrap();
+        assert_eq!(state.take_key_at(enter(), at("10")), None);
+        assert!(state.page.is_some());
+        if let Some(Page::Switch(page)) = &mut state.page {
+            page.drawn_at(at("10"));
+        }
+        state.take_key_at(enter(), at("10"));
+        assert!(state.page.is_some());
+        state.take_key_at(enter(), at("11"));
+        assert_eq!(state.page, None);
+    }
+
+    #[test]
+    fn only_another_effort_or_a_model_picked_during_a_prompt_asks_nothing() {
+        let mut state = on_a_made_up_model(vec![prompt_started(2, "00:00.000", "go")]);
+        state.show_models(made_up_choices(), Some("claude"));
+        assert_eq!(state.page, None);
+        assert!(state.note.as_deref().unwrap().contains("takes over when"));
+
+        let mut state = on_a_made_up_model(vec![
+            prompt_started(2, "00:00.000", "go"),
+            prompt_ended(3, "00:01.000"),
+        ]);
+        state.show_models(made_up_choices(), None);
+        state.take_key(press(KeyCode::Right));
+        state.take_key(enter());
+        assert_eq!(state.page, None);
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+    }
+
+    #[test]
+    fn the_last_prompt_is_rewound_before_the_model_changes() {
+        let refused = |to| Event::RewindRefused {
+            to,
+            why: RewindRefused::Files(FilesUntouched::SnapshotGone),
+        };
+        let chosen = || {
+            let mut state = asked_what_becomes_of_the_conversation();
+            let Some(Action::PreviewRewind(to)) = state.due() else {
+                panic!("the page asks what the rewind would do");
+            };
+            assert_eq!(state.due(), None, "it asks once");
+            state.take_key(press(KeyCode::Down));
+            assert_eq!(
+                state.take_key(enter()),
+                None,
+                "nobody knows yet what it does"
+            );
+            state.take_event(Event::RewindPreview {
+                to,
+                receipt: Box::default(),
+            });
+            assert_eq!(state.take_key(enter()), Some(Action::Rewind(to)));
+            assert_eq!(state.page, None);
+            assert_eq!(state.due(), None, "the model waits for the rewind");
+            (state, to)
+        };
+
+        let (mut state, to) = chosen();
+        let done = json!({
+            "target": to.target,
+            "kind": "files_and_conversation",
+            "receipt": Receipt::default(),
+            "closed_late": false,
+        });
+        let Event::Recorded(mut done) = line(4, "00:02.000", "rewound", done) else {
+            unreachable!("a made-up line is a recorded one");
+        };
+        done.parent = Some(to.target);
+        state.take_event(Event::Recorded(done));
+        assert_eq!(state.text(), "go");
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+        // The return key that is held down doesn't send what the user may want to change first.
+        let mut state = state.for_the_next_session();
+        let at = |time: &str| format!("2027-01-10T09:01:{time}Z").parse().unwrap();
+        assert_eq!(state.take_key_at(enter(), at("10")), None);
+        assert_eq!(state.text(), "go");
+
+        let (mut state, to) = chosen();
+        state.take_event(refused(to));
+        assert_eq!(state.due(), None, "a rewind that failed changes no model");
+        assert_eq!(state.text(), "");
+        let note = state.note.as_deref().unwrap();
+        assert!(note.ends_with("This session keeps its model."), "{note}");
+
+        // A model picked beside a rewind that has nothing to do with it goes on without that.
+        let (mut state, to) = chosen();
+        state.show_models(made_up_choices(), Some("claude"));
+        state.take_event(refused(to));
+        assert!(matches!(state.due(), Some(Action::ChangeModel(_))));
+        let note = state.note.as_deref().unwrap();
+        assert!(!note.contains("keeps its model"), "{note}");
+    }
+
+    #[test]
+    fn a_new_session_takes_the_picked_model_along_unless_it_could_not_start() {
+        let too_long = || {
+            let mut state = on_a_made_up_model(vec![
+                prompt_started(2, "00:00.000", "go"),
+                turn_started(3, "00:00.010"),
+                reply(4, "00:04.000", "Done.", 5_000_000),
+                prompt_ended(5, "00:05.000"),
+            ]);
+            state.show_models(made_up_choices(), Some("claude"));
+            assert_eq!(state.due(), None, "there is no rewind to ask about");
+            assert_eq!(state.take_key(enter()), Some(Action::NewSession));
+            state
+        };
+        assert!(too_long().for_the_next_session().picked.is_some());
+
+        let mut state = too_long();
+        state.not_replaced("no room");
         assert_eq!(state.for_the_next_session().picked, None);
     }
 
@@ -7151,6 +7454,7 @@ mod tests {
         state.take_event(refused);
         let note = state.note.take().expect("the reason is shown");
         assert!(note.contains("no longer has the snapshots"), "{note}");
+        assert!(!note.contains("keeps its model"), "{note}");
         state.take_key(press(KeyCode::Esc));
         state.take_key(press(KeyCode::Esc));
         assert!(state.page.is_some());

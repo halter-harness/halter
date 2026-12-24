@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 
 use crate::local_models::{Asks, OnThisMachine};
-use crate::model_choices::{ModelChoice, Picked, is_one_model};
+use crate::model_choices::{ModelChoice, Picked, PickedFor, is_one_model};
 use crate::ui::gate_question::{SETTLE, settled};
 use crate::ui::item_lines::plain;
 use crate::ui::model_page::{Asked, Drawn};
@@ -13,7 +13,8 @@ use crate::ui::model_page::{Asked, Drawn};
 /// The question about one model, while it stands on the page.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Question {
-    profile: Profile,
+    /// What a yes goes on with, but for the server it is remembered for.
+    picked: Picked,
     runs_on: String,
     here: OnThisMachine,
     /// Since when it is in sight.
@@ -25,13 +26,17 @@ pub(super) struct Question {
 impl Question {
     /// The question that `choice` needs answered first in a session that goes by the profile `now`,
     /// or none when it needs none.
-    pub(super) fn about(choice: &ModelChoice, now: &Profile) -> Option<Question> {
+    pub(super) fn about(
+        choice: &ModelChoice,
+        now: &Profile,
+        counts: PickedFor,
+    ) -> Option<Question> {
         if is_one_model(&choice.profile.model, &now.model) {
             return None;
         }
         let here = choice.on_this_machine.clone()?;
         (here.asks != Asks::No).then(|| Question {
-            profile: choice.profile.clone(),
+            picked: choice.picked(counts),
             runs_on: choice.runs_on.clone(),
             here,
             shown_at: None,
@@ -58,8 +63,8 @@ impl Question {
             Asks::EachTime | Asks::No => None,
         };
         Asked::Use(Box::new(Picked {
-            profile: self.profile.clone(),
             agreed,
+            ..self.picked.clone()
         }))
     }
 
@@ -85,12 +90,12 @@ impl Question {
             "{who} Halter didn't start it and can't check it. It gets the whole conversation, with \
              the files and the command output in it."
         )];
-        let id = plain(&self.profile.model.id);
+        let id = plain(&self.picked.profile.model.id);
         match (self.here.leaves, self.here.program) {
             (Some(false), _) => {}
             (Some(true), program) => words.push(format!(
                 "{id} runs on {}'s servers, so the conversation leaves this machine. Halter asks \
-                 each time you change to such a model.",
+                 each time you change to such a model, and new sessions don't start with it.",
                 program.unwrap_or("another company")
             )),
             (None, _) => words.push(

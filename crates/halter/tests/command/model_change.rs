@@ -1,6 +1,7 @@
 //! A session on the screen that goes on with another model.
 
 use std::fs;
+use std::path::PathBuf;
 
 use halter_core::event::Entry;
 use serde_json::json;
@@ -8,13 +9,13 @@ use serde_json::json;
 use crate::mcp_servers::results;
 use crate::model_server::{ModelServer, Reply, text, tool_call};
 use crate::scratch::Scratch;
-use crate::screen::{Last, OnTerminal, wait_for_the_prompts_end};
+use crate::screen::{Last, OnTerminal, RETURN_PAUSE, wait_for_the_prompts_end};
 
 const OTHER_KEY: (&str, &str) = ("OTHER_API_KEY", "made-up-other-key");
 
 /// Makes `example-model-2` the model of new sessions, with a key of its own and `prices`.
 fn save_another_model(scratch: &Scratch, prices: bool) {
-    let path = scratch.path().join("profile.toml");
+    let path = own_profile(scratch);
     let profile = fs::read_to_string(&path).unwrap();
     let mut other = profile
         .replace("example-model-1", "example-model-2")
@@ -26,11 +27,38 @@ fn save_another_model(scratch: &Scratch, prices: bool) {
     fs::write(path, other).unwrap();
 }
 
-fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
-    let profile = scratch.path().join("profile.toml");
-    let mut all = vec!["--profile", profile.to_str().unwrap()];
-    all.extend_from_slice(flags);
-    let mut halter = OnTerminal::start_with_env(scratch, &all, env);
+/// The profile file in Halter's home folder.
+fn own_profile(scratch: &Scratch) -> PathBuf {
+    scratch.path().join("home/.halter/profile.toml")
+}
+
+/// Keeps a new price list with `claude-opus-5-5` in Halter's home folder, so picking that model
+/// downloads none.
+fn keep_a_price_list(scratch: &Scratch) {
+    let folder = scratch.path().join("home/.halter/prices");
+    fs::create_dir_all(&folder).unwrap();
+    let list = json!({"id": "anthropic", "models": {"claude-opus-5-5": {
+        "capabilities": {"tools": {"supported": true}, "reasoning": {"effort": ["high", "max"]}},
+        "limit": {"context": 200_000, "output": 32_000},
+        "cost": {"text": {"input": {"price": 3.0}, "output": {"price": 6.0}}},
+    }}});
+    fs::write(folder.join("anthropic.json"), list.to_string()).unwrap();
+}
+
+/// Keeps the conversation when the page asks, and waits for the change from one model to another.
+fn keep_the_conversation(halter: &mut OnTerminal, before: &str, after: &str) {
+    halter.written.wait_for_a_row("Keep the conversation");
+    // An answer that comes too soon doesn't count, so it is pressed until it does.
+    let changed = format!("You switched from {before} to {after}.");
+    halter.press_until_a_row("\r", &changed);
+}
+
+/// Starts Halter with the user's own profile file.
+pub(crate) fn start(scratch: &Scratch, flags: &[&str], env: &[(&str, &str)]) -> OnTerminal {
+    let own = own_profile(scratch);
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::copy(scratch.path().join("profile.toml"), own).unwrap();
+    let mut halter = OnTerminal::start_with_env(scratch, flags, env);
     halter.written.wait_for("Type what you want done");
     halter
 }
@@ -55,9 +83,7 @@ fn a_session_goes_on_with_the_picked_model_and_its_key_stays_hidden() {
     halter.written.wait_for_a_row("Choose a model");
     halter.written.wait_for_a_row("ANTHROPIC_API_KEY");
     halter.press("\u{1b}[B\r");
-    halter
-        .written
-        .wait_for_a_row("You switched from example-model-1 to example-model-2.");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
     halter.press("look at the keys\r");
     halter
         .written
@@ -155,7 +181,7 @@ fn a_model_server_on_this_machine_is_found_asked_about_and_remembered() {
     // A yes that comes too soon doesn't count, so it is pressed until it does.
     let kept = format!("\"{}\"", here.base_url);
     halter.press_until("y", || fs::read_to_string(&list).unwrap().contains(&kept));
-    halter.written.wait_for_a_row("Chosen with /model.");
+    halter.written.wait_for_a_row("│ example-here");
     halter.press("fix the dates\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
@@ -168,4 +194,160 @@ fn a_model_server_on_this_machine_is_found_asked_about_and_remembered() {
             .iter()
             .all(|request| request.authorization.is_none())
     );
+}
+
+#[test]
+fn the_picked_model_is_saved_for_new_sessions_unless_it_is_for_this_one_alone() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    save_another_model(&scratch, true);
+    let mut other = fs::read_to_string(own_profile(&scratch)).unwrap();
+    other.push_str("# My own note.\n");
+    fs::write(own_profile(&scratch), &other).unwrap();
+
+    halter.press("/model\r");
+    halter
+        .written
+        .wait_for_a_row("New ones use example-model-2.");
+    halter.press("\u{1b}[Bs");
+    keep_the_conversation(&mut halter, "example-model-1", "example-model-2");
+    assert_eq!(fs::read_to_string(own_profile(&scratch)).unwrap(), other);
+
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("and so do new ones.");
+    halter.press("\u{1b}[B\r");
+    keep_the_conversation(&mut halter, "example-model-2", "example-model-1");
+    let saved = fs::read_to_string(own_profile(&scratch)).unwrap();
+    let wanted = other
+        .replace("example-model-2", "example-model-1")
+        .replace(OTHER_KEY.0, "EXAMPLE_API_KEY");
+    assert_eq!(saved, wanted);
+
+    // The model in use can be made the one of new sessions too.
+    save_another_model(&scratch, true);
+    halter.press("/model\r");
+    halter
+        .written
+        .wait_for_a_row("New ones use example-model-2.");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("New sessions use example-model-1 too now.");
+    let saved = fs::read_to_string(own_profile(&scratch)).unwrap();
+    assert!(saved.contains("example-model-1"), "{saved}");
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("and so do new ones.");
+    halter.press("\r");
+    halter
+        .written
+        .wait_for_a_row("This session uses example-model-1 already, and so do new ones.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_session_started_with_a_profile_flag_saves_no_model() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    keep_a_price_list(&scratch);
+    let profile = scratch.path().join("profile.toml");
+    let before = fs::read_to_string(&profile).unwrap();
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let keys = [("ANTHROPIC_API_KEY", "made-up")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &keys);
+    halter.written.wait_for("Type what you want done");
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+
+    halter.press("/model claude-opus-5-5\r");
+    keep_the_conversation(&mut halter, "example-model-1", "claude-opus-5-5");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(&profile).unwrap(), before);
+    let home = scratch.path().join("home/.halter");
+    assert!(!home.join("profile.toml").exists());
+    assert!(!home.join("models.toml").exists());
+}
+
+#[test]
+fn the_last_prompt_is_taken_back_and_tried_again_on_the_picked_model() {
+    let server = ModelServer::start(vec![
+        tool_call("c1", "shell", &json!({"command": "echo new > made.txt"})),
+        text("The file is made."),
+        text("The file is made better."),
+    ]);
+    let scratch = Scratch::with_checkpoints(&server.base_url);
+    let made = scratch.workspace().join("made.txt");
+    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    halter.press("make a file\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    assert!(made.exists());
+    save_another_model(&scratch, true);
+
+    halter.press("/model example-model-2\r");
+    halter
+        .written
+        .wait_for_a_row("Undoes its 2 turns and its changes to 1 file.");
+    halter.press("\u{1b}[B");
+    halter.press_until("\r", || scratch.record().contains("rewind_started"));
+    halter
+        .written
+        .wait_for_a_row("You switched from example-model-1 to example-model-2.");
+    assert!(!made.exists());
+    // The prompt is back in the writing area, so the send key alone sends it. It counts once it
+    // was let go for a moment.
+    halter.press_every(RETURN_PAUSE, "\r", || {
+        scratch.record().matches("prompt_ended").count() == 2
+    });
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let again = &requests[2].body;
+    assert_eq!(again["model"], "example-model-2");
+    let messages = again["messages"].to_string();
+    assert!(messages.contains("make a file"), "{messages}");
+    assert!(!messages.contains("The file is made"), "{messages}");
+}
+
+#[test]
+fn a_new_session_that_changes_its_model_at_once_still_says_that_it_is_new() {
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let mut halter = start(&scratch, &[], &[OTHER_KEY]);
+    halter.press("fix the dates\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    halter.press("/new\r");
+    halter.written.wait_for_a_row("This is a new session.");
+    save_another_model(&scratch, true);
+
+    halter.press("/model example-model-2\r");
+
+    halter.written.wait_for_a_row("│ example-model-2");
+    halter.written.wait_for_a_row("This is a new session.");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+}
+
+#[test]
+fn a_session_started_with_a_model_flag_keeps_the_profile_file_as_it_is() {
+    let server = ModelServer::start(Vec::new());
+    let scratch = Scratch::on_disk(&server.base_url);
+    keep_a_price_list(&scratch);
+    let keys = [("ANTHROPIC_API_KEY", "made-up")];
+    let mut halter = start(&scratch, &["--model", "example-model-3"], &keys);
+    let before = fs::read_to_string(own_profile(&scratch)).unwrap();
+
+    halter.press("/model\r");
+    halter.written.wait_for_a_row("started with --model");
+    halter.press("/claude-opus-5-5\r");
+    halter.written.wait_for_a_row("│ claude-opus-5-5");
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    assert_eq!(fs::read_to_string(own_profile(&scratch)).unwrap(), before);
 }
