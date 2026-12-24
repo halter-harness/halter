@@ -10,7 +10,7 @@ pub mod serve_watch;
 pub(crate) mod settings;
 pub mod state;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -136,9 +136,21 @@ fn first_names(names: &[String]) -> String {
     }
 }
 
-/// Whether a write to `path` could change which settings and hooks Git reads. Letter case is no
-/// difference, as on a Mac's disk.
-pub(crate) fn could_be_git(path: &str) -> bool {
+/// Whether a write to `path`, taken from `workspace`, could change which settings and hooks Git
+/// reads. It can through a link too. Letter case is no difference, as on a Mac's disk.
+pub(crate) fn could_be_git(workspace: &Path, path: &str) -> bool {
+    let path = workspace.join(path);
+    let inside = path.strip_prefix(workspace).unwrap_or(&path);
+    // A file that isn't there yet can lie in a folder that a link leads to.
+    let real = [Some(path.as_path()), path.parent()]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|real| has_a_name_of_git(&real));
+    has_a_name_of_git(inside) || real
+}
+
+fn has_a_name_of_git(path: &Path) -> bool {
     const NAMES: [&str; 7] = [
         ".git",
         "commondir",
@@ -148,8 +160,10 @@ pub(crate) fn could_be_git(path: &str) -> bool {
         "hooks",
         "objects",
     ];
-    path.split('/')
-        .any(|part| NAMES.contains(&part.to_ascii_lowercase().as_str()))
+    path.iter().any(|part| {
+        let part = part.to_string_lossy().to_ascii_lowercase();
+        NAMES.contains(&part.as_str())
+    })
 }
 
 /// `name`, which a command chose, cut to a length and to characters that change nothing around it.
@@ -224,6 +238,25 @@ mod tests {
         assert!(text.ends_with("; 1 more repositories"), "{text}");
         let whole = listed(&vec![finding("lib", &names[..5]); 5]);
         assert!(!whole.contains("more"), "{whole}");
+    }
+
+    #[test]
+    fn a_path_is_told_by_the_names_that_git_gives_its_files() {
+        let workspace = Path::new("/no-such-folder/work");
+        for path in [
+            "lib/.git",
+            "lib/.GIT/config",
+            "x/HEAD",
+            "/no-such-folder/work/x/hooks/pre-commit",
+            "x/objects/a",
+            "x/commondir",
+            "config.worktree",
+        ] {
+            assert!(could_be_git(workspace, path), "{path}");
+        }
+        for path in ["src/main.rs", "config.toml", ".gitignore", "hooks.md"] {
+            assert!(!could_be_git(workspace, path), "{path}");
+        }
     }
 
     #[test]

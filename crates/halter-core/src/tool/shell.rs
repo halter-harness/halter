@@ -793,11 +793,14 @@ impl Shell {
     /// landing check without a reply.
     ///
     /// A shell that watches Git does so around the write of a file whose path has a name that Git
-    /// gives its own files, as around a command. An edit from which something was taken away is
+    /// gives its own files, or leads to one through a link, as around a command. An edit from which something was taken away is
     /// refused, with what and why.
     pub async fn edit(&self, request: &EditRequest, clock: &impl Clock) -> EditReply {
         let is_write = matches!(request.step, EditStep::Apply { .. });
-        if self.git_watch.is_none() || !is_write || !could_be_git(&request.input.path) {
+        if self.git_watch.is_none()
+            || !is_write
+            || !could_be_git(&request.workspace, &request.input.path)
+        {
             return self.edit_unwatched(request).await;
         }
         let before = match self.look_at_git(pending()).await {

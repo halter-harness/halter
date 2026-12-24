@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::folders::{FolderId, GitFolder, git_folders, is_git_name};
+use super::folders::{FolderId, GitFolder, git_folders, is_git_name, names_in};
 use super::settings::{Cleaned, without_new_programs};
 use super::{GitFinding, GitFindings, WatchedPlaces, plain_name};
 
@@ -227,14 +227,16 @@ impl Hooks {
         if let Ok(target) = fs::read_link(path) {
             return Hooks::Link(target.into_os_string());
         }
-        let Ok(entries) = fs::read_dir(path) else {
+        let Ok(entries) = names_in(path) else {
             return Hooks::None;
         };
         let mut files: Vec<_> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| !is_example(&entry.file_name()))
-            .filter(|entry| !entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .map(|entry| (entry.file_name(), FileState::of_hook(&entry.path())))
+            .into_iter()
+            .filter(|entry| !entry.is_folder && !is_example(&entry.name))
+            .map(|entry| {
+                let state = FileState::of_hook(&path.join(&entry.name));
+                (entry.name, state)
+            })
             .collect();
         files.sort_by(|(one, _), (other, _)| one.cmp(other));
         Hooks::Folder(files)

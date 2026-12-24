@@ -315,6 +315,20 @@ fn the_folder_with_the_settings_that_worktrees_share_is_found() {
 }
 
 #[test]
+fn a_projects_own_git_file_is_followed_when_a_command_points_it_elsewhere() {
+    let project = Project::new();
+    fs::remove_dir_all(project.path("work/.git")).unwrap();
+    project.repository("out-of-reach/main", PLANTED);
+    project.write("work/.git", "gitdir: ../out-of-reach/main\n");
+    let undone = project.undone(|| {
+        project.write("work/.git", "gitdir: planted\n");
+        project.repository("work/planted", PLANTED);
+    });
+    assert_eq!(undone, [found("planted", &["core.fsmonitor"])]);
+    assert_eq!(project.read("out-of-reach/main/config"), PLANTED);
+}
+
+#[test]
 fn a_git_link_to_a_folder_is_followed() {
     let project = Project::new();
     let undone = project.undone(|| {
@@ -387,7 +401,7 @@ fn a_folder_that_nobody_may_list_or_write_hides_nothing() {
         project.repository("work/a/lib/.git", PLANTED);
         project.write("work/a/lib/.git/hooks/pre-commit", "planted");
         for (folder, mode) in [
-            ("work/a/lib/.git/hooks", 0o555),
+            ("work/a/lib/.git/hooks", 0o111),
             ("work/a/lib/.git", 0o311),
             ("work/a/lib", 0o111),
             ("work/a", 0o111),

@@ -112,16 +112,27 @@ async fn a_repository_without_programs_is_left_alone_and_nothing_is_told() {
 
 #[tokio::test]
 async fn an_edit_cannot_plant_a_program_either() {
+    plants_nothing_by_an_edit_of("lib/.git/config").await;
+}
+
+#[tokio::test]
+async fn an_edit_cannot_plant_a_program_through_a_link() {
+    plants_nothing_by_an_edit_of("settings/config").await;
+}
+
+async fn plants_nothing_by_an_edit_of(path: &str) {
     let scratch = Scratch::new();
+    std::os::unix::fs::symlink("lib/.git", scratch.0.join("work/settings"))
+        .expect("the scratch folder is writable");
     let git = scratch.0.join("work/lib/.git");
-    fs::create_dir_all(git.join("objects")).unwrap();
-    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::create_dir_all(git.join("objects")).expect("the scratch folder is writable");
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("the folder is there");
     for folder in ["work/lib", "work/lib/.git"] {
         let open = fs::Permissions::from_mode(0o777);
-        fs::set_permissions(scratch.0.join(folder), open).unwrap();
+        fs::set_permissions(scratch.0.join(folder), open).expect("the test owns it");
     }
     let input = json!({
-        "path": "lib/.git/config",
+        "path": path,
         "old_text": "",
         "new_text": "[core]\n\tfsmonitor = ./planted\n",
     });
@@ -129,6 +140,6 @@ async fn an_edit_cannot_plant_a_program_either() {
     assert_eq!(called.status, ToolStatus::Failed, "{}", called.output);
     let told = undone(&["core.fsmonitor"]).for_the_user();
     assert!(called.output.contains(&told), "{}", called.output);
-    let config = fs::read_to_string(git.join("config")).unwrap();
+    let config = fs::read_to_string(git.join("config")).unwrap_or_default();
     assert!(!config.contains("planted"), "{config}");
 }

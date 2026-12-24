@@ -45,10 +45,10 @@ pub(crate) struct GitFolder {
 /// No link to a folder is followed, but for a `.git` that is one. A folder that can't be listed for
 /// want of permission is opened to its owner for the moment.
 pub(crate) fn git_folders(workspace: &Path, places: &WatchedPlaces) -> Vec<GitFolder> {
-    let own = fs::metadata(workspace.join(GIT_FOLDER)).ok();
+    let own = fs::symlink_metadata(workspace.join(GIT_FOLDER)).ok();
     let mut found = Found {
         places,
-        seen: own.iter().map(id_of).collect(),
+        seen: own.iter().filter(|own| own.is_dir()).map(id_of).collect(),
         folders: Vec::new(),
     };
     // Folder by folder down the tree, so that several threads share each depth.
@@ -129,7 +129,7 @@ impl Seen {
         }
         for entry in names {
             let is_git = is_git_name(&entry.name);
-            if is_git && folder == workspace {
+            if is_git && entry.is_folder && folder == workspace {
                 continue;
             }
             if entry.is_folder {
@@ -203,9 +203,10 @@ fn pointed_at(file: &Path, start: &str, folder: &Path) -> Option<PathBuf> {
     (!named.is_empty()).then(|| folder.join(OsString::from_vec(named)))
 }
 
-struct Entry {
-    name: OsString,
-    is_folder: bool,
+/// Something in a folder.
+pub(crate) struct Entry {
+    pub(crate) name: OsString,
+    pub(crate) is_folder: bool,
 }
 
 /// Whether Git could take a folder that holds `names` for a repository's own. It asks for more, and
@@ -219,7 +220,8 @@ fn looks_like_git_folder(names: &[Entry]) -> bool {
     holds("HEAD") && (holds("objects") || holds(COMMON_FOLDER_FILE))
 }
 
-fn names_in(folder: &Path) -> io::Result<Vec<Entry>> {
+/// What is in `folder`, also when its owner may only enter it.
+pub(crate) fn names_in(folder: &Path) -> io::Result<Vec<Entry>> {
     match list(folder) {
         // Git can enter a folder that nobody may list.
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
