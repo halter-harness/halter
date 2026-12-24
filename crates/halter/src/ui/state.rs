@@ -14,7 +14,7 @@ use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
 use halter_core::boundary::Boundary;
-use halter_core::changed_profile::profile_now;
+use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
@@ -223,6 +223,8 @@ enum ReplacedBy {
     ThisOneWithMore,
     /// This one, opened again to read its model's key.
     ThisOneWithItsKey,
+    /// This one, once its model has written notes for the model the user picked.
+    ThisOneOnceNotesAreWritten,
     /// This one, opened again with the model the user picked.
     ThisOneWithAnotherModel,
 }
@@ -235,6 +237,9 @@ impl ReplacedBy {
             ReplacedBy::EarlierSession => "Halter is opening that session.",
             ReplacedBy::ThisOneWithMore => "Halter is giving this session what you turned on.",
             ReplacedBy::ThisOneWithItsKey => "Halter is opening this session again.",
+            ReplacedBy::ThisOneOnceNotesAreWritten => {
+                "This model is writing notes for the next one. Press esc to stay with it."
+            }
             ReplacedBy::ThisOneWithAnotherModel => "Halter is changing the model.",
         }
     }
@@ -334,6 +339,8 @@ pub(crate) enum Action {
     UseNewKey,
     /// Close this session and open it again with the model of this profile.
     ChangeModel(Box<Picked>),
+    /// Have the model write notes for the change to this profile, which is about to come.
+    WriteNotesFor(Box<ChangedProfile>),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -586,6 +593,10 @@ pub(crate) struct State {
     tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
     replaced_by: Option<ReplacedBy>,
+    /// The model that the user picked, while the one of now writes its notes for it.
+    picked_once_notes_are_written: Option<Box<Picked>>,
+    /// Whether the model of now has been asked for its notes for the one that was picked.
+    has_notes_for_the_next: bool,
     // What the user turned on that the session gets once no page is open and nothing runs.
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
@@ -822,6 +833,8 @@ impl State {
             skills_switched: BTreeMap::new(),
             tools_given: BTreeMap::new(),
             replaced_by: None,
+            picked_once_notes_are_written: None,
+            has_notes_for_the_next: false,
             joining: BTreeSet::new(),
             picked: None,
             key_test: None,
@@ -943,6 +956,13 @@ impl State {
             Event::Changes(changes) => {
                 if let Some(Page::Changes(page)) = &mut self.page {
                     page.told(changes);
+                }
+            }
+            Event::NotesDone => {
+                if let Some(picked) = self.picked_once_notes_are_written.take() {
+                    self.replaced_by = None;
+                    self.has_notes_for_the_next = true;
+                    self.picked = Some(picked);
                 }
             }
             Event::RewindRefused { to, why } => {
@@ -1727,6 +1747,10 @@ impl State {
             if !passes_the_cut_off_bar(key.code, control) {
                 return self.key_in_cut_off_bar(key.code, control, ends_armed);
             }
+        }
+        if key.code == KeyCode::Esc && self.picked_once_notes_are_written.take().is_some() {
+            self.not_replaced("you stopped its notes for the next one.");
+            return Some(Action::Cancel);
         }
         if key.code == KeyCode::Esc && send_held {
             self.leave_out_awaited();
@@ -2804,6 +2828,11 @@ impl State {
             && self.waits_for_an_arrival().is_none()
     }
 
+    /// Whether the model writes notes for the one that takes over, which the user can stop.
+    pub(crate) fn waits_for_notes(&self) -> bool {
+        self.replaced_by == Some(ReplacedBy::ThisOneOnceNotesAreWritten)
+    }
+
     /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
     /// unless its settings may be old.
     fn start_new(&mut self) -> Option<Action> {
@@ -2936,6 +2965,14 @@ impl State {
                 return Some(Action::GiveMore(self.joining.clone()));
             }
             if let Some(picked) = self.picked.take() {
+                let has_notes = std::mem::take(&mut self.has_notes_for_the_next);
+                // Nothing may be sent to a model that is held.
+                if !has_notes && self.held.is_none() && picked.compacts(&self.lines).is_some() {
+                    self.wait_for(ReplacedBy::ThisOneOnceNotesAreWritten);
+                    let change = Box::new(picked.change());
+                    self.picked_once_notes_are_written = Some(picked);
+                    return Some(Action::WriteNotesFor(change));
+                }
                 self.wait_for(ReplacedBy::ThisOneWithAnotherModel);
                 return Some(Action::ChangeModel(picked));
             }
@@ -2993,7 +3030,9 @@ impl State {
                 "This session goes on without what you turned on in /settings"
             }
             Some(ReplacedBy::ThisOneWithItsKey) => "This session still can't go on",
-            Some(ReplacedBy::ThisOneWithAnotherModel) => "This session keeps its model",
+            Some(ReplacedBy::ThisOneOnceNotesAreWritten | ReplacedBy::ThisOneWithAnotherModel) => {
+                "This session keeps its model"
+            }
         };
         self.note = None;
         let said = format!("{failed}: {why}");
@@ -3962,7 +4001,8 @@ mod tests {
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
     use crate::ui::sample::{
-        changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
+        a_long_conversation, changed_to, delta, line, prompt_ended, prompt_started, reply,
+        session_started, turn_started,
     };
     use crate::ui::theme::DARK;
     use halter_core::model::Effort;
@@ -6837,6 +6877,7 @@ mod tests {
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }
@@ -7482,6 +7523,73 @@ mod tests {
             assert_eq!(state.screen_action, None);
             assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
         }
+    }
+
+    /// The model that is picked next, whose window holds 50,000 tokens.
+    fn with_a_small_window() -> Box<Picked> {
+        let mut picked = made_up_choices().used[2].picked(PickedFor::ThisSession);
+        picked.profile.model.window_tokens = Some(50_000);
+        picked.profile.compaction = None;
+        picked.window_tokens = Some(50_000);
+        Box::new(picked)
+    }
+
+    #[test]
+    fn a_model_that_sees_less_waits_for_the_notes_of_the_one_before() {
+        let mut state = on_a_made_up_model(a_long_conversation());
+        let picked = with_a_small_window();
+        state.go_on_with(picked.clone());
+        let asked = Some(Action::WriteNotesFor(Box::new(picked.change())));
+        assert_eq!(state.due(), asked);
+        assert_eq!(state.due(), None, "it was asked for already");
+        assert!(state.waits_for_notes());
+        state.set_text("go on");
+        assert_eq!(state.take_key(enter()), None);
+        let note = "This model is writing notes for the next one. Press esc to stay with it.";
+        assert_eq!(state.note.as_deref(), Some(note));
+
+        state.take_event(Event::NotesDone);
+        assert_eq!(state.due(), Some(Action::ChangeModel(picked)));
+        assert!(!state.waits_for_notes());
+        assert_eq!(written(&state), "go on");
+    }
+
+    #[test]
+    fn esc_while_the_notes_are_written_keeps_the_model() {
+        let mut state = on_a_made_up_model(a_long_conversation());
+        state.go_on_with(with_a_small_window());
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+        assert_eq!(state.take_key(press(KeyCode::Esc)), Some(Action::Cancel));
+        let said = "This session keeps its model: you stopped its notes for the next one.";
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == said),
+            "{:?}",
+            state.items.last()
+        );
+        state.take_event(Event::NotesDone);
+        assert_eq!(state.due(), None);
+        state.set_text("go on");
+        assert!(matches!(state.take_key(enter()), Some(Action::Send(_))));
+
+        // The next model that is picked waits for notes again.
+        state.take_event(prompt_started(14, "00:05.000", "go on"));
+        state.take_event(prompt_ended(15, "00:05.000"));
+        state.go_on_with(with_a_small_window());
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+    }
+
+    #[test]
+    fn no_notes_are_asked_of_a_model_that_nothing_may_be_sent_to() {
+        let mut state = on_a_made_up_model(a_long_conversation());
+        state.hold_prompts(Some(HeldPrompts::NoKey(MissingKey {
+            model: "deepseek-flash".to_owned(),
+            variable: "MADE_UP".to_owned(),
+            why: "MADE_UP is not set".to_owned(),
+            can_be_added: true,
+        })));
+        let picked = with_a_small_window();
+        state.go_on_with(picked.clone());
+        assert_eq!(state.due(), Some(Action::ChangeModel(picked)));
     }
 
     #[test]
