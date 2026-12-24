@@ -193,10 +193,7 @@ async fn a_program_that_always_starts_its_successor_ends_with_its_job() {
     });
     let lines = lines.await.unwrap();
 
-    let ended = within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
-    for ended in ended {
-        println!("job {}: {}", ended.job, ended.output.take_unseen().text);
-    }
+    within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
 
     nothing_holds_it(&lines);
 }
