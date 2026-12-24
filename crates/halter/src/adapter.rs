@@ -267,6 +267,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_model_whose_key_is_nowhere_opens_only_at_the_terminal() {
+        let profile = Profile::from_toml(
+            "schema_version = 1\n[model]\nprovider = \"openai-compatible\"\nid = \"example\"\n\
+             base_url = \"https://models.example/v1\"\napi_key_env = \"HALTER_MADE_UP_KEY\"\n",
+        );
+        let model = profile.unwrap().model;
+        let session = ForSession {
+            id: "made-up-session",
+            setting: SandboxSetting::Outside,
+            stored: None,
+        };
+        let nowhere = Adapter::for_a_person(&model, &session, &PersonAt::Nowhere);
+        assert!(nowhere.unwrap_err().contains("HALTER_MADE_UP_KEY"));
+        let here = Adapter::for_a_person(&model, &session, &PersonAt::Terminal).unwrap();
+        assert!(matches!(here.missing(), Some(HeldPrompts::NoKey(_))));
+    }
+
     #[tokio::test]
     async fn a_local_model_that_can_not_run_opens_only_at_the_terminal() {
         let profile = Profile::from_toml(&format!(
