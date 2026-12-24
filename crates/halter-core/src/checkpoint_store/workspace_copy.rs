@@ -10,16 +10,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::checkpoint_store::below_paths::{NewlyListed, list_group};
 use crate::checkpoint_store::changed_files::{
-    changed_note, hidden_as_listed, last_snapshot, objects_at_most, take_snapshot_of_changes,
+    ToSnapshot, changed_note, hidden_as_listed, last_snapshot, objects_at_most,
+    take_snapshot_of_changes,
 };
 use crate::checkpoint_store::fast_import::{Contents, NewSnapshot, OBJECTS_FOR_A_PACK, import};
 use crate::checkpoint_store::file_ledger::{FileLedger, FileLook};
 use crate::checkpoint_store::index_file::IndexFile;
+use crate::checkpoint_store::not_known::{NotKnown, lies_at_or_in};
 use crate::checkpoint_store::object_reader::ObjectReader;
 use crate::checkpoint_store::snapshot::{
     SnapshotProgress, StoredSnapshot, failure, last_id, program_reference,
 };
-use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote, lies_at_or_in};
+use crate::checkpoint_store::snapshot_note::{FileModes, SnapshotNote};
 use crate::checkpoint_store::sorting::{Coverage, SnapshotLimits, Sorted, sort_paths};
 use crate::checkpoint_store::store_folder::remove_leftovers;
 use crate::checkpoint_store::store_git::StoreGit;
@@ -169,7 +171,7 @@ impl WorkspaceCopy {
         reader: &mut ObjectReader<'_>,
     ) -> Result<Group, CheckpointFailure> {
         let mut nothing_stored = StoredTree::new(reader, EMPTY_TREE);
-        let folders = note.map(|note| note.not_known.clone());
+        let folders = note.map(|note| note.not_known.places().to_vec());
         let NewlyListed { listing, folders } =
             list_group(git, folders, &mut nothing_stored, self.enough)?;
         let mut hidden = self.coverage.hidden.clone();
@@ -184,7 +186,10 @@ impl WorkspaceCopy {
         hidden.sort();
         let is_hidden = |path: &WorkspacePath| lies_at_or_in(path, &hidden).is_some();
         let not_known = folders.into_iter().filter(|path| !is_hidden(path));
-        let not_known = not_known.collect();
+        let not_known: Vec<_> = not_known.collect();
+        // What was looked at early is known with the rest of its folder now.
+        let known = note.map_or(&[][..], |note| note.not_known.known());
+        let not_known = NotKnown::new(&not_known, known);
         let coverage = Coverage {
             limits: self.coverage.limits,
             hidden,
@@ -209,7 +214,7 @@ impl WorkspaceCopy {
             let note = before.note.clone().unwrap_or_else(|| SnapshotNote {
                 left_out: Vec::new(),
                 unnamed: 0,
-                not_known: Vec::new(),
+                not_known: NotKnown::default(),
                 modes: FileModes::from_most(stored.modes.iter().map(|(_, mode)| *mode)),
                 repository: None,
             });
@@ -289,7 +294,7 @@ fn remove_own_file(store: &StoreGit, id: &str) -> Result<(), CheckpointFailure> 
 }
 
 /// Takes a snapshot for the session `session` that holds the copy of the running program
-/// `program`, with what the workspace holds now at `paths` and below them, and makes it that copy.
+/// `program`, with what the workspace holds now at the `paths` it looks at, and makes it that copy.
 /// Returns its id.
 ///
 /// `progress` hears how far it is when many files changed.
@@ -302,7 +307,7 @@ fn remove_own_file(store: &StoreGit, id: &str) -> Result<(), CheckpointFailure> 
 pub fn take_snapshot_on_copy(
     git: &WorkspaceGit,
     (session, program): (&str, &str),
-    paths: &[WorkspacePath],
+    paths: &ToSnapshot,
     coverage: &Coverage,
     now: Timestamp,
     progress: &mut dyn FnMut(SnapshotProgress),
@@ -337,7 +342,7 @@ fn set_reference(place: &Path, id: &str) -> io::Result<()> {
 struct Group {
     sorted: Sorted,
     /// The folders that are still to be looked at after it.
-    not_known: Vec<WorkspacePath>,
+    not_known: NotKnown,
 }
 
 /// The copy before one more group.
