@@ -29,7 +29,7 @@ async fn halter_hears_of_a_process_that_goes_on_in_a_pause_after_another_one_was
     within_3_seconds(running.jobs.pause()).await.unwrap();
 
     assert_eq!(within_3_seconds(running.jobs.moved()).await, 1);
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]

@@ -98,7 +98,7 @@ async fn everything_in_every_job_stands_still_during_a_pause_and_goes_on_after_i
         assert_eq!(running.jobs.paused().count(), 0);
         running.all_grow(&files).await;
     }
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]
@@ -112,7 +112,7 @@ async fn a_process_that_had_stopped_before_a_pause_stays_stopped_after_it() {
     running.jobs.go_on();
     running.all_grow(&["other"]).await;
     running.none_grows(&["stopped"]);
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]

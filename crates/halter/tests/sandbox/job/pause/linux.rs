@@ -60,7 +60,7 @@ async fn stands_still_in_each_pause(running: &mut Running, file: &str) {
         running.jobs.go_on();
         running.all_grow(&[file]).await;
     }
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]
@@ -105,7 +105,7 @@ async fn a_job_that_blinds_the_program_that_pauses_it_is_not_taken_for_paused() 
     let obstacle = Obstacle::TooSlow;
     assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
     running.all_grow(&["other"]).await;
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 /// Perl code after which the kernel kills the process as soon as somebody writes to the named pipe
@@ -156,7 +156,7 @@ async fn halter_hears_of_a_process_that_is_killed_in_a_pause_and_nothing_else_mo
         job = running.jobs.moved() => panic!("job {job} did not move again"),
         () = ready(()) => {}
     }
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]
@@ -204,7 +204,7 @@ async fn can_not_be_held(running: &mut Running, file: &str) {
     let obstacle = Obstacle::CannotBeHeld;
     assert_eq!(paused, Err(NotPaused { job: 1, obstacle }));
     running.all_grow(&[file]).await;
-    within_3_seconds(running.jobs.close()).await;
+    within_3_seconds(running.jobs.stop_all(JobEnding::SessionClosed)).await;
 }
 
 #[tokio::test]

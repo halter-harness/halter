@@ -3852,6 +3852,7 @@ mod tests {
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
     use halter_core::rewind::RewindRefused;
+    use halter_core::rewind_plan::Include;
     use ratatui::crossterm::event::KeyEventState;
     use serde_json::json;
 
@@ -6941,7 +6942,10 @@ mod tests {
     const TO_PROMPT_2: RewindTo = RewindTo {
         target: 8,
         kind: RewindKind::FilesAndConversation,
-        include_interrupted: false,
+        include: Include {
+            interrupted: false,
+            job_changes: false,
+        },
     };
 
     /// A session with two prompts that ended, with the rewind page open on the newest place.
@@ -8078,7 +8082,10 @@ mod tests {
         state.take_event(would(left_by_a_cut_off_command()));
 
         let with = RewindTo {
-            include_interrupted: true,
+            include: Include {
+                interrupted: true,
+                job_changes: false,
+            },
             ..TO_PROMPT_2
         };
         let i = press(KeyCode::Char('i'));
@@ -8103,6 +8110,7 @@ mod tests {
     #[test]
     fn d_reads_what_changes_in_each_file_and_then_shows_it() {
         let file = RestoredPath {
+            beside_jobs: Vec::new(),
             path: "src/dates.py".to_owned(),
             action: RestoreAction::ContentsPutBack,
         };

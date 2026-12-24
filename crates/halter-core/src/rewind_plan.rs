@@ -3,7 +3,8 @@
 //!
 //! A rewind takes back what Halter's calls changed after its target and nothing else. The
 //! snapshots around each call tell the two apart: what differs across a call is the call's, and
-//! what differs between two calls is someone else's.
+//! what differs between two calls is someone else's. While a background job ran, a change between
+//! two calls may be the job's or anyone else's, so it is put back only when that is asked for.
 
 mod disk_history;
 pub(crate) mod not_covered;
@@ -34,8 +35,17 @@ pub struct RewindRequest<'a> {
     pub target: u64,
     /// The snapshot of the workspace as it is now.
     pub now: &'a str,
-    /// Whether to put back what changed while a command was cut off as well.
-    pub include_interrupted: bool,
+    /// Which changes to put back that may not be the session's.
+    pub include: Include,
+}
+
+/// Which changes a rewind puts back besides those that are the session's for certain.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Include {
+    /// What changed while a command was cut off.
+    pub interrupted: bool,
+    /// What changed between two calls while a background job ran.
+    pub job_changes: bool,
 }
 
 /// What a rewind will do to the files, and what it will not.
@@ -69,6 +79,8 @@ pub struct PathToRestore {
     /// Paths that have to stay and that the disk may take for this one, when it is to be
     /// removed.
     pub stays: Vec<WorkspacePath>,
+    /// The background jobs that ran while it changed, by number.
+    pub beside_jobs: Vec<u32>,
 }
 
 impl PathToRestore {
@@ -81,6 +93,7 @@ impl PathToRestore {
                 (None, Some(_)) => RestoreAction::BroughtBack,
                 (Some(_), Some(_)) => RestoreAction::ContentsPutBack,
             },
+            beside_jobs: self.beside_jobs.clone(),
         }
     }
 }
@@ -111,6 +124,8 @@ pub enum Stored {
 /// - A path the session changed is left alone, with the reason, when anyone else changed it
 ///   too, when a snapshot on the way does not cover it, and when it changed while a command was
 ///   cut off, unless the request includes those.
+/// - A path that changed between two calls while a background job of the session ran is left alone
+///   too, unless the request includes those. Then it counts as one that the session changed.
 /// - A path that only others changed is in neither list.
 ///
 /// What another session changed can be unknown, since its call was cut off or a snapshot of it is
@@ -126,7 +141,7 @@ pub async fn plan_rewind(
 ) -> Result<RewindPlan, FilesUntouched> {
     let history = DiskHistory::since(request.lines, request.target, request.now);
     let changes = compare_all(&history, others, jobs, clock).await?;
-    let mut plan = sort_out(&history, others, &changes, request.include_interrupted);
+    let mut plan = sort_out(&history, others, &changes, request.include);
 
     let removed: Vec<WorkspacePath> = plan
         .restore
@@ -180,6 +195,9 @@ pub(crate) struct ChangedBySession {
     /// The paths that the session's last snapshot holds other than its first one after the
     /// line, sorted by path. Someone else may have changed them too.
     pub(crate) paths: Vec<WorkspacePath>,
+    /// Those that changed between two calls while a background job ran, so a job or anyone else
+    /// changed them, sorted by path. None of them is in `paths`.
+    pub(crate) beside_jobs: Vec<WorkspacePath>,
     /// How many calls ran without a snapshot on both sides, so their changes are not in `paths`.
     pub(crate) calls_without_checkpoint: u32,
     /// What the snapshots don't cover. The folders outside the workspace are not in it.
@@ -202,18 +220,27 @@ pub(crate) async fn changed_by_session(
         disk_history::latest_snapshot(lines, target).ok_or(FilesUntouched::SnapshotGone)?;
     let history = DiskHistory::since(lines, target, latest);
     let changes = compare_all(&history, &[], jobs, clock).await?;
-    let plan = sort_out(&history, &[], &changes, true);
+    let include = Include {
+        interrupted: true,
+        job_changes: false,
+    };
+    let mut plan = sort_out(&history, &[], &changes, include);
+    let beside = plan.left_alone.extract_if(.., |(_, reason)| {
+        matches!(reason, LeftAloneReason::ChangedBesideJobs { .. })
+    });
+    let beside_jobs: Vec<WorkspacePath> = beside.map(|(path, _)| path).collect();
     let put_back = plan.restore.into_iter().map(|path| path.path);
     let left = plan.left_alone.into_iter().map(|(path, _)| path);
     let mut paths: Vec<WorkspacePath> = put_back.chain(left).collect();
     paths.sort();
-    let told = paths.iter().collect();
+    let told = paths.iter().chain(&beside_jobs).collect();
     // The paths are worth telling without what the snapshots don't cover.
     let not_covered = not_covered_between(&history.overall, &told, jobs, clock).await;
     let not_covered_unread = not_covered.is_err();
     let (not_tracked, repository) = not_covered.unwrap_or_default();
     Ok(ChangedBySession {
         paths,
+        beside_jobs,
         not_tracked,
         repository,
         not_covered_unread,
@@ -270,8 +297,8 @@ fn own_pairs(history: &DiskHistory) -> impl Iterator<Item = &SnapshotPair> {
         .filter(|pair| pair.before != pair.after)
 }
 
-/// The calls of other sessions that ran while one of the session's own ran. What any other call
-/// changed lies in a stretch that is someone else's anyway.
+/// The calls of other sessions that ran while one of the session's own calls or jobs ran. What any
+/// other call changed lies in a stretch that is someone else's anyway.
 fn calls_beside<'a>(
     history: &DiskHistory,
     others: &'a [OtherCall],
@@ -280,7 +307,7 @@ fn calls_beside<'a>(
         .stretches
         .iter()
         .filter_map(|stretch| match stretch.whose {
-            Whose::Session(span) | Whose::CutOff(span) => Some(span),
+            Whose::Session(span) | Whose::CutOff(span) | Whose::BesideJobs(span) => Some(span),
             Whose::Others => None,
         })
         .collect();
@@ -296,6 +323,10 @@ struct PathStory {
     by_session: bool,
     /// It changed while a call or a rewind was cut off.
     cut_off: bool,
+    /// It changed between two calls while a background job ran.
+    by_a_job_or_others: bool,
+    /// The jobs that ran while it changed, in a call or between two.
+    beside_jobs: BTreeSet<u32>,
     /// Why it stays as it is whatever the session did to it.
     stays: Option<LeftAloneReason>,
     /// Its permission bits just before the session first changed it.
@@ -345,7 +376,7 @@ fn sort_out(
     history: &DiskHistory,
     others: &[OtherCall],
     changes: &Changes,
-    include_interrupted: bool,
+    include: Include,
 ) -> RewindPlan {
     let mut stories = stories(history, others, changes);
     let overall = changed_in(changes, &history.overall);
@@ -356,13 +387,21 @@ fn sort_out(
     for change in overall {
         let Some(mut story) = stories
             .remove(&change.path)
-            .filter(|story| story.by_session || story.cut_off)
+            .filter(|story| story.by_session || story.cut_off || story.by_a_job_or_others)
         else {
             continue;
         };
-        let cut_off = story.cut_off && !include_interrupted;
-        let stays = story.stays.take();
-        let stays = stays.or(cut_off.then_some(LeftAloneReason::CutOff));
+        let beside_jobs: Vec<u32> = std::mem::take(&mut story.beside_jobs).into_iter().collect();
+        let stays = if let Some(reason) = story.stays.take() {
+            Some(reason)
+        } else if story.cut_off && !include.interrupted {
+            Some(LeftAloneReason::CutOff)
+        } else if story.by_a_job_or_others && !include.job_changes {
+            let jobs = beside_jobs.clone();
+            Some(LeftAloneReason::ChangedBesideJobs { jobs })
+        } else {
+            None
+        };
         let path = change.path.clone();
         match (stays, stored(&change.before), stored(&change.after)) {
             (None, Ok(mut then), Ok(now)) => {
@@ -374,6 +413,7 @@ fn sort_out(
                     now,
                     then,
                     stays: Vec::new(),
+                    beside_jobs,
                 });
             }
             (Some(reason), Ok(_), Ok(_)) => plan.left_alone.push((path, reason)),
@@ -396,11 +436,14 @@ fn stories<'a>(
     let mut stories: HashMap<&WorkspacePath, PathStory> = HashMap::new();
     for stretch in &history.stretches {
         let beside = match stretch.whose {
-            Whose::Session(span) | Whose::CutOff(span) => unknown_beside(span, others, changes),
+            Whose::Session(span) | Whose::CutOff(span) | Whose::BesideJobs(span) => {
+                unknown_beside(span, others, changes)
+            }
             Whose::Others => Unknown::default(),
         };
         for change in changed_in(changes, &stretch.between) {
             let story = stories.entry(&change.path).or_default();
+            story.beside_jobs.extend(&stretch.jobs);
             story.cut_off |= beside.cut_off;
             if let Some(session_id) = &beside.session_id {
                 story.stays.get_or_insert(LeftAloneReason::OtherSession {
@@ -414,6 +457,10 @@ fn stories<'a>(
                 }
                 Whose::CutOff(_) => {
                     story.cut_off = true;
+                    story.follow_mode(change);
+                }
+                Whose::BesideJobs(_) => {
+                    story.by_a_job_or_others = true;
                     story.follow_mode(change);
                 }
                 Whose::Others => {
@@ -517,6 +564,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::rewind_plan::disk_history::RunEnd;
 
     /// What a made-up snapshot holds: contents by path, with `?` for a path it does not cover.
     /// Permission bits other than 0644 come after the contents, as in `1 600`.
@@ -534,6 +582,14 @@ mod tests {
         Rewind(u64, &'static str, &'static str),
         CutOffRewind(u64, &'static str, &'static str),
         RewindOfTheConversation(u64),
+        /// A job starts, with the snapshot before it.
+        JobStarts(u32, Option<&'static str>),
+        /// A job ends, with the snapshot after it.
+        JobEnds(u32, Option<&'static str>),
+        /// A job turns out not to have started.
+        JobFailsToStart(u32),
+        /// A process that takes the session over writes that a job was cut off.
+        JobWasCutOff(u32, Option<&'static str>),
     }
 
     const RECEIPT: &str = r#"{"restored": [], "more_restored": 0, "left_alone": [],
@@ -569,6 +625,28 @@ mod tests {
         };
         let both = "files_and_conversation";
         let prompt = json!({"type": "prompt_started", "prompt": 1, "text": "Go"});
+        let resumed = json!({"type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
+            "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
+            "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null}});
+        let mut job_call = started(None);
+        job_call["name"] = json!("job");
+        job_call["cannot_write_workspace"] = json!(true);
+        let named = |mut line: Value, name: &str, snapshot: Option<&str>| {
+            if let Some(snapshot) = snapshot {
+                line[name] = json!(snapshot);
+            }
+            line
+        };
+        let job_started = |job: u32, before: Option<&str>| {
+            let line = json!({"type": "job_started", "job": job, "call_id": "c",
+                "command": "make", "ports": [], "output_file": "outputs/job.txt"});
+            named(line, "workspace_before", before)
+        };
+        let job_ended = |job: u32, ending: &str, after: Option<&str>| {
+            let line = json!({"type": "job_ended", "job": job, "ending": ending,
+                "ran_ms": 1, "output_bytes": 0});
+            named(line, "workspace_after", after)
+        };
         let entries = did.iter().flat_map(|did| match *did {
             Did::Call(before, after) => [started(Some(before)), finished(Some(after), false)],
             Did::CutOffCall(before, after) => [started(Some(before)), finished(Some(after), true)],
@@ -596,6 +674,14 @@ mod tests {
             Did::RewindOfTheConversation(target) => {
                 rewind(target, "conversation", None, None, false)
             }
+            Did::JobStarts(job, before) => [job_call.clone(), job_started(job, before)],
+            Did::JobEnds(job, after) => [prompt.clone(), job_ended(job, "stopped_by_model", after)],
+            Did::JobFailsToStart(job) => {
+                let mut ended = job_ended(job, "failed_to_start", None);
+                ended["reason"] = json!("no bash");
+                [prompt.clone(), ended]
+            }
+            Did::JobWasCutOff(job, after) => [resumed.clone(), job_ended(job, "cut_off", after)],
         });
         let lines = std::iter::once(prompt.clone()).chain(entries).zip(0..);
         lines
@@ -649,7 +735,7 @@ mod tests {
         disk: &'static [(&'static str, Files)],
         did: Vec<Did>,
         target: u64,
-        include_interrupted: bool,
+        include: Include,
         others: Vec<OtherCall>,
     }
 
@@ -659,7 +745,7 @@ mod tests {
                 disk,
                 did,
                 target: 0,
-                include_interrupted: false,
+                include: Include::default(),
                 others: Vec::new(),
             }
         }
@@ -680,7 +766,7 @@ mod tests {
                     (pair, changed)
                 })
                 .collect();
-            sort_out(&history, &self.others, &changes, self.include_interrupted)
+            sort_out(&history, &self.others, &changes, self.include)
         }
     }
 
@@ -865,7 +951,7 @@ mod tests {
             let plan = story.plan("c");
             assert_eq!(restored(&plan), [put_back("y", "3", "1")]);
             assert_eq!(left_alone(&plan), [left("x", LeftAloneReason::CutOff)]);
-            story.include_interrupted = true;
+            story.include.interrupted = true;
             let plan = story.plan("c");
             let both = [put_back("x", "2", "1"), put_back("y", "3", "1")];
             assert_eq!(restored(&plan), both);
@@ -942,6 +1028,243 @@ mod tests {
         assert_eq!(DiskHistory::since(running, 0, "a").unfinished, None);
     }
 
+    /// Four snapshots in which one more path has changed each time.
+    const ONE_MORE_EACH_TIME: &[(&str, Files)] = &[
+        ("a", &[("x", "1"), ("y", "1"), ("z", "1")]),
+        ("b", &[("x", "2"), ("y", "1"), ("z", "1")]),
+        ("c", &[("x", "2"), ("y", "2"), ("z", "1")]),
+        ("d", &[("x", "2"), ("y", "2"), ("z", "2")]),
+    ];
+
+    fn beside(jobs: &[u32]) -> LeftAloneReason {
+        LeftAloneReason::ChangedBesideJobs {
+            jobs: jobs.to_vec(),
+        }
+    }
+
+    /// The jobs that ran while each path changed that the plan puts back.
+    fn restored_beside(plan: &RewindPlan) -> Vec<(String, Vec<u32>)> {
+        let paths = plan.restore.iter().map(PathToRestore::put_back);
+        paths.map(|path| (path.path, path.beside_jobs)).collect()
+    }
+
+    #[test]
+    fn what_changed_between_calls_while_a_job_ran_goes_back_only_when_asked() {
+        // x changes before the call, y in it and z after it.
+        let mut story = Story::new(
+            ONE_MORE_EACH_TIME,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::Call("b", "c"),
+                Did::JobEnds(1, Some("d")),
+            ],
+        );
+        let plan = story.plan("d");
+        assert_eq!(restored(&plan), [put_back("y", "2", "1")]);
+        assert_eq!(restored_beside(&plan), [("y".to_owned(), vec![1])]);
+        let both = [left("x", beside(&[1])), left("z", beside(&[1]))];
+        assert_eq!(left_alone(&plan), both);
+
+        story.include.job_changes = true;
+        let plan = story.plan("d");
+        let all = ["x", "y", "z"].map(|path| put_back(path, "2", "1"));
+        assert_eq!(restored(&plan), all);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn what_changed_when_no_job_ran_is_still_someone_elses() {
+        // x changes before the job, y while it runs and z after it.
+        let mut story = Story::new(
+            ONE_MORE_EACH_TIME,
+            vec![
+                Did::Call("a", "a"),
+                Did::JobStarts(1, Some("b")),
+                Did::JobEnds(1, Some("c")),
+                Did::Call("d", "d"),
+            ],
+        );
+        story.include.job_changes = true;
+        let plan = story.plan("d");
+        assert_eq!(restored(&plan), [put_back("y", "2", "1")]);
+        // Nobody else's changes are named, since the session never touched those paths.
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn a_job_with_no_snapshot_on_one_side_takes_no_blame_for_what_came_before_or_after_it() {
+        for did in [
+            vec![Did::JobStarts(1, Some("a")), Did::JobEnds(1, None)],
+            vec![Did::JobStarts(1, None), Did::JobEnds(1, Some("b"))],
+            vec![Did::JobStarts(1, Some("a")), Did::JobFailsToStart(1)],
+        ] {
+            let did: Vec<Did> = std::iter::once(Did::Call("a", "a")).chain(did).collect();
+            let mut story = Story::new(ONE_MORE_EACH_TIME, did);
+            story.include.job_changes = true;
+            let plan = story.plan("b");
+            assert_eq!((restored(&plan), left_alone(&plan)), (vec![], vec![]));
+        }
+    }
+
+    #[test]
+    fn every_job_that_ran_at_some_moment_of_a_change_is_named() {
+        let story = Story::new(
+            ONE_MORE_EACH_TIME,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::JobStarts(2, Some("b")),
+                Did::JobEnds(1, Some("c")),
+            ],
+        );
+        let plan = story.plan("d");
+        assert_eq!(
+            left_alone(&plan),
+            [
+                left("x", beside(&[1])),
+                left("y", beside(&[1, 2])),
+                left("z", beside(&[2])),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_job_that_was_running_at_the_target_counts_too() {
+        let mut story = Story::new(
+            ONE_MORE_EACH_TIME,
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::Call("a", "b"),
+                Did::Call("c", "d"),
+            ],
+        );
+        story.target = 4;
+        let plan = story.plan("d");
+        assert_eq!(restored(&plan), [put_back("z", "2", "1")]);
+        assert_eq!(restored_beside(&plan), [("z".to_owned(), vec![1])]);
+        // Nothing before the call has a snapshot after the target.
+        assert_eq!(left_alone(&plan), []);
+        story.target = 2;
+        let plan = story.plan("d");
+        assert_eq!(left_alone(&plan), [left("y", beside(&[1]))]);
+    }
+
+    #[test]
+    fn the_snapshot_of_a_job_that_ends_in_a_call_splits_nothing() {
+        let mut lines = record(&[
+            Did::JobStarts(1, Some("a")),
+            Did::Call("b", "d"),
+            Did::JobEnds(1, Some("c")),
+        ]);
+        // The job's end comes just before the line that ends the call.
+        let ended = lines.remove(6);
+        lines.insert(4, ended);
+        for (line, seq) in lines.iter_mut().zip(0..) {
+            line.seq = seq;
+        }
+        let history = DiskHistory::since(&lines, 0, "d");
+        let pairs = history.stretches.iter().map(|stretch| {
+            let SnapshotPair { before, after } = &stretch.between;
+            (before.as_str(), after.as_str(), stretch.jobs.clone())
+        });
+        assert_eq!(
+            pairs.collect::<Vec<_>>(),
+            [("a", "b", vec![1]), ("b", "d", vec![1]), ("d", "d", vec![])]
+        );
+        assert_eq!(history.job_runs[0].after.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_change_beside_a_job_and_a_cut_off_call_needs_both_to_be_included() {
+        let mut story = Story::new(
+            &[
+                ("a", &[("x", "1")]),
+                ("b", &[("x", "2")]),
+                ("c", &[("x", "3")]),
+            ],
+            vec![
+                Did::JobStarts(1, Some("a")),
+                Did::CutOffCall("b", "c"),
+                Did::JobEnds(1, Some("c")),
+            ],
+        );
+        assert_eq!(
+            left_alone(&story.plan("c")),
+            [left("x", LeftAloneReason::CutOff)]
+        );
+        story.include.interrupted = true;
+        assert_eq!(left_alone(&story.plan("c")), [left("x", beside(&[1]))]);
+        story.include.job_changes = true;
+        assert_eq!(restored(&story.plan("c")), [put_back("x", "3", "1")]);
+    }
+
+    #[test]
+    fn another_session_beside_a_job_holds_its_files_back() {
+        let other = OtherCall {
+            session_id: "other".to_owned(),
+            changed: OtherChanges::Between(SnapshotPair {
+                before: "a".to_owned(),
+                after: "b".to_owned(),
+            }),
+            span: Span {
+                began: at(3),
+                began_by: at(3),
+                ended: at(3),
+            },
+        };
+        let mut story = Story::new(
+            ONE_MORE_EACH_TIME,
+            vec![Did::JobStarts(1, Some("a")), Did::JobEnds(1, Some("c"))],
+        );
+        story.include.job_changes = true;
+        story.others = vec![other];
+        let plan = story.plan("c");
+        assert_eq!(restored(&plan), [put_back("y", "2", "1")]);
+        let session_id = "other".to_owned();
+        assert_eq!(
+            left_alone(&plan),
+            [left("x", LeftAloneReason::OtherSession { session_id })]
+        );
+    }
+
+    #[test]
+    fn a_job_runs_until_its_end_or_until_its_process_is_gone() {
+        let runs = |did: &[Did]| {
+            let history = DiskHistory::since(&record(did), 0, "z");
+            let runs = history.job_runs.into_iter();
+            runs.map(|run| (run.before, run.after, run.span.ended, run.end))
+                .collect::<Vec<_>>()
+        };
+        let id = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            runs(&[Did::JobStarts(1, Some("a")), Did::JobEnds(1, Some("b"))]),
+            [(id("a"), id("b"), at(4), RunEnd::Seen)]
+        );
+        assert_eq!(
+            runs(&[Did::JobStarts(1, Some("a")), Did::CallThatCannotWrite]),
+            [(id("a"), None, at(4), RunEnd::NotSeen)]
+        );
+        // The line before the one of the process that took over is the last sign of it.
+        assert_eq!(
+            runs(&[
+                Did::JobStarts(1, None),
+                Did::CallThatCannotWrite,
+                Did::JobWasCutOff(1, Some("b"))
+            ]),
+            [(None, id("b"), at(4), RunEnd::CutOff)]
+        );
+        assert_eq!(
+            runs(&[Did::JobStarts(1, None), Did::JobFailsToStart(1)]),
+            []
+        );
+    }
+
+    #[test]
+    fn a_job_names_the_latest_snapshot() {
+        let lines = record(&[Did::JobStarts(1, Some("a")), Did::JobEnds(1, Some("b"))]);
+        assert_eq!(disk_history::latest_snapshot(&lines, 0), Some("b"));
+        assert_eq!(disk_history::latest_snapshot(&lines[..3], 0), Some("a"));
+    }
+
     #[test]
     fn a_path_that_moved_in_or_out_of_coverage_is_left_alone() {
         let story = Story::new(
@@ -991,7 +1314,7 @@ mod tests {
         };
         let history = DiskHistory::since(&record(&[Did::Call("a", "b")]), 0, "b");
         let changes = Changes::from([(pair, vec![gone])]);
-        let plan = sort_out(&history, &[], &changes, false);
+        let plan = sort_out(&history, &[], &changes, Include::default());
         assert_eq!(plan.restore, []);
         assert_eq!(
             left_alone(&plan),
@@ -1047,7 +1370,7 @@ mod tests {
         let plan = |changed: &OtherChanges, include_interrupted| {
             // The first call ran from after line 0 to line 2 and the second from there to line 4.
             let mut story = Story::new(disk, vec![Did::Call("a", "b"), Did::Call("b", "c")]);
-            story.include_interrupted = include_interrupted;
+            story.include.interrupted = include_interrupted;
             story.others.push(OtherCall {
                 session_id: "s-2".to_owned(),
                 changed: changed.clone(),
@@ -1081,7 +1404,7 @@ mod tests {
         let plan = story.plan("now");
         assert_eq!(left_alone(&plan), [left("x", LeftAloneReason::CutOff)]);
         assert_eq!(plan.calls_without_checkpoint, 0);
-        story.include_interrupted = true;
+        story.include.interrupted = true;
         assert_eq!(restored(&story.plan("now")), [put_back("x", "2", "1")]);
     }
 

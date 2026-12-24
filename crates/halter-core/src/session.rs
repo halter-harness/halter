@@ -55,6 +55,7 @@ use crate::gate_environment::GateEnvironment;
 use crate::grant::{Grants, Mask};
 use crate::grant_use::GrantUse;
 use crate::hook::Hook;
+use crate::job_ending::JobEnding;
 use crate::job_texts::{NO_LIMIT_LINE, on_a_new_line};
 use crate::limits::{Limits, Used};
 use crate::manifest::{BuildInfo, Manifest, ManifestError, Mode, ProfileDefaults, PromptFacts};
@@ -921,6 +922,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         &parts.clock,
         events.clone(),
     );
+    let snapshots = checkpoints.snapshots().cloned();
     let session = Session {
         checkpoints,
         previewed: None,
@@ -951,6 +953,7 @@ pub(crate) fn session_and_client<C: Clock + Clone + 'static, M: ModelClient>(
         inbox: Inbox {
             jobs: SessionJobs::new(
                 parts.sandbox.filter(|_| parts.offers_jobs),
+                snapshots,
                 parts.workspace.clone(),
                 outputs,
                 parts.clock.clone(),
@@ -1271,19 +1274,53 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         }
     }
 
-    /// Stops every job of a session that `ended` so, and writes how each one ended. The session's own
-    /// failure counts before one to write these lines.
+    /// Stops every job of a session that `ended` so, and writes how each one ended, with a snapshot
+    /// after them unless the session failed. Its own failure counts before one to write these lines.
     pub(crate) async fn close_jobs<T>(
         &mut self,
         ended: Result<T, SessionError>,
     ) -> Result<T, SessionError> {
-        let lines = self.inbox.jobs.close().await;
-        for line in lines {
-            if let Err(error) = self.write(line).await {
-                return ended.and(Err(error));
+        let limit = ended.is_ok().then_some(SNAPSHOT_GRACE);
+        let stopped = self.stop_all_jobs(JobEnding::SessionClosed, limit).await;
+        ended.and_then(|value| stopped.map(|_| value))
+    }
+
+    /// Stops every job, to count as ended as `ending`, and writes how each one ended. One snapshot
+    /// is taken after all of them, unless it is not ready in `limit` or there is no limit. Returns
+    /// it, or why it failed, which gets its line. It is none when nothing ran or none was taken.
+    async fn stop_all_jobs(
+        &mut self,
+        ending: JobEnding,
+        limit: Option<Duration>,
+    ) -> Result<Option<Result<String, CheckpointFailure>>, SessionError> {
+        let ended = self.inbox.jobs.stop_all(ending).await;
+        let any_ran = ended.iter().any(|ended| ended.ran.is_some());
+        let taken = match limit.filter(|_| any_ran) {
+            None => None,
+            Some(limit) => {
+                let taking = in_time(self.checkpoints.take(&self.clock), limit, &self.clock);
+                if let Some(taken) = taking.await {
+                    taken
+                } else {
+                    let failure = CheckpointFailure::TimedOut;
+                    self.checkpoints.tell_of_failure(failure.clone());
+                    Some(Err(failure))
+                }
             }
+        };
+        let after = taken.as_ref().and_then(|taken| taken.as_ref().ok());
+        let after = after.map(String::as_str);
+        for line in self.inbox.jobs.lines_of_all(ended, after) {
+            self.write(line).await?;
         }
-        ended
+        if let Some(Err(failure)) = &taken {
+            self.write(Entry::CheckpointFailed {
+                call_id: None,
+                failure: failure.clone(),
+            })
+            .await?;
+        }
+        Ok(taken)
     }
 
     /// Runs the prompt with this number until something ends it, and returns why it ended.

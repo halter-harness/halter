@@ -9,6 +9,7 @@ use halter_core::clearing::{batch_after_too_long, conversation_tokens};
 use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo, untouched_text};
+use halter_core::rewind_plan::Include;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -458,7 +459,7 @@ fn last_prompt(lines: &[RecordLine]) -> Option<LastPrompt> {
         to: RewindTo {
             target: path[at].parent?,
             kind: RewindKind::FilesAndConversation,
-            include_interrupted: false,
+            include: Include::default(),
         },
         turns: turns.count(),
         undoes: Undoes::NotAsked,

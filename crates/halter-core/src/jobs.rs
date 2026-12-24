@@ -9,13 +9,15 @@ use std::sync::PoisonError;
 use std::task::Poll;
 use std::time::Duration;
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinError, JoinSet};
 
+use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
 use crate::job_ending::JobEnding;
 use crate::network_use::NetworkUse;
 use crate::sandbox::pause_pipes::{PAUSE_LIMIT, PauseAnswer, PauseLine, pause_pipes};
+use crate::session_checkpoints::Snapshots;
 use crate::tool::job_file::job_file;
 use crate::tool::job_output::{JobOutput, JobPrinter};
 use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder};
@@ -39,7 +41,7 @@ pub const MOST_AT_ONCE: usize = 5;
 ///   proxy.
 /// - Dropping this ends every job as [`Shell::run`] says of a command that is dropped, and nobody
 ///   hears how it ended. The empty files that a job's sandbox keeps in the workspace on Linux then
-///   stay there, so a session that Halter outlives has to be ended with [`Jobs::close`]. Halter's
+///   stay there, so a session that Halter outlives has to be ended with [`Jobs::stop_all`]. Halter's
 ///   own death stops the jobs too, as [`Shell::run`] says as well.
 #[derive(Debug)]
 pub struct Jobs<C> {
@@ -48,8 +50,12 @@ pub struct Jobs<C> {
     running: BTreeMap<u32, RunningJob>,
     // One task for each job. It returns once the job has ended.
     tasks: JoinSet<EndedJob>,
-    /// The jobs that a dropped [`Jobs::close`] saw the end of.
+    /// The jobs that a dropped [`Jobs::stop_all`] saw the end of.
     untold: VecDeque<EndedJob>,
+    /// Takes a snapshot of the workspace after each job, if any are taken.
+    snapshots: Option<Snapshots>,
+    /// Whether one snapshot is taken after all jobs, so that none takes its own.
+    stopping_all: watch::Sender<bool>,
 }
 
 /// A job that is running.
@@ -81,6 +87,9 @@ pub struct EndedJob {
     /// The hosts it reached and was refused, with granted credentials masked, or none when it
     /// asked for no host.
     pub network: Option<NetworkUse>,
+    /// How the snapshot of the workspace went that was taken once it had ended. None when none was
+    /// taken: it never started, all jobs were being stopped, or the session takes none.
+    pub snapshot: Option<Result<(), CheckpointFailure>>,
 }
 
 /// Why no job was started: as many run as may.
@@ -146,7 +155,14 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
             running: BTreeMap::new(),
             tasks: JoinSet::new(),
             untold: VecDeque::new(),
+            snapshots: None,
+            stopping_all: watch::Sender::new(false),
         }
+    }
+
+    /// These jobs, with a snapshot of the workspace taken after each one that ends.
+    pub(crate) fn followed_by(self, snapshots: Option<Snapshots>) -> Jobs<C> {
+        Jobs { snapshots, ..self }
     }
 
     /// Whether one more job can start now.
@@ -203,6 +219,8 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         };
         self.running.insert(job, running);
         let all_of_it = output.clone();
+        let snapshots = self.snapshots.clone();
+        let mut stopping_all = self.stopping_all.subscribe();
         self.tasks.spawn(async move {
             let mut asked = None;
             let stop = async {
@@ -222,6 +240,15 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 network,
             } = run;
             let started = !matches!(ending, Ending::CouldNotStart(_));
+            let snapshot = match &snapshots {
+                Some(snapshots) if started => tokio::select! {
+                    biased;
+                    // It fails only when `Jobs` is gone, and this task with it.
+                    _ = stopping_all.wait_for(|stopping| *stopping) => None,
+                    taken = snapshots.take(&clock) => taken,
+                },
+                Some(_) | None => None,
+            };
             EndedJob {
                 job,
                 command,
@@ -229,6 +256,7 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
                 ran: started.then_some(ran),
                 output: all_of_it,
                 network,
+                snapshot: snapshot.map(|taken| taken.map(|_| ())),
             }
         });
         Ok(output)
@@ -417,18 +445,20 @@ impl<C: Clock + Clone + 'static> Jobs<C> {
         ended
     }
 
-    /// Stops every job because the session closes, and returns how each one ended, once none of
-    /// their processes is left.
+    /// Stops every job, to count as ended as `ending`, and returns how each one ended, once none of
+    /// their processes is left. None of them takes a snapshot of its own from now on.
     ///
     /// Dropping the future loses no job: they still stop, and [`Jobs::next_ended`] tells of each.
-    pub async fn close(&mut self) -> Vec<EndedJob> {
+    pub async fn stop_all(&mut self, ending: JobEnding) -> Vec<EndedJob> {
+        self.stopping_all.send_replace(true);
         let running: Vec<u32> = self.running().collect();
         for job in running {
-            self.stop(job, JobEnding::SessionClosed);
+            self.stop(job, ending.clone());
         }
         while let Some(ended) = self.join_next().await {
             self.untold.push_back(ended);
         }
+        self.stopping_all.send_replace(false);
         std::mem::take(&mut self.untold).into()
     }
 }

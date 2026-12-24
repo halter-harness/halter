@@ -5284,6 +5284,7 @@ mod tests {
             panic!("the send key asks what it would do");
         };
         let restored = |index| RestoredPath {
+            beside_jobs: Vec::new(),
             path: format!("file-{index}."),
             action: RestoreAction::Removed,
         };

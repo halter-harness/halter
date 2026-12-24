@@ -138,7 +138,7 @@ async fn no_process_of_a_job_is_left_once_it_was_stopped_or_its_session_closed()
 
     assert!(jobs.stop(1, JobEnding::StoppedByUser));
     let stopped = within_3_seconds(jobs.next_ended()).await.unwrap();
-    let closed = within_3_seconds(jobs.close()).await;
+    let closed = within_3_seconds(jobs.stop_all(JobEnding::SessionClosed)).await;
 
     assert_eq!((stopped.job, stopped.ending), (1, JobEnding::StoppedByUser));
     let closed: Vec<_> = closed

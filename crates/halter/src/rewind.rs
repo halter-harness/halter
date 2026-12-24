@@ -14,6 +14,7 @@ use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::record::{lock_session, read_lines};
 use halter_core::resume::{ResumeSetup, StoppedSession, preview_rewind, rewind as rewind_session};
 use halter_core::rewind::{RewindRefused, RewindTo};
+use halter_core::rewind_plan::Include;
 use halter_core::rewind_targets::{RewindTarget, TargetPlace, rewind_targets};
 use halter_core::when_asked::WhenAsked;
 
@@ -61,7 +62,10 @@ fn try_rewind(args: &RewindArgs) -> Result<Outcome, Outcome> {
     let to = RewindTo {
         target,
         kind: kind(args),
-        include_interrupted: args.what.include_interrupted,
+        include: Include {
+            interrupted: args.what.also.include_interrupted,
+            job_changes: args.what.also.with_job_changes,
+        },
     };
     let title = format!("{}, {}\n", place_words(&place.place), kind_words(to.kind));
     if let Some(Entry::SessionStarted(manifest)) = lines.first().map(|line| &line.entry) {
@@ -282,6 +286,7 @@ mod tests {
         let nothing = Receipt::default();
         let one_file = Receipt {
             restored: vec![RestoredPath {
+                beside_jobs: Vec::new(),
                 path: "a".to_owned(),
                 action: RestoreAction::Removed,
             }],

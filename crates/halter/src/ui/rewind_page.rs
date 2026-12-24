@@ -4,6 +4,7 @@
 use halter_core::checkpoints::CheckpointFailure;
 use halter_core::receipt::{LeftAloneReason, Receipt, RewindKind};
 use halter_core::rewind::{RewindRefused, RewindTo};
+use halter_core::rewind_plan::Include;
 use jiff::Timestamp;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
@@ -137,7 +138,18 @@ impl RewindPage {
                 return Asked::Nothing;
             }
             KeyCode::Char('i' | 'I') if preview.offers_the_cut_off() => {
-                return self.ask(!preview.to.include_interrupted);
+                let include = preview.to.include;
+                return self.ask(Include {
+                    interrupted: !include.interrupted,
+                    ..include
+                });
+            }
+            KeyCode::Char('j' | 'J') if preview.offers_the_job_changes() => {
+                let include = preview.to.include;
+                return self.ask(Include {
+                    job_changes: !include.job_changes,
+                    ..include
+                });
             }
             KeyCode::Char('d' | 'D') => return self.ask_for_differences(),
             KeyCode::Enter => preview.on_return(),
@@ -164,19 +176,19 @@ impl RewindPage {
         match code {
             KeyCode::Up => self.menu.up(),
             KeyCode::Down => self.menu.down(),
-            KeyCode::Enter => return self.ask(false),
+            KeyCode::Enter => return self.ask(Include::default()),
             KeyCode::Esc => return Asked::Close,
             _ => {}
         }
         Asked::Nothing
     }
 
-    /// Asks for the preview of the chosen place.
-    fn ask(&mut self, include_interrupted: bool) -> Asked {
+    /// Asks for the preview of the chosen place, with the files that `include` names.
+    fn ask(&mut self, include: Include) -> Asked {
         let to = RewindTo {
             target: self.menu.chosen().line,
             kind: RewindKind::FilesAndConversation,
-            include_interrupted,
+            include,
         };
         self.preview = Some(Preview {
             to,
@@ -357,7 +369,18 @@ impl RewindPage {
             let files = "the files that changed while a command was cut off";
             keys.push(KeyHint::new(
                 "i",
-                if preview.to.include_interrupted {
+                if preview.to.include.interrupted {
+                    format!("leave alone {files}")
+                } else {
+                    format!("also restore {files}")
+                },
+            ));
+        }
+        if preview.offers_the_job_changes() {
+            let files = "the files that changed while a job ran";
+            keys.push(KeyHint::new(
+                "j",
+                if preview.to.include.job_changes {
                     format!("leave alone {files}")
                 } else {
                     format!("also restore {files}")
@@ -399,10 +422,20 @@ impl RewindPage {
         if preview.offers_the_cut_off() {
             keys.push(KeyHint::new(
                 "i",
-                if preview.to.include_interrupted {
+                if preview.to.include.interrupted {
                     "leave the cut-off files"
                 } else {
                     "also the cut-off files"
+                },
+            ));
+        }
+        if preview.offers_the_job_changes() {
+            keys.push(KeyHint::new(
+                "j",
+                if preview.to.include.job_changes {
+                    "leave the job files"
+                } else {
+                    "also the job files"
                 },
             ));
         }
@@ -455,12 +488,18 @@ impl Preview {
         let Known::Would(receipt) = &self.known else {
             return false;
         };
-        self.to.include_interrupted
+        self.to.include.interrupted
             || receipt.more_left_alone > 0
             || receipt
                 .left_alone
                 .iter()
                 .any(|left| left.reason == LeftAloneReason::CutOff)
+    }
+
+    /// Whether there are files that changed while a background job ran to choose about.
+    fn offers_the_job_changes(&self) -> bool {
+        matches!(&self.known, Known::Would(receipt)
+            if self.to.include.job_changes || receipt.left_beside_jobs > 0)
     }
 }
 
@@ -524,6 +563,7 @@ mod tests {
         let file = RestoredPath {
             path: "src/dates.py".to_owned(),
             action: RestoreAction::ContentsPutBack,
+            beside_jobs: Vec::new(),
         };
         let receipt = Receipt {
             restored: vec![file],
@@ -660,7 +700,10 @@ mod tests {
         let files = "the files that changed while a command was cut off";
         assert_eq!(on(&page, "i"), Some(format!("also restore {files}")));
         let with_them = RewindTo {
-            include_interrupted: true,
+            include: Include {
+                interrupted: true,
+                ..Include::default()
+            },
             ..to
         };
         assert_eq!(page.take_key(KeyCode::Char('i')), Asked::Preview(with_them));
@@ -668,6 +711,44 @@ mod tests {
         assert_eq!(on(&page, "i"), Some(format!("leave alone {files}")));
         let briefly = "leave the cut-off files".to_owned();
         assert_eq!(briefly_on(&page, "i"), Some(briefly));
+    }
+
+    #[test]
+    fn files_that_changed_beside_a_job_can_be_included_and_left_again() {
+        let mut page = page();
+        let to = asked(&mut page);
+        page.would(to, Box::default());
+        assert_eq!(on(&page, "j"), None);
+        assert_eq!(page.take_key(KeyCode::Char('j')), Asked::Nothing);
+
+        page.take_key(KeyCode::Esc);
+        asked(&mut page);
+        let receipt = Receipt {
+            left_beside_jobs: 2,
+            ..Receipt::default()
+        };
+        page.would(to, Box::new(receipt));
+        let files = "the files that changed while a job ran";
+        assert_eq!(on(&page, "j"), Some(format!("also restore {files}")));
+        assert_eq!(
+            briefly_on(&page, "j"),
+            Some("also the job files".to_owned())
+        );
+        let with_them = RewindTo {
+            include: Include {
+                job_changes: true,
+                ..to.include
+            },
+            ..to
+        };
+        assert_eq!(page.take_key(KeyCode::Char('j')), Asked::Preview(with_them));
+        page.would(with_them, Box::default());
+        assert_eq!(on(&page, "j"), Some(format!("leave alone {files}")));
+        assert_eq!(
+            briefly_on(&page, "j"),
+            Some("leave the job files".to_owned())
+        );
+        assert_eq!(page.take_key(KeyCode::Char('J')), Asked::Preview(to));
     }
 
     #[test]

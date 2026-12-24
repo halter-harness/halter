@@ -1,10 +1,13 @@
 //! What a record says about the workspace's files since one of its lines: which stretches of
 //! time lie between its snapshots, and whose changes each holds.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use jiff::Timestamp;
 
 use crate::checkpoint_store::difference::SnapshotPair;
 use crate::event::{Entry, Line};
+use crate::job_ending::JobEnding;
 
 /// The stretches between a session's snapshots, in the order they happened.
 #[derive(Debug)]
@@ -22,6 +25,8 @@ pub(super) struct DiskHistory {
     /// When what had not ended by the record's last line began. It is cut off as far as the
     /// record says, and its span has no end.
     pub(super) unfinished: Option<Timestamp>,
+    /// The background jobs that ran after the target, those that were running there too.
+    pub(super) job_runs: Vec<JobRun>,
 }
 
 /// The time between two snapshots.
@@ -29,6 +34,8 @@ pub(super) struct DiskHistory {
 pub(super) struct Stretch {
     pub(super) between: SnapshotPair,
     pub(super) whose: Whose,
+    /// The numbers of the session's background jobs that ran at some moment of it.
+    pub(super) jobs: Vec<u32>,
 }
 
 /// Whose changes a stretch holds.
@@ -39,6 +46,9 @@ pub(super) enum Whose {
     /// Those of a call or a rewind that was cut off, and of anyone who changed a file before a
     /// later process took its second snapshot.
     CutOff(Span),
+    /// Those of a background job of the session and of anyone else, which nobody can tell apart.
+    /// No call of the session ran, and a job did for the whole time.
+    BesideJobs(Span),
     /// Those of anyone else.
     Others,
 }
@@ -57,6 +67,40 @@ impl Span {
     pub(super) fn overlaps(self, other: Span) -> bool {
         self.began <= other.ended && other.began <= self.ended
     }
+}
+
+/// One run of a background job.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct JobRun {
+    /// The snapshot just before it, if there is one.
+    pub(super) before: Option<String>,
+    /// The snapshot just after it, if there is one.
+    pub(super) after: Option<String>,
+    /// When it ran, up to the last line known to come from its process where nobody wrote down
+    /// when it ended.
+    pub(super) span: Span,
+    pub(super) end: RunEnd,
+}
+
+/// What the record says about the end of a background job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RunEnd {
+    /// It ended while its session ran.
+    Seen,
+    /// It ended with the process that ran it.
+    CutOff,
+    /// Nothing: it runs, or it ended with its process and no later one has opened the session.
+    NotSeen,
+}
+
+/// A background job that has started.
+#[derive(Debug)]
+struct StartedJob {
+    before: Option<String>,
+    began: Timestamp,
+    began_by: Timestamp,
+    /// The last line of its process, once a later process has taken the session over.
+    cut_off_at: Option<Timestamp>,
 }
 
 /// Something that has begun and changes files until it ends.
@@ -78,19 +122,24 @@ impl DiskHistory {
         let mut reader = Reader::default();
         let mut last_line = None;
         for line in lines {
+            // The first snapshot of a call is taken before the call's line is written and after
+            // the line before that.
+            let line_before = last_line.unwrap_or(line.ts);
             if line.seq > target {
-                // The first snapshot of a call is taken before the call's line is written and
-                // after the line before that.
-                reader.read(line, last_line.unwrap_or(line.ts));
+                reader.read(line, line_before);
             }
+            // A job that was running at the target changes files after it too.
+            reader.follow_jobs(line, line_before, line.seq > target);
             last_line = Some(line.ts);
         }
+        let last_line = last_line.unwrap_or(Timestamp::MAX);
         let unfinished = reader.unfinished.take();
         let began = unfinished.as_ref().map(|begun| begun.began);
         if let Some(begun) = unfinished {
             reader.end(&begun, Some(now), true, Timestamp::MAX);
         }
-        reader.add(now, Whose::Others);
+        reader.add(now, Whose::Others, (last_line, Timestamp::MAX));
+        let job_runs = reader.take_job_runs(last_line);
         let first = reader.stretches.first();
         DiskHistory {
             overall: SnapshotPair {
@@ -103,6 +152,7 @@ impl DiskHistory {
             calls_without_checkpoint: reader.calls_without_checkpoint,
             without_both: reader.without_both,
             unfinished: began,
+            job_runs,
         }
     }
 }
@@ -134,6 +184,14 @@ pub(super) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
         | Entry::Rewound {
             workspace_after: snapshot,
             ..
+        }
+        | Entry::JobStarted {
+            workspace_before: snapshot,
+            ..
+        }
+        | Entry::JobEnded {
+            workspace_after: snapshot,
+            ..
         } => snapshot.as_deref(),
         _ => None,
     })
@@ -143,10 +201,25 @@ pub(super) fn latest_snapshot(lines: &[Line], target: u64) -> Option<&str> {
 #[derive(Default)]
 struct Reader {
     stretches: Vec<Stretch>,
-    latest: Option<String>,
+    latest: Option<Latest>,
     calls_without_checkpoint: u32,
     without_both: Vec<Span>,
     unfinished: Option<Begun>,
+    /// The jobs that are running, by number.
+    running: BTreeMap<u32, StartedJob>,
+    /// Those that ran at some moment since the latest snapshot.
+    ran_since: BTreeSet<u32>,
+    /// Whether there was a moment since then with no job running, so that a change can be from
+    /// before or after all of them.
+    had_no_job: bool,
+    job_runs: Vec<JobRun>,
+}
+
+/// The latest snapshot a reader has come to.
+struct Latest {
+    snapshot: String,
+    /// The earliest moment it can have been taken.
+    taken: Timestamp,
 }
 
 impl Reader {
@@ -167,7 +240,7 @@ impl Reader {
                 workspace_before, ..
             } => {
                 if let Some(before) = workspace_before {
-                    self.add(before, Whose::Others);
+                    self.add(before, Whose::Others, (line_before, line.ts));
                 }
                 self.unfinished = Some(Begun {
                     before: workspace_before.clone(),
@@ -221,16 +294,142 @@ impl Reader {
             (Some(_), false) => Whose::Session(span),
         };
         if let Some(after) = after {
-            self.add(after, whose);
+            self.add(after, whose, (begun.began, ended));
         }
     }
 
-    /// Adds the stretch from the latest snapshot to this one.
-    fn add(&mut self, snapshot: &str, whose: Whose) {
-        if let Some(before) = self.latest.replace(snapshot.to_owned()) {
-            let after = snapshot.to_owned();
-            let between = SnapshotPair { before, after };
-            self.stretches.push(Stretch { between, whose });
+    /// Takes in what `line` says about background jobs. Its snapshot counts when the line is
+    /// `after_target`.
+    fn follow_jobs(&mut self, line: &Line, line_before: Timestamp, after_target: bool) {
+        let add = |reader: &mut Reader, snapshot: Option<&String>| match snapshot {
+            // What changed while a call of the session ran counts as the call's, whatever a job
+            // did meanwhile.
+            _ if !after_target || reader.in_a_call() => {}
+            Some(snapshot) => reader.add(snapshot, Whose::Others, (line_before, line.ts)),
+            None => reader.had_no_job |= reader.running.is_empty(),
+        };
+        match &line.entry {
+            Entry::JobStarted {
+                job,
+                workspace_before,
+                ..
+            } => {
+                add(self, workspace_before.as_ref());
+                let started = StartedJob {
+                    before: workspace_before.clone(),
+                    began: line_before,
+                    began_by: line.ts,
+                    cut_off_at: None,
+                };
+                self.running.insert(*job, started);
+                self.ran_since.insert(*job);
+            }
+            Entry::JobEnded {
+                job,
+                ending: JobEnding::FailedToStart { .. },
+                ..
+            } => {
+                self.running.remove(job);
+                self.ran_since.remove(job);
+            }
+            Entry::JobEnded {
+                job,
+                workspace_after,
+                ..
+            } => {
+                let Some(started) = self.running.remove(job) else {
+                    return;
+                };
+                add(self, workspace_after.as_ref());
+                if after_target {
+                    let (ended, end) = match started.cut_off_at {
+                        Some(cut_off_at) => (cut_off_at, RunEnd::CutOff),
+                        None => (line.ts, RunEnd::Seen),
+                    };
+                    let run = started.run(workspace_after.clone(), ended, end);
+                    self.job_runs.push(run);
+                }
+            }
+            Entry::SessionResumed { .. } => {
+                for started in self.running.values_mut() {
+                    started.cut_off_at.get_or_insert(line_before);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a call or a rewind of the session is running that had a snapshot before it.
+    fn in_a_call(&self) -> bool {
+        self.unfinished
+            .as_ref()
+            .is_some_and(|begun| begun.before.is_some())
+    }
+
+    /// Takes out the runs of all jobs, in the order they ended, and then of those with no end in a
+    /// record whose last line is from `last_line`.
+    fn take_job_runs(&mut self, last_line: Timestamp) -> Vec<JobRun> {
+        let mut runs = std::mem::take(&mut self.job_runs);
+        let running = std::mem::take(&mut self.running);
+        runs.extend(running.into_values().map(|started| {
+            let (ended, end) = match started.cut_off_at {
+                Some(cut_off_at) => (cut_off_at, RunEnd::CutOff),
+                None => (last_line, RunEnd::NotSeen),
+            };
+            started.run(None, ended, end)
+        }));
+        runs
+    }
+
+    /// Adds the stretch from the latest snapshot to this one, which was `taken` between these two
+    /// moments. With background jobs beside it, what would be anyone else's may be theirs.
+    fn add(&mut self, snapshot: &str, whose: Whose, taken: (Timestamp, Timestamp)) {
+        let next = Latest {
+            snapshot: snapshot.to_owned(),
+            taken: taken.0,
+        };
+        let jobs = std::mem::replace(&mut self.ran_since, self.running.keys().copied().collect());
+        let had_no_job = std::mem::take(&mut self.had_no_job);
+        if let Some(before) = self.latest.replace(next) {
+            let whose = match whose {
+                Whose::Others if !jobs.is_empty() && !had_no_job => Whose::BesideJobs(Span {
+                    began: before.taken,
+                    began_by: before.taken,
+                    ended: taken.1,
+                }),
+                whose => whose,
+            };
+            self.stretches.push(Stretch {
+                between: SnapshotPair {
+                    before: before.snapshot,
+                    after: snapshot.to_owned(),
+                },
+                whose,
+                jobs: jobs.into_iter().collect(),
+            });
+        }
+    }
+}
+
+impl JobRun {
+    /// The same run, taken to have ended then.
+    pub(super) fn until(mut self, ended: Timestamp) -> JobRun {
+        self.span.ended = ended;
+        self
+    }
+}
+
+impl StartedJob {
+    fn run(self, after: Option<String>, ended: Timestamp, end: RunEnd) -> JobRun {
+        JobRun {
+            before: self.before,
+            after,
+            span: Span {
+                began: self.began,
+                began_by: self.began_by,
+                ended,
+            },
+            end,
         }
     }
 }
