@@ -50,7 +50,7 @@ pub enum MessageFileKind {
 }
 
 /// The files that the model was sent as a picture, each with that picture, in their order.
-pub(crate) fn sent_as_pictures(
+pub fn sent_as_pictures(
     files: &[MessageFile],
 ) -> impl Iterator<Item = (&MessageFile, &SavedPicture)> {
     files.iter().filter_map(|file| match &file.kind {

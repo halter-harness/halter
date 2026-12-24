@@ -9,9 +9,11 @@ use halter_core::approval::{DecidedBy, Decision, Question};
 use halter_core::attached_files::{attached_list, own_words};
 use halter_core::boundary::Boundary;
 use halter_core::checkpoints::CheckpointFailure;
-use halter_core::event::{EndReason, Entry, Line};
+use halter_core::event::{EndReason, Entry, Line, ToolStatus};
 use halter_core::hook::failure_after_a_call;
+use halter_core::message_file::{MessageFile, sent_as_pictures};
 use halter_core::model::{Block, ModelFailure, StopReason as ReplyStop};
+use halter_core::picture::SavedPicture;
 use halter_core::session::{Event, recorded_allowed_hosts};
 use halter_core::web_tools::{WHAT_IS_SENT, WebTool};
 use halter_core::when_asked::WhenAsked;
@@ -29,6 +31,11 @@ const MOST_LIVE_BYTES: usize = 8 * 1024;
 pub(crate) enum Told {
     /// A part of the conversation. Boxed, since it is far larger than a notice.
     Update(Box<SessionUpdate>),
+    /// The same with pictures, which are read as it is sent.
+    WithPictures {
+        update: Box<SessionUpdate>,
+        pictures: Vec<SavedPicture>,
+    },
     /// Something Halter itself has to say, in a sentence.
     Notice(String),
     /// A question the session waits on, for the editor's user.
@@ -43,6 +50,17 @@ pub(crate) enum Told {
 impl Told {
     fn update(update: SessionUpdate) -> Told {
         Told::Update(Box::new(update))
+    }
+
+    /// `update` with `pictures`, if there are any.
+    fn with_pictures(update: SessionUpdate, pictures: Vec<SavedPicture>) -> Told {
+        if pictures.is_empty() {
+            return Told::update(update);
+        }
+        Told::WithPictures {
+            update: Box::new(update),
+            pictures,
+        }
     }
 }
 
@@ -85,7 +103,7 @@ struct RunningCall {
     /// The `seq` of the line that started it, which its live output is known by.
     seq: u64,
     id: String,
-    edit: bool,
+    name: String,
     /// The newest part of its output.
     output: String,
     /// Whether some output before that part is not shown.
@@ -171,12 +189,12 @@ impl EventUpdates {
     /// What `line` of an earlier process shows of the conversation.
     fn earlier(&mut self, line: &Line) -> Vec<Told> {
         // A question that was open then can still be open now.
-        if let Entry::UserMessage { text, .. } = &line.entry {
-            return vec![user_message(line.seq, text)];
+        if let Entry::UserMessage { text, attached, .. } = &line.entry {
+            return vec![user_message(line.seq, text, attached)];
         }
         let told = self.of_line(line.clone());
-        if let Entry::PromptStarted { text, .. } = &line.entry {
-            return vec![user_message(line.seq, text)];
+        if let Entry::PromptStarted { text, attached, .. } = &line.entry {
+            return vec![user_message(line.seq, text, attached)];
         }
         if let Entry::PromptEnded { end, .. } = &line.entry {
             let words = match prompt_end(end) {
@@ -195,7 +213,7 @@ impl EventUpdates {
             self.left_open = None;
         }
         told.into_iter()
-            .filter(|told| matches!(told, Told::Update(_)))
+            .filter(|told| matches!(told, Told::Update(_) | Told::WithPictures { .. }))
             .collect()
     }
 
@@ -258,11 +276,11 @@ impl EventUpdates {
                 call_id,
                 status,
                 output,
+                pictures,
                 ..
             } => {
-                let edit = self.running.take().is_some_and(|call| call.edit);
-                let update = finished(&self.shown_id(&call_id), status, &output, edit);
-                vec![Told::update(SessionUpdate::ToolCallUpdate(update))]
+                let update = self.ended(&call_id, status, &output);
+                vec![Told::with_pictures(update, pictures)]
             }
             Entry::SessionStarted(manifest) => {
                 self.boundary_at_start = manifest.boundary.map(Box::new);
@@ -289,10 +307,10 @@ impl EventUpdates {
                 decided_by,
                 ..
             } => vec![self.decided(decision, decided_by)],
-            entry @ Entry::HookFinished { .. } => failure_after_a_call(&entry)
-                .map(Told::Notice)
-                .into_iter()
-                .collect(),
+            entry @ Entry::HookFinished { .. } => {
+                let failure = failure_after_a_call(&entry);
+                failure.map(Told::Notice).into_iter().collect()
+            }
             // The rest is what the editor sent, what shows in a call's own result, what only the
             // terminal's settings or the next request change, what the prompt's end says, or a
             // checkpoint the user stopped with their prompt.
@@ -330,13 +348,21 @@ impl EventUpdates {
         self.running = Some(RunningCall {
             seq,
             id: self.shown_id(call_id),
-            edit: name == "edit",
+            name: name.to_owned(),
             output: String::new(),
             cut: false,
         });
         let notice = first_web_call.then(|| Told::Notice(WHAT_IS_SENT.to_owned()));
         let update = Told::update(SessionUpdate::ToolCallUpdate(update));
         notice.into_iter().chain([update]).collect()
+    }
+
+    /// The call `call_id` has ended with `output`.
+    fn ended(&mut self, call_id: &str, status: ToolStatus, output: &str) -> SessionUpdate {
+        let running = self.running.take();
+        let name = running.map_or_else(String::new, |call| call.name);
+        let update = finished(&self.shown_id(call_id), status, output, &name);
+        SessionUpdate::ToolCallUpdate(update)
     }
 
     /// The reply's tool calls, after the part of its text that did not come as it was written.
@@ -464,8 +490,8 @@ impl EventUpdates {
 }
 
 /// The user's own words in the prompt or message `text`, which the line `seq` holds, with the
-/// names of what they attached.
-fn user_message(seq: u64, text: &str) -> Told {
+/// names of what they attached and the pictures the model got.
+fn user_message(seq: u64, text: &str, files: &[MessageFile]) -> Told {
     let attached = attached_list(text);
     let mut words = own_words(text).to_owned();
     if !attached.is_empty() {
@@ -473,7 +499,8 @@ fn user_message(seq: u64, text: &str) -> Told {
     }
     let id = MessageId::new(format!("user.{seq}"));
     let chunk = ContentChunk::new(words.into()).message_id(id);
-    Told::update(SessionUpdate::UserMessageChunk(chunk))
+    let pictures = sent_as_pictures(files).map(|(_, picture)| picture.clone());
+    Told::with_pictures(SessionUpdate::UserMessageChunk(chunk), pictures.collect())
 }
 
 /// Why a model call is made again, and what that means for text the editor already shows.
@@ -660,9 +687,10 @@ mod tests {
             told.into_iter()
                 .map(|told| match told {
                     Told::Notice(text) => text,
-                    other @ (Told::Update(_) | Told::Question(_) | Told::Decided { .. }) => {
-                        panic!("{other:?}")
-                    }
+                    other @ (Told::Update(_)
+                    | Told::WithPictures { .. }
+                    | Told::Question(_)
+                    | Told::Decided { .. }) => panic!("{other:?}"),
                 })
                 .collect::<Vec<_>>()
         };
@@ -742,6 +770,37 @@ mod tests {
             (EndReason::CheckNotRun, not_run),
         ] {
             assert_eq!(prompt_end(&end), Ok((StopReason::EndTurn, Some(words))));
+        }
+    }
+
+    #[test]
+    fn a_look_at_a_picture_ends_with_what_was_sent_and_the_picture() {
+        let picture = json!({
+            "file": "outputs/4-1.png", "sha256": "0".repeat(64), "bytes": 900, "format": "png",
+            "size": {"width": 8, "height": 8}, "source_sha256": "1".repeat(64),
+        });
+        let entry = |value| recorded(serde_json::from_value(value).unwrap());
+        for name in ["view", "shell"] {
+            let mut updates = EventUpdates::new(PathBuf::from("/work"), WhenAsked::Ask);
+            updates.of(entry(json!({
+                "type": "tool_call_started", "call_id": "call_1", "name": name,
+                "input": {"path": "red.png"},
+            })));
+            let output = "red.png: picture, 8x8, shown to you at 8x8.";
+            let told = updates.of(entry(json!({
+                "type": "tool_call_finished", "call_id": "call_1", "status": "completed",
+                "output": output, "bytes_left_out": 0, "pictures": [picture],
+            })));
+            let [Told::WithPictures { update, pictures }] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            assert_eq!(serde_json::to_value(pictures).unwrap(), json!([picture]));
+            let shown = serde_json::to_value(update).unwrap()["content"][0].to_string();
+            assert_eq!(
+                shown.contains("8x8, sent at 8x8."),
+                name == "view",
+                "{shown}"
+            );
         }
     }
 

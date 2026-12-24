@@ -16,6 +16,7 @@ use halter_core::session::{FileKeeper, KeptMessage};
 use tokio::task::JoinSet;
 
 use crate::exit::Outcome;
+use crate::file_picker::file_picker;
 use crate::ui::clipboard_picture::{Clipboard, NoPicture, OnClipboard};
 use crate::ui::driver::News;
 use crate::ui::dropped_files::name_of;
@@ -43,16 +44,8 @@ impl FileAnswers {
         workspace: &Path,
         session_folder: &Path,
     ) -> Result<FileAnswers, Outcome> {
-        let picker = if let Some(sandbox) = sandbox {
-            FilePicker::sandboxed(sandbox, session_folder, SystemClock)
-        } else {
-            let entry = std::env::current_exe().map_err(|error| {
-                Outcome::CannotRun(format!("cannot find the halter binary: {error}"))
-            })?;
-            FilePicker::outside(&entry, workspace, session_folder, SystemClock)
-        };
         Ok(FileAnswers {
-            picker: Arc::new(picker),
+            picker: Arc::new(file_picker(sandbox, workspace, session_folder)?),
             workspace: links_followed(workspace.to_path_buf()),
             home: std::env::var_os("HOME").map(|home| links_followed(PathBuf::from(home))),
             // The viewer starts in another folder. This one stays as it is when the one that Halter
