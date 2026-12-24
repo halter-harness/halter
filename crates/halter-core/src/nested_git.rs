@@ -112,8 +112,8 @@ impl GitFindings {
         if !self.undone.is_empty() {
             sentences.push(format!(
                 "Halter removed new Git settings or hooks: {}. Git could start a program from them \
-                 outside the sandbox. To keep one, set it up again outside Halter. A new file is \
-                 still beside its place, with .halter-removed in its name.",
+                 outside the sandbox. To keep one, set it up again outside Halter while no \
+                 command or job runs. A new file is still beside its place, with .halter-removed in its name.",
                 listed(&self.undone)
             ));
         }
@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(
             findings.for_the_user(),
             "Halter removed new Git settings or hooks: core.fsmonitor, hooks/pre-commit in \
-             vendor/lib; alias.x in other. Git could start a program from them outside the sandbox. To keep one, set it up again outside Halter. A new file is still beside its place, with .halter-removed in its name."
+             vendor/lib; alias.x in other. Git could start a program from them outside the sandbox. To keep one, set it up again outside Halter while no command or job runs. A new file is still beside its place, with .halter-removed in its name."
         );
     }
 

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::pending;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::masked_line::masked_line;
@@ -147,11 +147,6 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
                 None => Ok(()),
             }
         }
-    }
-
-    /// The session's temporary folder, which each job has too, or none without a sandbox.
-    pub(super) fn temporary_folder(&self) -> Option<&Path> {
-        Some(&self.sandbox.as_ref()?.rules().temp)
     }
 
     /// Whether no job serves one of `ports`, and Halter itself could listen on each.

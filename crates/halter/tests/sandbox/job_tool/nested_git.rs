@@ -171,7 +171,7 @@ async fn a_job_works_in_a_worktree_inside_a_bare_repository_and_what_it_plants_t
     assert!(!bare.join("hooks/post-receive").exists());
 }
 
-/// On Linux a command also reaches its temporary folder as `/tmp`.
+/// On Linux a job also reaches its temporary folder as `/tmp`, which its sandbox leaves open.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn what_a_job_plants_in_a_repository_in_its_temporary_folder_is_gone() {
@@ -193,13 +193,12 @@ async fn what_a_job_plants_in_a_repository_in_its_temporary_folder_is_gone() {
 }
 
 #[tokio::test]
-async fn what_the_user_sets_up_while_a_job_runs_and_after_it_stays() {
+async fn what_the_user_set_up_before_a_job_or_after_it_stays() {
     let scratch = open_to_all();
     let git = lib_of_the_user(&scratch);
+    fs::write(git.join("hooks/pre-push"), "mine").unwrap();
     let replies = vec![
         start_job(LASTING),
-        done(),
-        done(),
         shell("true"),
         stop(1),
         done(),
@@ -208,16 +207,40 @@ async fn what_the_user_sets_up_while_a_job_runs_and_after_it_stays() {
     ];
     let mut open = Open::new(&scratch, replies);
     assert_eq!(open.prompt(1).await, EndReason::Completed);
-    fs::write(git.join("hooks/pre-push"), "mine").unwrap();
-    assert_eq!(open.prompt(0).await, EndReason::Completed);
-    // No job is left, so a repository that comes now is the user's.
-    fs::remove_dir_all(scratch.0.join("work/lib")).unwrap();
-    lib_of_the_user(&scratch);
     fs::write(git.join("hooks/pre-commit"), "mine").unwrap();
     assert_eq!(open.prompt(0).await, EndReason::Completed);
     open.close().await;
     assert_eq!(told_of_git(&scratch), []);
-    assert!(git.join("hooks/pre-commit").exists());
+    for hook in ["hooks/pre-push", "hooks/pre-commit"] {
+        assert!(git.join(hook).exists(), "{hook}");
+    }
+}
+
+/// The sandbox closes a file by the way to it, and a command can make another way.
+#[tokio::test]
+async fn what_a_job_writes_through_a_link_that_a_command_made_is_gone() {
+    let scratch = open_to_all();
+    let git = lib_of_the_user(&scratch);
+    let config = git.join("config");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o666)).unwrap();
+    let job = "mkfifo gate; echo up; read -r _ < gate; \
+        printf '[core]\\n\\tfsmonitor = ./planted\\n' >> second; rm second; echo > again; sleep 1000";
+    let replies = vec![
+        start_job(job),
+        shell("ln lib/.git/config second && echo linked"),
+        done(),
+        done(),
+    ];
+    let mut open = Open::new(&scratch, replies);
+    assert_eq!(open.prompt(1).await, EndReason::Completed);
+    assert!(completed(&scratch)[1].contains("linked"));
+    let_go_on(&scratch).await;
+    let written = fs::read_to_string(&config).unwrap();
+    assert!(written.contains("planted"), "{written}");
+    open.close().await;
+    let config = fs::read_to_string(&config).unwrap();
+    assert!(!config.contains("planted"), "{config}");
+    assert_eq!(told_of_git(&scratch), [(None, undone(&["core.fsmonitor"]))]);
 }
 
 #[tokio::test]
@@ -259,30 +282,6 @@ async fn what_a_job_plants_where_the_settings_are_a_link_is_taken_away_too() {
     let config = fs::read_to_string(git.join("config")).unwrap();
     assert!(!config.contains("planted"), "{config}");
     assert_eq!(told_of_git(&scratch), [(None, planted())]);
-}
-
-#[tokio::test]
-async fn what_a_later_job_plants_is_not_taken_for_the_user_s() {
-    let scratch = open_to_all();
-    let git = lib_of_the_user(&scratch);
-    let later = format!("rm lib/.git/config; {PLANT}");
-    let replies = vec![
-        start_job(LASTING),
-        done(),
-        done(),
-        start_job(&later),
-        done(),
-        done(),
-    ];
-    let mut open = Open::new(&scratch, replies);
-    assert_eq!(open.prompt(1).await, EndReason::Completed);
-    // It is closed to the first job, and can't be to the second.
-    link_the_settings(&git);
-    assert_eq!(open.prompt(0).await, EndReason::Completed);
-    open.close().await;
-    assert!(!git.join("hooks/pre-commit").exists());
-    let config = fs::read_to_string(git.join("config")).unwrap();
-    assert!(!config.contains("planted"), "{config}");
 }
 
 /// A setup whose sandbox does `instead` in bash for each look at the repositories and each undo. It
@@ -353,12 +352,6 @@ async fn a_job_does_not_start_when_the_user_cancels_during_the_look_before_it() 
 #[tokio::test]
 async fn what_was_not_undone_before_a_job_started_does_not_count_as_there() {
     let scratch = open_to_all();
-    let mine = scratch.0.join("work/mine/.git/hooks/pre-push");
-    fs::rename(
-        lib_of_the_user(&scratch).parent().unwrap(),
-        mine.ancestors().nth(3).unwrap(),
-    )
-    .unwrap();
     let failing = scratch.0.join("failing");
     fs::write(&failing, "").unwrap();
     let instead = format!(
@@ -378,12 +371,9 @@ async fn what_was_not_undone_before_a_job_started_does_not_count_as_there() {
     assert_eq!(open.prompt(1).await, EndReason::Completed);
     let hook = scratch.0.join("work/lib/.git/hooks/pre-commit");
     assert!(!hook.exists());
-    // That undo worked, so what the user does from now on is not compared with that time either.
-    fs::write(&mine, "mine").unwrap();
     let_go_on(&scratch).await;
     open.close().await;
     assert!(!hook.exists());
-    assert!(mine.exists());
 }
 
 #[tokio::test]

@@ -1,10 +1,9 @@
 //! The watch over the project's Git repositories around one command, taken in the session's sandbox
 //! through the halter binary's git watch mode.
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -35,34 +34,20 @@ pub(crate) struct SharedLook {
     /// during a look and an undo, so no command starts in the middle of one and no two undo the same
     /// thing.
     before: Arc<Mutex<Option<Arc<Repositories>>>>,
-    /// Before the jobs that run beside the commands. A helper's shells have none, since what jobs
-    /// add is looked after by the session's own.
-    before_jobs: Arc<std::sync::Mutex<Option<BeforeJobs>>>,
-}
-
-/// What the repositories held before jobs that may still run.
-#[derive(Debug, Clone)]
-struct BeforeJobs {
-    /// Before the first of them started.
-    // Not the one that commands share, which goes by how many hold it.
-    then: Arc<Repositories>,
-    /// The repositories' own folders that none of them can write.
-    closed: BTreeSet<PathBuf>,
+    /// Before the first of the jobs that may run beside the commands. A helper's shells have none,
+    /// since what jobs add is looked after by the session's own.
+    ///
+    /// It counts for every command until no job runs. So nothing that is new since is taken for the
+    /// user's, not even in a repository that the jobs can't write: a command can give a job a way
+    /// in, as by a second name for a file.
+    before_jobs: Arc<std::sync::Mutex<Option<Repositories>>>,
 }
 
 impl SharedLook {
-    fn before_jobs(&self) -> Option<BeforeJobs> {
+    fn before_jobs(&self) -> MutexGuard<'_, Option<Repositories>> {
         self.before_jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn set_before_jobs(&self, before: Option<BeforeJobs>) {
-        *self
-            .before_jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = before;
     }
 }
 
@@ -99,14 +84,13 @@ impl Shell {
     }
 
     /// Looks at the repositories before a job starts, and returns the folders of those that it must
-    /// not write. What it adds to others is taken away by the undo after a command that runs beside
-    /// it, and by [`Shell::undo_of_jobs`]. `temp` is the session's temporary folder.
+    /// not write. What it adds all the same, or to others, is taken away by the undo after a command
+    /// that runs beside it, and by [`Shell::undo_of_jobs`].
     ///
     /// Fails with why nobody can say what is there, also after `LOOK_LIMIT`, and then the job must
     /// not start.
     pub(crate) async fn look_before_a_job(
         &self,
-        temp: &Path,
         clock: &impl Clock,
     ) -> Result<Vec<PathBuf>, String> {
         let Some(watch) = &self.git_watch else {
@@ -117,22 +101,13 @@ impl Shell {
         let now: Repositories = asked
             .unwrap_or_else(|()| Err(TOO_LONG.to_owned()))
             .map_err(|why| could_not_look(&why))?;
-        let mut closed = now.to_close_to_a_job();
-        // The job reaches that folder by another name too, which would stay open.
-        closed.retain(|folder| !folder.starts_with(temp));
-        let mut before = if let Some(before) = watch.look.before_jobs() {
-            before
-        } else {
-            // After an undo that failed, what is there now is not what was there before.
-            let not_undone = watch.look.before.lock().await;
-            let not_undone = not_undone.as_deref().cloned();
-            BeforeJobs {
-                then: Arc::new(not_undone.unwrap_or(now)),
-                closed: closed.iter().cloned().collect(),
-            }
-        };
-        before.closed.retain(|folder| closed.contains(folder));
-        watch.look.set_before_jobs(Some(before));
+        let closed = now.to_close_to_a_job();
+        // After an undo that failed, what is there now is not what was there before.
+        let not_undone = watch.look.before.lock().await.as_deref().cloned();
+        let mut before_jobs = watch.look.before_jobs();
+        if before_jobs.is_none() {
+            *before_jobs = Some(not_undone.unwrap_or(now));
+        }
         Ok(closed)
     }
 
@@ -160,7 +135,7 @@ impl Shell {
     /// runs.
     pub(crate) fn forget_jobs(&self) {
         if let Some(watch) = &self.git_watch {
-            watch.look.set_before_jobs(None);
+            *watch.look.before_jobs() = None;
         }
     }
 
@@ -180,15 +155,16 @@ impl Shell {
         if let Some(before) = &*look {
             return Ok(Ok(Arc::clone(before)));
         }
-        let request = WatchRequest::Look(watch.places.clone());
-        let now: Repositories = match self.ask_git_watch(&request, over).await? {
-            Ok(now) => now,
-            Err(why) => return Ok(Err(why)),
+        let before_jobs = watch.look.before_jobs().clone();
+        let before = if let Some(before) = before_jobs {
+            Arc::new(before)
+        } else {
+            let request = WatchRequest::Look(watch.places.clone());
+            match self.ask_git_watch(&request, over).await? {
+                Ok(now) => Arc::new(now),
+                Err(why) => return Ok(Err(why)),
+            }
         };
-        let before = Arc::new(match watch.look.before_jobs() {
-            Some(jobs) => now.beside_jobs(&jobs.then, &jobs.closed),
-            None => now,
-        });
         *look = Some(Arc::clone(&before));
         Ok(Ok(before))
     }

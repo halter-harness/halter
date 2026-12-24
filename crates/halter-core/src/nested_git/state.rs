@@ -7,7 +7,6 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -96,9 +95,6 @@ struct Repository {
     // Not a path, since one that is no UTF-8 can't be written as JSON.
     path: OsString,
     id: FolderId,
-    /// When the folder was made, where the disk keeps it. A new one can get the number of one that
-    /// was just removed.
-    made: Option<SystemTime>,
     settings: [Settings; 2],
     hooks: Hooks,
     /// Each `core.worktree` with the folder it led to.
@@ -168,35 +164,6 @@ impl Repositories {
         let own_folders = self.found.iter().filter(|found| found.has_no_links());
         let paths = own_folders.map(|found| PathBuf::from(&found.path));
         paths.filter(|path| path.ends_with(".git")).collect()
-    }
-
-    /// What counts as there before a command that runs beside jobs, when this is there now, `then`
-    /// was when the first of them started, and the folders `closed` can't be written by any.
-    ///
-    /// What changed since in a repository that is closed to the jobs is the user's, and counts as
-    /// there. All else may be from a job, so it counts as it was then, and a repository that is new
-    /// since as not there.
-    pub(crate) fn beside_jobs(
-        &self,
-        then: &Repositories,
-        closed: &BTreeSet<PathBuf>,
-    ) -> Repositories {
-        let is_same = |now: &&Repository, old: &Repository| {
-            now.id == old.id && now.made == old.made && now.path == old.path
-        };
-        let as_before = |old: &Repository| {
-            let is_closed = closed.contains(Path::new(&old.path));
-            // One that was moved or replaced may be open.
-            let now = self.found.iter().find(|now| is_closed && is_same(now, old));
-            now.unwrap_or(old).clone()
-        };
-        Repositories {
-            found: then.found.iter().map(as_before).collect(),
-            // The jobs can't write the workspace's own repository.
-            own_links: self.own_links.clone(),
-            leads: then.leads.clone(),
-            unlisted: then.unlisted.clone(),
-        }
     }
 
     /// Looks again, and takes away what is new since and could start a program. A repository that
@@ -339,9 +306,6 @@ impl Repository {
             links: links_out(&folder.path, places),
             path: folder.path.clone().into_os_string(),
             id: folder.id,
-            made: fs::metadata(&folder.path)
-                .and_then(|folder| folder.created())
-                .ok(),
             settings,
             hooks: Hooks::read(&folder.path.join(HOOKS)),
         }
