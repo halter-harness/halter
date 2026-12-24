@@ -133,6 +133,9 @@ impl LlamaSetup {
         // One conversation gets the whole window.
         arguments
             .extend(["--parallel", "1", "--offline", "--no-ui", "--no-slots"].map(OsString::from));
+        // By itself it would keep up to 8 GB of earlier prompts beside the model. `model_fit` counts
+        // this much, which keeps a short conversation while the reviewer asks.
+        arguments.extend(["--cache-ram", "1024", "--ctx-checkpoints", "8"].map(OsString::from));
         if let Some(template) = &self.model.template {
             let path = run.folder().join("template.jinja");
             fs::write(&path, template)?;

@@ -41,13 +41,16 @@ impl<'a> List<'a> {
         texts.text().ok()
     }
 
-    /// The whole number at `index`, or none when there is none.
+    /// The whole number at `index`, or none when there is none. A yes counts as 1 and a no as 0.
     pub(super) fn number_at(&self, index: u64) -> Option<u64> {
         let size = usize::try_from(size_of_number(self.kind).ok()?).ok()?;
         let bytes = self
             .bytes
             .chunks_exact(size)
             .nth(usize::try_from(index).ok()?)?;
+        if self.kind == BOOL {
+            return bytes.first().map(|byte| u64::from(*byte != 0));
+        }
         whole_number(self.kind, bytes)
     }
 }
@@ -147,6 +150,7 @@ impl<'a> HeaderBytes<'a> {
     }
 }
 
+const BOOL: u32 = 7;
 const TEXT: u32 = 8;
 const LIST: u32 = 9;
 
