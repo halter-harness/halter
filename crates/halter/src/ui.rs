@@ -13,7 +13,7 @@ mod code_colours;
 mod columns;
 mod credential_question;
 mod cut_off_bar;
-mod download_words;
+pub(crate) mod download_words;
 mod driver;
 mod dropped_files;
 mod edit_diff;
@@ -38,7 +38,7 @@ mod key_names;
 mod layout;
 mod listed_jobs;
 mod model_facts;
-mod model_page;
+pub(crate) mod model_page;
 mod named_files;
 mod named_rows;
 pub(crate) mod note_words;
@@ -556,7 +556,7 @@ fn pick_first_model(args: &OpenArgs, runtime: &Runtime) -> Result<FirstModel, Ou
     let Some((picked, hub)) = picked else {
         return Ok(FirstModel::Missing);
     };
-    runtime.block_on(start_with(*picked, &file))?;
+    runtime.block_on(save_first_model(*picked, &file))?;
     Ok(FirstModel::Picked(Box::new(Taken { hub, ..taken })))
 }
 
@@ -566,7 +566,7 @@ fn is_missing(file: &Path) -> bool {
 }
 
 /// Makes the model of `picked` the one of new sessions, in the profile `file`.
-async fn start_with(picked: Picked, file: &Path) -> Result<(), Outcome> {
+pub(crate) async fn save_first_model(picked: Picked, file: &Path) -> Result<(), Outcome> {
     let not_saved = |why: String| Outcome::CannotRun(format!("the model was not saved: {why}"));
     if let Some(server) = picked.agreed {
         let home = halter_home().map_err(Outcome::CannotRun)?;

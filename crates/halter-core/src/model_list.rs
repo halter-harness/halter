@@ -392,6 +392,26 @@ impl ModelList {
         .await
     }
 
+    /// Takes the model whose first file has the checksum `file_sha256` off the list in `home`, with its
+    /// uses and its download. Leaves the list as it is when it has none.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn forget_model(
+        home: &Path,
+        file_sha256: &str,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            let file = Some(file_sha256);
+            list.local.retain(|it| it.file_sha256() != file);
+            list.unfinished.retain(|it| it.file_sha256() != file);
+            list.used.retain(|it| it.file_sha256.as_deref() != file);
+            Ok(())
+        })
+        .await
+    }
+
     /// Notes what the test of the model with the first file `file_sha256` told, when the list in
     /// `home` has it. The rest of the list stays as it is now.
     ///

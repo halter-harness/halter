@@ -2,14 +2,13 @@
 
 use std::time::Duration;
 
-use halter_core::clock::SystemClock;
+use halter_core::clock::{Clock, SystemClock};
 use halter_core::key_store::KeyStore;
-use halter_core::model::ModelFailure;
 use halter_core::model_list::{ModelList, ModelTest, ToolCalls, UnfinishedModel};
 use halter_core::sandbox_setting::SandboxSetting;
 use halter_models::{
     DownloadProgress, DownloadStage, FoundModels, HubError, KNOWN_PROVIDERS, Machine, ModelLink,
-    ModelPage, NO_TOOL_CALLS,
+    ModelPage, NO_TOOL_CALLS, NotTested,
 };
 use jiff::Timestamp;
 use tokio::runtime::Handle;
@@ -62,6 +61,9 @@ pub(crate) enum HubAnswer {
     Looked(Result<Box<Offer>, NoOffer>),
 }
 
+/// How often a command that waits for a download says how far it is.
+const TOLD_EVERY: Duration = Duration::from_millis(500);
+
 /// What runs. Dropping it stops all of it, and a download can be gone on with later.
 pub(crate) struct HubWork {
     asked: Option<Running<HubAnswer>>,
@@ -71,8 +73,8 @@ pub(crate) struct HubWork {
 /// A task that ends when this is dropped.
 struct Running<T>(JoinHandle<T>);
 
-/// A download beside the screen.
-struct Download {
+/// A download beside the screen. Dropping it stops it.
+pub(crate) struct Download {
     model: UnfinishedModel,
     progress: watch::Receiver<DownloadProgress>,
     /// Whether the test has begun.
@@ -95,8 +97,8 @@ pub(crate) enum Step {
 pub(crate) struct Came {
     /// What Halter calls it.
     pub(crate) id: String,
-    /// What its test told, or why there was none, as the end of a sentence.
-    pub(crate) test: Result<ModelTest, String>,
+    /// What its test told, or why there was none.
+    pub(crate) test: Result<ModelTest, NotTested>,
 }
 
 impl Came {
@@ -109,7 +111,8 @@ impl Came {
                 ..
             }) => format!("{id} can't be used: {NO_TOOL_CALLS}."),
             Ok(_) => format!("{id} is ready."),
-            Err(why) => format!("{id} is here and not tested yet: {why}."),
+            Err(NotTested::NotNow(why)) => format!("{id} is here and not tested yet: {why}."),
+            Err(NotTested::DoesNotRun(why)) => format!("{id} is here but does not run: {why}."),
         }
     }
 
@@ -120,7 +123,8 @@ impl Came {
             Ok(ModelTest {
                 tool_calls: ToolCalls::Fail,
                 ..
-            }) => return short,
+            })
+            | Err(NotTested::DoesNotRun(_)) => return short,
             Ok(ModelTest {
                 speed: Some(speed), ..
             }) => format!(
@@ -130,7 +134,7 @@ impl Came {
             Ok(ModelTest { speed: None, .. }) => {
                 "Its test did not show whether it can call tools.".to_owned()
             }
-            Err(_) => "Halter tests it before its first use.".to_owned(),
+            Err(NotTested::NotNow(_)) => "Halter tests it before its first use.".to_owned(),
         };
         format!("{short} {test} /model changes to it.")
     }
@@ -260,7 +264,8 @@ impl<T> Drop for Running<T> {
 }
 
 impl Download {
-    fn begin(runtime: &Handle, models: OpenModels, model: UnfinishedModel) -> Download {
+    /// Begins the download of `model` on `runtime`, with its test after it.
+    pub(crate) fn begin(runtime: &Handle, models: OpenModels, model: UnfinishedModel) -> Download {
         let (tell, progress) = watch::channel(DownloadProgress {
             done: 0,
             total: model.files.iter().map(|file| file.bytes).sum(),
@@ -272,7 +277,7 @@ impl Download {
             models.get(&wanted, &SystemClock, &tell).await?;
             begins.send_replace(true);
             Ok(Came {
-                test: tested(&wanted).await,
+                test: tested(wanted.file_sha256().unwrap_or_default()).await,
                 id: wanted.id,
             })
         });
@@ -285,6 +290,26 @@ impl Download {
         }
     }
 
+    /// Waits for its end and `tells` how far it is until then, about twice a second.
+    pub(crate) async fn watched(
+        &mut self,
+        clock: &impl Clock,
+        mut tells: impl FnMut(&Loading),
+    ) -> Result<Came, String> {
+        loop {
+            tells(&self.loading(clock.now()));
+            tokio::select! {
+                ended = &mut self.task.0 => {
+                    let id = &self.model.id;
+                    return ended.unwrap_or_else(|why| {
+                        Err(format!("The download of {id} stopped: {why}."))
+                    });
+                }
+                () = clock.sleep(TOLD_EVERY) => {}
+            }
+        }
+    }
+
     /// What is left once the user has stopped it: nothing, or the model that is here already, without
     /// its test.
     fn stopped(self, runtime: &Handle) -> Option<Download> {
@@ -293,7 +318,7 @@ impl Download {
         }
         let came = Came {
             id: self.model.id.clone(),
-            test: Err("you stopped the test".to_owned()),
+            test: Err(NotTested::NotNow("you stopped the test".to_owned())),
         };
         Some(Download {
             task: Running(runtime.spawn(async { Ok(came) })),
@@ -318,15 +343,14 @@ impl Download {
     }
 }
 
-/// Runs `model`, which has come, for its test. It fails while another session runs a model, and then the
-/// test waits until the model is first used.
-async fn tested(model: &UnfinishedModel) -> Result<ModelTest, String> {
-    let file = model.file_sha256().unwrap_or_default();
-    let runs = model_to_test(file)?;
+/// Runs the model whose first file is `file_sha256`, which has come, for its test. It fails while
+/// another session runs a model, and then the test waits until the model is first used.
+pub(crate) async fn tested(file_sha256: &str) -> Result<ModelTest, NotTested> {
+    let runs = model_to_test(file_sha256).map_err(NotTested::DoesNotRun)?;
     let test = runs.test().await;
     test.map_err(|why| match why {
-        ModelFailure::LocalModelStopped { message } => plain(&message),
-        why => why.to_string(),
+        NotTested::NotNow(why) => NotTested::NotNow(plain(&why)),
+        NotTested::DoesNotRun(why) => NotTested::DoesNotRun(plain(&why)),
     })
 }
 
@@ -374,13 +398,13 @@ fn looked(offer: Result<Offer, NoOffer>) -> HubAnswer {
 }
 
 /// Hugging Face, with the user's `key` for it when one may be needed.
-fn models_of(key: Option<&PastedKey>) -> Result<OpenModels, String> {
+pub(crate) fn models_of(key: Option<&PastedKey>) -> Result<OpenModels, String> {
     let home = halter_home().map_err(|why| format!("Halter can't download here: {why}."))?;
     OpenModels::new(&home, key).map_err(|why| format!("Halter can't reach Hugging Face: {why}."))
 }
 
 /// The user's key for Hugging Face, where a session with the sandbox `setting` may use a stored one.
-fn own_hub_key(setting: SandboxSetting) -> Option<PastedKey> {
+pub(crate) fn own_hub_key(setting: SandboxSetting) -> Option<PastedKey> {
     hub_key(
         |name| std::env::var(name).ok(),
         stored_keys(setting).as_ref(),
@@ -541,9 +565,15 @@ pub(crate) mod tests {
                      test.";
         assert_eq!(says(ToolCalls::Fail, speed), fails);
         let untested = Came {
-            test: Err("session 1 runs a model".to_owned()),
+            test: Err(NotTested::NotNow("session 1 runs a model".to_owned())),
             ..made_up_came()
         };
+        let broken = Came {
+            test: Err(NotTested::DoesNotRun("it is out of memory".to_owned())),
+            ..made_up_came()
+        };
+        let does_not_run = "Example-Coder-30B is here but does not run: it is out of memory.";
+        assert_eq!(broken.in_full(), does_not_run);
         assert_eq!(
             untested.in_full(),
             "Example-Coder-30B is here and not tested yet: session 1 runs a model. Halter tests it \
@@ -565,7 +595,8 @@ pub(crate) mod tests {
         };
         assert_eq!(stopped(false), None);
         let came = stopped(true).unwrap().unwrap();
-        assert_eq!(came.test, Err("you stopped the test".to_owned()));
+        let by_the_user = NotTested::NotNow("you stopped the test".to_owned());
+        assert_eq!(came.test, Err(by_the_user));
     }
 
     #[test]
