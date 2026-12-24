@@ -7,6 +7,7 @@
 //! two calls may be the job's or anyone else's, so it is put back only when that is asked for.
 
 mod disk_history;
+mod later_known;
 pub(crate) mod not_covered;
 pub mod other_calls;
 
@@ -16,6 +17,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::iter::successors;
 
 use crate::checkpoint_store::difference::{AtPath, Difference, PathChange, SnapshotPair};
+use crate::checkpoint_store::not_known::NotKnown;
+use crate::checkpoint_store::snapshot_note::SnapshotNote;
 use crate::checkpoint_store::store_jobs::StoreJobs;
 use crate::checkpoints::CheckpointFailure;
 use crate::clock::Clock;
@@ -24,6 +27,7 @@ use crate::receipt::{
     FilesUntouched, LeftAloneReason, NotTracked, RepositoryChange, RestoreAction, RestoredPath,
 };
 use crate::rewind_plan::disk_history::{DiskHistory, Span, Whose};
+use crate::rewind_plan::later_known::{add_what_later_ones_know, pairs_to_now};
 use crate::rewind_plan::not_covered::{not_tracked, repository_change};
 use crate::rewind_plan::other_calls::{OtherCall, OtherChanges};
 use crate::workspace_path::WorkspacePath;
@@ -128,9 +132,10 @@ pub enum Stored {
 ///   cut off, unless the request includes those.
 /// - A path that changed between two calls while a background job of the session ran is left alone
 ///   too, unless the request includes those. Then it counts as one that the session changed.
-/// - A path that only others changed is in neither list. One whose state was not known during a
-///   call of the session is left alone when it changed, since either can have changed it. So is
-///   one the session changed whose state was not known at any other time.
+/// - A path that only others changed is in neither list.
+/// - What a snapshot did not know yet was as the next one that knew it finds it, unless it changed
+///   in between. A path that did is left alone, since nobody can tell what was there or who changed
+///   it. So is a new file that a command may have moved from such a place.
 ///
 /// What another session changed can be unknown, since its call was cut off or a snapshot of it is
 /// missing. Everything that changed in a call of this session beside it is then left alone too.
@@ -161,28 +166,76 @@ pub async fn plan_rewind(
         }
     }
 
+    let ends = Ends::of(&history, jobs, clock).await?;
     let restored = plan.restore.iter().map(|path| &path.path);
     let told = restored.chain(plan.left_alone.iter().map(|(path, _)| path));
     (plan.not_tracked, plan.repository) =
-        not_covered_between(&history.overall, &told.collect(), jobs, clock).await?;
+        ends.not_covered(&untold_places(&history, &changes), &told.collect());
     Ok(plan)
 }
 
-/// What the snapshots of `pair` don't cover, without the paths that are `told` of elsewhere, and
-/// how the user's repository moved between the two.
-async fn not_covered_between(
-    pair: &SnapshotPair,
-    told: &BTreeSet<&WorkspacePath>,
-    jobs: &StoreJobs,
-    clock: &impl Clock,
-) -> Result<(NotTracked, Option<RepositoryChange>), FilesUntouched> {
-    let ids = [pair.before.clone(), pair.after.clone()];
-    let notes = jobs.notes(&ids, clock).await.map_err(store_failed)?;
-    let [Some(then), Some(now)] = &notes[..] else {
-        return Err(FilesUntouched::SnapshotGone);
-    };
-    let repository = repository_change(then.repository.as_ref(), now.repository.as_ref());
-    Ok((not_tracked(then, now, told), repository))
+/// What the first and the last snapshot of a history say of themselves.
+struct Ends {
+    /// The note of the first one. What it did not know is told as the first later one that knew it
+    /// does.
+    then: SnapshotNote,
+    now: SnapshotNote,
+}
+
+impl Ends {
+    async fn of(
+        history: &DiskHistory,
+        jobs: &StoreJobs,
+        clock: &impl Clock,
+    ) -> Result<Ends, FilesUntouched> {
+        let pair = &history.overall;
+        let ids = [pair.before.clone(), pair.after.clone()];
+        let mut notes = jobs.notes(&ids, clock).await.map_err(store_failed)?;
+        let (Some(Some(now)), Some(Some(mut then))) = (notes.pop(), notes.pop()) else {
+            return Err(FilesUntouched::SnapshotGone);
+        };
+        let later = history
+            .stretches
+            .iter()
+            .map(|stretch| &stretch.between.after);
+        let later: Vec<String> = later.cloned().collect();
+        let mut later = later.chunks(NOTES_AT_ONCE);
+        while !then.not_known.is_empty()
+            && let Some(ids) = later.next()
+        {
+            let notes = jobs.notes(ids, clock).await.map_err(store_failed)?;
+            for note in notes.into_iter().flatten() {
+                then.learn(note);
+            }
+        }
+        Ok(Ends { then, now })
+    }
+
+    /// What the two don't cover and the `untold` places, without the paths that are `told` of
+    /// elsewhere, and how the user's repository moved between the two.
+    fn not_covered(
+        &self,
+        untold: &BTreeSet<&WorkspacePath>,
+        told: &BTreeSet<&WorkspacePath>,
+    ) -> (NotTracked, Option<RepositoryChange>) {
+        let (then, now) = (&self.then, &self.now);
+        let repository = repository_change(then.repository.as_ref(), now.repository.as_ref());
+        (not_tracked(then, now, untold, told), repository)
+    }
+}
+
+/// How many notes one job reads. Each names every file that its snapshot leaves out.
+const NOTES_AT_ONCE: usize = 20;
+
+/// Where a call or a rewind of the session can have changed something without anyone knowing.
+fn untold_places<'a>(history: &DiskHistory, changes: &'a Changes) -> BTreeSet<&'a WorkspacePath> {
+    let stretches = history.stretches.iter();
+    let own = stretches.filter(|stretch| match stretch.whose {
+        Whose::Session(_) | Whose::Rewind(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => true,
+        Whose::Others => false,
+    });
+    let found = own.filter_map(|stretch| changes.get(&stretch.between));
+    found.flat_map(|found| found.untold.places()).collect()
 }
 
 /// How many pairs of snapshots one job compares, so that a session of thousands of calls stays
@@ -238,7 +291,9 @@ pub(crate) async fn changed_by_session(
     paths.sort();
     let told = paths.iter().chain(&beside_jobs).collect();
     // The paths are worth telling without what the snapshots don't cover.
-    let not_covered = not_covered_between(&history.overall, &told, jobs, clock).await;
+    let untold = untold_places(&history, &changes);
+    let ends = Ends::of(&history, jobs, clock).await;
+    let not_covered = ends.map(|ends| ends.not_covered(&untold, &told));
     let not_covered_unread = not_covered.is_err();
     let (not_tracked, repository) = not_covered.unwrap_or_default();
     Ok(ChangedBySession {
@@ -260,17 +315,40 @@ async fn compare_all(
     clock: &impl Clock,
 ) -> Result<Changes, FilesUntouched> {
     let mut changes = Changes::new();
-    for pairs in pairs_to_compare(history, others).chunks(PAIRS_AT_ONCE) {
-        let compared = jobs.compare(pairs, clock).await.map_err(store_failed)?;
-        let compared = pairs.iter().cloned().zip(compared);
-        changes.extend(compared.filter_map(|(pair, changed)| Some((pair, changed?))));
-    }
-    // One that is the same twice can only tell what it did not know, and nothing is put back from it.
+    compare_more(
+        &mut changes,
+        &pairs_to_compare(history, others),
+        jobs,
+        clock,
+    )
+    .await?;
+    // Nothing is put back from one that is the same twice.
     let mut needed = own_pairs(history).filter(|pair| pair.before != pair.after);
     if needed.any(|pair| !changes.contains_key(pair)) {
         return Err(FilesUntouched::SnapshotGone);
     }
+    let to_now = pairs_to_now(history, &changes);
+    compare_more(&mut changes, &to_now, jobs, clock).await?;
+    add_what_later_ones_know(history, &mut changes);
     Ok(changes)
+}
+
+/// Adds the `pairs` that it does not hold yet to `changes`, except those that the store no longer
+/// has.
+async fn compare_more(
+    changes: &mut Changes,
+    pairs: &[SnapshotPair],
+    jobs: &StoreJobs,
+    clock: &impl Clock,
+) -> Result<(), FilesUntouched> {
+    let new = pairs.iter().filter(|pair| !changes.contains_key(pair));
+    let new: Vec<SnapshotPair> = new.cloned().collect();
+    for pairs in new.chunks(PAIRS_AT_ONCE) {
+        let compared = jobs.compare(pairs, clock).await.map_err(store_failed)?;
+        let compared = pairs.iter().cloned().zip(compared);
+        changes.extend(compared.filter_map(|(pair, changed)| Some((pair, changed?))));
+    }
+    Ok(())
 }
 
 /// What differs between two snapshots, for each pair that was compared.
@@ -281,21 +359,72 @@ fn changed_in<'a>(changes: &'a Changes, pair: &SnapshotPair) -> &'a [PathChange]
     changes.get(pair).map_or(&[], |found| &found.changes)
 }
 
-/// Whether one of a pair of snapshots did not know the whole workspace.
-fn knows_not_all(changes: &Changes, pair: &SnapshotPair) -> bool {
-    let found = changes.get(pair);
-    found.is_some_and(|found| !found.not_known.is_empty())
+/// The new files that can be all that is left of one that was where nobody had looked: a call of
+/// the session can have moved or copied it. Nothing could put it back there, so removing them would
+/// lose it. A rewind moves nothing, and what the first snapshot of the history knew is in the store.
+fn may_be_all_that_is_left<'a>(
+    history: &DiskHistory,
+    changes: &'a Changes,
+) -> BTreeSet<&'a WorkspacePath> {
+    let own = history.stretches.iter().filter(|it| match it.whose {
+        Whose::Session(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => true,
+        Whose::Rewind(_) | Whose::Others => false,
+    });
+    let own: Vec<_> = own
+        .filter_map(|it| Some((it, changes.get(&it.between)?)))
+        .collect();
+    let new_files = |found: &'a Difference| {
+        let changes = found.changes.iter();
+        changes.filter(|change| change.before == AtPath::Nothing)
+    };
+    let overall = changes.get(&history.overall);
+    let never_known = overall.map_or_default(|overall| overall.not_known_before.clone());
+    let mut kept = BTreeSet::new();
+    // Where something can have gone. A copy can come first, and the original can go in a later call.
+    let mut gone = NotKnown::default();
+    for (stretch, found) in own.iter().rev() {
+        let gone_here = found.untold.changed_unknown.and(&never_known);
+        let gone_since = gone.or(&gone_here);
+        // What the call began with is in the store, so a file that it made from that is no loss. Nor
+        // is one that holds what the model wrote.
+        let can_be_from_there = !gone_since.and(&found.not_known_before).is_empty();
+        if can_be_from_there && !(stretch.is_edit && stretch.jobs.is_empty()) {
+            kept.extend(new_files(found).map(|change| &change.path));
+        }
+        // After one that was cut off, anything that is not copied yet counts as changed. That tells
+        // nothing of the calls before it.
+        if !matches!(stretch.whose, Whose::CutOff(_)) {
+            gone = gone_since;
+        }
+    }
+    // A kept file can have been moved on since.
+    let mut contents_kept = HashSet::new();
+    for (_, found) in own {
+        let mut is_one_gone = false;
+        for change in found.changes.iter().filter(|it| kept.contains(&it.path)) {
+            is_one_gone |= change.after == AtPath::Nothing;
+            contents_kept.extend(contents_of(&change.before));
+        }
+        for change in new_files(found) {
+            let contents = contents_of(&change.after);
+            if is_one_gone || contents.is_some_and(|it| contents_kept.contains(it)) {
+                kept.insert(&change.path);
+            }
+        }
+        let of_kept = found.changes.iter().filter(|it| kept.contains(&it.path));
+        contents_kept.extend(of_kept.filter_map(|change| contents_of(&change.after)));
+    }
+    kept
 }
 
-/// Whether one of a pair of snapshots did not know `path`.
-fn is_not_known(path: &WorkspacePath, changes: &Changes, pair: &SnapshotPair) -> bool {
+/// Whether `path` can have changed between a pair of snapshots without anyone knowing.
+fn is_untold(path: &WorkspacePath, changes: &Changes, pair: &SnapshotPair) -> bool {
     changes
         .get(pair)
-        .is_some_and(|found| found.not_known.holds(path))
+        .is_some_and(|found| found.untold.holds(path))
 }
 
-/// Every pair of snapshots that the rule needs, each once. Two that are the same one count too: a
-/// call can have made a change that both did not know.
+/// Every pair of snapshots that the rule needs, each once.
 fn pairs_to_compare(history: &DiskHistory, others: &[OtherCall]) -> Vec<SnapshotPair> {
     let beside = calls_beside(history, others).filter_map(|call| match &call.changed {
         OtherChanges::Between(pair) => Some(pair),
@@ -321,7 +450,10 @@ fn calls_beside<'a>(
         .stretches
         .iter()
         .filter_map(|stretch| match stretch.whose {
-            Whose::Session(span) | Whose::CutOff(span) | Whose::BesideJobs(span) => Some(span),
+            Whose::Session(span)
+            | Whose::Rewind(span)
+            | Whose::CutOff(span)
+            | Whose::BesideJobs(span) => Some(span),
             Whose::Others => None,
         })
         .collect();
@@ -381,6 +513,14 @@ impl PathStory {
 fn mode_of(at: &AtPath) -> Option<u32> {
     match at {
         AtPath::File { mode, .. } => Some(*mode),
+        AtPath::Link { .. } | AtPath::Nothing | AtPath::Repository | AtPath::NotCovered => None,
+    }
+}
+
+/// The id of what a file holds.
+fn contents_of(at: &AtPath) -> Option<&str> {
+    match at {
+        AtPath::File { contents, .. } => Some(contents),
         AtPath::Link { .. } | AtPath::Nothing | AtPath::Repository | AtPath::NotCovered => None,
     }
 }
@@ -445,7 +585,7 @@ fn sort_out(
     // The session changed these where the first snapshot, or the last, did not know them.
     let unsure = stories.into_iter().filter(|(path, story)| {
         let is_the_sessions = story.by_session || story.cut_off || story.by_a_job_or_others;
-        is_the_sessions && is_not_known(path, changes, &history.overall)
+        is_the_sessions && is_untold(path, changes, &history.overall)
     });
     plan.left_alone
         .extend(unsure.map(|(path, _)| (path.clone(), LeftAloneReason::CoverageChanged)));
@@ -458,8 +598,8 @@ fn sort_out(
 /// it can have changed the path without anyone seeing it.
 fn may_be_the_sessions(path: &WorkspacePath, history: &DiskHistory, changes: &Changes) -> bool {
     history.stretches.iter().any(|stretch| match stretch.whose {
-        Whose::Session(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => {
-            is_not_known(path, changes, &stretch.between)
+        Whose::Session(_) | Whose::Rewind(_) | Whose::CutOff(_) | Whose::BesideJobs(_) => {
+            is_untold(path, changes, &stretch.between)
         }
         Whose::Others => false,
     })
@@ -472,11 +612,13 @@ fn stories<'a>(
     changes: &'a Changes,
 ) -> HashMap<&'a WorkspacePath, PathStory> {
     let mut stories: HashMap<&WorkspacePath, PathStory> = HashMap::new();
+    let may_be_all_that_is_left = may_be_all_that_is_left(history, changes);
     for stretch in &history.stretches {
         let beside = match stretch.whose {
-            Whose::Session(span) | Whose::CutOff(span) | Whose::BesideJobs(span) => {
-                unknown_beside(span, others, changes)
-            }
+            Whose::Session(span)
+            | Whose::Rewind(span)
+            | Whose::CutOff(span)
+            | Whose::BesideJobs(span) => unknown_beside(span, others, changes),
             Whose::Others => Unknown::default(),
         };
         for change in changed_in(changes, &stretch.between) {
@@ -489,7 +631,7 @@ fn stories<'a>(
                 });
             }
             match stretch.whose {
-                Whose::Session(_) => {
+                Whose::Session(_) | Whose::Rewind(_) => {
                     story.by_session = true;
                     story.follow_mode(change);
                 }
@@ -507,11 +649,7 @@ fn stories<'a>(
                         .get_or_insert(LeftAloneReason::ChangedOutsideHalter);
                 }
             }
-            // A new file can be one moved here from where nobody had looked. Nothing could put it
-            // back there, so removing it here would lose it.
-            let may_be_moved =
-                change.before == AtPath::Nothing && knows_not_all(changes, &stretch.between);
-            if may_be_moved || stored(&change.before).is_err() || stored(&change.after).is_err() {
+            if stored(&change.before).is_err() || stored(&change.after).is_err() {
                 story.stays = Some(LeftAloneReason::CoverageChanged);
             }
         }
@@ -519,7 +657,9 @@ fn stories<'a>(
     for (path, story) in &mut stories {
         // Someone else can have changed it at a time when nobody looked.
         let mut unseen = history.stretches.iter();
-        if unseen.any(|stretch| is_not_known(path, changes, &stretch.between)) {
+        if unseen.any(|stretch| is_untold(path, changes, &stretch.between))
+            || may_be_all_that_is_left.contains(path)
+        {
             story.stays = Some(LeftAloneReason::CoverageChanged);
         }
     }
@@ -528,7 +668,7 @@ fn stories<'a>(
             continue;
         };
         for (path, story) in &mut stories {
-            if is_not_known(path, changes, pair) {
+            if is_untold(path, changes, pair) {
                 story
                     .stays
                     .get_or_insert_with(|| LeftAloneReason::OtherSession {
@@ -622,17 +762,20 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::checkpoint_store::difference::Untold;
     use crate::checkpoint_store::not_known::NotKnown;
     use crate::rewind_plan::disk_history::{RunEnd, Stretch};
 
     /// What a made-up snapshot holds: contents by path, with `?` for a path it does not cover.
     /// Permission bits other than 0644 come after the contents, as in `1 600`. A path with `-` was
-    /// not known, and neither was anything below it.
+    /// not known, and neither was anything below it. One with `*` changed since the snapshot
+    /// before, which did not know it.
     type Files = &'static [(&'static str, &'static str)];
 
     /// Something a made-up session did, each with the snapshots before and after it.
     enum Did {
         Call(&'static str, &'static str),
+        Edit(&'static str, &'static str),
         CutOffCall(&'static str, &'static str),
         Check(&'static str, &'static str),
         CallWithNoSnapshotAfter(&'static str),
@@ -684,6 +827,12 @@ mod tests {
         json!({"type": "inspected", "helper": 1, "points": [], "findings": [], "dropped": [],
             "put_back": [], "not_put_back": not_put_back, "repository_moved": false,
             "workspace_after": after})
+    }
+
+    fn resumed() -> Value {
+        json!({"type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
+            "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
+            "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null}})
     }
 
     fn check_started(before: &str) -> Value {
@@ -747,9 +896,7 @@ mod tests {
         };
         let both = "files_and_conversation";
         let prompt = prompt();
-        let resumed = json!({"type": "session_resumed", "bytes_cut": 0, "calls_in_doubt": [],
-            "halter": {"version": "0.0.1", "commit": "2", "dirty": false},
-            "limits": {"max_turns": 1, "max_seconds": 1, "max_cost_usd": null}});
+        let resumed = resumed();
         let mut job_call = started(None);
         job_call["name"] = json!("job");
         job_call["cannot_write_workspace"] = json!(true);
@@ -771,6 +918,11 @@ mod tests {
         };
         let entries = did.iter().flat_map(|did| match *did {
             Did::Call(before, after) => [started(Some(before)), finished(Some(after), false)],
+            Did::Edit(before, after) => {
+                let mut started = started(Some(before));
+                started["name"] = json!("edit");
+                [started, finished(Some(after), false)]
+            }
             Did::CutOffCall(before, after) => [started(Some(before)), finished(Some(after), true)],
             Did::Check(before, after) => [
                 check_started(before),
@@ -826,16 +978,24 @@ mod tests {
             .collect()
     }
 
+    /// The paths that a made-up snapshot `says` this of.
+    fn paths_said(files: Files, says: &str) -> NotKnown {
+        let paths = files.iter().filter(|(_, said)| *said == says);
+        let paths: Vec<_> = paths
+            .map(|(path, _)| WorkspacePath::new(*path).unwrap())
+            .collect();
+        NotKnown::new(&paths, &[])
+    }
+
     /// The changes between two made-up snapshots.
     fn compare(before: Files, after: Files) -> Difference {
-        let is_unknown = |&(path, said): &(&str, &str)| (said == "-").then(|| path.to_owned());
-        let not_known: BTreeSet<String> =
-            before.iter().chain(after).filter_map(is_unknown).collect();
-        let not_known: Vec<_> = not_known
-            .into_iter()
-            .map(|path| WorkspacePath::new(path).unwrap())
-            .collect();
-        let not_known = NotKnown::new(&not_known, &[]);
+        let is_one = std::ptr::eq(before, after);
+        let not_known_before = paths_said(before, "-");
+        let changed_unknown = paths_said(if is_one { &[] } else { after }, "*");
+        let changed_unknown = changed_unknown.and(&not_known_before);
+        let (not_known, later) = (paths_said(before, "-"), paths_said(after, "-"));
+        let untold = Untold::new(changed_unknown.clone(), &not_known, &later);
+        let not_known = not_known.or(&later).or(&changed_unknown);
 
         let held = |files: Files| files.iter().copied().collect::<BTreeMap<_, _>>();
         let (before, after) = (held(before), held(after));
@@ -850,8 +1010,8 @@ mod tests {
                 }
             }
         };
-        let contents = |at: &AtPath| match at {
-            AtPath::File { contents, .. } => Some(contents.clone()),
+        let as_git_sees_it = |at: &AtPath| match at {
+            AtPath::File { contents, mode } => Some((contents.clone(), mode & 0o100)),
             _ => None,
         };
         let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
@@ -864,13 +1024,17 @@ mod tests {
                 before: said(before.get(path)),
                 after: said(after.get(path)),
             })
-            // The store tells no change of permission bits alone.
+            // Of the permission bits it tells only whether the owner can run the file.
             .filter(|change| {
-                let same = contents(&change.before) == contents(&change.after);
-                !same || contents(&change.before).is_none()
+                let same = as_git_sees_it(&change.before) == as_git_sees_it(&change.after);
+                !same || as_git_sees_it(&change.before).is_none()
             })
             .collect();
-        Difference { changes, not_known }
+        Difference {
+            changes,
+            untold,
+            not_known_before,
+        }
     }
 
     /// A made-up session, with what each of its snapshots holds.
@@ -902,13 +1066,15 @@ mod tests {
                     .unwrap_or_else(|| panic!("there is no snapshot {id}"))
                     .1
             };
-            let changes = pairs_to_compare(&history, &self.others)
-                .into_iter()
-                .map(|pair| {
-                    let changed = compare(files(&pair.before), files(&pair.after));
-                    (pair, changed)
-                })
-                .collect();
+            let made_up = |pair: SnapshotPair| {
+                let difference = compare(files(&pair.before), files(&pair.after));
+                (pair, difference)
+            };
+            let pairs = pairs_to_compare(&history, &self.others).into_iter();
+            let mut changes: Changes = pairs.map(made_up).collect();
+            let to_now = pairs_to_now(&history, &changes);
+            changes.extend(to_now.into_iter().map(made_up));
+            add_what_later_ones_know(&history, &mut changes);
             sort_out(&history, &self.others, &changes, self.include)
         }
     }
@@ -945,7 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn what_was_not_known_yet_is_left_alone_and_named_only_when_the_session_changed_it() {
+    fn what_was_not_known_yet_was_as_a_later_snapshot_finds_it() {
         // The first call runs before anyone has looked at `src`, which the look then finds as the
         // second call begins.
         let story = Story::new(
@@ -953,20 +1119,58 @@ mod tests {
                 ("a", &[("src", "-"), ("top", "1")]),
                 ("b", &[("src", "-"), ("top", "2")]),
                 ("c", &[("src/one", "1"), ("src/two", "1"), ("top", "2")]),
-                ("d", &[("src/one", "3"), ("src/two", "1"), ("top", "2")]),
+                ("d", &[("new", "1"), ("src/one", "3"), ("top", "2")]),
             ],
             vec![Did::Call("a", "b"), Did::Call("c", "d")],
         );
         let plan = story.plan("d");
-        assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
         assert_eq!(
-            left_alone(&plan),
-            [left("src/one", LeftAloneReason::CoverageChanged)]
+            restored(&plan),
+            [
+                put_back("new", "1", "nothing"),
+                put_back("src/one", "3", "1"),
+                put_back("src/two", "nothing", "1"),
+                put_back("top", "2", "1"),
+            ]
         );
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn what_later_calls_changed_there_and_back_needs_nothing_and_a_new_permission_does() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("top", "1")]),
+            ("b", &[("src", "-"), ("top", "1")]),
+            ("c", &[("src/one", "1 644"), ("src/two", "1"), ("top", "1")]),
+            ("d", &[("src/one", "1 755"), ("src/two", "2"), ("top", "1")]),
+            ("e", &[("src/one", "1 755"), ("src/two", "1"), ("top", "1")]),
+        ];
+        let did = [("a", "b"), ("c", "d"), ("d", "e")];
+        let did = did.map(|(before, after)| Did::Call(before, after));
+        let plan = Story::new(disk, did.into()).plan("e");
+        assert_eq!(restored(&plan), [put_back("src/one", "1", "1")]);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn what_changed_before_anyone_knew_it_is_left_alone() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("top", "1")]),
+            ("b", &[("src", "-"), ("src/one", "*"), ("top", "2")]),
+            ("c", &[("src/one", "2"), ("src/two", "1"), ("top", "2")]),
+            ("d", &[("src/one", "3"), ("src/two", "3"), ("top", "2")]),
+        ];
+        let mut story = Story::new(disk, vec![Did::Call("a", "b"), Did::Call("c", "d")]);
+        let plan = story.plan("d");
+        let known = [put_back("src/two", "3", "1"), put_back("top", "2", "1")];
+        assert_eq!(restored(&plan), known);
+        let changed = left("src/one", LeftAloneReason::CoverageChanged);
+        assert_eq!(left_alone(&plan), [changed]);
         // A rewind to the point between the calls knows all of it.
-        let later = Story { target: 2, ..story };
-        let plan = later.plan("d");
-        assert_eq!(restored(&plan), [put_back("src/one", "3", "1")]);
+        story.target = 2;
+        let plan = story.plan("d");
+        let both = [put_back("src/one", "3", "2"), put_back("src/two", "3", "1")];
+        assert_eq!(restored(&plan), both);
         assert_eq!(left_alone(&plan), []);
     }
 
@@ -974,8 +1178,8 @@ mod tests {
     fn a_file_that_may_have_been_moved_from_where_nobody_looked_is_not_removed() {
         let disk: &[(&str, Files)] = &[
             ("a", &[("src", "-"), ("top", "1")]),
-            ("moved", &[("lib/one", "1"), ("top", "2")]),
-            ("later", &[("lib/one", "1"), ("new", "1"), ("top", "2")]),
+            ("moved", &[("lib/one", "1"), ("src/one", "*"), ("top", "2")]),
+            ("later", &[("lib/one", "1"), ("new", "2"), ("top", "2")]),
         ];
         let story = Story::new(
             disk,
@@ -985,54 +1189,344 @@ mod tests {
         // The second call began with everything known.
         assert_eq!(
             restored(&plan),
-            [put_back("new", "1", "nothing"), put_back("top", "2", "1")]
+            [put_back("new", "2", "nothing"), put_back("top", "2", "1")]
         );
+        let both = ["lib/one", "src/one"];
+        let both = both.map(|path| left(path, LeftAloneReason::CoverageChanged));
+        assert_eq!(left_alone(&plan), both);
+    }
+
+    #[test]
+    fn a_file_that_a_call_saved_from_where_nobody_looked_is_not_removed_after_later_calls() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("top", "1")]),
+            ("copied", &[("lib/one", "1"), ("src", "-"), ("top", "1")]),
+            ("cut", &[("lib/one", "1"), ("src/one", "*"), ("top", "1")]),
+            ("moved", &[("lib/two", "1"), ("top", "1")]),
+            ("other", &[("lib/two", "1"), ("new", "2"), ("top", "1")]),
+            ("edited", &[("lib/four", "3"), ("new", "2"), ("top", "1")]),
+        ];
+        let did = [
+            ("a", "copied"),
+            ("copied", "cut"),
+            ("cut", "moved"),
+            ("moved", "other"),
+            ("other", "edited"),
+        ];
+        let did = did.map(|(before, after)| Did::Call(before, after));
+        let story = Story::new(disk, did.into());
+        for (now, kept) in [
+            ("cut", "lib/one"),
+            ("moved", "lib/two"),
+            ("other", "lib/two"),
+            ("edited", "lib/four"),
+        ] {
+            let plan = story.plan(now);
+            let left = left_alone(&plan);
+            let left: Vec<_> = left.iter().map(|(path, _)| path.as_str()).collect();
+            assert_eq!(left, [kept, "src/one"], "{now}");
+            let new = [put_back("new", "2", "nothing")];
+            let is_there = ["other", "edited"].contains(&now);
+            assert_eq!(restored(&plan), new[..usize::from(is_there)], "{now}");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_file_that_is_not_removed_is_not_removed_either() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("top", "1")]),
+            ("moved", &[("lib/one", "1"), ("src/one", "*"), ("top", "1")]),
+            ("later", &[("lib/one", "1"), ("lib/two", "1"), ("top", "1")]),
+        ];
+        let did = vec![Did::Call("a", "moved"), Did::Call("moved", "later")];
+        let plan = Story::new(disk, did).plan("later");
+        assert_eq!(restored(&plan), []);
+        let all = ["lib/one", "lib/two", "src/one"];
+        let all = all.map(|path| left(path, LeftAloneReason::CoverageChanged));
+        assert_eq!(left_alone(&plan), all);
+    }
+
+    #[test]
+    fn what_a_cut_off_call_changed_is_named_also_when_the_last_snapshot_does_not_know_it() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src/one", "1"), ("top", "1")]),
+            ("b", &[("src/one", "2"), ("top", "2")]),
+            ("lost", &[("src", "-"), ("top", "2")]),
+        ];
+        let plan = Story::new(disk, vec![Did::CutOffCall("a", "b")]).plan("lost");
+        assert_eq!(restored(&plan), []);
+        let both = [
+            left("src/one", LeftAloneReason::CoverageChanged),
+            left("top", LeftAloneReason::CutOff),
+        ];
+        assert_eq!(left_alone(&plan), both);
+    }
+
+    #[test]
+    fn a_new_file_is_removed_when_what_was_there_before_it_is_in_the_store() {
+        // Another program takes the snapshots from `again` on, and its copy has no `src` yet.
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src/one", "1"), ("top", "1")]),
+            ("b", &[("new", "2"), ("src/one", "1"), ("top", "1")]),
+            ("again", &[("new", "2"), ("src", "-"), ("top", "1")]),
+            (
+                "gone",
+                &[("late", "3"), ("new", "2"), ("src/one", "*"), ("top", "1")],
+            ),
+        ];
+        let did = vec![Did::Call("a", "b"), Did::Call("again", "gone")];
+        let plan = Story::new(disk, did).plan("gone");
+        let both = [
+            put_back("late", "3", "nothing"),
+            put_back("new", "2", "nothing"),
+        ];
+        assert_eq!(restored(&plan), both);
+        let unsure = left("src/one", LeftAloneReason::CoverageChanged);
+        assert_eq!(left_alone(&plan), [unsure]);
+    }
+
+    #[test]
+    fn a_new_file_that_the_edit_tool_wrote_is_removed_whatever_was_not_known() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("top", "1")]),
+            ("b", &[("new", "2"), ("src", "-"), ("top", "1")]),
+            ("c", &[("new", "2"), ("src/one", "*"), ("top", "1")]),
+        ];
+        let plan = |first| Story::new(disk, vec![first, Did::Call("b", "c")]).plan("c");
+        let written = plan(Did::Edit("a", "b"));
+        assert_eq!(restored(&written), [put_back("new", "2", "nothing")]);
+        assert_eq!(left_alone(&written), []);
+        let made = plan(Did::Call("a", "b"));
+        assert_eq!(restored(&made), []);
+        let kept = left("new", LeftAloneReason::CoverageChanged);
+        assert_eq!(left_alone(&made), [kept]);
+    }
+
+    #[test]
+    fn a_call_that_was_cut_off_keeps_only_its_own_new_files() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("top", "1")]),
+            ("b", &[("new", "2"), ("src", "-"), ("top", "1")]),
+            ("cut", &[("late", "3"), ("new", "2"), ("src/one", "*")]),
+        ];
+        let did = vec![Did::Call("a", "b"), Did::CutOffCall("b", "cut")];
+        let mut story = Story::new(disk, did);
+        story.include.interrupted = true;
+        let plan = story.plan("cut");
+        let known = [
+            put_back("new", "2", "nothing"),
+            put_back("top", "nothing", "1"),
+        ];
+        assert_eq!(restored(&plan), known);
+        let late = left("late", LeftAloneReason::CoverageChanged);
+        assert_eq!(left_alone(&plan), [late]);
+    }
+
+    #[test]
+    fn a_file_that_is_back_to_what_it_was_is_not_named_though_its_state_was_not_known_between() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("lib/x", "1"), ("src", "-"), ("top", "1")]),
+            ("b", &[("lib/x", "2"), ("src", "-"), ("top", "1")]),
+            ("lost", &[("lib", "-"), ("src", "-"), ("top", "1")]),
+            ("told", &[("lib/x", "*"), ("src", "-"), ("top", "2")]),
+            ("now", &[("lib/x", "1"), ("src/one", "1"), ("top", "2")]),
+        ];
+        let did = vec![Did::Call("a", "b"), Did::Call("lost", "told")];
+        let plan = Story::new(disk, did).plan("now");
+        assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn a_private_file_stays_private_when_later_snapshots_tell_what_it_held() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("p", "1 600")]),
+            ("b", &[("p", "2 600")]),
+            ("lost", &[("p", "-")]),
+            ("c", &[("p", "3 600")]),
+            ("d", &[("p", "2 644")]),
+        ];
+        let did = vec![
+            Did::Call("a", "b"),
+            Did::Call("b", "lost"),
+            Did::Call("c", "d"),
+        ];
+        let plan = Story::new(disk, did).plan("d");
+        assert_eq!(restored(&plan), [put_back("p", "2", "1")]);
+        let Some(Stored::File { mode, .. }) = &plan.restore[0].then else {
+            panic!("a file is put back");
+        };
+        assert_eq!(*mode, 0o600);
+    }
+
+    #[test]
+    fn what_changed_before_a_snapshot_that_two_lines_name_is_not_the_sessions() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src", "-"), ("src/one", "*"), ("top", "1")]),
+            ("b", &[("src/one", "2"), ("top", "1")]),
+            ("c", &[("src/one", "3"), ("top", "1")]),
+        ];
+        let did = vec![
+            Did::JobEnds(1, Some("a")),
+            Did::Call("a", "a"),
+            Did::Call("b", "c"),
+        ];
+        let plan = Story::new(disk, did).plan("c");
+        assert_eq!(restored(&plan), [put_back("src/one", "3", "2")]);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn what_a_rewind_brought_back_while_somewhere_was_not_known_goes_away_when_it_is_undone() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("gone", "1"), ("top", "1")]),
+            ("b", &[("src", "-"), ("top", "2")]),
+            ("back", &[("gone", "1"), ("src", "-"), ("top", "1")]),
+        ];
+        let did = vec![Did::Call("a", "b"), Did::Rewind(0, "b", "back")];
+        let mut undo = Story::new(disk, did);
+        undo.target = 2;
         assert_eq!(
-            left_alone(&plan),
-            [left("lib/one", LeftAloneReason::CoverageChanged)]
+            restored(&undo.plan("back")),
+            [put_back("gone", "1", "nothing"), put_back("top", "1", "2")]
         );
     }
 
     #[test]
-    fn what_changed_while_nobody_looked_stays() {
+    fn what_changed_between_two_programs_is_told_once_the_later_one_knows_it() {
         let disk: &[(&str, Files)] = &[
             ("a", &[("src/one", "1"), ("src/two", "1"), ("top", "1")]),
             ("b", &[("src/one", "2"), ("src/two", "1"), ("top", "2")]),
             ("lost", &[("src", "-"), ("top", "2")]),
             ("c", &[("src/one", "3"), ("src/two", "3"), ("top", "2")]),
+            ("same", &[("src/one", "2"), ("src/two", "1"), ("top", "2")]),
+            ("told", &[("src/one", "*"), ("top", "2")]),
+            ("d", &[("src/one", "4"), ("src/two", "1"), ("top", "2")]),
+            ("back", &[("src/one", "2"), ("src/two", "1"), ("top", "2")]),
         ];
-        let changed = |path: &str| left(path, LeftAloneReason::CoverageChanged);
-        // The second call can have changed either file, and so can the user.
-        let during = Story::new(disk, vec![Did::Call("a", "b"), Did::Call("b", "lost")]);
-        let plan = during.plan("c");
+        let did = |calls: &[(&'static str, &'static str)]| {
+            let calls = calls.iter().map(|(before, after)| Did::Call(before, after));
+            Story::new(disk, calls.collect())
+        };
+        let outside = |path| left(path, LeftAloneReason::ChangedOutsideHalter);
+        // The user changed both in between, and only one of them is the session's too.
+        let plan = did(&[("a", "b"), ("lost", "lost")]).plan("c");
         assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
-        assert_eq!(left_alone(&plan), [changed("src/one"), changed("src/two")]);
-        // Between the calls nobody but the user can have.
-        let between = Story::new(disk, vec![Did::Call("a", "b"), Did::Call("lost", "lost")]);
-        let plan = between.plan("c");
+        assert_eq!(left_alone(&plan), [outside("src/one")]);
+        // Nobody did.
+        let plan = did(&[("a", "b"), ("lost", "lost")]).plan("same");
+        let both = [put_back("src/one", "2", "1"), put_back("top", "2", "1")];
+        assert_eq!(restored(&plan), both);
+        // The user did, and a later call changed one back to what it was before.
+        let plan = did(&[("a", "b"), ("lost", "lost"), ("d", "back")]).plan("back");
         assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
-        // A call whose two snapshots are the same one can have.
-        assert_eq!(left_alone(&plan), [changed("src/one"), changed("src/two")]);
-        let nobody = Story::new(disk, vec![Did::Call("a", "b")]);
+        assert_eq!(left_alone(&plan), [outside("src/one")]);
+        // It changed again before the later program knew it.
+        let plan = did(&[("a", "b"), ("lost", "told")]).plan("same");
+        assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
+        let changed = left("src/one", LeftAloneReason::CoverageChanged);
+        assert_eq!(left_alone(&plan), [changed]);
+        // The later program never got there.
+        let plan = did(&[("a", "b")]).plan("lost");
+        assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
+        let changed = left("src/one", LeftAloneReason::CoverageChanged);
+        assert_eq!(left_alone(&plan), [changed]);
+    }
+
+    #[test]
+    fn what_the_user_changed_later_is_not_a_calls_though_its_snapshot_lost_the_place() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src/one", "1"), ("src/two", "1"), ("top", "1")]),
+            ("lost", &[("src", "-"), ("top", "1")]),
+            ("b", &[("src/one", "1"), ("src/two", "2"), ("top", "1")]),
+            ("c", &[("src/one", "3"), ("src/two", "2"), ("top", "2")]),
+        ];
+        let did = vec![Did::Call("a", "lost"), Did::Call("lost", "b")];
+        let plan = Story::new(disk, did).plan("c");
+        assert_eq!(restored(&plan), [put_back("src/two", "2", "1")]);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn a_change_the_call_may_have_begun_is_named_when_a_larger_place_was_lost_later() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src/sub/one", "1"), ("top", "1")]),
+            ("b", &[("src/sub", "-"), ("top", "1")]),
+            ("c", &[("src", "-"), ("top", "1")]),
+            ("d", &[("src", "*"), ("src/sub/one", "1"), ("top", "1")]),
+            ("e", &[("src/sub/one", "2"), ("top", "1")]),
+        ];
+        let plan = Story::new(
+            disk,
+            vec![
+                Did::Call("a", "b"),
+                Did::CallWithNoSnapshotAfter("c"),
+                Did::CallWithNoSnapshotAfter("d"),
+            ],
+        )
+        .plan("e");
+        assert_eq!(restored(&plan), []);
         assert_eq!(
-            left_alone(&nobody.plan("c")),
-            [left("src/one", LeftAloneReason::ChangedOutsideHalter)]
+            left_alone(&plan),
+            [left("src/sub/one", LeftAloneReason::CoverageChanged)]
         );
     }
 
     #[test]
-    fn what_another_session_did_not_know_during_its_call_stays() {
+    fn a_call_is_not_named_for_what_changed_later_when_now_knows_nothing_of_it_either() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("src/one", "1"), ("top", "1")]),
+            ("b", &[("src", "-"), ("top", "1")]),
+            ("c", &[("src/one", "1"), ("top", "1")]),
+            ("d", &[("src/one", "2"), ("top", "1")]),
+            ("e", &[("src", "-"), ("top", "1")]),
+        ];
+        let did = vec![
+            Did::Call("a", "b"),
+            Did::CallWithNoSnapshotAfter("c"),
+            Did::CallWithNoSnapshotAfter("d"),
+        ];
+        let plan = Story::new(disk, did).plan("e");
+        assert_eq!(restored(&plan), []);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn a_call_is_not_named_for_a_place_it_knew_that_was_lost_later() {
+        let disk: &[(&str, Files)] = &[
+            ("a", &[("lib/one", "1"), ("src/one", "1")]),
+            ("b", &[("lib/one", "1"), ("src", "-")]),
+            ("c", &[("lib", "-"), ("src/one", "1")]),
+            ("d", &[("lib", "*"), ("lib/one", "1"), ("src/one", "1")]),
+            ("e", &[("lib/one", "2"), ("src/one", "1")]),
+        ];
+        let plan = Story::new(
+            disk,
+            vec![
+                Did::Call("a", "b"),
+                Did::CallWithNoSnapshotAfter("c"),
+                Did::CallWithNoSnapshotAfter("d"),
+            ],
+        )
+        .plan("e");
+        assert_eq!(restored(&plan), []);
+        assert_eq!(left_alone(&plan), []);
+    }
+
+    #[test]
+    fn what_another_session_did_not_know_during_its_call_stays_when_it_changed() {
         let disk: &[(&str, Files)] = &[
             ("a", &[("src/one", "1"), ("top", "1")]),
             ("b", &[("src/one", "2"), ("top", "2")]),
             ("theirs", &[("src", "-"), ("top", "1")]),
+            ("told", &[("src/one", "*"), ("top", "1")]),
         ];
-        let story = Story {
+        let after = |after: &str| Story {
             others: vec![OtherCall {
                 session_id: "s-2".to_owned(),
                 changed: OtherChanges::Between(SnapshotPair {
                     before: "theirs".to_owned(),
-                    after: "a".to_owned(),
+                    after: after.to_owned(),
                 }),
                 span: Span {
                     began: at(1),
@@ -1042,12 +1536,13 @@ mod tests {
             }],
             ..Story::new(disk, vec![Did::Call("a", "b")])
         };
-        let plan = story.plan("b");
         let theirs = LeftAloneReason::OtherSession {
             session_id: "s-2".to_owned(),
         };
+        let plan = after("told").plan("b");
         assert_eq!(restored(&plan), [put_back("top", "2", "1")]);
         assert_eq!(left_alone(&plan), [left("src/one", theirs)]);
+        assert_eq!(left_alone(&after("a").plan("b")), []);
     }
 
     #[test]
@@ -1433,19 +1928,22 @@ mod tests {
         let disk: &[(&str, Files)] = &[
             ("a", &[("src/one", "1"), ("top", "1")]),
             ("lost", &[("src", "-"), ("top", "1")]),
+            ("told", &[("src/one", "*"), ("src/two", "-"), ("top", "1")]),
             ("c", &[("src/one", "2"), ("top", "1")]),
-            ("d", &[("src/one", "3"), ("top", "1")]),
         ];
-        let not_known_after = vec![Did::JobStarts(1, Some("a")), Did::JobEnds(1, Some("lost"))];
+        let not_known_after = vec![
+            Did::JobStarts(1, Some("a")),
+            Did::JobEnds(1, Some("lost")),
+            Did::Call("told", "told"),
+        ];
         let not_known_before = vec![
             Did::JobStarts(1, Some("lost")),
-            Did::Call("c", "c"),
-            Did::JobEnds(1, Some("d")),
+            Did::JobEnds(1, Some("told")),
         ];
-        for (did, now) in [(not_known_after, "c"), (not_known_before, "d")] {
+        for did in [not_known_after, not_known_before] {
             let mut story = Story::new(disk, did);
             story.include.job_changes = true;
-            let plan = story.plan(now);
+            let plan = story.plan("c");
             assert_eq!(restored(&plan), []);
             let changed = left("src/one", LeftAloneReason::CoverageChanged);
             assert_eq!(left_alone(&plan), [changed]);
@@ -1796,7 +2294,7 @@ mod tests {
             pair,
             Difference {
                 changes: vec![gone],
-                not_known: NotKnown::default(),
+                ..Difference::default()
             },
         )]);
         let plan = sort_out(&history, &[], &changes, Include::default());

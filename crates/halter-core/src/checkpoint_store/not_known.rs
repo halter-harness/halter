@@ -65,6 +65,22 @@ impl NotKnown {
         let known = known.filter(|path| !self.holds(path) && !other.holds(path) && is_whole(path));
         NotKnown::new(places(), known)
     }
+
+    /// What neither this nor `other` knows.
+    pub(crate) fn and(&self, other: &NotKnown) -> NotKnown {
+        let lie_in = |places: &[WorkspacePath], those: &[WorkspacePath]| -> Vec<WorkspacePath> {
+            let inside = places
+                .iter()
+                .filter(|place| lies_at_or_in(place, those).is_some());
+            inside.cloned().collect()
+        };
+        let places = [
+            lie_in(&self.places, &other.places),
+            lie_in(&other.places, &self.places),
+        ];
+        let known = self.known.iter().chain(&other.known);
+        NotKnown::new(places.iter().flatten(), known)
+    }
 }
 
 /// The one of `places` that `path` is or lies in, or none. They are sorted, and none lies in
@@ -137,5 +153,15 @@ mod tests {
             not_known(&["a", "b/c"], &["a/both", "a/one"])
         );
         assert_eq!(deeper.or(&one), one.or(&deeper));
+    }
+
+    #[test]
+    fn of_two_what_either_knows_is_known() {
+        let one = not_known(&["a", "b/c", "d"], &["a/one", "b/c/one"]);
+        let other = not_known(&["a/x", "b", "e"], &["b/other", "b/c/x"]);
+        let neither = not_known(&["a/x", "b/c"], &["b/c/one", "b/c/x"]);
+        assert_eq!(one.and(&other), neither);
+        assert_eq!(other.and(&one), neither);
+        assert_eq!(one.and(&NotKnown::default()), NotKnown::default());
     }
 }
