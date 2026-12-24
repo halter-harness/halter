@@ -1,5 +1,6 @@
 //! The page where the user picks the model that the session goes on with.
 
+mod add_key;
 mod local_list;
 mod looked;
 mod question;
@@ -14,13 +15,16 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::key_test::KeyToAdd;
 use crate::model_choices::{
     KeyPlace, LastUsed, ModelChoice, ModelChoices, OfNewSessions, Picked, PickedFor,
     ProviderChoice, is_one_model,
 };
+use crate::pasted_key::PastedKey;
 use crate::ui::columns::{Column, Value, laid_out};
 use crate::ui::item_lines::{MARGIN, TEXT_START, pieces, plain, token_count, wrap};
 use crate::ui::key_hints::KeyHint;
+use crate::ui::model_page::add_key::AddKey;
 use crate::ui::model_page::question::Question;
 use crate::ui::note_words::day_of;
 use crate::ui::theme::{Theme, marks};
@@ -38,12 +42,15 @@ pub(crate) struct ModelPage {
     /// The profile that the session goes by.
     now: Profile,
     choices: ModelChoices,
-    /// The row the keys act on: a model used before, or a provider below those.
+    /// The row the keys act on: a model used before, a provider below those, or the way to another
+    /// one at the end.
     chosen: usize,
     /// The list that is searched, when one is.
     search: Option<Search>,
     /// Where the user is on what Halter looked at, when that stands in place of the lists.
     looked: Option<looked::Place>,
+    /// Where the user gives Halter a key, when that stands in place of the lists.
+    add_key: Option<AddKey>,
     /// What the user has to agree to first, which stands in place of all else.
     question: Option<Question>,
 }
@@ -86,6 +93,8 @@ pub(crate) enum Asked {
     Use(Box<Picked>),
     /// To look for models again.
     LookAgain,
+    /// To test this key for this provider, and to store it when it works.
+    TestKey(KeyToAdd, PastedKey),
     /// To agree to a question that was not whole in sight.
     NotInSight,
     /// To open the profile file.
@@ -110,6 +119,7 @@ impl ModelPage {
             chosen: 0,
             search: None,
             looked: None,
+            add_key: None,
             question: None,
         }
     }
@@ -170,10 +180,19 @@ impl ModelPage {
             }
             return Asked::Nothing;
         }
+        if let Some(add_key) = &mut self.add_key {
+            let asked = add_key.take_key(code);
+            if asked == Asked::Close {
+                self.add_key = None;
+                return Asked::Nothing;
+            }
+            return asked;
+        }
         if self.search.is_some() {
             return self.key_in_search(code);
         }
-        let rows = self.choices.used.len() + self.choices.providers.len();
+        let adds = usize::from(self.can_add_a_key());
+        let rows = self.choices.used.len() + self.choices.providers.len() + adds;
         match code {
             KeyCode::Esc | KeyCode::Char('q') => return Asked::Close,
             KeyCode::Up => self.chosen = self.chosen.saturating_sub(1),
@@ -187,10 +206,31 @@ impl ModelPage {
             KeyCode::Enter if self.on().is_some() => {
                 return self.use_chosen(self.by_return());
             }
-            KeyCode::Enter => self.open_provider(),
+            KeyCode::Enter => self.open_chosen(),
             _ => {}
         }
         Asked::Nothing
+    }
+
+    fn can_add_a_key(&self) -> bool {
+        !self.choices.keys_to_add.providers.is_empty()
+    }
+
+    /// Whether the user is on the row that adds a key.
+    fn on_add_a_key(&self) -> bool {
+        self.chosen == self.choices.used.len() + self.choices.providers.len()
+    }
+
+    /// Whether a key is being tested, which the page waits for.
+    pub(crate) fn is_testing_a_key(&self) -> bool {
+        self.add_key.as_ref().is_some_and(AddKey::is_testing)
+    }
+
+    /// Says why the key that was tested is not saved.
+    pub(crate) fn key_not_saved(&mut self, why: String) {
+        if let Some(add_key) = &mut self.add_key {
+            add_key.not_saved(why);
+        }
     }
 
     /// Whether a change can be saved for new sessions.
@@ -280,9 +320,11 @@ impl ModelPage {
             .is_none_or(|question| question.takes_key_at(code, now))
     }
 
-    /// Takes pasted text into a search. A model's name is one line.
+    /// Takes a pasted key, or pasted text into a search. A model's name is one line.
     pub(crate) fn take_paste(&mut self, text: &str) {
-        if let Some(search) = &mut self.search {
+        if let Some(add_key) = &mut self.add_key {
+            add_key.take_paste(text);
+        } else if let Some(search) = &mut self.search {
             search
                 .typed
                 .push_str(text.lines().next().unwrap_or("").trim());
@@ -317,7 +359,21 @@ impl ModelPage {
         self.search = Some(Search::new("All models".to_owned(), Of::All, models));
     }
 
-    fn open_provider(&mut self) {
+    /// Goes to the models of the provider called `name`, when it is on the page.
+    pub(crate) fn open_provider(&mut self, name: &str) {
+        let mut providers = self.choices.providers.iter();
+        if let Some(index) = providers.position(|provider| provider.name == name) {
+            self.chosen = self.choices.used.len() + index;
+            self.open_chosen();
+        }
+    }
+
+    fn open_chosen(&mut self) {
+        if self.on_add_a_key() {
+            let keys = &self.choices.keys_to_add;
+            self.add_key = Some(AddKey::new(keys.providers.clone(), keys.place));
+            return;
+        }
         let index = self.chosen.checked_sub(self.choices.used.len());
         if let Some(provider) = index.and_then(|index| self.choices.providers.get(index)) {
             let (title, of) = if provider.key == KeyPlace::NotNeeded {
@@ -338,6 +394,9 @@ impl ModelPage {
         if self.looked.is_some() {
             return vec![KeyHint::new("r", "look again")];
         }
+        if let Some(add_key) = &self.add_key {
+            return add_key.keys(send, narrow);
+        }
         let mut keys = Vec::new();
         let on = self.on();
         if on.is_some_and(|choice| choice.cannot().is_none()) {
@@ -350,7 +409,12 @@ impl ModelPage {
             keys.push(KeyHint::new(send, uses));
             keys.extend(self.key_for_this_session(narrow));
         } else if on.is_none() && self.search.is_none() {
-            keys.push(KeyHint::new(send, "see its models"));
+            let opens = if self.on_add_a_key() {
+                "choose a provider"
+            } else {
+                "see its models"
+            };
+            keys.push(KeyHint::new(send, opens));
         }
         if on.is_some_and(|choice| !choice.efforts.is_empty()) {
             let changes = if narrow {
@@ -402,6 +466,9 @@ impl ModelPage {
         if self.question.is_some() || self.looked.is_some() {
             return "go back";
         }
+        if let Some(add_key) = &self.add_key {
+            return add_key.escape();
+        }
         match &self.search {
             Some(search) if !search.typed.is_empty() => "clear the search",
             Some(_) => "go back",
@@ -432,6 +499,10 @@ impl ModelPage {
             looked::draw(&self.choices.looked, &mut page);
             let end = page.lines.len();
             return (page.lines, place.top.min(end)..end, 0);
+        }
+        if let Some(add_key) = &self.add_key {
+            add_key.draw(&mut page);
+            return (page.lines, page.chosen, 0);
         }
         match &self.search {
             Some(search) => search.draw(&mut page),
@@ -521,6 +592,17 @@ impl ModelPage {
             let chosen = self.chosen.checked_sub(self.choices.used.len());
             page.table(&columns, &rows, chosen);
         }
+        if self.can_add_a_key() {
+            page.gap(2);
+            page.title("Or add another");
+            let says = add_key::words_for(&self.choices.keys_to_add.providers);
+            let row = vec![
+                ("Add an API key".to_owned(), theme.text),
+                (says, theme.quiet),
+            ];
+            let laid = laid_out(&[column("", 0), column("", 1)], &[row], page.room(), theme);
+            page.rows(laid.rows, self.on_add_a_key().then_some(0));
+        }
     }
 }
 
@@ -554,7 +636,8 @@ impl Search {
         let on = self.found.get(self.chosen);
         let on = on.and_then(|index| self.models.get(*index));
         page.title(&self.title);
-        page.written(&self.typed, (!self.in_list).then_some(cursor()));
+        let cursor = (!self.in_list).then(cursor);
+        page.written(&self.typed, cursor, "Type part of a name");
         page.gap(1);
         let rows: Vec<Vec<Value>> = self
             .found
@@ -756,8 +839,8 @@ impl Drawn<'_> {
         }
     }
 
-    /// The row where the user types what to search for.
-    fn written(&mut self, typed: &str, cursor: Option<Span<'static>>) {
+    /// The row where the user types, with a `hint` while nothing is typed.
+    fn written(&mut self, typed: &str, cursor: Option<Span<'static>>, hint: &'static str) {
         let theme = self.theme;
         let mut spans = vec![
             Span::raw(" ".repeat(MARGIN)),
@@ -766,7 +849,6 @@ impl Drawn<'_> {
         ];
         if typed.is_empty() {
             spans.push(cursor.unwrap_or_else(|| Span::raw(" ")));
-            let hint = "Type part of a name";
             spans.push(Span::styled(hint, Style::new().fg(theme.faint)));
         } else {
             // The end is where the user types, so it is the start that has no room.
@@ -791,7 +873,13 @@ impl Drawn<'_> {
             self.lines.push(Line::from(spans));
         }
         self.gap(1);
-        for (index, row) in laid.rows.into_iter().enumerate() {
+        self.rows(laid.rows, chosen);
+    }
+
+    /// `rows` with the mark and the fill on the `chosen` one.
+    fn rows(&mut self, rows: Vec<Vec<Span<'static>>>, chosen: Option<usize>) {
+        let theme = self.theme;
+        for (index, row) in rows.into_iter().enumerate() {
             let is_chosen = chosen == Some(index);
             let mark = if is_chosen { marks::CHOSEN } else { " " };
             let mut spans = vec![
@@ -820,9 +908,12 @@ fn filled(mut line: Line<'static>, width: usize) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use halter_core::model::Effort;
+    use halter_models::KNOWN_PROVIDERS;
 
     use super::*;
-    use crate::model_choices::tests::{made_up_choices, made_up_choices_with_servers};
+    use crate::model_choices::tests::{
+        made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
+    };
     use crate::ui::theme::DARK;
 
     fn page() -> ModelPage {
@@ -847,9 +938,12 @@ mod tests {
     fn picked(asked: &Asked) -> Option<(&str, Option<Effort>)> {
         match asked {
             Asked::Use(picked) => Some((&picked.profile.model.id, picked.profile.model.effort)),
-            Asked::Nothing | Asked::Edit | Asked::Close | Asked::LookAgain | Asked::NotInSight => {
-                None
-            }
+            Asked::Nothing
+            | Asked::Edit
+            | Asked::Close
+            | Asked::LookAgain
+            | Asked::NotInSight
+            | Asked::TestKey(..) => None,
         }
     }
 
@@ -1096,6 +1190,138 @@ mod tests {
         );
     }
 
+    /// The page that takes a key for the first provider without one.
+    fn page_for_a_key() -> ModelPage {
+        let choices = made_up_choices_with_keys_to_add();
+        let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        press(&mut page, &[Down; 20]);
+        press(&mut page, &[Enter]);
+        page
+    }
+
+    #[test]
+    fn a_pasted_key_is_tested_and_never_shown() {
+        let mut page = page_for_a_key();
+        assert!(shown(&page).contains("platform.openai.com/api-keys"));
+        assert_eq!(page.escape(), "go back");
+        press(&mut page, &[Enter]);
+        assert!(!page.is_testing_a_key());
+        page.take_paste("a-made-up-key-of-before");
+        page.take_paste(" made-up-ke\n");
+        press(&mut page, &[Char('y'), Char('x'), Backspace]);
+        let text = shown(&page);
+        assert!(text.contains(&"•".repeat(11)), "{text}");
+        assert!(!text.contains(&"•".repeat(12)), "{text}");
+        assert!(!format!("{text}{page:?}").contains("made-up-k"), "{text}");
+        assert_eq!(page.keys("return", true).len(), 1);
+
+        let asked = page.take_key(Enter);
+
+        let Asked::TestKey(of, key) = asked else {
+            panic!("the key is to be tested: {asked:?}");
+        };
+        assert_eq!((of.provider.name, of.is_stored), ("OpenAI", false));
+        assert_eq!(key.expose(), "made-up-key");
+        assert!(page.is_testing_a_key());
+        assert_eq!(page.keys("return", false), []);
+        // Nothing changes the key that is out for its test.
+        page.take_paste("another");
+        press(&mut page, &[Char('x'), Backspace, Enter]);
+        assert!(page.is_testing_a_key());
+        assert!(shown(&page).contains("Halter asks OpenAI about the key."));
+
+        page.key_not_saved("OpenAI rejected this key.".to_owned());
+        assert!(!page.is_testing_a_key());
+        assert!(shown(&page).contains("OpenAI rejected this key."));
+        assert!(matches!(page.take_key(Enter), Asked::TestKey(_, again) if again == key));
+        assert_eq!(page.escape(), "go back without saving");
+        press(&mut page, &[Esc]);
+        assert!(!page.is_testing_a_key());
+        assert!(shown(&page).contains("Make a key at"));
+        press(&mut page, &[Esc]);
+        assert!(shown(&page).contains("Choose a model"));
+    }
+
+    #[test]
+    fn what_can_be_no_key_is_not_sent_anywhere() {
+        let mut page = page_for_a_key();
+        press(&mut page, &[Enter, Enter]);
+        assert!(!shown(&page).contains("This is no API key"));
+        page.take_paste("two words");
+        assert_eq!(page.take_key(Enter), Asked::Nothing);
+        assert!(!page.is_testing_a_key());
+        assert!(shown(&page).contains("This is no API key"));
+        page.take_paste("words");
+        assert!(!shown(&page).contains("This is no API key"));
+    }
+
+    #[test]
+    fn a_new_key_for_a_provider_with_a_stored_one_says_that_it_goes() {
+        let mut page = page_for_a_key();
+        press(&mut page, &[Up, Down, Down, Down, Enter]);
+        assert!(shown(&page).contains("takes the place of the key that is saved now"));
+        assert!(shown(&page).contains("Add an API key for DeepSeek"));
+        page.take_paste("made-up-key");
+        assert!(matches!(page.take_key(Enter), Asked::TestKey(of, _) if of.is_stored));
+        let mut page = page_for_a_key();
+        press(&mut page, &[Down; 40]);
+        press(&mut page, &[Up, Down, Enter]);
+        let last = KNOWN_PROVIDERS.last().unwrap().name;
+        assert!(shown(&page).contains(&format!("Add an API key for {last}")));
+        assert!(!shown(&page).contains("takes the place"));
+    }
+
+    #[test]
+    fn the_row_that_adds_a_key_stands_last_and_only_where_one_can_be_stored() {
+        let choices = made_up_choices_with_keys_to_add();
+        let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        press(&mut page, &[Down; 20]);
+        assert!(
+            in_a_row(&page).contains("Add an API key For OpenAI,"),
+            "{}",
+            in_a_row(&page)
+        );
+        let hints = page.keys("return", false);
+        assert!(hints.contains(&KeyHint::new("return", "choose a provider")));
+        press(&mut page, &[Up]);
+        let hints = page.keys("return", false);
+        assert!(hints.contains(&KeyHint::new("return", "see its models")));
+
+        let choices = made_up_choices();
+        let mut page = ModelPage::new(choices.used[0].profile.clone(), choices);
+        assert!(!shown(&page).contains("Or add another"));
+        press(&mut page, &[Down; 20]);
+        press(&mut page, &[Enter]);
+        assert!(shown(&page).contains("Models from DeepSeek"));
+    }
+
+    #[test]
+    fn the_row_that_adds_a_key_names_a_few_providers() {
+        let keys = made_up_choices_with_keys_to_add().keys_to_add.providers;
+        let new: Vec<_> = keys.iter().filter(|of| !of.is_stored).copied().collect();
+        let names: Vec<_> = new.iter().map(|of| of.provider.name).collect();
+        let words = add_key::words_for;
+        let first = names[..3].join(", ");
+        assert_eq!(
+            words(&keys),
+            format!("For {first} and {} more.", new.len() - 3)
+        );
+        assert_eq!(words(&new[..1]), format!("For {}.", names[0]));
+        let three = format!("For {}, {} and {}.", names[0], names[1], names[2]);
+        assert_eq!(words(&new[..3]), three);
+        let stored: Vec<_> = keys.into_iter().filter(|of| of.is_stored).collect();
+        assert_eq!(words(&stored), "In place of one that Halter saved.");
+    }
+
+    #[test]
+    fn the_page_goes_to_the_models_of_a_provider_by_its_name() {
+        let mut page = page();
+        page.open_provider("Nobody");
+        assert!(shown(&page).contains("Choose a model"));
+        page.open_provider("DeepSeek");
+        assert!(shown(&page).contains("Models from DeepSeek"));
+    }
+
     #[test]
     fn a_server_lists_what_halter_cannot_use_and_says_why() {
         let mut page = page_with_servers();
@@ -1266,9 +1492,12 @@ mod tests {
     fn counts(asked: &Asked) -> Option<PickedFor> {
         match asked {
             Asked::Use(picked) => Some(picked.counts),
-            Asked::Nothing | Asked::Edit | Asked::Close | Asked::LookAgain | Asked::NotInSight => {
-                None
-            }
+            Asked::Nothing
+            | Asked::Edit
+            | Asked::Close
+            | Asked::LookAgain
+            | Asked::NotInSight
+            | Asked::TestKey(..) => None,
         }
     }
 
