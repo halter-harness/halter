@@ -465,6 +465,21 @@ fn the_check_says_how_it_last_ended_and_whether_a_file_changed_since() {
         format!("{ended}, and no call is known to have changed a file since")
     );
 
+    for (exit_code, words) in [
+        (json!(null), "failed, stopped by a signal,"),
+        (json!(127), "could not start, with exit 127,"),
+        (json!(126), "could not start, with exit 126,"),
+        (json!(125), "failed with exit 125"),
+    ] {
+        let started = record.add("check_started", json!({"command": "make test"}));
+        let finished = json!({"status": "completed", "output": "", "exit_code": exit_code,
+            "duration_ms": 5, "bytes_left_out": 0});
+        record.add("check_finished", finished);
+        let said = line(&record, BTreeMap::new());
+        let start = format!("The user's check `make test`: {words} at #{started}, and");
+        assert!(said.starts_with(&start), "{said}");
+    }
+
     record.add("session_changed", json!({"check": "off"}));
     assert!(!line(&record, BTreeMap::new()).contains("check"));
 }
@@ -513,6 +528,7 @@ fn a_rewind_of_the_files_takes_what_it_put_back_off_the_list() {
     let kept = json!([{"path": "c.rs", "reason": "changed_during_rewind"}]);
     let mut unfinished = Record {
         lines: record.lines.clone(),
+        ..Record::new()
     };
     let seq = record.add("rewound", rewound(target, "files", &kept, &Value::Null));
     let text = record.whole();

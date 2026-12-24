@@ -4,11 +4,11 @@
 //! the same as the process that stopped.
 
 use crate::active_path::active_path;
-use crate::changed_profile::profile_now;
-use crate::clearing::{can_clear_after_too_long, retry_promised};
+use crate::changed_profile::{ChangedProfile, profile_now};
+use crate::clearing::{batch_before_turn, can_clear_after_too_long, retry_promised};
 use crate::compacted_view::compacted_view;
 use crate::context::goes_back;
-use crate::event::{CompactionCause, Entry, LargestPart, Line};
+use crate::event::{CompactionCause, Entry, LargestPart, Line, SessionChange};
 use crate::model::ModelFailure;
 use crate::profile::Profile;
 use crate::request_estimate::{
@@ -106,17 +106,84 @@ pub fn due_before_turn(lines: &[Line]) -> Option<Due> {
     } else {
         return None;
     };
-    let after_seq = compacted_view(&path).map_or(0, |view| view.through_seq);
-    let through_seq = through_seq(lines, &path, after_seq, limit)?;
-    let bytes_removed = bytes_between(lines, &path, after_seq, through_seq);
-    Some(Due::Compact(Compaction {
+    compaction(lines, &path, because, limit).map(Due::Compact)
+}
+
+/// What a compaction takes out that the user asks for now, however far under the limit the session
+/// is. None when the newest turns, which stay, are all there is.
+///
+/// It goes by the same limit as `due_before_turn`. Where nothing is ever due, since the table has it
+/// off or the window is small or not known, the sizes of a limit of 40,000 tokens hold. Right after a
+/// request that was refused as too long, that stays the reason.
+pub fn due_when_asked(lines: &[Line]) -> Option<Compaction> {
+    let path = active_path(lines);
+    let limit = own_limit(profile_now(lines)?, smallest_refused(lines, &path));
+    let limit = limit.unwrap_or(LEAST_LIMIT).max(LEAST_LIMIT);
+    // What a refusal says of the request holds for one with a question about it too.
+    let because = if retry_promised(&path) {
+        CompactionCause::TooLong
+    } else {
+        CompactionCause::Asked
+    };
+    compaction(lines, &path, because, limit)
+}
+
+/// What a compaction takes out before the next turn once the session of `lines` has changed to the
+/// profile `to`, when nothing else comes first. None when nothing is due then.
+pub fn due_after_change(lines: &[Line], to: &ChangedProfile) -> Option<Compaction> {
+    let to = to.applied_over(profile_now(lines)?);
+    let clearing = to.settings.context.zip(to.settings.model.window_tokens);
+    let mut lines = lines.to_vec();
+    follow(
+        &mut lines,
+        Entry::SessionChanged(Box::new(SessionChange {
+            profile: Some(Box::new(to)),
+            ..SessionChange::default()
+        })),
+    );
+    if let Some((settings, window)) = clearing
+        && let Some(batch) = batch_before_turn(&lines, &settings, window)
+    {
+        follow(&mut lines, batch.line());
+    }
+    match due_before_turn(&lines)? {
+        Due::Compact(compaction) => Some(compaction),
+        Due::TooLarge(_) => None,
+    }
+}
+
+/// Puts `entry` at the end of `lines`, as if it had just been written.
+fn follow(lines: &mut Vec<Line>, entry: Entry) {
+    let Some(last) = lines.last() else {
+        return;
+    };
+    let next = Line {
+        seq: last.seq + 1,
+        parent: Some(last.seq),
+        ts: last.ts,
+        entry,
+    };
+    lines.push(next);
+}
+
+/// The compaction of a session that is kept under `limit` tokens, or none when no older turn is left
+/// to take out.
+fn compaction(
+    lines: &[Line],
+    path: &[&Line],
+    because: CompactionCause,
+    limit: u64,
+) -> Option<Compaction> {
+    let after_seq = compacted_view(path).map_or(0, |view| view.through_seq);
+    let through_seq = through_seq(lines, path, after_seq, limit)?;
+    Some(Compaction {
         because,
         limit,
         after_seq,
         through_seq,
-        tokens_before,
-        bytes_removed,
-    }))
+        tokens_before: estimated_tokens(lines, path),
+        bytes_removed: bytes_between(lines, path, after_seq, through_seq),
+    })
 }
 
 /// Whether a request that the provider just refused as too long can be tried again shorter, with old
@@ -140,12 +207,16 @@ fn can_compact_after_too_long(lines: &[Line]) -> bool {
     !compacted_since_reply(&path) && through_seq(lines, &path, after_seq, limit).is_some()
 }
 
-/// The limit under `profile`, once a request of `refused` tokens was too long for its model.
+/// The limit under `profile`, once a request of `refused` tokens was too long for its model. None when
+/// nothing is to be compacted on its own.
 fn limit(profile: &Profile, refused: Option<u64>) -> Option<u64> {
+    let is_off = profile.compaction.is_some_and(|settings| !settings.on);
+    own_limit(profile, refused).filter(|limit| !is_off && *limit >= LEAST_LIMIT)
+}
+
+/// The limit that `profile` and what its model refused lead to, or none when neither tells of one.
+fn own_limit(profile: &Profile, refused: Option<u64>) -> Option<u64> {
     let settings = profile.compaction;
-    if settings.is_some_and(|settings| !settings.on) {
-        return None;
-    }
     let window = profile.model.window_tokens;
     let own = |window: u64| (window.saturating_mul(LIMIT_PERCENT) / 100).min(HIGHEST_LIMIT);
     // A server can refuse a request that leaves no room for the longest reply.
@@ -156,12 +227,11 @@ fn limit(profile: &Profile, refused: Option<u64>) -> Option<u64> {
     let given = settings.and_then(|settings| settings.limit_tokens);
     let of_profile = given.or(window.map(own)).into_iter().chain(room).min();
     let refused = refused.map(own);
-    let limit = match of_profile {
+    match of_profile {
         // The size that was refused is an estimate, and text that is dense in tokens has more.
-        Some(limit) => refused.map_or(limit, |refused| limit.min(refused.max(LEAST_LIMIT))),
-        None => refused?,
-    };
-    (limit >= LEAST_LIMIT).then_some(limit)
+        Some(limit) => Some(refused.map_or(limit, |refused| limit.min(refused.max(LEAST_LIMIT)))),
+        None => refused,
+    }
 }
 
 /// The size of the smallest request on `path` that the model in force refused as too long.

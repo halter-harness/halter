@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use halter_core::model::ModelFailure;
@@ -39,7 +40,13 @@ pub(crate) fn plain_local_client() -> Result<reqwest::Client, SetupError> {
     built(builder().no_proxy().tls_certs_only([]))
 }
 
-fn is_on_this_machine(url: &Url) -> bool {
+/// The client for the program at the other end of the Unix socket `path`, whatever the address of a
+/// request says.
+pub(crate) fn socket_client(path: &Path) -> Result<reqwest::Client, SetupError> {
+    built(builder().no_proxy().tls_certs_only([]).unix_socket(path))
+}
+
+pub(crate) fn is_on_this_machine(url: &Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     host == "localhost"
         || host

@@ -16,12 +16,16 @@ mod job_tool;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_proxy;
+#[cfg(target_os = "linux")]
+mod llama_model;
 mod local_server;
 #[cfg(target_os = "macos")]
 mod macos;
+mod model;
 mod reader;
 mod restore;
 mod rewind_plan;
+mod scratch_folder;
 mod scripts;
 mod search_service;
 mod server;

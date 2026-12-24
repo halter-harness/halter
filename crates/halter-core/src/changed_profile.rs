@@ -34,9 +34,19 @@ impl ChangedProfile {
         }
     }
 
+    /// The change as a session that goes by `now` makes it. A change to another model gets limits
+    /// that fit that one's window, since they may have been written for the one before.
+    pub(crate) fn applied_over(&self, now: &Profile) -> ChangedProfile {
+        if is_same_model(now, &self.settings) {
+            self.clone()
+        } else {
+            self.fitted()
+        }
+    }
+
     /// The same change with limits that fit the window of its model, when that is known. A reply
     /// may hold a quarter of it at most.
-    pub(crate) fn fitted(&self) -> ChangedProfile {
+    fn fitted(&self) -> ChangedProfile {
         let mut settings = self.settings.clone();
         settings.fit_to_window();
         ChangedProfile::new(settings, self.defaults.clone())
@@ -93,11 +103,14 @@ pub fn key_variables(lines: &[Line]) -> Vec<String> {
     names
 }
 
-/// Whether two profiles name the same model at the same address, so what one gave is the other's
+/// Whether two profiles name the same model at the same address or in the same file, so what one gave is the other's
 /// own: its cache and its reasoning.
 pub fn is_same_model(one: &Profile, other: &Profile) -> bool {
     let (one, other) = (&one.model, &other.model);
-    (one.provider, &one.id, &one.base_url) == (other.provider, &other.id, &other.base_url)
+    one.provider == other.provider
+        && one.id == other.id
+        && one.base_url == other.base_url
+        && one.file_sha256 == other.file_sha256
 }
 
 /// How the replies of a record stand to the profile in force after it.

@@ -1,0 +1,77 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+   ┃
+   ┃  list the chapters                                                                           ⧉
+   ┃
+   │
+   ●  A Made-Up Book has 3 chapters:                                                           ⧉
+   │
+   │  ┌─────┬───────────────────────────────────────┬────────────┬────────────┐
+   │  │ Ch. │ Title                                 │ Book pages │ Page count │
+   │  ├─────┼───────────────────────────────────────┼────────────┼────────────┤
+   │  │     │ Part I: Foundations                   │            │            │
+   │  ├─────┼───────────────────────────────────────┼────────────┼────────────┤
+   │  │   1 │ Introduction                          │ 3–15       │         13 │
+   │  ├─────┼───────────────────────────────────────┼────────────┼────────────┤
+   │  │   2 │ Continuous Integration and Deployment │ 17–35      │         19 │
+   │  ├─────┼───────────────────────────────────────┼────────────┼────────────┤
+   │  │     │ Part II: Practice                     │            │            │
+   │  ├─────┼───────────────────────────────────────┼────────────┼────────────┤
+   │  │  10 │ Interfaces for Review                 │ 157–174    │         18 │
+   │  ├─────┼───────────────────────────────────────┼────────────┼────────────┤
+   │  │     │ Total                                 │            │         50 │
+   │  └─────┴───────────────────────────────────────┴────────────┴────────────┘
+   │
+   │  │ The counts leave out blank pages.
+   │
+   │  ────────────────────────────────────────────────────────────────────────────────────────
+   │
+   │  See the index (https://example.com/index).
+   │
+   ╰─ Done. It took 42s and cost $0.0041.
+
+   ┃
+   ┃    Type what you want done next, or @ to add a file
+   ┃
+
+   return send   ? all keys   / commands           context ━━━━━━━━ 2%   cache 96%   cost $0.0041
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+

@@ -4,21 +4,22 @@ pub(crate) mod bubblewrap_run;
 pub(crate) mod entry_process;
 pub mod restoration;
 mod sandboxed_edit;
+mod start_lock;
 
 use std::ffi::OsString;
 use std::fmt;
 use std::future::pending;
 use std::io::{self, PipeWriter, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use command_fds::CommandFdExt;
-use nix::sys::signal::{Signal, killpg};
+use nix::sys::signal::{Signal, kill, killpg};
 use nix::unistd::Pid;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
@@ -40,6 +41,8 @@ use crate::sandbox::bubblewrap::Bubblewrap;
 use crate::sandbox::closed_names::ClosedNames;
 use crate::sandbox::entry_status::{EntryReport, EntryStatus};
 use crate::sandbox::file_rules::FileRules;
+use crate::sandbox::pause_pipes::PausePipes;
+use crate::sandbox::process_lists::{ListPipes, ProcessLister, list_pipes};
 use crate::sandbox::seatbelt::{SANDBOX_EXEC, Seatbelt};
 use crate::tool::answered_files::save_files;
 use crate::tool::edit_step::{EDIT_MODE, EditReply, EditRequest, EntryRequest, answer};
@@ -52,6 +55,8 @@ use crate::tool::output_file::{
 use crate::tool::script_read::{ReadScripts, ScriptRequest, read_scripts};
 use crate::tool::shell::entry_process::ask_for_file;
 use crate::tool::shell::restoration::Restoration;
+pub(crate) use crate::tool::shell::start_lock::STARTING;
+use crate::tool::shell::start_lock::Starting;
 
 // The lines the model sees in place of the middle of a long output. `{bytes}` stands for how many
 // bytes were left out, `{file}` for the file's name, `{saved}` for the bytes it holds and
@@ -109,17 +114,6 @@ const WATCHDOG_SCRIPT: &str = r#"if read -r _; then kill -KILL -- "-$1"; else ki
 /// watchdog. When Halter has one, its path comes as the second argument, and only the fresh
 /// bash reads it.
 const GATE_SCRIPT: &str = r#"read -r _ || exit 1; exec </dev/null; if [ "$#" -gt 1 ]; then export BASH_ENV="$2"; fi; exec bash -c -- "$1" bash"#;
-
-/// Held while a shell makes its pipes and starts its processes.
-///
-/// On macOS a new pipe is made first and marked close-on-exec a moment later. A process
-/// started by another thread in that moment inherits the pipe, and a long-lived one, such as
-/// another command's `sleep`, then holds this command's output open long after it ends. Making
-/// pipes and starting processes one shell at a time closes that gap between shells. Linux makes
-/// a pipe close-on-exec in one step and needs no lock, but it is taken there too: it costs only
-/// the time of a spawn, and one rule for both is simpler to trust. In the bubblewrap sandbox
-/// the lock also covers working out bubblewrap's arguments, which name the pipes' numbers.
-pub(crate) static STARTING: Mutex<()> = Mutex::new(());
 
 /// The time a command may take, and which rule set it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,6 +483,23 @@ impl Shell {
         cancel: impl Future<Output = ()>,
         live: LiveOutput,
     ) -> ShellRun {
+        let stop = async {
+            cancel.await;
+            Ending::Cancelled
+        };
+        self.run_until(command, seq, limit, clock, stop, live).await
+    }
+
+    /// As [`Shell::run`], but `stop` also says how a command that it stopped counts as ended.
+    pub(crate) async fn run_until(
+        &mut self,
+        command: &str,
+        seq: u64,
+        limit: TimeLimit,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        live: LiveOutput,
+    ) -> ShellRun {
         let saver = self.outputs.saver(seq).shown_whole_up_to(2 * KEPT_BYTES);
         let mut output = CommandOutput {
             cap: OutputCap::new(saver, self.mask.fresh()),
@@ -498,11 +509,11 @@ impl Shell {
             tokio::select! {
                 biased;
                 () = clock.sleep(limit.duration()) => Ending::TimedOut(limit),
-                () = cancel => Ending::Cancelled,
+                ending = stop => ending,
             }
         };
         // On the heap, so the future that holds it stays small.
-        let launched = Box::pin(self.launch(command, clock, stop, &mut output));
+        let launched = Box::pin(self.launch(command, clock, stop, None, &mut output));
         let (ending, duration) = launched.await;
         let CommandOutput { mut cap, mut live } = output;
         cap.end(&mut live);
@@ -531,12 +542,14 @@ impl Shell {
     }
 
     /// Runs `command` as [`Shell::run`] says, until it ends or `stop` gives a reason to stop it, and
-    /// passes its output on to `output`. Returns how it ended and how long it ran.
+    /// passes its output on to `output`. In a sandbox, everything it started is paused when that is
+    /// asked for over `pause`. Returns how it ended and how long it ran.
     async fn launch(
         &mut self,
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
+        pause: Option<PausePipes>,
         output: &mut impl OutputSink,
     ) -> (Ending, Duration) {
         // Readers whose jobs have closed their output are done, and only need collecting.
@@ -556,7 +569,7 @@ impl Shell {
             Launch::Plain | Launch::Seatbelt { .. } => {
                 // Taken before the start, so that a change in between shows as one.
                 let closed = self.watched.as_ref().map(ClosedNames::of);
-                match self.start(command, &granted) {
+                match self.start(command, &granted, pause) {
                     Ok(running) => {
                         let opened = async {
                             match &closed {
@@ -589,7 +602,7 @@ impl Shell {
                     // The lock guards no data, so one a panicking thread left poisoned is still
                     // sound.
                     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-                    bubblewrap_run::Pipes::new().and_then(|pipes| {
+                    bubblewrap_run::Pipes::new(pause).and_then(|pipes| {
                         bubblewrap
                             .start(GRACE.as_millis(), pipes.passed())
                             .map_err(Ending::CouldNotStart)
@@ -629,19 +642,32 @@ impl Shell {
     /// - No time limit stops it. It runs until it ends, `stop` resolves, which ends it as
     ///   `Ending::Cancelled`, or a path that its sandbox closes may be open.
     /// - Its output goes to `output`, with the granted credentials masked.
+    /// - Everything it started in its sandbox is paused when that is asked for over `pause`. When
+    ///   those pipes could not be made, nothing runs.
     pub(crate) async fn run_job(
         &mut self,
         command: &str,
         clock: &impl Clock,
         stop: impl Future<Output = ()>,
+        pause: io::Result<PausePipes>,
         output: &mut impl OutputSink,
     ) -> JobRun {
+        let pause = match pause {
+            Ok(pause) => pause,
+            Err(error) => {
+                return JobRun {
+                    ending: Ending::CouldNotStart(error.to_string()),
+                    ran: Duration::ZERO,
+                    network: None,
+                };
+            }
+        };
         let stop = async {
             stop.await;
             Ending::Cancelled
         };
         // On the heap, so the future that holds it stays small.
-        let (ending, ran) = Box::pin(self.launch(command, clock, stop, output)).await;
+        let (ending, ran) = Box::pin(self.launch(command, clock, stop, Some(pause), output)).await;
         JobRun {
             ending,
             ran,
@@ -855,8 +881,9 @@ impl Shell {
     /// The command that starts bash: bash itself with Halter's environment less the hidden
     /// variables, or `sandbox-exec` with the profile and only the clean environment. In the
     /// Seatbelt sandbox it comes with the read end of the status pipe that Halter's hidden mode
-    /// writes how bash ended on.
-    fn bash(&self) -> Result<(Command, Option<Receiver>), Ending> {
+    /// writes how bash ended on. That mode gets `pause` too, and with it a way to ask for the
+    /// system's processes.
+    fn bash(&self, pause: Option<PausePipes>) -> Result<Bash, Ending> {
         match &self.launch {
             Launch::Seatbelt {
                 seatbelt,
@@ -866,35 +893,66 @@ impl Shell {
                 let (reader, writer) = io::pipe().map_err(could_not_start)?;
                 let reader = Receiver::from_owned_fd(reader.into()).map_err(could_not_start)?;
                 let mut bash = Command::new(SANDBOX_EXEC);
-                // Passed at the number it has here, which the arguments name, so nothing is
-                // moved onto a number in the new process that the standard library may be
-                // using there.
-                bash.args(seatbelt.arguments(GRACE.as_millis(), writer.as_raw_fd()))
+                // Each is passed at the number it has here, which the arguments name, so nothing is
+                // moved onto a number in the new process that the standard library may be using
+                // there.
+                let (lister, lists) = match &pause {
+                    Some(_) => list_pipes().map(|(lister, lists)| (Some(lister), Some(lists))),
+                    None => Ok((None, None)),
+                }
+                .map_err(could_not_start)?;
+                let arguments = seatbelt.arguments(
+                    GRACE.as_millis(),
+                    writer.as_raw_fd(),
+                    pause.as_ref().map(PausePipes::numbers),
+                    lists.as_ref().map(ListPipes::numbers),
+                );
+                let mut passed: Vec<OwnedFd> = vec![writer.into()];
+                passed.extend(pause.into_iter().flat_map(PausePipes::into_files));
+                passed.extend(lists.into_iter().flat_map(ListPipes::into_files));
+                bash.args(arguments)
                     .env_clear()
                     .envs(environment.iter().map(|(name, value)| (name, value)))
-                    .preserved_fds(vec![writer.into()]);
-                Ok((bash, Some(reader)))
+                    .preserved_fds(passed);
+                Ok(Bash {
+                    command: bash,
+                    status: Some(reader),
+                    lister,
+                })
             }
             Launch::Plain | Launch::Bubblewrap { .. } => {
                 let mut bash = Command::new("bash");
                 for name in &self.hidden_env {
                     bash.env_remove(name);
                 }
-                Ok((bash, None))
+                Ok(Bash {
+                    command: bash,
+                    status: None,
+                    lister: None,
+                })
             }
         }
     }
 
     /// Starts bash and its watchdog, or says how the command ended without running.
-    fn start(&self, command: &str, granted: &[(OsString, OsString)]) -> Result<Running, Ending> {
+    fn start(
+        &self,
+        command: &str,
+        granted: &[(OsString, OsString)],
+        pause: Option<PausePipes>,
+    ) -> Result<Running, Ending> {
         // The lock guards no data, so one a panicking thread left poisoned is still sound.
-        let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let could_not_start = |error: io::Error| Ending::CouldNotStart(error.to_string());
         let (output, writer) = io::pipe().map_err(could_not_start)?;
         let writer_too = writer.try_clone().map_err(could_not_start)?;
         let output = Receiver::from_owned_fd(output.into()).map_err(could_not_start)?;
         let (gate, mut let_go) = io::pipe().map_err(could_not_start)?;
-        let (mut bash, status) = self.bash()?;
+        let Bash {
+            command: mut bash,
+            status,
+            lister,
+        } = self.bash(pause)?;
         bash.arg("-c")
             .arg(GATE_SCRIPT)
             .arg("bash")
@@ -921,12 +979,12 @@ impl Shell {
         let mut group = Group {
             command: group_of(&bash_process),
             watchdog: None,
-            when_dropped: match self.launch {
-                Launch::Seatbelt { .. } => WhenDropped::Ask,
-                Launch::Plain | Launch::Bubblewrap { .. } => WhenDropped::Kill,
+            stops: match self.launch {
+                Launch::Seatbelt { .. } => Stops::ThroughItsFirst,
+                Launch::Plain | Launch::Bubblewrap { .. } => Stops::ByItself,
             },
         };
-        match Watchdog::start(group.command) {
+        match Watchdog::start(group.command, &starting) {
             Ok(watchdog) => group.watchdog = Some(watchdog),
             Err(error) => {
                 // bash is still waiting at the gate, so nothing of the command has run.
@@ -954,8 +1012,18 @@ impl Shell {
             group,
             jobs,
             status,
+            lister,
         })
     }
+}
+
+/// The command that starts bash, and what Halter keeps of the pipes it passes on.
+struct Bash {
+    command: Command,
+    /// Its status pipe in a Seatbelt sandbox.
+    status: Option<Receiver>,
+    /// What gives a job's Seatbelt sandbox the system's processes.
+    lister: Option<ProcessLister>,
 }
 
 /// What happens to the jobs a command leaves in its group when bash exits.
@@ -976,12 +1044,30 @@ struct Running {
     /// The status pipe of a command in a Seatbelt sandbox, which says how bash ended. The
     /// process Halter waits for there may have ended itself with SIGKILL once it had written.
     status: Option<Receiver>,
+    /// What gives a job's Seatbelt sandbox the system's processes.
+    lister: Option<ProcessLister>,
 }
 
 impl Running {
     /// Waits for the command to end, or stops it when `stop` gives a reason. Returns how it ended,
     /// and the pipe if a process that it left still holds it open.
     async fn finish(
+        mut self,
+        clock: &impl Clock,
+        stop: impl Future<Output = Ending>,
+        output: &mut impl OutputSink,
+    ) -> (Ending, Option<Receiver>) {
+        let Some(lister) = self.lister.take() else {
+            return self.finish_without_lists(clock, stop, output).await;
+        };
+        tokio::select! {
+            ended = self.finish_without_lists(clock, stop, output) => ended,
+            never = lister.serve(clock) => match never {},
+        }
+    }
+
+    /// The same for a command that is given no list of processes.
+    async fn finish_without_lists(
         mut self,
         clock: &impl Clock,
         stop: impl Future<Output = Ending>,
@@ -1060,8 +1146,8 @@ async fn stopped_by(
     }
 }
 
-/// Stops the command's group: SIGTERM and SIGCONT, then SIGKILL once bash has exited and the
-/// output has closed, or after `GRACE`. Returns once bash has exited.
+/// Stops the command's group: asks it to end, then kills it once bash has exited and the output has
+/// closed, or after `GRACE`. Returns once bash has exited.
 async fn stop_group<F>(
     bash: &mut Child,
     group: &mut Group,
@@ -1071,7 +1157,7 @@ async fn stop_group<F>(
 ) where
     F: Future<Output = io::Result<()>>,
 {
-    group.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
+    group.ask_to_end();
     let ended = async {
         let status = bash.wait().await;
         if reading.is_open() {
@@ -1083,7 +1169,7 @@ async fn stop_group<F>(
         _ = ended => {}
         () = clock.sleep(GRACE) => {}
     }
-    group.signal(&[Signal::SIGKILL]);
+    group.kill();
     // SIGKILL cannot be caught, so this returns at once, and it reaps bash. A failure here
     // leaves nothing to do: the group has already been killed.
     let _ = bash.wait().await;
@@ -1250,34 +1336,38 @@ fn group_of(child: &Child) -> Pid {
     Pid::from_raw(id)
 }
 
-/// The command's process group and its watchdog. Dropping it while the command may be running does
-/// what `when_dropped` says.
+/// The command's process group and its watchdog. Dropping it while the command may be running stops
+/// the command.
 struct Group {
     command: Pid,
     watchdog: Option<Watchdog>,
-    when_dropped: WhenDropped,
+    stops: Stops,
 }
 
-/// What becomes of a group that is dropped while its command may be running.
+/// How a group is stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WhenDropped {
-    /// It is killed at once, and the watchdog kills it again and exits.
-    Kill,
-    /// It is asked to end, and the watchdog kills it a moment later. That is for a group whose first
-    /// process then stops also what has left the group, which nobody could after a kill.
-    Ask,
+enum Stops {
+    /// Each process in it is asked to end. When it is dropped it is killed at once, and the watchdog
+    /// kills it again and exits.
+    ByItself,
+    /// Only its first process is asked, and stops the others. It reaches also what has left the
+    /// group, and it lets nothing go on that is paused. When the group is dropped it is asked too,
+    /// since nobody could reach the others after a kill, and the watchdog kills it a moment later.
+    ThroughItsFirst,
 }
 
 impl Group {
-    fn signal(&self, signals: &[Signal]) {
-        for &signal in signals {
-            send(self.command, signal);
-        }
-    }
-
     fn ask_to_end(&self) {
-        // A paused process cannot act on SIGTERM until it is woken.
-        self.signal(&[Signal::SIGTERM, Signal::SIGCONT]);
+        // A stopped process cannot act on SIGTERM until it is woken.
+        for signal in [Signal::SIGTERM, Signal::SIGCONT] {
+            match self.stops {
+                Stops::ByItself => send(self.command, signal),
+                Stops::ThroughItsFirst => {
+                    // The one error is ESRCH: it has ended.
+                    let _ = kill(self.command, signal);
+                }
+            }
+        }
     }
 
     fn kill(&self) {
@@ -1295,12 +1385,12 @@ impl Drop for Group {
     fn drop(&mut self) {
         if let Some(mut watchdog) = self.watchdog.take() {
             // Still set only when the run was dropped part way, so the command may be running.
-            match self.when_dropped {
-                WhenDropped::Kill => {
+            match self.stops {
+                Stops::ByItself => {
                     self.kill();
                     watchdog.kill_again();
                 }
-                WhenDropped::Ask => {
+                Stops::ThroughItsFirst => {
                     self.ask_to_end();
                     // It acts as if Halter had died: it asks once more, and then kills the group.
                     drop(watchdog);
@@ -1326,7 +1416,10 @@ struct Watchdog {
 }
 
 impl Watchdog {
-    fn start(command_group: Pid) -> io::Result<Watchdog> {
+    /// Starts the watchdog of `command_group`. The caller holds the lock `STARTING`: on macOS the
+    /// watchdog could otherwise inherit the pipe on which another thread waits for its process to
+    /// start, and each would wait for the other for good.
+    fn start(command_group: Pid, _starting: &MutexGuard<'_, Starting>) -> io::Result<Watchdog> {
         let (input, alive) = io::pipe()?;
         let mut watchdog = Command::new("bash");
         watchdog
@@ -1888,26 +1981,34 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_watchdog_told_to_kill_again_kills_the_whole_group_at_once_and_exits() {
+    /// Starts bash with `script` in a group of its own, and the group's watchdog. The output ends
+    /// once the whole group has.
+    fn watched(script: &str) -> (Child, Receiver, Watchdog) {
         let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         let (output, writer) = io::pipe().unwrap();
-        let mut command = Command::new("bash");
-        command
-            // Both children start before the line that says the group is ready, so nothing
-            // forks when the kill comes: on macOS a group kill can miss a child that is being
-            // forked, which Halter's own kill before the watchdog's covers, and this test sends
-            // only the watchdog's.
-            .args(["-c", "trap '' TERM; sleep 30 & sleep 30 & echo; wait"])
+        let bash = Command::new("bash")
+            .args(["-c", script])
             .stdin(Stdio::null())
             .stdout(writer)
-            .process_group(0);
-        let mut bash = command.spawn().unwrap();
-        drop(command);
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let watchdog = Watchdog::start(group_of(&bash), &starting).unwrap();
+        (
+            bash,
+            Receiver::from_owned_fd(output.into()).unwrap(),
+            watchdog,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_watchdog_told_to_kill_again_kills_the_whole_group_at_once_and_exits() {
+        // Both children start before the line that says the group is ready, so nothing forks when
+        // the kill comes: on macOS a group kill can miss a child that is being forked, which
+        // Halter's own kill before the watchdog's covers, and this test sends only the watchdog's.
+        let (mut bash, mut output, mut watchdog) =
+            watched("trap '' TERM; sleep 30 & sleep 30 & echo; wait");
         let group = group_of(&bash);
-        let mut watchdog = Watchdog::start(group).unwrap();
-        drop(starting);
-        let mut output = Receiver::from_owned_fd(output.into()).unwrap();
         output.read_exact(&mut [0]).await.unwrap();
 
         // Every process of the group ignores SIGTERM and holds the output open, so only a kill
@@ -1932,27 +2033,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_watchdog_stops_the_group_once_its_pipe_closes() {
-        let starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-        let (output, writer) = io::pipe().unwrap();
-        let mut command = Command::new("bash");
-        command
-            .args(["-c", "sleep 30 & sleep 30"])
-            .stdin(Stdio::null())
-            .stdout(writer)
-            .process_group(0);
-        let mut bash = command.spawn().unwrap();
-        drop(command);
-        let group = group_of(&bash);
+        let (mut bash, mut output, watchdog) = watched("sleep 30 & sleep 30");
         let Watchdog {
             process,
             group: watchdog_group,
             alive,
-        } = Watchdog::start(group).unwrap();
-        drop(starting);
+        } = watchdog;
 
         // The end of the pipe closes as it would if Halter died.
         drop(alive);
-        let mut output = Receiver::from_owned_fd(output.into()).unwrap();
         let mut unwatched = unwatched();
         let stopped = tokio::time::timeout(Duration::from_secs(3), async {
             read_into(&mut output, &mut unwatched).await.unwrap();

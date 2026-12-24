@@ -20,6 +20,8 @@ use halter_core::tool::live_output::LiveOutput;
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
 use halter_core::tool::shell::{Ending, Shell, ShellRun, TimeLimit};
 
+use crate::scratch_folder::scratch_folder;
+
 pub(crate) const LIMIT_DURATION: Duration = Duration::from_secs(120);
 pub(crate) const LIMIT: TimeLimit = TimeLimit::Command(LIMIT_DURATION);
 
@@ -29,18 +31,6 @@ pub(crate) const SECRET: &str = "made-up-key-for-a-test";
 /// A workspace, a temporary folder and a home folder with a hidden key in it, removed when the
 /// test ends.
 pub(crate) struct Scratch(PathBuf);
-
-/// Where scratch folders go: the build's own temporary folder, unless that lies under /tmp, as
-/// it does when the source is copied there to be built. The sandbox shows the session's
-/// temporary folder at /tmp, so a path under the real /tmp would mean something else inside it.
-fn scratch_parent() -> PathBuf {
-    let build = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    if build.starts_with("/tmp") {
-        PathBuf::from("/var/tmp")
-    } else {
-        build.to_owned()
-    }
-}
 
 /// Makes the shell script `script` a program at `at`.
 ///
@@ -62,15 +52,29 @@ pub(crate) fn program_without_modes(scratch: &Scratch) -> PathBuf {
     program
 }
 
+/// A name no other scratch folder has.
+fn scratch_name() -> String {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "halter-sandbox-test-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 impl Scratch {
     pub(crate) fn new() -> Scratch {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "halter-sandbox-test-{}-{}",
-            std::process::id(),
-            COUNT.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = scratch_parent().join(name);
+        Scratch::at(scratch_folder(&scratch_name()))
+    }
+
+    /// One with a short path wherever Halter is built. A socket's path has little more than 100
+    /// bytes, and a socket in Halter's home folder needs some of them.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn for_a_socket() -> Scratch {
+        Scratch::at(Path::new("/var/tmp").join(scratch_name()))
+    }
+
+    fn at(root: PathBuf) -> Scratch {
         for folder in ["work/.git/hooks", "temp", "home/.ssh", "session", "outside"] {
             fs::create_dir_all(root.join(folder)).expect("the temporary folder is writable");
         }

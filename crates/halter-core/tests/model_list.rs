@@ -9,11 +9,13 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use halter_core::clock::ManualClock;
 use halter_core::model::{Effort, Provider};
-use halter_core::model_list::{AddedServer, ModelList, ModelListError, UsedModel};
+use halter_core::model_list::{
+    AddedServer, LocalFile, LocalModel, ModelList, ModelListError, UsedModel,
+};
 use halter_core::server_url::{ServerUrl, ServerUrlError};
 use jiff::Timestamp;
 
@@ -66,6 +68,7 @@ fn model(id: &str, base_url: Option<&str>, second: i64) -> UsedModel {
         provider: Provider::OpenaiCompatible,
         base_url: base_url.map(str::to_owned),
         api_key_env: Some("EXAMPLE_API_KEY".to_owned()),
+        file_sha256: None,
         effort: Some(Effort::High),
         last_used: Timestamp::from_second(second).unwrap(),
     }
@@ -145,6 +148,136 @@ async fn the_last_used_model_comes_first_and_only_once() {
             model("small", elsewhere, 2),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_used_model_with_another_file_is_another_model() {
+    let home = Home::new();
+    let of_file = |digit: &str, second| UsedModel {
+        provider: Provider::Local,
+        api_key_env: None,
+        file_sha256: Some(digit.repeat(64)),
+        ..model("example-8b", None, second)
+    };
+    note(home.path(), of_file("a", 1)).await;
+    note(home.path(), of_file("b", 2)).await;
+    note(home.path(), of_file("a", 3)).await;
+    let list = ModelList::read(home.path()).unwrap();
+    assert_eq!(list.used, [of_file("a", 3), of_file("b", 2)]);
+}
+
+/// A model with a file of its own in `home` for each of `digits`, which its checksum repeats.
+fn local(home: &Home, id: &str, digits: &[&str]) -> LocalModel {
+    let file = |digit: &&str| {
+        let path = home.path().join(format!("{id}-{digit}.gguf"));
+        fs::write(&path, digit).unwrap();
+        LocalFile::at(path, digit.repeat(64)).unwrap()
+    };
+    LocalModel {
+        id: id.to_owned(),
+        files: digits.iter().map(file).collect(),
+        template: None,
+    }
+}
+
+#[tokio::test]
+async fn a_local_model_is_found_by_its_first_file_and_added_once() {
+    let home = Home::new();
+    let models = [
+        local(&home, "first", &["a", "b"]),
+        local(&home, "second", &["b"]),
+        local(&home, "again", &["a"]),
+    ];
+    for model in models.clone() {
+        ModelList::add_local_model(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    let list = ModelList::read(home.path()).unwrap();
+    assert_eq!(list.local, [models[2].clone(), models[1].clone()]);
+    assert_eq!(list.local_model(&"b".repeat(64)), Some(&models[1]));
+    assert_eq!(list.local_model(&"c".repeat(64)), None);
+}
+
+#[tokio::test]
+async fn a_local_model_that_no_file_can_be_told_by_is_not_added() {
+    let home = Home::new();
+    let good = local(&home, "example", &["a", "b"]);
+    let mut no_checksum = good.clone();
+    no_checksum.files[1].sha256 = "b".to_owned();
+    let mut no_whole_path = good.clone();
+    no_whole_path.files[1].path = "b.gguf".into();
+    let no_file = LocalModel {
+        files: Vec::new(),
+        ..good
+    };
+    for bad in [no_checksum, no_whole_path, no_file] {
+        let added = ModelList::add_local_model(home.path(), bad, &clock()).await;
+        assert!(matches!(added, Err(ModelListError::BadLocalModel(id)) if id == "example"));
+    }
+    assert_eq!(ModelList::read(home.path()).unwrap(), ModelList::default());
+}
+
+#[tokio::test]
+async fn a_local_model_keeps_its_template_and_never_an_empty_one() {
+    let home = Home::new();
+    let mut model = local(&home, "example", &["a"]);
+    model.template = Some("{% for message in messages %}\n\"\"\"{{ message }}\n".to_owned());
+    ModelList::add_local_model(home.path(), model.clone(), &clock())
+        .await
+        .unwrap();
+    model.template = Some(" \n".to_owned());
+    let added = ModelList::add_local_model(home.path(), model.clone(), &clock()).await;
+    assert!(matches!(added, Err(ModelListError::EmptyTemplate(id)) if id == "example"));
+    let kept = ModelList::read(home.path()).unwrap().local[0]
+        .template
+        .clone();
+    assert!(kept.unwrap().contains("\"\"\"{{ message }}\n"));
+}
+
+#[tokio::test]
+async fn new_dates_change_nothing_else_in_the_list() {
+    let home = Home::new();
+    let mut model = local(&home, "example", &["a", "b"]);
+    let other = local(&home, "other", &["b"]);
+    let mut dated = model.files.clone();
+    dated[1].changed = Timestamp::from_second(1_700_000_000).unwrap();
+    // Another session gave it a template since the files were read.
+    model.template = Some("{{ messages }}".to_owned());
+    for model in [model.clone(), other.clone()] {
+        ModelList::add_local_model(home.path(), model, &clock())
+            .await
+            .unwrap();
+    }
+    ModelList::note_dates(home.path(), &dated, &clock())
+        .await
+        .unwrap();
+    model.files.clone_from(&dated);
+    let expected = [model, other];
+    assert_eq!(ModelList::read(home.path()).unwrap().local, expected);
+
+    dated[0].path = home.path().join("elsewhere.gguf");
+    dated[1].changed = Timestamp::from_second(1_800_000_000).unwrap();
+    ModelList::note_dates(home.path(), &dated, &clock())
+        .await
+        .unwrap();
+    assert_eq!(ModelList::read(home.path()).unwrap().local, expected);
+}
+
+#[test]
+fn a_local_file_has_the_size_and_the_date_it_has_on_the_disk() {
+    let home = Home::new();
+    let path = home.path().join("example.gguf");
+    fs::write(&path, "weights").unwrap();
+    let written = Timestamp::from_millisecond(1_700_000_000_123).unwrap();
+    let since_1970 = Duration::from_millis(1_700_000_000_123) + Duration::from_micros(456);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + since_1970)
+        .unwrap();
+    let file = LocalFile::at(path.clone(), "a".repeat(64)).unwrap();
+    assert_eq!((file.bytes, file.changed), (7, written));
+    assert!(LocalFile::at(home.path().to_owned(), "a".repeat(64)).is_err());
+    assert!(LocalFile::at(home.path().join("none"), "a".repeat(64)).is_err());
 }
 
 #[tokio::test]

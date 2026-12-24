@@ -14,10 +14,12 @@ use halter_core::attached_files::{
     attached_list, names_by_number, own_words, without_called_skill, words_to_send_again,
 };
 use halter_core::boundary::Boundary;
-use halter_core::changed_profile::profile_now;
+use halter_core::changed_profile::{ChangedProfile, profile_now};
 use halter_core::checkpoint_store::snapshot::SnapshotProgress;
 use halter_core::checkpoint_store::store_summary::StoreSummary;
 use halter_core::checkpoints::CheckpointFailure;
+use halter_core::compacted_view::read_in_place;
+use halter_core::compaction::due_when_asked;
 use halter_core::event::{
     CalledServer, EndReason, Entry, Guard, Line, SessionChange, SwitchedHook, SwitchedSkill,
     ToolStatus, Totals,
@@ -28,7 +30,7 @@ use halter_core::job_ending::JobEnding;
 use halter_core::manifest::Manifest;
 use halter_core::message_file::MessageFile;
 use halter_core::meter::{MeterRow, meter_now, meter_rows};
-use halter_core::model::{Block, ModelFailure};
+use halter_core::model::{Block, ModelFailure, ModelProgress};
 use halter_core::notes::{Note, NoteAnswer, NoteText, PROPOSE_NOTE};
 use halter_core::picked_file::PickedFile;
 use halter_core::picture::SavedPicture;
@@ -37,8 +39,8 @@ use halter_core::profile::Profile;
 use halter_core::project_instructions::ProjectInstructions;
 use halter_core::receipt::{Receipt, RewindKind};
 use halter_core::retry::MAX_ATTEMPTS;
-use halter_core::rewind::RewindTo;
 use halter_core::rewind::differences::FileDifferences;
+use halter_core::rewind::{RewindRefused, RewindTo};
 use halter_core::rewind_targets::rewind_targets;
 use halter_core::session::{
     Event, recorded_allowed_hosts, recorded_hook_switch, recorded_servers_off, recorded_tool_words,
@@ -221,6 +223,8 @@ enum ReplacedBy {
     ThisOneWithMore,
     /// This one, opened again to read its model's key.
     ThisOneWithItsKey,
+    /// This one, once its model has written notes for the model the user picked.
+    ThisOneOnceNotesAreWritten,
     /// This one, opened again with the model the user picked.
     ThisOneWithAnotherModel,
 }
@@ -232,7 +236,10 @@ impl ReplacedBy {
             ReplacedBy::NewSession => "Halter is starting a new session.",
             ReplacedBy::EarlierSession => "Halter is opening that session.",
             ReplacedBy::ThisOneWithMore => "Halter is giving this session what you turned on.",
-            ReplacedBy::ThisOneWithItsKey => "Halter is opening this session with its new key.",
+            ReplacedBy::ThisOneWithItsKey => "Halter is opening this session again.",
+            ReplacedBy::ThisOneOnceNotesAreWritten => {
+                "This model is writing notes for the next one. Press esc to stay with it."
+            }
             ReplacedBy::ThisOneWithAnotherModel => "Halter is changing the model.",
         }
     }
@@ -320,6 +327,8 @@ pub(crate) enum Action {
     Change(SessionChange),
     /// Do this rewind.
     Rewind(RewindTo),
+    /// Compact the older turns before the next turn, and have the model keep this in its notes.
+    Compact(Option<String>),
     /// Start a new session, and close this one once that has started.
     NewSession,
     /// Open the earlier session with this id, and close this one once that is open.
@@ -330,6 +339,8 @@ pub(crate) enum Action {
     UseNewKey,
     /// Close this session and open it again with the model of this profile.
     ChangeModel(Box<Picked>),
+    /// Have the model write notes for the change to this profile, which is about to come.
+    WriteNotesFor(Box<ChangedProfile>),
 }
 
 /// What a key asks of the screen itself, which the session has no part in.
@@ -340,6 +351,8 @@ pub(crate) enum ScreenAction {
     /// Show the bytes of these script files, as the gate's question showed them, in the
     /// user's pager.
     ReadScripts(Vec<ScriptFile>),
+    /// Show what the model reads in place of the older turns, in the user's pager.
+    ReadDigest(String),
     /// Show what a rewind would change in each file, in the user's pager.
     Differences {
         /// Where the rewind goes back to, as in `before prompt 2`.
@@ -512,7 +525,8 @@ pub(crate) enum Activity {
     /// No prompt runs: it is the user's turn.
     Idle,
     /// A prompt runs, and its model call started at this time with no text back yet.
-    Waiting(Timestamp),
+    /// A model on this machine says how far it is until then.
+    Waiting(Timestamp, Option<ModelProgress>),
     /// A prompt runs, and text is coming back or a step runs.
     Working,
     /// The session was opened again on a prompt that never ended, and nothing of it runs until
@@ -579,6 +593,10 @@ pub(crate) struct State {
     tools_given: BTreeMap<String, ToolWord>,
     // The session that was asked for, until it takes this one's place or can't start.
     replaced_by: Option<ReplacedBy>,
+    /// The model that the user picked, while the one of now writes its notes for it.
+    picked_once_notes_are_written: Option<Box<Picked>>,
+    /// Whether the model of now has been asked for its notes for the one that was picked.
+    has_notes_for_the_next: bool,
     // What the user turned on that the session gets once no page is open and nothing runs.
     joining: BTreeSet<Addition>,
     // The model that the user picked, which the session gets under the same conditions.
@@ -720,6 +738,20 @@ pub(crate) struct State {
     sent: Vec<String>,
     // Where Up and Down have got to in `sent`, if they have been pressed since the last send.
     recall: Option<Recall>,
+    // A compaction that the user asked for, until the next turn.
+    to_compact: Option<ToCompact>,
+    // Whether the latest prompt has a compaction in it.
+    is_compacted: bool,
+    // Whether the last key sent something, so the next press of the send key can be one too many.
+    just_sent: bool,
+}
+
+/// A compaction that the user asked for.
+struct ToCompact {
+    // What the model has to keep in its notes.
+    keep: Option<String>,
+    // Whether the session knows of it. One that takes the place of an open session does not.
+    is_told: bool,
 }
 
 /// Where Up and Down have got to among the texts sent before.
@@ -783,6 +815,9 @@ impl State {
             boundary: None,
             sent: Vec::new(),
             recall: None,
+            to_compact: None,
+            is_compacted: false,
+            just_sent: false,
             waiting: Vec::new(),
             screen_action: None,
             rewind_armed: false,
@@ -798,6 +833,8 @@ impl State {
             skills_switched: BTreeMap::new(),
             tools_given: BTreeMap::new(),
             replaced_by: None,
+            picked_once_notes_are_written: None,
+            has_notes_for_the_next: false,
             joining: BTreeSet::new(),
             picked: None,
             key_test: None,
@@ -882,6 +919,11 @@ impl State {
                 }
                 self.streaming = true;
             }
+            Event::ModelProgress(now) => {
+                if let Activity::Waiting(_, progress) = &mut self.activity {
+                    *progress = Some(now);
+                }
+            }
             Event::ToolOutput {
                 call_seq,
                 text,
@@ -916,45 +958,56 @@ impl State {
                     page.told(changes);
                 }
             }
-            Event::RewindRefused { to, why } => {
-                let chosen = self
-                    .rewinding
-                    .take_if(|rewinding| *rewinding == to)
-                    .is_some();
-                let keeps_model = chosen && self.after_the_rewind.take().is_some();
-                match &mut self.page {
-                    Some(Page::Rewind(page)) => page.cannot(to, why),
-                    Some(Page::Switch(page)) => page.cannot(to, why),
-                    Some(
-                        Page::Keys
-                        | Page::Status
-                        | Page::Notes(_)
-                        | Page::Models(_)
-                        | Page::Settings(_)
-                        | Page::Changes(_),
-                    )
-                    | None
-                        if chosen =>
-                    {
-                        let model = if keeps_model {
-                            " This session keeps its model."
-                        } else {
-                            ""
-                        };
-                        self.note = Some(format!("Halter didn't rewind, because {why}.{model}"));
-                    }
-                    // What it would do was asked, and the user has left the page since.
-                    Some(
-                        Page::Keys
-                        | Page::Status
-                        | Page::Notes(_)
-                        | Page::Models(_)
-                        | Page::Settings(_)
-                        | Page::Changes(_),
-                    )
-                    | None => {}
+            Event::NotesDone => {
+                if let Some(picked) = self.picked_once_notes_are_written.take() {
+                    self.replaced_by = None;
+                    self.has_notes_for_the_next = true;
+                    self.picked = Some(picked);
                 }
             }
+            Event::RewindRefused { to, why } => self.rewind_was_refused(to, why),
+        }
+    }
+
+    /// Says that the session did not go back to `to`: on the page that asked, or in a note when the
+    /// user chose the rewind and has left that page.
+    fn rewind_was_refused(&mut self, to: RewindTo, why: RewindRefused) {
+        let chosen = self
+            .rewinding
+            .take_if(|rewinding| *rewinding == to)
+            .is_some();
+        let keeps_model = chosen && self.after_the_rewind.take().is_some();
+        match &mut self.page {
+            Some(Page::Rewind(page)) => page.cannot(to, why),
+            Some(Page::Switch(page)) => page.cannot(to, why),
+            Some(
+                Page::Keys
+                | Page::Status
+                | Page::Notes(_)
+                | Page::Models(_)
+                | Page::Settings(_)
+                | Page::Changes(_),
+            )
+            | None
+                if chosen =>
+            {
+                let model = if keeps_model {
+                    " This session keeps its model."
+                } else {
+                    ""
+                };
+                self.note = Some(format!("Halter didn't rewind, because {why}.{model}"));
+            }
+            // What it would do was asked, and the user has left the page since.
+            Some(
+                Page::Keys
+                | Page::Status
+                | Page::Notes(_)
+                | Page::Models(_)
+                | Page::Settings(_)
+                | Page::Changes(_),
+            )
+            | None => {}
         }
     }
 
@@ -1076,7 +1129,7 @@ impl State {
                 }),
                 _,
             ) => Some(Doing::Edit(path.clone())),
-            (None, _, Activity::Waiting(_)) if !gave_up => Some(Doing::ModelCall),
+            (None, _, Activity::Waiting(..)) if !gave_up => Some(Doing::ModelCall),
             (None, _, _) => None,
         };
         let asked = question.and(path.iter().rev().find_map(|line| match &line.entry {
@@ -1160,6 +1213,14 @@ impl State {
                 | Entry::ModelCallStopped { .. }
                 | Entry::NotesWritten { .. }
         );
+        match line.entry {
+            Entry::Compacted { .. } => self.just_sent = false,
+            // The session compacts before a turn, so by now it has, unless it was not told yet.
+            Entry::TurnStarted { .. } => {
+                self.to_compact = self.to_compact.take().filter(|asked| !asked.is_told);
+            }
+            _ => {}
+        }
         let changes_model =
             matches!(&line.entry, Entry::SessionChanged(change) if change.profile.is_some());
         lines.push(line);
@@ -1176,6 +1237,7 @@ impl State {
     /// session's `lines` says is done. The prompt that was taken back is ready to be changed and
     /// sent again, unless something else is being written.
     fn go_back_to(&mut self, target: u64, lines: &[Line]) {
+        self.is_compacted = false;
         self.items.clear();
         let notices = std::mem::take(&mut self.opening_notices);
         self.add_notices(notices);
@@ -1224,7 +1286,7 @@ impl State {
                 self.prompt_recorded(line.ts, text, attached);
             }
             Entry::TurnStarted { .. } => {
-                self.activity = Activity::Waiting(line.ts);
+                self.activity = Activity::Waiting(line.ts, None);
                 self.place_read_messages();
             }
             Entry::AssistantMessage { blocks, .. } => self.reply_recorded(blocks),
@@ -1282,6 +1344,7 @@ impl State {
             | Entry::CheckpointFailed { .. }
             | Entry::JobStarted { .. }
             | Entry::JobEnded { .. } => {
+                self.is_compacted |= matches!(line.entry, Entry::Compacted { .. });
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
                 }
@@ -1619,7 +1682,7 @@ impl State {
     fn runs(&self) -> bool {
         match self.activity {
             Activity::Idle | Activity::CutOff => false,
-            Activity::Waiting(_) | Activity::Working => true,
+            Activity::Waiting(..) | Activity::Working => true,
         }
     }
 
@@ -1628,7 +1691,7 @@ impl State {
     pub(crate) fn counting(&self) -> bool {
         match self.activity {
             Activity::Idle => false,
-            Activity::Waiting(_) | Activity::CutOff => true,
+            Activity::Waiting(..) | Activity::CutOff => true,
             // A notice can come while a step runs, as when a job starts or ends.
             Activity::Working => matches!(
                 self.items
@@ -1652,6 +1715,8 @@ impl State {
         if key.kind == KeyEventKind::Release {
             return None;
         }
+        let just_sent = std::mem::take(&mut self.just_sent);
+        self.just_sent = just_sent && key.code == KeyCode::Enter;
         if self.question.is_some() {
             return self.key_in_question(key);
         }
@@ -1686,6 +1751,10 @@ impl State {
             if !passes_the_cut_off_bar(key.code, control) {
                 return self.key_in_cut_off_bar(key.code, control, ends_armed);
             }
+        }
+        if key.code == KeyCode::Esc && self.picked_once_notes_are_written.take().is_some() {
+            self.not_replaced("you stopped its notes for the next one.");
+            return Some(Action::Cancel);
         }
         if key.code == KeyCode::Esc && send_held {
             self.leave_out_awaited();
@@ -2720,6 +2789,7 @@ impl State {
             SlashCommand::Help => self.open_page(Page::Keys),
             SlashCommand::Status => self.open_page(Page::Status),
             SlashCommand::Rewind => self.open_rewind(),
+            SlashCommand::Compact(keep) => self.compact_next(keep),
             SlashCommand::Diff => {
                 self.open_page(Page::Changes(Box::default()));
                 return Some(Action::ReadChanges);
@@ -2740,6 +2810,31 @@ impl State {
             SlashCommand::Quit => return Some(self.quit()),
         }
         None
+    }
+
+    /// Has the session compact its older turns before the next turn, when there are any.
+    fn compact_next(&mut self, keep: Option<String>) {
+        self.note = Some(if due_when_asked(&self.lines).is_some() {
+            let is_told = false;
+            self.to_compact = Some(ToCompact { keep, is_told });
+            "Halter compacts the older turns before the next turn.".to_owned()
+        } else {
+            "There is nothing to compact yet, since the newest turns always stay.".to_owned()
+        });
+    }
+
+    /// Whether the status line says that the send key opens the digest. It does so for the rest of the
+    /// prompt with the compaction and until the next one, while nothing is typed.
+    pub(crate) fn offers_the_digest(&self) -> bool {
+        self.is_compacted
+            && !self.just_sent
+            && self.writing.is_empty()
+            && self.waits_for_an_arrival().is_none()
+    }
+
+    /// Whether the model writes notes for the one that takes over, which the user can stop.
+    pub(crate) fn waits_for_notes(&self) -> bool {
+        self.replaced_by == Some(ReplacedBy::ThisOneOnceNotesAreWritten)
     }
 
     /// Asks for a new session in this one's place. One with no prompt yet is as good as new,
@@ -2805,8 +2900,8 @@ impl State {
         self.held = held;
     }
 
-    /// Has the session open again once nothing runs, since a key for its model came after it read
-    /// its own.
+    /// Has the session open again once nothing runs, since its model's key or the model itself
+    /// came after it looked.
     pub(crate) fn takes_new_key(&mut self) {
         self.has_new_key = true;
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
@@ -2858,6 +2953,13 @@ impl State {
         if let Some(action) = self.due_for_files() {
             return Some(action);
         }
+        if self.replaced_by.is_none()
+            && !self.leaving
+            && let Some(asked) = &mut self.to_compact
+            && !std::mem::replace(&mut asked.is_told, true)
+        {
+            return Some(Action::Compact(asked.keep.clone()));
+        }
         if self.leaving || !self.can_open_again() {
             return None;
         }
@@ -2867,6 +2969,14 @@ impl State {
                 return Some(Action::GiveMore(self.joining.clone()));
             }
             if let Some(picked) = self.picked.take() {
+                let has_notes = std::mem::take(&mut self.has_notes_for_the_next);
+                // Nothing may be sent to a model that is held.
+                if !has_notes && self.held.is_none() && picked.compacts(&self.lines).is_some() {
+                    self.wait_for(ReplacedBy::ThisOneOnceNotesAreWritten);
+                    let change = Box::new(picked.change());
+                    self.picked_once_notes_are_written = Some(picked);
+                    return Some(Action::WriteNotesFor(change));
+                }
                 self.wait_for(ReplacedBy::ThisOneWithAnotherModel);
                 return Some(Action::ChangeModel(picked));
             }
@@ -2923,8 +3033,10 @@ impl State {
                 self.joining.clear();
                 "This session goes on without what you turned on in /settings"
             }
-            Some(ReplacedBy::ThisOneWithItsKey) => "This session could not get its new key",
-            Some(ReplacedBy::ThisOneWithAnotherModel) => "This session keeps its model",
+            Some(ReplacedBy::ThisOneWithItsKey) => "This session still can't go on",
+            Some(ReplacedBy::ThisOneOnceNotesAreWritten | ReplacedBy::ThisOneWithAnotherModel) => {
+                "This session keeps its model"
+            }
         };
         self.note = None;
         let said = format!("{failed}: {why}");
@@ -2945,10 +3057,17 @@ impl State {
             self.replaced_by,
             Some(ReplacedBy::ThisOneWithMore | ReplacedBy::ThisOneWithItsKey)
         );
+        let same_record =
+            same_session || self.replaced_by == Some(ReplacedBy::ThisOneWithAnotherModel);
+        let to_compact = self.to_compact.filter(|_| same_record);
         let mut next = State {
             writing: self.writing,
             sent: self.sent,
             recall: self.recall,
+            to_compact: to_compact.map(|asked| ToCompact {
+                is_told: false,
+                ..asked
+            }),
             chosen: self.chosen,
             named: self.named.unread(),
             picked_names: self.picked_names,
@@ -3314,6 +3433,13 @@ impl State {
         if self.line_goes_on() {
             return None;
         }
+        if self.writing.is_empty() && self.waits_for_an_arrival().is_none() {
+            // The first press may have sent something, and the second meant the same.
+            if !self.just_sent {
+                self.screen_action = read_in_place(&self.lines).map(ScreenAction::ReadDigest);
+            }
+            return None;
+        }
         self.send()
     }
 
@@ -3434,6 +3560,7 @@ impl State {
             Action::SendWithFiles(message.clone(), files)
         };
         self.sent.push(words);
+        self.just_sent = true;
         if self.activity != Activity::Idle {
             self.waiting.push(Waiting {
                 text: message,
@@ -3454,6 +3581,7 @@ impl State {
 
     fn prompt_recorded(&mut self, at: Timestamp, text: &str, attached: &[MessageFile]) {
         self.message_became_a_prompt(text, attached);
+        self.is_compacted = false;
         self.prompt_started = Some(at);
         self.activity = Activity::Working;
         self.items.push(Item::Prompt {
@@ -3625,6 +3753,7 @@ fn calls(blocks: &[Block]) -> Vec<Call> {
 fn guard_words(guard: Guard) -> String {
     match guard {
         Guard::FinishCheck => "Asked the model to check its work before it finishes.".to_owned(),
+        Guard::CheckSet => "Told the model of the check and of its first run.".to_owned(),
         Guard::Check => "Sent the output of the check back to the model.".to_owned(),
         Guard::RunningJobs => "Told the model that a job is still running.".to_owned(),
     }
@@ -3749,6 +3878,7 @@ fn what_helps(failure: &ModelFailure, variable: Option<&str>) -> String {
         | ModelFailure::ModelNotFound { .. }
         | ModelFailure::CertificateRejected { .. }
         | ModelFailure::BadRequest { .. }
+        | ModelFailure::LocalModelStopped { .. }
         | ModelFailure::UnexpectedStatus { .. }
         | ModelFailure::BadReply { .. } => "/model picks another model.",
         ModelFailure::ContextTooLong => "/model can pick one with a larger context window.",
@@ -3851,7 +3981,6 @@ mod tests {
     use halter_core::receipt::{
         FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, RestoreAction, RestoredPath,
     };
-    use halter_core::rewind::RewindRefused;
     use ratatui::crossterm::event::KeyEventState;
     use serde_json::json;
 
@@ -3876,7 +4005,8 @@ mod tests {
         made_up_choices, made_up_choices_with_keys_to_add, made_up_choices_with_servers,
     };
     use crate::ui::sample::{
-        changed_to, delta, line, prompt_ended, prompt_started, reply, session_started, turn_started,
+        a_long_conversation, changed_to, delta, line, prompt_ended, prompt_started, reply,
+        session_started, turn_started,
     };
     use crate::ui::theme::DARK;
     use halter_core::model::Effort;
@@ -4101,7 +4231,7 @@ mod tests {
     #[test]
     fn streamed_text_grows_one_reply_that_the_whole_reply_replaces() {
         let mut state = working();
-        assert!(matches!(state.activity, Activity::Waiting(_)));
+        assert!(matches!(state.activity, Activity::Waiting(..)));
         state.take_event(delta("I'll run "));
         state.take_event(delta("the tests."));
         assert_eq!(state.activity, Activity::Working);
@@ -5463,6 +5593,201 @@ mod tests {
         }
     }
 
+    /// The first lines of a session with three compactions, the last one in its second prompt.
+    fn long_run(count: usize) -> Vec<Line> {
+        include_str!("../../../halter-core/tests/fixtures/long_run_record.jsonl")
+            .lines()
+            .take(count)
+            .map(|line| serde_json::from_str(line).expect("the fixture's lines are record lines"))
+            .collect()
+    }
+
+    fn shown_again(record: &[Line]) -> State {
+        let mut state = State::new();
+        state.show_earlier(record);
+        state
+    }
+
+    /// Two turns of which the newest is so long that the first can leave the model's view.
+    fn an_older_turn() -> Vec<Line> {
+        let mut lines = long_run(13);
+        let Entry::ToolCallFinished { output, .. } = &mut lines[12].entry else {
+            panic!("line 12 is the end of a call");
+        };
+        *output = "x".repeat(90_000);
+        lines
+    }
+
+    /// The state of a session that is at rest after the lines of `record`.
+    fn at_rest_after(record: &[Line]) -> State {
+        let mut state = shown_again(record);
+        state.cut_off = None;
+        state.activity = Activity::Idle;
+        state
+    }
+
+    #[test]
+    fn the_send_key_with_nothing_typed_opens_what_the_model_reads_after_a_compaction() {
+        let mut state = shown_again(&long_run(40));
+        assert!(state.offers_the_digest());
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        let Some(ScreenAction::ReadDigest(text)) = state.screen_action.take() else {
+            panic!("the digest is not opened: {:?}", state.screen_action);
+        };
+        let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
+        assert!(at("Digest 1, shortened.") < at("Digest 2."));
+        assert!(at("Digest 2.") < at("Digest 3."));
+        assert!(at("Digest 3.") < at("What the user wrote, word for word"));
+
+        // Something typed is sent.
+        typed(&mut state, "go on");
+        assert!(!state.offers_the_digest());
+        assert_eq!(
+            state.take_key(press(KeyCode::Enter)),
+            Some(Action::Send("go on".to_owned()))
+        );
+        // A second press may have come by accident.
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert_eq!(state.screen_action, None);
+        state.take_key(press(KeyCode::PageUp));
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        assert!(matches!(
+            state.screen_action,
+            Some(ScreenAction::ReadDigest(_))
+        ));
+    }
+
+    #[test]
+    fn the_digest_is_offered_from_the_compaction_to_the_next_prompt() {
+        let record = long_run(40);
+        let mut state = State::new();
+        let offered: Vec<u64> = record
+            .iter()
+            .filter(|line| {
+                state.take_event(Event::Recorded((*line).clone()));
+                state.offers_the_digest()
+            })
+            .map(|line| line.seq)
+            .collect();
+        let expected: Vec<u64> = (14..=30).chain(34..=39).collect();
+        assert_eq!(offered, expected);
+
+        let mut state = shown_again(&record[..14]);
+        assert!(!state.offers_the_digest());
+        state.take_key(press(KeyCode::Enter));
+        assert_eq!(state.screen_action, None);
+    }
+
+    #[test]
+    fn a_compaction_is_offered_right_after_a_message_was_sent_too() {
+        let record = long_run(15);
+        let mut state = shown_again(&record[..13]);
+        state.cut_off = None;
+        typed(&mut state, "and the docs");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(Event::Recorded(record[13].clone()));
+        assert!(!state.offers_the_digest());
+        state.take_event(Event::Recorded(record[14].clone()));
+        assert!(state.offers_the_digest());
+    }
+
+    #[test]
+    fn the_send_key_opens_no_digest_while_a_picture_is_on_its_way() {
+        let mut state = shown_again(&long_run(15));
+        state.cut_off = None;
+        assert!(state.offers_the_digest());
+        state.take_key(key(KeyCode::Char('v'), KeyModifiers::CONTROL));
+        assert!(!state.offers_the_digest());
+        state.take_key(enter());
+        assert_eq!(state.screen_action, None);
+        assert!(state.note.is_some(), "the message waits for the picture");
+    }
+
+    /// Sends `command` as typed, and gives what the session is asked then.
+    fn asked_by(state: &mut State, command: &str) -> Option<Action> {
+        typed(state, command);
+        assert_eq!(state.take_key(press(KeyCode::Enter)), None);
+        state.due()
+    }
+
+    #[test]
+    fn a_compaction_that_is_asked_for_goes_to_the_session_once() {
+        let record = an_older_turn();
+        for (command, keep) in [
+            ("/compact", None),
+            ("/compact the parser", Some("the parser".to_owned())),
+        ] {
+            let mut state = at_rest_after(&record);
+            assert_eq!(asked_by(&mut state, command), Some(Action::Compact(keep)));
+            assert_eq!(
+                state.note.as_deref(),
+                Some("Halter compacts the older turns before the next turn.")
+            );
+            assert_eq!(state.due(), None);
+        }
+    }
+
+    #[test]
+    fn a_session_with_no_older_turn_is_not_asked_to_compact() {
+        for lines in [0, 9, 13] {
+            let mut state = at_rest_after(&long_run(lines));
+            assert_eq!(asked_by(&mut state, "/compact"), None, "{lines}");
+            assert_eq!(
+                state.note.as_deref(),
+                Some("There is nothing to compact yet, since the newest turns always stay.")
+            );
+        }
+    }
+
+    #[test]
+    fn a_compaction_that_waits_is_asked_of_the_same_session_opened_again() {
+        let record = an_older_turn();
+        let asked = || {
+            let mut state = at_rest_after(&record);
+            let action = asked_by(&mut state, "/compact the parser");
+            assert!(action.is_some());
+            (state, action)
+        };
+        for (replaced_by, stays) in [
+            (ReplacedBy::ThisOneWithMore, true),
+            (ReplacedBy::ThisOneWithAnotherModel, true),
+            (ReplacedBy::NewSession, false),
+            (ReplacedBy::EarlierSession, false),
+        ] {
+            let (mut state, action) = asked();
+            state.wait_for(replaced_by);
+            let mut next = state.for_the_next_session();
+            next.show_again(&record);
+            assert_eq!(next.due(), action.filter(|_| stays), "{replaced_by:?}");
+        }
+
+        // A turn that started before the session heard of it leaves it to be asked.
+        let mut state = at_rest_after(&record);
+        typed(&mut state, "/compact");
+        state.take_key(press(KeyCode::Enter));
+        state.take_event(turn_started(13, "00:05.000"));
+        assert_eq!(state.due(), Some(Action::Compact(None)));
+
+        // By the next turn it is done.
+        let (mut state, _) = asked();
+        let Event::Recorded(turn) = turn_started(13, "00:05.000") else {
+            unreachable!("a turn's start is a recorded line");
+        };
+        state.take_line(turn);
+        state.wait_for(ReplacedBy::ThisOneWithMore);
+        assert_eq!(state.for_the_next_session().due(), None);
+    }
+
+    #[test]
+    fn no_compaction_is_asked_of_a_session_that_is_being_left() {
+        let mut state = at_rest_after(&an_older_turn());
+        state.wait_for(ReplacedBy::ThisOneWithMore);
+        assert_eq!(asked_by(&mut state, "/compact"), None);
+        state.replaced_by = None;
+        state.leaving = true;
+        assert_eq!(state.due(), None);
+    }
+
     #[test]
     fn the_end_of_a_check_says_whether_it_passed() {
         for (status, exit_code, text) in [
@@ -5589,10 +5914,10 @@ mod tests {
         let mut state = State::new();
         typed(&mut state, "/");
         let (choices, chosen) = state.command_list();
-        assert_eq!(choices.len(), 11);
+        assert_eq!(choices.len(), 12);
         assert_eq!(chosen, 0);
 
-        for _ in 0..9 {
+        for _ in 0..10 {
             state.take_key(press(KeyCode::Down));
         }
         assert_eq!(state.take_key(press(KeyCode::Enter)), None);
@@ -5858,10 +6183,10 @@ mod tests {
         typed(&mut state, "/");
         state.take_key(press(KeyCode::Up));
         assert_eq!(state.command_list().1, 0);
-        for _ in 0..11 {
+        for _ in 0..12 {
             state.take_key(press(KeyCode::Down));
         }
-        assert_eq!(state.command_list().1, 10);
+        assert_eq!(state.command_list().1, 11);
 
         typed(&mut state, "v");
 
@@ -6549,12 +6874,14 @@ mod tests {
             .map(|event| match event {
                 Event::Recorded(line) => line,
                 Event::MessageDelta { .. }
+                | Event::ModelProgress(_)
                 | Event::ToolOutput { .. }
                 | Event::CheckpointProgress(_)
                 | Event::CheckpointStore(_)
                 | Event::RewindPreview { .. }
                 | Event::RewindDifferences { .. }
                 | Event::Changes(_)
+                | Event::NotesDone
                 | Event::RewindRefused { .. } => {
                     unreachable!("the made-up events are recorded lines")
                 }
@@ -7200,6 +7527,73 @@ mod tests {
             assert_eq!(state.screen_action, None);
             assert_eq!(state.note.as_deref(), Some("Halter is changing the model."));
         }
+    }
+
+    /// The model that is picked next, whose window holds 50,000 tokens.
+    fn with_a_small_window() -> Box<Picked> {
+        let mut picked = made_up_choices().used[2].picked(PickedFor::ThisSession);
+        picked.profile.model.window_tokens = Some(50_000);
+        picked.profile.compaction = None;
+        picked.window_tokens = Some(50_000);
+        Box::new(picked)
+    }
+
+    #[test]
+    fn a_model_that_sees_less_waits_for_the_notes_of_the_one_before() {
+        let mut state = on_a_made_up_model(a_long_conversation());
+        let picked = with_a_small_window();
+        state.go_on_with(picked.clone());
+        let asked = Some(Action::WriteNotesFor(Box::new(picked.change())));
+        assert_eq!(state.due(), asked);
+        assert_eq!(state.due(), None, "it was asked for already");
+        assert!(state.waits_for_notes());
+        state.set_text("go on");
+        assert_eq!(state.take_key(enter()), None);
+        let note = "This model is writing notes for the next one. Press esc to stay with it.";
+        assert_eq!(state.note.as_deref(), Some(note));
+
+        state.take_event(Event::NotesDone);
+        assert_eq!(state.due(), Some(Action::ChangeModel(picked)));
+        assert!(!state.waits_for_notes());
+        assert_eq!(written(&state), "go on");
+    }
+
+    #[test]
+    fn esc_while_the_notes_are_written_keeps_the_model() {
+        let mut state = on_a_made_up_model(a_long_conversation());
+        state.go_on_with(with_a_small_window());
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+        assert_eq!(state.take_key(press(KeyCode::Esc)), Some(Action::Cancel));
+        let said = "This session keeps its model: you stopped its notes for the next one.";
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == said),
+            "{:?}",
+            state.items.last()
+        );
+        state.take_event(Event::NotesDone);
+        assert_eq!(state.due(), None);
+        state.set_text("go on");
+        assert!(matches!(state.take_key(enter()), Some(Action::Send(_))));
+
+        // The next model that is picked waits for notes again.
+        state.take_event(prompt_started(14, "00:05.000", "go on"));
+        state.take_event(prompt_ended(15, "00:05.000"));
+        state.go_on_with(with_a_small_window());
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+    }
+
+    #[test]
+    fn no_notes_are_asked_of_a_model_that_nothing_may_be_sent_to() {
+        let mut state = on_a_made_up_model(a_long_conversation());
+        state.hold_prompts(Some(HeldPrompts::NoKey(MissingKey {
+            model: "deepseek-flash".to_owned(),
+            variable: "MADE_UP".to_owned(),
+            why: "MADE_UP is not set".to_owned(),
+            can_be_added: true,
+        })));
+        let picked = with_a_small_window();
+        state.go_on_with(picked.clone());
+        assert_eq!(state.due(), Some(Action::ChangeModel(picked)));
     }
 
     #[test]

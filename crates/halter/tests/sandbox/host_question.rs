@@ -138,6 +138,7 @@ impl Scratch {
             hooks: Vec::new(),
             person: PersonAt::Terminal,
             job_tool: false,
+            check: None,
         }
     }
 }
@@ -717,6 +718,7 @@ pub(crate) fn resume_setup(
         skills: None,
         person: PersonAt::Terminal,
         decision: None,
+        check: None,
         added_tools: Vec::new(),
         hooks: Vec::new(),
     }

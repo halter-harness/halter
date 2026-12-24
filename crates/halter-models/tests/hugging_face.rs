@@ -2,98 +2,23 @@
 
 #![expect(
     clippy::unwrap_used,
-    reason = "the made-up server belongs to the tests, where a panic is a failed test"
+    reason = "a panic in a helper is a failed test, as in the tests themselves"
 )]
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+#[path = "support/made_up_site.rs"]
+mod made_up_site;
+
 use std::time::Duration;
 
 use halter_core::server_url::ServerUrl;
 use halter_models::{HubError, HuggingFace, ModelLink, ModelPage, RepositoryFile, SearchText};
+use made_up_site::{COMMIT, MadeUpSite, page_answer, path_of};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::task::JoinHandle;
+use tokio::net::TcpListener;
 
 const WAIT: Duration = Duration::from_secs(10);
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const SEARCH: &str =
     "/api/models?search=example+8b&filter=gguf&sort=downloads&direction=-1&limit=50&full=true";
-
-/// A server that answers each path with a stored status and text, and any other with 401, as the
-/// site does. The text of a redirect is where it leads.
-struct MadeUpSite {
-    port: u16,
-    site: HuggingFace,
-    asked: Arc<Mutex<Vec<String>>>,
-    task: JoinHandle<()>,
-}
-
-impl MadeUpSite {
-    async fn start(answers: Vec<(String, u16, String)>) -> MadeUpSite {
-        let answers = answers
-            .into_iter()
-            .map(|(path, status, text)| (path, (status, text)));
-        let answers: Arc<HashMap<_, _>> = Arc::new(answers.collect());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let address = ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let noted = Arc::clone(&asked);
-        let task = tokio::spawn(async move {
-            while let Ok((connection, _)) = listener.accept().await {
-                tokio::spawn(answer(connection, Arc::clone(&answers), Arc::clone(&noted)));
-            }
-        });
-        MadeUpSite {
-            port,
-            site: HuggingFace::at(&address).unwrap(),
-            asked,
-            task,
-        }
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-}
-
-impl Drop for MadeUpSite {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-async fn answer(
-    mut connection: TcpStream,
-    answers: Arc<HashMap<String, (u16, String)>>,
-    noted: Arc<Mutex<Vec<String>>>,
-) {
-    let mut request = String::new();
-    let mut buffer = [0; 4096];
-    while !request.contains("\r\n\r\n") {
-        let read = connection.read(&mut buffer).await.unwrap();
-        if read == 0 {
-            return;
-        }
-        request.push_str(&String::from_utf8_lossy(&buffer[..read]));
-    }
-    let path = request.split(' ').nth(1).unwrap().to_owned();
-    let missing = (401, "{}".to_owned());
-    let (status, text) = answers.get(&path).unwrap_or(&missing);
-    noted.lock().unwrap().push(path);
-    let location = if (300..400).contains(status) {
-        format!("location: {text}\r\n")
-    } else {
-        String::new()
-    };
-    let reply = format!(
-        "HTTP/1.1 {status} Made Up\r\n{location}content-length: {}\r\nconnection: close\r\n\r\n{text}",
-        text.len()
-    );
-    connection.write_all(reply.as_bytes()).await.unwrap();
-}
 
 /// A file of a repository, with a checksum made of `digit`.
 fn listed(path: &str, bytes: u64, digit: char) -> Value {
@@ -112,24 +37,6 @@ fn file(path: &str, bytes: u64, digit: char) -> RepositoryFile {
         bytes,
         sha256: digit.to_string().repeat(64),
     }
-}
-
-/// What the site answers about the model `id` with these files.
-fn page_answer(id: &str, files: &[Value]) -> Value {
-    json!({
-        "_id": "0123456789abcdef01234567",
-        "id": id,
-        "sha": COMMIT,
-        "gated": false,
-        "pipeline_tag": "text-generation",
-        "downloads": 1200,
-        "cardData": {"license": "apache-2.0", "base_model": ["example-lab/example-8b"]},
-        "siblings": files,
-    })
-}
-
-fn path_of(id: &str) -> String {
-    format!("/api/models/{id}?blobs=true")
 }
 
 /// The page read from `answer`.
@@ -205,6 +112,7 @@ async fn a_page_tells_who_made_the_model_and_every_size_of_it() {
             listed("example-8b-imatrix.gguf", 800, 'd'),
             listed("eagle3-example-8b-Q8_0.gguf", 700, 'd'),
             listed("mmproj/example-8b-F16.gguf", 600, 'd'),
+            listed("Example-8B-ud-q4_k_m.gguf", 5_000, 'e'),
             listed("example-8b-imatrix_IQ2_M.gguf", 4_000, 'f'),
             listed("example-Q4 checked.GGUF", 6_000, 'e'),
             // A name of its own, since a part's number has five digits.
@@ -359,9 +267,9 @@ async fn a_renamed_model_is_read_under_its_new_name_and_nowhere_else() {
     };
     assert_eq!(read_old(path_of(new)).await.as_deref(), Ok(new));
     let elsewhere = MadeUpSite::start(vec![(path_of(new), 200, page.clone())]).await;
-    let port = elsewhere.port;
+    let elsewhere_url = elsewhere.address.as_str().trim_end_matches('/');
     for to in [
-        format!("http://127.0.0.1:{port}{}", path_of(new)),
+        format!("{elsewhere_url}{}", path_of(new)),
         "/login".to_owned(),
         path_of(old),
     ] {

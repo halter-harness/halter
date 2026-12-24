@@ -14,6 +14,9 @@ use halter_core::record::Record;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::scratch_folder::scratch_folder;
+
 /// The made-up code under test: it returns a time span where a count of days is wanted.
 pub(crate) const DATES: &str = "def days_between(start, end):\n    return end - start\n";
 
@@ -67,13 +70,7 @@ impl Scratch {
     /// program that lies in `/dev/shm` or under the real `/tmp`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn on_disk(base_url: &str) -> Scratch {
-        let build = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        let parent = if build.starts_with("/tmp") {
-            Path::new("/var/tmp")
-        } else {
-            build
-        };
-        Scratch::filled(&parent.join(scratch_name()), base_url)
+        Scratch::filled(&scratch_folder(&scratch_name()), base_url)
     }
 
     /// As [`Scratch::with_checkpoints`], but the user's policy switches checkpoints off. A run
@@ -121,6 +118,14 @@ impl Scratch {
             1,
         );
         fs::write(&path, profile).unwrap();
+    }
+
+    /// Keeps the profile's sessions under 40,000 tokens.
+    pub(crate) fn compact_early(&self) {
+        let path = self.0.join("profile.toml");
+        let profile = fs::read_to_string(&path).unwrap();
+        let limit = "[compaction]\nlimit_tokens = 40000\n";
+        fs::write(&path, format!("{profile}{limit}")).unwrap();
     }
 
     /// Switches clearing on in the profile, low enough that every turn after the second one

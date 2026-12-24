@@ -13,6 +13,7 @@ use crate::sandbox::entry_status::{STATUS_FD_FLAG, STOP_FD_FLAG};
 use crate::sandbox::extension_files::{ExtensionFiles, system_folders};
 use crate::sandbox::file_rules::{FileRules, GIT_COMMON_FOLDER_FILE, WorkspaceAccess};
 use crate::sandbox::home_folder::{HomeFolder, without_hidden};
+use crate::sandbox::pause_pipes::PauseNumbers;
 use crate::sandbox::stand_in::{
     HeldStandIns, StandInLock, is_left_stand_in, make_git_folder, open_parent_to_owner,
     remove_stand_in,
@@ -35,6 +36,8 @@ pub struct PassedPipes {
     /// sandbox. Halter waits for that process to end, since everything else inside ends before
     /// it does.
     pub info: RawFd,
+    /// Over which Halter has everything inside paused, for a sandbox that may be.
+    pub pause: Option<PauseNumbers>,
 }
 
 /// The halter binary's hidden mode that starts an extension's program inside a sandbox.
@@ -279,6 +282,9 @@ impl Bubblewrap {
         start
             .arguments
             .push(format!("{STOP_FD_FLAG}={}", pipes.stop).into());
+        if let Some(pause) = pipes.pause {
+            start.arguments.extend(pause.arguments());
+        }
         self.push_bridge(&mut start);
         start.arguments.push("--".into());
         Ok(start)
@@ -385,6 +391,7 @@ impl Bubblewrap {
             .map(Path::to_owned);
         let mut folders: Vec<PathBuf> = writable
             .chain([rules.workspace.clone()])
+            .chain(rules.readable.iter().cloned())
             .chain(protected)
             .chain(above_hidden)
             .collect();
@@ -503,7 +510,8 @@ impl Bubblewrap {
     }
 }
 
-/// The paths that `mounts` close, and those in `hidden` that are missing, which no mount can hide.
+/// The paths that `mounts` close, the links in `hidden` that lead to one of them, and those in
+/// `hidden` that are missing, which no mount can hide.
 fn closed_paths(mounts: &[Mount], hidden: &[PathBuf]) -> ClosedPaths {
     let mut closed = ClosedPaths::default();
     for mount in mounts {
@@ -516,10 +524,14 @@ fn closed_paths(mounts: &[Mount], hidden: &[PathBuf]) -> ClosedPaths {
             Mount::Writable(_) | Mount::Readable(_) | Mount::Pinned(_) => {}
         }
     }
-    // Not looked at again, since one that was made after the mounts were chosen is open.
-    let is_mounted = |path: &PathBuf| mounts.iter().any(|mount| mount.path() == path);
+    let is_mounted = |path: &Path| mounts.iter().any(|mount| mount.path() == path);
     for path in hidden.iter().filter(|path| !is_mounted(path)) {
-        closed.add_missing(path.clone());
+        if leads_to_another(path, is_mounted) {
+            closed.add(path.clone());
+        } else {
+            // One that is there by now was made after the mounts were chosen, and is open.
+            closed.add_missing(path.clone());
+        }
     }
     closed
 }
@@ -681,6 +693,12 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     }
     // After the others, so that a path under two rules is hidden.
     for path in &rules.hidden {
+        // bubblewrap can't mount on an absolute link, and what it leads to is closed already.
+        if leads_to_another(path, |real| {
+            rules.hidden.iter().any(|hidden| hidden == real)
+        }) {
+            continue;
+        }
         match fs::metadata(path) {
             Ok(metadata) if metadata.is_dir() => mounts.push(Mount::HiddenFolder(path.clone())),
             Ok(_) => mounts.push(Mount::HiddenFile(path.clone())),
@@ -693,6 +711,12 @@ fn mounts(rules: &FileRules) -> Vec<Mount> {
     mounts.sort_by_key(|mount| mount.path().components().count());
     mounts.dedup();
     mounts
+}
+
+/// Whether links on the way to `path` make it another name for one that `is_closed` is true for.
+fn leads_to_another(path: &Path, is_closed: impl Fn(&Path) -> bool) -> bool {
+    path.canonicalize()
+        .is_ok_and(|real| real != path && is_closed(&real))
 }
 
 fn is_protected(rules: &FileRules, path: &Path) -> bool {
@@ -805,6 +829,7 @@ mod tests {
         status: 17,
         stop: 18,
         info: 19,
+        pause: None,
     };
 
     #[test]
@@ -987,6 +1012,25 @@ mod tests {
         assert!(mounts.contains(&Mount::HiddenFolder(scratch.0.join("keys"))));
         assert!(mounts.contains(&Mount::HiddenFile(scratch.0.join("token"))));
         assert!(!mounts.iter().any(|mount| mount.path().ends_with("missing")));
+    }
+
+    #[test]
+    fn a_link_to_a_hidden_folder_is_closed_until_it_leads_elsewhere() {
+        let scratch = Scratch::new("hidden-link");
+        let link = scratch.0.join("link");
+        let real = scratch.0.join("real");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut rules = rules(&scratch.0.join("work"));
+        rules.hidden = vec![real, link.clone()];
+        let closed = closed_paths(&mounts(&rules), &rules.hidden);
+        assert_eq!(closed.first_opened(), None);
+
+        fs::create_dir(scratch.0.join("other")).unwrap();
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("other"), &link).unwrap();
+
+        assert_eq!(closed.first_opened(), Some(link.as_path()));
     }
 
     #[test]

@@ -86,7 +86,7 @@ pub(crate) struct Facts {
     pub(crate) folder: String,
     /// The workspace, where the path of a script file the gate's question names starts.
     pub(crate) workspace: PathBuf,
-    /// The workspace's git branch, if it is in a repository.
+    /// The workspace's git branch as last read, if it is in a repository.
     pub(crate) branch: Option<String>,
     /// The session's id.
     pub(crate) session_id: String,
@@ -1251,8 +1251,8 @@ fn draw_writing(
         _ if state.typing_command() => theme.faint,
         Activity::Idle => theme.green,
         Activity::CutOff => theme.red,
-        Activity::Waiting(_) | Activity::Working if state.stop_armed => theme.red,
-        Activity::Waiting(_) | Activity::Working => theme.amber,
+        Activity::Waiting(..) | Activity::Working if state.stop_armed => theme.red,
+        Activity::Waiting(..) | Activity::Working => theme.amber,
     };
     let panel = Rect::new(
         u16::try_from(MARGIN).unwrap_or(0),
@@ -1348,10 +1348,10 @@ fn placeholder(state: &State, width: usize) -> &'static str {
         (Activity::Idle | Activity::CutOff, false) => "Type what you want done",
         (Activity::Idle | Activity::CutOff, true) if fits(NEXT_PROMPT) => NEXT_PROMPT,
         (Activity::Idle | Activity::CutOff, true) => "Type what you want done next",
-        (Activity::Waiting(_) | Activity::Working, _) if !state.waiting.is_empty() => {
+        (Activity::Waiting(..) | Activity::Working, _) if !state.waiting.is_empty() => {
             "Add another message"
         }
-        (Activity::Waiting(_) | Activity::Working, _) => {
+        (Activity::Waiting(..) | Activity::Working, _) => {
             "Add a message. Halter reads it after this step."
         }
     }
@@ -1427,6 +1427,13 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
     let scroll = || KeyHint::new(keys.page, "scroll");
     let all_keys = || KeyHint::new("?", "all keys");
     let send = |does: &str| KeyHint::new(keys.send, does);
+    let or_read = |does| {
+        if state.offers_the_digest() {
+            "read the digest"
+        } else {
+            does
+        }
+    };
     let escape = |does: &str| KeyHint::new(keys.escape, does);
     if state.quit_armed {
         return StatusWords::Said(format!("Press {} again to quit.", keys.stop));
@@ -1475,7 +1482,7 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
         };
         let then = match state.activity {
             Activity::Idle | Activity::CutOff => scroll(),
-            Activity::Waiting(_) | Activity::Working => stop(),
+            Activity::Waiting(..) | Activity::Working => stop(),
         };
         vec![KeyHint::new(keys.view, view), then, all_keys()]
     } else if let Some(progress) = state.storing {
@@ -1487,14 +1494,17 @@ fn status_words(state: &State, keys: &KeyNames) -> StatusWords {
     } else {
         match state.activity {
             Activity::CutOff => vec![scroll(), all_keys()],
+            Activity::Idle if state.waits_for_notes() => {
+                vec![escape("stay with this model"), all_keys()]
+            }
             Activity::Idle => vec![
-                send("send"),
+                send(or_read("send")),
                 all_keys(),
                 KeyHint::new("/", "commands"),
                 KeyHint::new(keys.new_line, "new line"),
             ],
-            Activity::Waiting(_) | Activity::Working => {
-                vec![stop(), send("add a message"), all_keys()]
+            Activity::Waiting(..) | Activity::Working => {
+                vec![stop(), send(or_read("add a message")), all_keys()]
             }
         }
     })
@@ -1616,7 +1626,7 @@ fn cache_spans(share: f64, cold: Option<ColdCache>, theme: &Theme) -> Vec<Span<'
             ),
             Span::styled(
                 if cold.after_clear {
-                    " after clearing old output".to_owned()
+                    " after shortening the context".to_owned()
                 } else {
                     format!(" after a {} pause", duration(cold.pause.as_secs()))
                 },
@@ -1654,6 +1664,7 @@ pub(crate) fn percent(share: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use halter_core::model::ModelProgress;
     use std::fmt::Write as _;
 
     use crate::ui::gate_question::{HOSTS_REFUSED, STOPPED};
@@ -1681,9 +1692,9 @@ mod tests {
     use crate::ui::named_files::{Answer, NamedFile};
     use crate::ui::note_words::made_up_notes;
     use crate::ui::sample::{
-        call_finished, changed_to, command_started, delta, edit_started, line, own_call_started,
-        prompt_ended, prompt_started, reply, reply_with_calls, search_started, session_started,
-        session_started_in, turn_started,
+        a_long_conversation, call_finished, changed_to, command_started, delta, edit_started, line,
+        own_call_started, prompt_ended, prompt_started, reply, reply_with_calls, search_started,
+        session_started, session_started_in, turn_started,
     };
     use crate::ui::screen_fixture::{assert_fixture, fills, text};
     use crate::ui::settings::Setting;
@@ -1877,6 +1888,32 @@ mod tests {
     }
 
     #[test]
+    fn a_model_on_this_machine_says_what_it_does_until_its_reply_begins() {
+        let mut state = waiting();
+        let mut row_after = |progress| {
+            state.take_event(Event::ModelProgress(progress));
+            text(&drawn(&mut state, 100, 38, "00:03.900"))
+        };
+        let reading = |read| ModelProgress::Reading {
+            read,
+            tokens: 48_000,
+        };
+        for (progress, words) in [
+            (ModelProgress::Loading, "loading the model, 3s"),
+            (reading(0), "processing the prompt, 0%, 3s"),
+            (reading(47_999), "processing the prompt, 99%, 3s"),
+            (reading(48_000), "waiting for the model, 3s"),
+        ] {
+            let screen = row_after(progress);
+            assert!(screen.contains(words), "{screen}");
+        }
+        state.take_event(delta("Done"));
+        state.take_event(Event::ModelProgress(ModelProgress::Loading));
+        let screen = text(&drawn(&mut state, 100, 38, "00:04.000"));
+        assert!(!screen.contains("loading the model"), "{screen}");
+    }
+
+    #[test]
     fn a_streaming_reply_is_drawn_as_it_comes() {
         let mut state = waiting();
         state.take_event(delta("I'll run the tests"));
@@ -1964,7 +2001,7 @@ mod tests {
             .expect("the screen has rows")
             .to_owned();
         assert!(
-            last.contains("cache 2% cold after clearing old output"),
+            last.contains("cache 2% cold after shortening the context"),
             "{last:?}"
         );
     }
@@ -3907,6 +3944,47 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_a_model_that_sees_less_says_so_and_waits_for_notes() {
+        let mut choices = made_up_choices();
+        let claude = &mut choices.used[2];
+        claude.window_tokens = Some(50_000);
+        claude.profile.model.window_tokens = Some(50_000);
+        claude.profile.compaction = None;
+        let mut state = State::new();
+        let profile = &choices.used[0].profile;
+        let events = [session_started(), changed_to(1, "00:00.000", profile)];
+        for event in events.into_iter().chain(a_long_conversation()) {
+            state.take_event(event);
+        }
+        typed(&mut state, "/model claude");
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        state.show_models(choices, Some("claude"));
+        let Some(Action::PreviewRewind(to)) = state.due() else {
+            panic!("the page asks what the rewind would do");
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: Box::default(),
+        });
+        for (size, columns, rows) in [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)] {
+            let name = format!("model-switch-digest{size}");
+            assert_fixture(&name, &drawn(&mut state, columns, rows, "00:55.000"));
+        }
+        state.take_key(KeyEvent::from(KeyCode::Enter));
+        assert!(matches!(state.due(), Some(Action::WriteNotesFor(_))));
+        let last_row = |state: &mut State, columns| {
+            let rows = text(&drawn(state, columns, 24, "00:55.000"));
+            rows.trim_end().lines().last().unwrap().trim().to_owned()
+        };
+        assert!(last_row(&mut state, 100).starts_with("This model is writing notes"));
+        state.take_key(KeyEvent::from(KeyCode::Char('g')));
+        for columns in [100, 80, 40] {
+            let row = last_row(&mut state, columns);
+            assert!(row.starts_with("esc stay with this model"), "{row}");
+        }
+    }
+
+    #[test]
     fn another_model_asks_what_becomes_of_the_conversation() {
         let sizes = [("", 100, 30), ("-80", 80, 24), ("-40", 40, 12)];
         let mut state = on_the_page_of(made_up_choices(), "/model claude");
@@ -4354,6 +4432,32 @@ mod tests {
         let buffer = drawn(&mut state, 100, 38, "00:50.000");
 
         assert_fixture("reply-formatted", &buffer);
+    }
+
+    #[test]
+    fn a_reply_shows_its_table_lined_up_in_a_wide_and_a_narrow_window() {
+        let mut state = State::new();
+        state.take_event(session_started());
+        state.take_event(prompt_started(1, "00:00.000", "list the chapters"));
+        state.take_event(turn_started(2, "00:00.010"));
+        state.take_event(reply(
+            3,
+            "00:04.000",
+            "*A Made-Up Book* has 3 chapters:\n\n| Ch. | Title | Book pages | Page count |\n\
+             |---:|---|---|---:|\n| | **Part I: Foundations** | | |\n| 1 | Introduction | 3–15 \
+             | 13 |\n| 2 | Continuous Integration and Deployment | 17–35 | 19 |\n| | **Part II: \
+             Practice** | | |\n| 10 | Interfaces for Review | 157–174 | 18 |\n| | **Total** | | \
+             **50** |\n\n> The counts leave out blank pages.\n\n---\n\nSee [the \
+             index](https://example.com/index).",
+            3000,
+        ));
+        state.take_event(prompt_ended(4, "00:42.000"));
+
+        assert_fixture("reply-table", &drawn(&mut state, 100, 38, "00:50.000"));
+        assert_fixture(
+            "reply-table-narrow",
+            &drawn(&mut state, 40, 60, "00:50.000"),
+        );
     }
 
     /// A running prompt whose shell call `command` the gate stopped.
@@ -5160,6 +5264,32 @@ mod tests {
                 "   esc go back   ↑ ↓ scroll                          cache 97%   cost $0.0031",
             ]
         );
+    }
+
+    #[test]
+    fn a_compacted_session_offers_its_digest_and_a_rewind_that_undoes_the_compaction() {
+        let record: Vec<halter_core::event::Line> =
+            include_str!("../../../halter-core/tests/fixtures/long_run_record.jsonl")
+                .lines()
+                .take(40)
+                .map(|line| serde_json::from_str(line).expect("the fixture's lines are lines"))
+                .collect();
+        let mut state = State::new();
+        state.show_earlier(&record);
+        assert_fixture("compacted", &drawn(&mut state, 100, 30, "02:00.000"));
+        for (width, height) in [(80, 24), (40, 12)] {
+            let screen = text(&drawn(&mut state, width, height, "02:00.000"));
+            let last = screen.lines().last().expect("the screen has rows");
+            assert!(last.contains("return read the digest"), "{last:?}");
+        }
+
+        let mut state = choosing_a_rewind(&record);
+        let Some(Action::PreviewRewind(to)) = state.take_key(key(KeyCode::Enter)) else {
+            panic!("the send key asks what it would do");
+        };
+        let receipt = Box::default();
+        state.take_event(Event::RewindPreview { to, receipt });
+        assert_fixture("rewind-uncompacts", &drawn(&mut state, 80, 24, "02:01.000"));
     }
 
     #[test]

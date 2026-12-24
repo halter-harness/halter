@@ -108,8 +108,10 @@ mod tests {
     use crate::digest::{DigestNotes, SavedResult, ToDigest, digest};
     use crate::event::Line;
     use crate::finish_check::FINISH_CHECK_TEXT;
+    use crate::handover_notes::{KEEP_REQUEST, NOTES_REQUEST};
     use crate::job_texts::{
-        ENDED_LINE, ENDED_OUTPUT_TEXT, NO_LIMIT_LINE, OUTPUT_FROM_BEFORE_LINE,
+        CANNOT_BE_PAUSED_TEXT, ENDED_LINE, ENDED_OUTPUT_TEXT, MOVED_LINE, MOVED_REASON,
+        NO_LIMIT_LINE, NOT_PAUSED_TEXT, OUTPUT_FROM_BEFORE_LINE, PAUSED_LINE,
         SEVERAL_STILL_RUNNING_AT_THE_END_TEXT, SEVERAL_STILL_RUNNING_TEXT,
         STILL_RUNNING_AT_THE_END_TEXT, STILL_RUNNING_TEXT,
     };
@@ -137,6 +139,9 @@ mod tests {
     };
     use crate::tool::{tool_specs, tool_specs_with_jobs};
     use crate::user_check::check_now;
+    use crate::user_check::{
+        CHECK_FAILED_TEXT, CHECK_SET_TEXT, FIRST_RUN_FAILED_TEXT, FIRST_RUN_PASSED_TEXT,
+    };
     use crate::user_words::user_words;
     use crate::viewed::{
         FILE_CHANGED_LINE, MAY_READ_NO_PICTURES, PAGE_LINE, READS_NO_PICTURES, REGION_LINE,
@@ -248,7 +253,26 @@ mod tests {
         texts.extend(texts_around_words());
         texts.extend(texts_after_a_compaction());
         texts.extend(job_texts());
+        texts.extend(check_texts());
         texts
+    }
+
+    /// The texts of a session with a check of the user's.
+    fn check_texts() -> impl Iterator<Item = (&'static str, Vec<u8>)> {
+        [
+            ("Message about the user's check", CHECK_SET_TEXT),
+            (
+                "What it says when the first run failed",
+                FIRST_RUN_FAILED_TEXT,
+            ),
+            (
+                "What it says when the first run passed",
+                FIRST_RUN_PASSED_TEXT,
+            ),
+            ("Message when the check failed", CHECK_FAILED_TEXT),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name, text.as_bytes().to_vec()))
     }
 
     /// The texts of a session that has the job tool.
@@ -276,6 +300,14 @@ mod tests {
                 SEVERAL_STILL_RUNNING_AT_THE_END_TEXT,
             ),
             ("Line after a time limit about the job tool", NO_LIMIT_LINE),
+            ("Line after a command that paused jobs", PAUSED_LINE),
+            ("Result when a job could not be paused", NOT_PAUSED_TEXT),
+            (
+                "Result when nobody can hold a job still",
+                CANNOT_BE_PAUSED_TEXT,
+            ),
+            ("Reason when a paused job moved", MOVED_REASON),
+            ("Line when a paused job moved too late", MOVED_LINE),
         ]
         .map(|(name, text)| (name, text.as_bytes().to_vec()));
         [("Tool specs with the job tool", specs)]
@@ -284,8 +316,9 @@ mod tests {
             .collect()
     }
 
-    /// What stands in place of turns that left the model's view, for a made-up session.
-    fn texts_after_a_compaction() -> [(&'static str, Vec<u8>); 2] {
+    /// What the model is asked before turns leave its view, and what stands in their place for a
+    /// made-up session.
+    fn texts_after_a_compaction() -> [(&'static str, Vec<u8>); 4] {
         let lines: Vec<Line> = include_str!("../tests/fixtures/long_run_record.jsonl")
             .lines()
             .map(|line| serde_json::from_str(line).expect("the fixture holds record lines"))
@@ -308,6 +341,14 @@ mod tests {
         });
         let words = user_words(&path, through_seq, 8, &BTreeSet::from([4]));
         [
+            (
+                "Request for notes before a compaction",
+                NOTES_REQUEST.as_bytes().to_vec(),
+            ),
+            (
+                "What the user asks to keep in those notes",
+                KEEP_REQUEST.as_bytes().to_vec(),
+            ),
             ("A digest of a made-up session", digest.into_bytes()),
             (
                 "The user's words of a made-up session",

@@ -1,0 +1,121 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ┃
+   ┃  list the chapters               ⧉
+   ┃
+   │
+   ●  A Made-Up Book has 3 chapters:  ⧉
+   │
+   │  Title: Part I: Foundations
+   │
+   │  Ch.: 1
+   │  Title: Introduction
+   │  Book pages: 3–15
+   │  Page count: 13
+   │
+   │  Ch.: 2
+   │  Title: Continuous Integration
+   │    and Deployment
+   │  Book pages: 17–35
+   │  Page count: 19
+   │
+   │  Title: Part II: Practice
+   │
+   │  Ch.: 10
+   │  Title: Interfaces for Review
+   │  Book pages: 157–174
+   │  Page count: 18
+   │
+   │  Title: Total
+   │  Page count: 50
+   │
+   │  │ The counts leave out blank
+   │  │ pages.
+   │
+   │  ───────────────────────────────
+   │
+   │  See the index
+   │  (https://example.com/index).
+   │
+   ╰─ Done. It took 42s and cost
+      $0.0041.
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ┃
+   ┃    Type what you want done next
+   ┃
+
+   return send           cost $0.0041
+--- fills
+
+
+
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+   bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwcwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+   wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+

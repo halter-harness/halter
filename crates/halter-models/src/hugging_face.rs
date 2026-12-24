@@ -1,5 +1,6 @@
 //! Finds open models on Hugging Face, and reads which files each one has.
 
+mod files;
 mod link;
 mod versions;
 
@@ -17,6 +18,7 @@ use crate::client::client_for;
 use crate::limited_body::{BodyError, limited_body};
 use crate::setup_error::SetupError;
 
+pub use files::{HeaderError, HubFiles};
 pub use link::{ModelLink, SearchText};
 pub use versions::{ModelVersion, RepositoryFile};
 
@@ -89,6 +91,9 @@ pub enum HubError {
     /// There is no such model for a visitor without an account.
     #[error("Hugging Face has no such model, or it is private")]
     NoSuchModel,
+    /// The files are for accounts that accepted the model's terms on its page.
+    #[error("the files need a Hugging Face key whose account accepted the model's terms")]
+    NotAllowed,
     /// Too many requests came from this address.
     #[error("Hugging Face asks to wait before the next search")]
     TooManyRequests,

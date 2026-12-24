@@ -24,9 +24,7 @@ pub(crate) fn render(line: &Line) -> Option<String> {
         Entry::SessionStarted(manifest) => session_started(manifest),
         Entry::PromptStarted { prompt, text, .. } => format!("prompt {prompt}: {}\n", shown(text)),
         Entry::UserMessage { text, .. } => format!("message: {}\n", shown(text)),
-        Entry::GuardMessage { guard, text, .. } => {
-            format!("{}: {}\n", guard_name(*guard), shown(text))
-        }
+        Entry::GuardMessage { guard, text, .. } => guard_message(*guard, text),
         Entry::TurnStarted { turn, .. } => format!("turn {turn}\n"),
         Entry::ModelCallFailed {
             attempt,
@@ -492,12 +490,14 @@ fn prompt_ended(prompt: u32, end: &EndReason, totals: &Totals) -> String {
     )
 }
 
-/// A guard's name as the log shows it.
-fn guard_name(guard: Guard) -> &'static str {
+/// A message that a guard sent the model.
+fn guard_message(guard: Guard, text: &str) -> String {
     match guard {
-        Guard::FinishCheck => "finish check",
-        Guard::Check => "check",
-        Guard::RunningJobs => "running jobs",
+        Guard::FinishCheck => format!("finish check: {}\n", shown(text)),
+        Guard::CheckSet => format!("check: {}\n", shown(text)),
+        // The lines just before it hold what the check gave.
+        Guard::Check => "check: failed, so its output went back to the model\n".to_owned(),
+        Guard::RunningJobs => format!("running jobs: {}\n", shown(text)),
     }
 }
 
@@ -1057,7 +1057,7 @@ mod tests {
              older turns compacted, tool calls: 1, bytes of digest: 96, messages of the user \
              kept word for word: 1\n\
              check: make test\n  completed, exit code 2\n  | 1 test failed\n\
-             check: Halter ran `make test` and it failed with exit code 2.\n1 test failed\n\
+             check: failed, so its output went back to the model\n\
              check: make test\n  completed, exit code 2\n  | 1 test failed\n\
              no notes: the model call failed: the provider is overloaded\n\
              no notes: the model call was stopped\n\
@@ -1104,6 +1104,9 @@ mod tests {
              job 9 started: ./worker\n\
              job 9 was stopped with the session after 30s\n\
              job 10 started: cargo watch\n\
+             job 11 started: make deploy\n\
+             job 11 was stopped after 0s because job 10 was paused for its start and moved all the \
+             same, so a file that it uses may have changed\n\
              job 10 was cut off when Halter stopped\n"
         );
     }

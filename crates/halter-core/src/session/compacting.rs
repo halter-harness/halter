@@ -2,41 +2,187 @@
 
 use std::collections::BTreeMap;
 use std::panic::resume_unwind;
+use std::time::Duration;
 
-use super::{Session, SessionError, in_time, unless_cancelled};
+use super::{Event, Session, SessionError, in_time, send, unless_cancelled};
 use crate::active_path::active_path;
 use crate::changed_by_calls::snapshots_around;
+use crate::changed_profile::{ChangedProfile, profile_now};
 use crate::clock::Clock;
-use crate::compaction::{Compaction, Due, due_before_turn};
-use crate::digest::{ToDigest, digest};
-use crate::event::{EndReason, Entry, Line};
-use crate::model::ModelClient;
-use crate::past_calls::past_calls;
+use crate::compacted_line::compacted_line;
+use crate::compaction::{Compaction, Due, due_after_change, due_before_turn, due_when_asked};
+use crate::event::{CompactionCause, EndReason, Entry, Line, NotesFailure};
+use crate::handover_notes::{has_waiting_notes, notes_in, notes_request};
+use crate::limits::Used;
+use crate::model::{DeltaSink, ModelClient, ModelFailure, ModelReply, ModelRequest, Usage};
+use crate::request_estimate::conversation_tokens;
 use crate::saved_results::{SavedResults, save_results};
-use crate::user_check::check_now;
-use crate::user_words::user_words;
 
 impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
-    /// Compacts the older turns when that is due, with a `compacted` line once the results are
-    /// saved. Returns the reason the prompt ends, if a cancel came first or the request is still too
-    /// large.
+    /// Compacts the older turns when that is due: saves the results that leave, has the model write
+    /// its notes and writes a `compacted` line. It is also due when the user asked for one. Returns
+    /// the reason the prompt ends, if a cancel or a cap came first or the request is still too large.
+    ///
+    /// Stopped part way, it leaves the conversation as it was, and the next one goes on from the notes
+    /// that are in the record. One that the user asked for is then due before the next turn.
     pub(super) async fn compact_if_due(&mut self) -> Result<Option<EndReason>, SessionError> {
-        match due_before_turn(&self.log.lines) {
-            None => return Ok(None),
-            Some(Due::TooLarge(largest)) => return Ok(Some(EndReason::ContextFull { largest })),
-            Some(Due::Compact(compaction)) => {
-                let Some(changed) = self.files_changed(&compaction).await? else {
-                    return Ok(Some(EndReason::Cancelled));
-                };
-                let line = self.compact(compaction, changed).await;
-                self.write(line).await?;
-            }
+        if let Some(asked) = self.inbox.asked_to_compact.take()
+            && let Some(compaction) = due_when_asked(&self.log.lines)
+            && let Some(reason) = self.compact(&compaction, asked.keep.as_deref()).await?
+        {
+            // One that was asked for meanwhile is what the user wants now.
+            self.inbox.asked_to_compact.get_or_insert(asked);
+            return Ok(Some(reason));
         }
-        // A compaction rules out another one, so what can be due now is only the end.
-        let Some(Due::TooLarge(largest)) = due_before_turn(&self.log.lines) else {
-            return Ok(None);
+        let mut due = due_before_turn(&self.log.lines);
+        if let Some(Due::Compact(compaction)) = due {
+            if let Some(reason) = self.compact(&compaction, None).await? {
+                return Ok(Some(reason));
+            }
+            due = due_before_turn(&self.log.lines);
+        }
+        match due {
+            Some(Due::TooLarge(largest)) => Ok(Some(EndReason::ContextFull { largest })),
+            // A compaction rules out another one.
+            Some(Due::Compact(_)) | None => Ok(None),
+        }
+    }
+
+    /// Takes what `of` says out of the model's view, with the user's word on what its notes have to
+    /// `keep`. Returns the reason the prompt ends, if a cancel or a cap came first.
+    async fn compact(
+        &mut self,
+        of: &Compaction,
+        keep: Option<&str>,
+    ) -> Result<Option<EndReason>, SessionError> {
+        let Some(changed) = self.files_changed(of).await? else {
+            return Ok(Some(EndReason::Cancelled));
         };
-        Ok(Some(EndReason::ContextFull { largest }))
+        let saved = self.save_leaving(of).await;
+        if let Some(reason) = self.write_notes_if_due(of, keep).await? {
+            return Ok(Some(reason));
+        }
+        let line = compacted_line(&self.log.lines, of, &changed, &saved);
+        self.write(line).await?;
+        Ok(None)
+    }
+
+    /// Asks the model for its notes in a call of its own, with a `notes_written` line however that
+    /// ends. The call isn't a turn, its text doesn't stream to the client and a failure isn't tried
+    /// again. Returns the reason the prompt ends, if a cancel or a cap ended it.
+    ///
+    /// There is no call when the provider refused the conversation as too long or its model has no
+    /// window for it. There is none either when the record holds notes that no compaction has used yet
+    /// and that were written with the words on what to `keep`, if there are such words.
+    async fn write_notes_if_due(
+        &mut self,
+        of: &Compaction,
+        keep: Option<&str>,
+    ) -> Result<Option<EndReason>, SessionError> {
+        if of.because == CompactionCause::TooLong || !self.can_write_notes(of.tokens_before, keep) {
+            return Ok(None);
+        }
+        let request = self.request_for_notes(of.limit, keep).await?;
+        let left = self.limits.time_left(self.prompt_time());
+        let (sink, _unread) = DeltaSink::channel();
+        let Session {
+            model,
+            clock,
+            inbox,
+            log,
+            prompt,
+            ..
+        } = self;
+        let call = in_time(model.call(&request, &sink), left, &*clock);
+        let answer = unless_cancelled(call, inbox, log, &*clock, *prompt).await?;
+        let ((notes, usage), ends) = match answer {
+            None => (
+                (Err(NotesFailure::Stopped), None),
+                Some(EndReason::Cancelled),
+            ),
+            Some(None) => ((Err(NotesFailure::Stopped), None), Some(EndReason::TimeCap)),
+            Some(Some(answer)) => (notes_and_usage(answer, of.limit), None),
+        };
+        let usage = usage.or_else(|| sink.usage_seen());
+        self.write_notes(notes, usage, keep).await?;
+        Ok(ends.or_else(|| self.limits.reached(&self.used())))
+    }
+
+    /// Asks the model for its notes while no prompt runs, since the change to the profile `to` that is
+    /// about to come takes older turns out of its view. It tells the client once they are written, or
+    /// when there are none to write.
+    pub(super) async fn write_notes_for(
+        &mut self,
+        to: &ChangedProfile,
+    ) -> Result<(), SessionError> {
+        let of = due_after_change(&self.log.lines, to);
+        let held = conversation_tokens(&self.log.lines).unwrap_or(0);
+        let used = Used {
+            prompt_turns: 0,
+            prompt_time: Duration::ZERO,
+            ..self.used()
+        };
+        if let Some(of) = of.filter(|_| self.can_write_notes(held, None))
+            && self.limits.reached(&used).is_none()
+        {
+            let request = self.request_for_notes(of.limit, None).await?;
+            let (sink, _unread) = DeltaSink::channel();
+            let left = self.limits.time_left(Duration::ZERO);
+            let call = in_time(self.model.call(&request, &sink), left, &self.clock);
+            let (notes, usage) = tokio::select! {
+                biased;
+                answer = call => match answer {
+                    Some(answer) => notes_and_usage(answer, of.limit),
+                    None => (Err(NotesFailure::Stopped), None),
+                },
+                () = self.inbox.stopped_while_idle() => (Err(NotesFailure::Stopped), None),
+            };
+            let usage = usage.or_else(|| sink.usage_seen());
+            self.write_notes(notes, usage, None).await?;
+        }
+        send(&self.log.events, Event::NotesDone).await;
+        Ok(())
+    }
+
+    /// Whether a call for notes has a point when the conversation holds `tokens`: its model has a
+    /// window for them, and the record holds no notes that the next compaction can use already.
+    fn can_write_notes(&self, tokens: u64, keep: Option<&str>) -> bool {
+        let window = profile_now(&self.log.lines).and_then(|now| now.model.window_tokens);
+        window.is_none_or(|window| tokens <= window) && !has_waiting_notes(&self.log.lines, keep)
+    }
+
+    /// The conversation as it stands, with the ask for notes below it.
+    async fn request_for_notes(
+        &mut self,
+        limit: u64,
+        keep: Option<&str>,
+    ) -> Result<ModelRequest, SessionError> {
+        let mut request = self.next_request().await?;
+        request.messages.push(notes_request(limit, keep));
+        Ok(request)
+    }
+
+    /// Writes the line of a call for notes that has ended.
+    async fn write_notes(
+        &mut self,
+        notes: Result<String, NotesFailure>,
+        usage: Option<Usage>,
+        keep: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let (text, failure) = match notes {
+            Ok(text) => (text, None),
+            Err(failure) => (String::new(), Some(failure)),
+        };
+        self.write(Entry::NotesWritten {
+            model: profile_now(&self.log.lines)
+                .map_or_else(String::new, |profile| profile.model.id.clone()),
+            text,
+            usage,
+            cost_usd: self.cost_of(usage.as_ref()),
+            failure,
+            asked_to_keep: keep.map(str::to_owned),
+        })
+        .await
     }
 
     /// The files that each leaving call changed, by the call's number, as far as the snapshots tell
@@ -70,52 +216,31 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
         Ok(Some(named.collect()))
     }
 
-    /// Saves the results that leave, and gives the line that takes them out of the model's view.
-    async fn compact(&self, of: Compaction, changed: BTreeMap<u64, Vec<String>>) -> Entry {
+    /// Saves the results that leave, and the long messages.
+    async fn save_leaving(&self, of: &Compaction) -> SavedResults {
         let outputs = self.files.outputs.clone();
         let path = active_path(&self.log.lines);
         let leaving = path.iter().filter(|line| line.seq <= of.through_seq);
         let leaving: Vec<Line> = leaving.map(|line| (*line).clone()).collect();
+        let (after_seq, through_seq) = (of.after_seq, of.through_seq);
         let most_characters = of.most_message_characters();
         let saving = tokio::task::spawn_blocking(move || {
             let leaving: Vec<&Line> = leaving.iter().collect();
-            save_results(
-                &outputs,
-                &leaving,
-                of.after_seq,
-                of.through_seq,
-                most_characters,
-            )
+            save_results(&outputs, &leaving, after_seq, through_seq, most_characters)
         });
-        let SavedResults { results, messages } = saving
+        saving
             .await
-            .unwrap_or_else(|error| resume_unwind(error.into_panic()));
-        let earlier = path
-            .iter()
-            .filter(|line| matches!(line.entry, Entry::Compacted { .. }));
-        let number = u32::try_from(earlier.count() + 1).unwrap_or(u32::MAX);
-        let words = user_words(&path, of.through_seq, most_characters, &messages);
-        let calls = past_calls(&path);
-        let leaving = calls.range(of.after_seq + 1..=of.through_seq);
-        Entry::Compacted {
-            because: of.because,
-            through_seq: of.through_seq,
-            digest: digest(&ToDigest {
-                number,
-                path: &path,
-                after_seq: of.after_seq,
-                through_seq: of.through_seq,
-                changed: &changed,
-                saved: &results,
-                check: check_now(&self.log.lines),
-                notes: None,
-            }),
-            user_words: words.text,
-            shortened: Vec::new(),
-            calls: u32::try_from(leaving.count()).unwrap_or(u32::MAX),
-            user_messages: words.messages,
-            tokens_before: of.tokens_before,
-            bytes_removed: of.bytes_removed,
-        }
+            .unwrap_or_else(|error| resume_unwind(error.into_panic()))
+    }
+}
+
+/// The notes in the model's `answer`, or why there are none, and what the call used.
+fn notes_and_usage(
+    answer: Result<ModelReply, ModelFailure>,
+    limit: u64,
+) -> (Result<String, NotesFailure>, Option<Usage>) {
+    match answer {
+        Ok(reply) => (notes_in(&reply, limit), reply.usage),
+        Err(failure) => (Err(NotesFailure::ModelError { failure }), None),
     }
 }

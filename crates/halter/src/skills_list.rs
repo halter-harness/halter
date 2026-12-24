@@ -13,8 +13,8 @@ use crate::exit::Outcome;
 use crate::halter_home::{home_folder, pins_path, policy_path};
 use crate::skill_page::{in_one_row, place_words};
 use crate::skills_setup::{
-    Standing, behind_the_projects, changed, holds_a_hidden_file, left_out, name_among,
-    past_the_limit, standings, unreadable_places,
+    Standing, behind_another, changed, comes_with_halter, holds_a_hidden_file, left_out,
+    name_among, past_the_limit, standings, unreadable_places,
 };
 use crate::text_log::shown;
 
@@ -40,7 +40,7 @@ impl Skills {
         let home = home_folder();
         let policy = read_policy(policy_path().as_deref(), &workspace, home.as_deref());
         Ok(Skills {
-            found: find_skills(&workspace, home.as_deref()),
+            found: find_skills(&workspace, home.as_deref()).with_built_in(),
             pins: Pins::read(&pins_path()?).map_err(|error| error.to_string())?,
             workspace,
             policy: policy.map_err(|error| error.to_string())?,
@@ -103,7 +103,7 @@ pub(crate) fn list_skills(workspace: &Path) -> Outcome {
     let text = table(&skills.found, &standings);
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
-        Ok(()) => Outcome::Shown(summary(&standings)),
+        Ok(()) => Outcome::Shown(summary(&skills.found, &standings)),
         Err(error) => Outcome::CannotRun(format!("cannot write to standard output: {error}")),
     }
 }
@@ -128,9 +128,10 @@ fn table(found: &FoundSkills, standings: &[Standing]) -> String {
     for (skill, standing) in found.skills.iter().zip(standings) {
         let status = match standing {
             Standing::On(_) => "On",
+            Standing::NotApproved if comes_with_halter(skill) => "Not added",
             Standing::NotApproved | Standing::Changed(_) => "Needs review",
             Standing::Unusable(_) => "Can't be used",
-            Standing::BehindTheProjects | Standing::PastTheLimit => "Left out",
+            Standing::BehindAnother | Standing::PastTheLimit => "Left out",
             Standing::Off(_) => "Off",
         };
         row(&in_one_row(&skill.name), status, place_words(skill.from));
@@ -142,7 +143,7 @@ fn table(found: &FoundSkills, standings: &[Standing]) -> String {
                 sentences.push(left_out(&name, &why));
             }
             Standing::Unusable(why) => sentences.push(left_out(&name, why)),
-            Standing::BehindTheProjects => sentences.push(behind_the_projects(&skill.name)),
+            Standing::BehindAnother => sentences.push(behind_another(skill)),
             Standing::PastTheLimit => sentences.push(left_out(&name, &past_the_limit())),
         }
     }
@@ -153,8 +154,23 @@ fn table(found: &FoundSkills, standings: &[Standing]) -> String {
 }
 
 /// How many skills are on and what the user can do next.
-fn summary(standings: &[Standing]) -> String {
-    let count = |is: fn(&Standing) -> bool| standings.iter().filter(|one| is(one)).count();
+fn summary(found: &FoundSkills, standings: &[Standing]) -> String {
+    let skills = found.skills.iter().zip(standings);
+    let (not_added, standings): (Vec<_>, Vec<_>) = skills.partition(|(skill, standing)| {
+        comes_with_halter(skill) && matches!(standing, Standing::NotApproved)
+    });
+    let to_add = not_added.first().map_or_else(String::new, |(skill, _)| {
+        format!(
+            " To read and add {0}, run halter skills add {0}.",
+            skill.name
+        )
+    });
+    format!("{}{to_add}", what_to_do(&standings))
+}
+
+/// What there is to say of the skills that someone put there or added.
+fn what_to_do(standings: &[(&FoundSkill, &Standing)]) -> String {
+    let count = |is: fn(&Standing) -> bool| standings.iter().filter(|(_, one)| is(one)).count();
     let on = count(|one| matches!(one, Standing::On(_)));
     let waiting = count(|one| matches!(one, Standing::NotApproved | Standing::Changed(_)));
     match (standings.len(), waiting) {

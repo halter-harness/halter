@@ -18,6 +18,9 @@ brush-parser = "0.5"
 clap = { version = "4.6", features = ["derive", "string"] }
 # Passes the sandbox's status and stop pipes at fixed file numbers, which std cannot.
 command-fds = { version = "0.3.4", features = ["tokio"] }
+# The library ratatui reads keys with. It is named for this feature alone: its other way of reading
+# never returns once the terminal has gone.
+crossterm = { version = "0.29", default-features = false, features = ["events", "use-dev-tty"] }
 futures-util = { version = "0.3", default-features = false }
 http = "1.4"
 # Reads the text of a PDF and draws its pages, in Rust alone. It brings the usual Latin fonts and the
@@ -33,6 +36,8 @@ jiff = { version = "1.1", default-features = false, features = ["std"] }
 # The errors of the Keychain library.
 keyring-core = "1.1"
 nix = { version = "0.32", default-features = false }
+# Tells whether a process on macOS is stopped, which nix does not offer.
+proc_pidinfo = "0.1.4"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache"] }
 ratatui-textarea = { version = "0.9", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13", default-features = false }

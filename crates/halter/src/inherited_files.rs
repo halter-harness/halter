@@ -37,17 +37,20 @@ pub(crate) fn close_inherited(keep: &[RawFd]) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens the status pipe that Halter passed at file number `number` again, as a file that no
-/// started program inherits, and closes the inherited one. So nothing that runs in the sandbox is
-/// given a pipe on which it could write a status of its own.
-pub(crate) fn take_status_pipe(number: RawFd) -> Result<File, String> {
-    let status = OpenOptions::new()
-        .write(true)
+/// Opens the pipe that Halter passed at file number `number` again, as a file that no started
+/// program inherits, and closes the inherited one. So nothing that runs in the sandbox is given a
+/// pipe on which it could speak for the program that started it.
+pub(crate) fn take_pipe(number: RawFd, options: &OpenOptions) -> Result<File, String> {
+    let pipe = options
         .open(format!("/dev/fd/{number}"))
-        .map_err(|error| format!("cannot open the status pipe: {error}"))?;
-    nix::unistd::close(number)
-        .map_err(|error| format!("cannot close the inherited status pipe: {error}"))?;
-    Ok(status)
+        .map_err(|error| format!("cannot open pipe {number}: {error}"))?;
+    nix::unistd::close(number).map_err(|error| format!("cannot close pipe {number}: {error}"))?;
+    Ok(pipe)
+}
+
+/// Takes the status pipe that Halter passed at file number `number`, as [`take_pipe`] does.
+pub(crate) fn take_status_pipe(number: RawFd) -> Result<File, String> {
+    take_pipe(number, OpenOptions::new().write(true))
 }
 
 /// Every file number this process could have open, from the first after the standard three.

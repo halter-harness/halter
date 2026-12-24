@@ -1,6 +1,9 @@
 //! Tests of a snapshot: what it holds, what it leaves out and says so, and that an unchanged
 //! workspace gives the same one.
 
+#[path = "snapshot/changed_files.rs"]
+mod changed_files;
+
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, FileTimes};
@@ -585,6 +588,41 @@ fn a_workspace_over_the_limit_gets_no_first_snapshot() {
     assert_eq!(project.try_snapshot(SESSION), over);
     project.coverage.limits.bytes = 15;
     assert_eq!(project.names(&project.snapshot()), ["a", "b", "c"]);
+}
+
+#[test]
+fn a_workspace_far_over_the_limit_is_refused_by_its_names_alone() {
+    let mut project = Project::new();
+    for name in ["a", "b", "c", "d"] {
+        project.write(name, "12345");
+    }
+    // Half as many again as the limit are still looked at.
+    project.coverage.limits.files = 2;
+    let over = CheckpointFailure::OverLimit { files: 4, bytes: 0 };
+    assert_eq!(project.try_snapshot(SESSION), Err(over));
+    project.coverage.limits.files = 3;
+    let over = CheckpointFailure::OverLimit {
+        files: 4,
+        bytes: 20,
+    };
+    assert_eq!(project.try_snapshot(SESSION), Err(over));
+}
+
+#[test]
+fn hidden_files_do_not_count_towards_the_limit() {
+    let mut project = Project::new();
+    project.write("a", "1");
+    for name in ["1", "2", "3"] {
+        project.write(format!("hidden/{name}"), "1");
+    }
+    project.coverage.hidden = vec![path("hidden")];
+    project.coverage.limits.files = 1;
+    assert_eq!(project.names(&project.snapshot()), ["a"]);
+    // A store that has files takes what fits, however many are new.
+    for name in ["b", "c", "d"] {
+        project.write(name, "1");
+    }
+    assert_eq!(project.names(&project.snapshot()), ["a"]);
 }
 
 #[test]

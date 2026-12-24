@@ -1,6 +1,9 @@
 //! The models a session can change to: those it went by before, those used lately and those of each
 //! provider the user has a key for.
 
+use halter_core::changed_profile::ChangedProfile;
+use halter_core::compaction::{Compaction, due_after_change};
+use halter_core::event::Line;
 use halter_core::manifest::ProfileDefaults;
 use halter_core::model::{Effort, Provider};
 use halter_core::model_list::{AddedServer, UsedModel};
@@ -14,7 +17,7 @@ use url::Url;
 use crate::key_test::KeyToAdd;
 use crate::local_models::{Asks, OnThisMachine, WhyNot, provider_on_this_machine};
 use crate::model_catalog::{ListedModel, ProviderList, as_written, listed_models};
-use crate::models_here::Looked;
+use crate::models_here::{Looked, MACHINE};
 use crate::only_local::is_reached_here;
 
 /// Where the key of a provider comes from.
@@ -132,6 +135,21 @@ pub(crate) struct Picked {
     pub(crate) prices: Option<Prices>,
     /// Its context window in tokens, when that is known.
     pub(crate) window_tokens: Option<u64>,
+}
+
+impl Picked {
+    /// What the session in `lines` takes out of the model's view once it goes on with this model, or
+    /// none when the whole conversation stays in it.
+    pub(crate) fn compacts(&self, lines: &[Line]) -> Option<Compaction> {
+        due_after_change(lines, &self.change())
+    }
+
+    /// The change of the session to this model, as far as it is known before a catalog fills it.
+    pub(crate) fn change(&self) -> ChangedProfile {
+        let mut settings = self.profile.clone();
+        settings.model.window_tokens = settings.model.window_tokens.or(self.window_tokens);
+        ChangedProfile::new(settings, None)
+    }
 }
 
 /// A provider with its key and what a catalog says of its models.
@@ -397,14 +415,14 @@ fn settings_of(
     effort: Option<Effort>,
 ) -> ModelSettings {
     let base_url = match provider.format {
-        Provider::Anthropic | Provider::OpenaiResponses => None,
+        Provider::Anthropic | Provider::OpenaiResponses | Provider::Local => None,
         Provider::OpenaiCompatible => Some(provider.base_url.to_owned()),
     };
     let own_default = match provider.format {
         // What Anthropic itself takes when a request names none.
         Provider::Anthropic => known_effort(Some(Effort::High), &model.efforts)
             .or_else(|| model.efforts.last().copied()),
-        Provider::OpenaiResponses | Provider::OpenaiCompatible => None,
+        Provider::OpenaiResponses | Provider::OpenaiCompatible | Provider::Local => None,
     };
     let most_output = model
         .most_output_tokens
@@ -419,6 +437,7 @@ fn settings_of(
         window_tokens: None,
         max_turns: None,
         reads_pictures: None,
+        file_sha256: None,
     }
 }
 
@@ -470,6 +489,7 @@ fn server_name(model: &ModelSettings) -> String {
     let own = match model.provider {
         Provider::Anthropic => "Anthropic",
         Provider::OpenaiResponses | Provider::OpenaiCompatible => "OpenAI",
+        Provider::Local => MACHINE,
     };
     let Some(address) = model.base_url.as_deref() else {
         return own.to_owned();
@@ -489,6 +509,7 @@ fn server_name(model: &ModelSettings) -> String {
 /// and whichever API format it is reached through. On a server Halter doesn't know, both count.
 pub(crate) fn is_one_model(one: &ModelSettings, other: &ModelSettings) -> bool {
     one.id == other.id
+        && one.file_sha256 == other.file_sha256
         && is_one_server(
             (one.provider, one.base_url.as_deref()),
             (other.provider, other.base_url.as_deref()),
@@ -498,6 +519,7 @@ pub(crate) fn is_one_model(one: &ModelSettings, other: &ModelSettings) -> bool {
 /// Whether `used` is a use of `model`.
 fn is_used(used: &UsedModel, model: &ModelSettings) -> bool {
     used.id == model.id
+        && used.file_sha256 == model.file_sha256
         && is_one_server(
             (used.provider, used.base_url.as_deref()),
             (model.provider, model.base_url.as_deref()),
@@ -530,7 +552,7 @@ fn address_provider(format: Provider, base_url: Option<&str>) -> Option<&'static
         (Some(url), _) => KnownProvider::at(url).map(|provider| provider.name),
         (None, Provider::Anthropic) => Some("Anthropic"),
         (None, Provider::OpenaiResponses) => Some("OpenAI"),
-        (None, Provider::OpenaiCompatible) => None,
+        (None, Provider::OpenaiCompatible | Provider::Local) => None,
     }
 }
 
@@ -632,6 +654,7 @@ pub(crate) mod tests {
             provider,
             base_url: base_url.map(str::to_owned),
             api_key_env: Some("FROM_THE_FILE".to_owned()),
+            file_sha256: None,
             effort: Some(Effort::Max),
             last_used: at(last_used),
         }
@@ -1024,6 +1047,16 @@ pub(crate) mod tests {
         let here = |format: &str| profile(&LOCAL.replace("openai-compatible", format));
         let on = here("openai-compatible").model;
         assert!(!is_one_model(&on, &here("openai-responses").model));
+        // Two files can go by one name.
+        let of_file = |digit: &str| ModelSettings {
+            provider: Provider::Local,
+            base_url: None,
+            file_sha256: Some(digit.repeat(64)),
+            ..on.clone()
+        };
+        assert!(is_one_model(&of_file("a"), &of_file("a")));
+        assert!(!is_one_model(&of_file("a"), &of_file("b")));
+        assert_eq!(server_name(&of_file("a")), MACHINE);
     }
 
     #[test]

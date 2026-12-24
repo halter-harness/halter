@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::what_ran::in_workspace;
-use super::{ToDigest, file_name, named};
+use super::{STOOD_HEADING, ToDigest, file_name, named};
 use crate::cut_text::one_line;
 use crate::event::{Entry, ToolStatus};
 use crate::model::Block;
 use crate::past_calls::PastCall;
 use crate::receipt::{LeftAlonePath, Receipt, RewindKind};
 use crate::tool_call::{Checked, check};
+use crate::user_check::{Verdict, verdict};
 
 /// How many files and how many commands it names.
 const MOST_NAMED: usize = 50;
@@ -75,13 +76,8 @@ pub(super) fn section(of: &ToDigest<'_>, calls: &BTreeMap<u64, PastCall<'_>>) ->
         stood.files.add(of.through_seq, What::ByJob(job));
     }
     let lines = stood.lines(of);
-    (!lines.is_empty()).then(|| {
-        format!(
-            "Where things stood at #{}\n{}\n",
-            of.through_seq,
-            lines.join("\n")
-        )
-    })
+    (!lines.is_empty())
+        .then(|| format!("{STOOD_HEADING}{}\n{}\n", of.through_seq, lines.join("\n")))
 }
 
 /// What the lines so far add up to.
@@ -115,10 +111,12 @@ struct LastCheck<'a> {
 }
 
 fn check_end(status: ToolStatus, exit_code: Option<i32>) -> String {
-    match (status, exit_code) {
-        (ToolStatus::Completed, Some(0)) => "passed".to_owned(),
-        (ToolStatus::Completed, Some(code)) => format!("failed with exit {code}"),
-        _ => "did not run to its end".to_owned(),
+    match (verdict(status, exit_code), exit_code) {
+        (Verdict::Passed, _) => "passed".to_owned(),
+        (Verdict::Failed, Some(code)) => format!("failed with exit {code}"),
+        (Verdict::Failed, None) => "failed, stopped by a signal,".to_owned(),
+        (Verdict::NotRun, Some(code)) => format!("could not start, with exit {code},"),
+        (Verdict::NotRun, None) => "did not run to its end".to_owned(),
     }
 }
 

@@ -1,5 +1,6 @@
 //! What the next request holds once older turns were compacted.
 
+use halter_core::compacted_view::read_in_place;
 use halter_core::context::build_request;
 use halter_core::event::Line;
 use halter_core::model::{Message, ToolResult};
@@ -75,6 +76,22 @@ fn the_digests_and_the_users_words_stand_between_the_first_message_and_the_newes
             "model: python -m pytest tests/test_dates.py*",
             "results: exit code 0 | 1 passed",
         ]
+    );
+}
+
+#[test]
+fn what_the_model_reads_in_place_of_the_older_turns_is_there_to_show_only_after_a_compaction() {
+    let (mut record, through_seq) = two_turns();
+    assert_eq!(read_in_place(&record.lines), None);
+    record.compact(through_seq, "Digest one.\n", "The first words.\n");
+    let through_seq = record.run("make three", 0, "three\n");
+    record.add(
+        "compacted",
+        compacted(through_seq, "Digest two.\n", "All the words.\n", &json!([])),
+    );
+    assert_eq!(
+        read_in_place(&record.lines).as_deref(),
+        Some("Digest one.\n\nDigest two.\n\nAll the words.\n")
     );
 }
 

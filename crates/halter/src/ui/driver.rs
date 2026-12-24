@@ -1,6 +1,8 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
+use crate::adapter::{Adapter, ForSession};
+use crate::stored_keys::stored_keys;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -26,6 +28,7 @@ use halter_core::policy::{
 use halter_core::proxy::public_hosts::PublicHosts;
 use halter_core::record::in_use;
 use halter_core::request_estimate::conversation_tokens;
+use halter_core::rewind::differences::FileDifferences;
 use halter_core::saved_model::Saved;
 use halter_core::session::Event;
 use halter_core::session_list::sessions_of;
@@ -64,7 +67,6 @@ use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
-use crate::stored_keys::{key_for, stored_keys};
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -168,6 +170,8 @@ pub(crate) enum News {
     },
     /// A picture was opened in the user's viewer, or the user is told this.
     PictureOpened(Result<(), String>),
+    /// The project is on this branch now, or on none.
+    BranchSwitched(Option<String>),
 }
 
 /// The shortest time between two frames, so the screen redraws at most 30 times a second.
@@ -183,9 +187,9 @@ const BELL: &[u8] = b"\x07";
 /// Runs the screen until the session has ended, which is when `events` closes, and leaves in
 /// `state` what the screen showed last.
 ///
-/// Keys go to the state, and what they ask of the session goes to `actions`. The screen never
-/// waits on the session, and the session never waits on the screen. Returns the error of a
-/// terminal that failed, as one that was closed does.
+/// Keys go to the state, and what they ask of the session goes to `actions`. The branch in
+/// `facts` follows the news of it. The screen never waits on the session, and the session never
+/// waits on the screen. Returns the error of a terminal that failed, as one that was closed does.
 #[expect(
     clippy::too_many_arguments,
     reason = "the screen's own thread gets everything it uses here, once"
@@ -193,7 +197,7 @@ const BELL: &[u8] = b"\x07";
 pub(crate) fn run_screen(
     screen: &mut Screen,
     state: &mut State,
-    facts: &Facts,
+    facts: &mut Facts,
     keys: &KeyNames,
     handover: &Handover,
     clock: &impl Clock,
@@ -221,6 +225,7 @@ pub(crate) fn run_screen(
                         }
                         News::PictureOpened(Ok(())) => {}
                         News::PictureOpened(Err(why)) => state.picture_not_opened(why),
+                        News::BranchSwitched(branch) => facts.branch = branch,
                     }
                     changed = true;
                     do_screen_action(screen, state, facts, handover, clock, actions)?;
@@ -249,7 +254,7 @@ pub(crate) fn run_screen(
         wait_for_the_terminal(io::stdin().as_fd(), FRAME)?;
         // Keys that came are read, and so is a change of the window's size, which comes as a
         // signal and not as input.
-        while event::poll(Duration::ZERO)? {
+        while input_came()? {
             changed = true;
             match event::read()? {
                 TerminalEvent::Key(key) => {
@@ -310,12 +315,12 @@ fn do_screen_action(
             let text = scripts_text(&facts.workspace, &files);
             show_in_pager(screen, state, handover, &text)?;
         }
-        ScreenAction::Differences { place, differences } => {
-            let width = usize::from(screen.size()?.width);
-            let theme = state.colours();
-            let lines = difference_lines(&place, &differences, width, &theme);
-            let text = state.glyphs.text(ansi_text(&lines, &theme));
+        ScreenAction::ReadDigest(text) => {
+            let text = state.glyphs.text(plain(&text));
             show_in_pager(screen, state, handover, &text)?;
+        }
+        ScreenAction::Differences { place, differences } => {
+            show_differences(screen, state, handover, &place, &differences)?;
         }
         ScreenAction::Copy(text) => {
             state.take_copied(handover.clipboard.copy(&text, screen.backend_mut())?);
@@ -420,7 +425,7 @@ fn do_with_models(
         }
         ModelsAsk::LookAgain => {
             let in_force = in_force_now(state, facts, handover);
-            if key_came(&in_force, state) {
+            if model_came(&in_force, state) {
                 state.takes_new_key();
                 return Ok(None);
             }
@@ -465,7 +470,7 @@ fn find_models(
         return;
     }
     let in_force = in_force_now(state, facts, handover);
-    if key_came(&in_force, state) {
+    if model_came(&in_force, state) {
         state.takes_new_key();
     } else {
         // What held it back can have been that its first line was not here yet.
@@ -970,7 +975,7 @@ enum Heard {
 fn heard_meanwhile(state: &mut State) -> io::Result<Heard> {
     wait_for_the_terminal(io::stdin().as_fd(), Duration::ZERO)?;
     let mut heard = Heard::Nothing;
-    while event::poll(Duration::ZERO)? {
+    while input_came()? {
         match event::read()? {
             TerminalEvent::Key(key) if stops_the_wait(key) => return Ok(Heard::Stop),
             TerminalEvent::FocusGained => state.focus = Focus::In,
@@ -1430,8 +1435,8 @@ fn why_this_one_waits(
     in_force: &InForce,
     state: &State,
 ) -> Option<HeldPrompts> {
-    if let Some(key) = &in_force.no_key {
-        return Some(HeldPrompts::NoKey(key.clone()));
+    if let Some(why) = &in_force.missing {
+        return Some(why.clone());
     }
     match profile_now(state.lines()) {
         Some(now) => HeldPrompts::of(&now.model, None, only_local),
@@ -1442,12 +1447,14 @@ fn why_this_one_waits(
     }
 }
 
-/// Whether the key that the session had to open without is there by now, as when another Halter
-/// saved it.
-fn key_came(in_force: &InForce, state: &State) -> bool {
-    in_force.no_key.is_some()
-        && profile_now(state.lines())
-            .is_some_and(|now| key_for(&now.model, stored_keys(in_force.sandbox).as_ref()).is_ok())
+/// Whether the key or the local model that the session had to open without is there by now, as when
+/// another Halter saved the key.
+fn model_came(in_force: &InForce, state: &State) -> bool {
+    in_force.missing.is_some()
+        && profile_now(state.lines()).is_some_and(|now| {
+            let session = ForSession::of("of the look for its model", in_force.sandbox);
+            Adapter::new(&now.model, &session).is_ok()
+        })
 }
 
 /// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
@@ -1601,6 +1608,22 @@ fn edited(
     Ok(edited)
 }
 
+/// Shows what a rewind to `place` would change in each file, in the user's pager. Returns what
+/// `show_in_pager` does.
+fn show_differences(
+    screen: &mut Screen,
+    state: &mut State,
+    handover: &Handover,
+    place: &str,
+    differences: &FileDifferences,
+) -> io::Result<Option<ExitStatus>> {
+    let width = usize::from(screen.size()?.width);
+    let theme = state.colours();
+    let lines = difference_lines(place, differences, width, &theme);
+    let text = state.glyphs.text(ansi_text(&lines, &theme));
+    show_in_pager(screen, state, handover, &text)
+}
+
 /// Hands the terminal to the user's pager showing `text`, and takes it back once the pager
 /// closes. Returns how the pager ended, or none when it could not start, which leaves a note.
 fn show_in_pager(
@@ -1638,11 +1661,20 @@ fn redraw_everything(screen: &mut Screen) -> io::Result<()> {
     Ok(())
 }
 
+/// How long the terminal library may look for input. It does not look at all when given no time,
+/// and it keeps a core busy for as long as it may look, so this is short.
+const LOOK: Duration = Duration::from_micros(100);
+
+/// Whether the terminal has sent something that can be read now, such as a key or the window's new
+/// size. On a busy machine it can miss something, which the next look finds. When the terminal has
+/// hung up, this fails or finds nothing, and never waits for more. Every page asks here, and not the
+/// library, which finds nothing when it is given no time.
+pub(crate) fn input_came() -> io::Result<bool> {
+    event::poll(LOOK)
+}
+
 /// Waits up to `most` for input on the terminal. Fails once the terminal has hung up, as when
 /// its window was closed.
-///
-/// The terminal library reads a hung-up terminal over and over without returning, so this
-/// checks first, and the library is only asked once there is something to read.
 pub(crate) fn wait_for_the_terminal(input: BorrowedFd, most: Duration) -> io::Result<()> {
     let mut watched = [PollFd::new(input, PollFlags::POLLIN)];
     let timeout = PollTimeout::try_from(most).unwrap_or(PollTimeout::MAX);
@@ -1671,13 +1703,17 @@ fn since(then: jiff::Timestamp, now: jiff::Timestamp) -> Duration {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::thread;
 
     use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
     use nix::pty::openpty;
 
     use super::*;
@@ -1999,6 +2035,44 @@ mod tests {
         );
     }
 
+    /// Set in the process that the test below starts, whose terminal goes away.
+    const LOSES_ITS_TERMINAL: &str = "HALTER_TEST_LOSES_ITS_TERMINAL";
+
+    #[test]
+    fn a_look_for_input_ends_when_the_window_has_just_gone() {
+        if std::env::var_os(LOSES_ITS_TERMINAL).is_some() {
+            input_came().expect("the terminal is still there");
+            println!("\nready");
+            let gone = wait_for_the_terminal(io::stdin().as_fd(), Duration::from_secs(20));
+            assert!(gone.is_err());
+            assert!(!matches!(input_came(), Ok(true)));
+            return;
+        }
+        // The library reads this process's own input, so another process gets the terminal.
+        let pty = openpty(None, None).expect("the machine has pseudo-terminals");
+        fcntl(&pty.master, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).unwrap();
+        let test = "ui::driver::tests::a_look_for_input_ends_when_the_window_has_just_gone";
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(LOSES_ITS_TERMINAL, "yes")
+            .stdin(Stdio::from(pty.slave))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(other.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.unwrap() == "ready"));
+
+        drop(pty.master);
+
+        let (ended, has_ended) = mpsc::channel();
+        thread::spawn(move || ended.send(said.map_while(Result::ok).count()));
+        let in_time = has_ended.recv_timeout(Duration::from_secs(20)).is_ok();
+        if !in_time {
+            other.kill().unwrap();
+        }
+        assert!(other.wait().unwrap().success());
+    }
+
     #[test]
     fn a_terminal_that_is_still_there_is_fine_with_or_without_input() {
         let pty = openpty(None, None).expect("the machine has pseudo-terminals");
@@ -2095,13 +2169,13 @@ mod tests {
         );
     }
 
-    fn missing_key(can_be_added: bool) -> MissingKey {
-        MissingKey {
+    fn missing_key(can_be_added: bool) -> HeldPrompts {
+        HeldPrompts::NoKey(MissingKey {
             model: "example-1".to_owned(),
             variable: "MADE_UP".to_owned(),
             why: "the profile's key variable MADE_UP is not set".to_owned(),
             can_be_added,
-        }
+        })
     }
 
     #[test]
@@ -2121,13 +2195,13 @@ mod tests {
                  another model, or set MADE_UP and start Halter again.",
             ),
         ] {
-            session.no_key = Some(missing_key(can_be_added));
+            session.missing = Some(missing_key(can_be_added));
             // Also before the session's first line is here.
             let held = why_this_one_waits(OnlyLocal::default(), &session, &State::new()).unwrap();
             assert_eq!(held.note(), note);
             assert_eq!(held.on_the_page(), page);
         }
-        session.no_key = None;
+        session.missing = None;
         let mut state = State::new();
         state.take_event(session_started());
         assert_eq!(
@@ -2149,10 +2223,10 @@ mod tests {
         let mut session = in_force();
         session.sandbox = SandboxSetting::Outside;
         // Every process of a test has this one.
-        assert!(!key_came(&session, &state("PATH")));
-        session.no_key = Some(missing_key(true));
-        assert!(key_came(&session, &state("PATH")));
-        assert!(!key_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
-        assert!(!key_came(&session, &State::new()));
+        assert!(!model_came(&session, &state("PATH")));
+        session.missing = Some(missing_key(true));
+        assert!(model_came(&session, &state("PATH")));
+        assert!(!model_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
+        assert!(!model_came(&session, &State::new()));
     }
 }

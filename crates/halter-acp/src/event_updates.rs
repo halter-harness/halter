@@ -231,11 +231,13 @@ impl EventUpdates {
                 text,
                 bytes_skipped,
             } => self.live_output(call_seq, &text, bytes_skipped),
-            Event::CheckpointProgress(_)
+            Event::ModelProgress(_)
+            | Event::CheckpointProgress(_)
             | Event::CheckpointStore(_)
             | Event::RewindPreview { .. }
             | Event::RewindDifferences { .. }
             | Event::Changes(_)
+            | Event::NotesDone
             | Event::RewindRefused { .. } => Vec::new(),
         }
     }

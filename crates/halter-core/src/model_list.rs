@@ -17,6 +17,7 @@ use crate::model::{Effort, Provider};
 use crate::private_file::{make_private_folder, replace_private_file};
 use crate::profile::is_variable_name;
 use crate::server_url::ServerUrl;
+use crate::sha256::is_sha256_hex;
 
 /// The version of the file that this build reads and writes.
 const LIST_VERSION: u32 = 1;
@@ -36,6 +37,38 @@ pub struct ModelList {
     /// The models that were used, the last one first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub used: Vec<UsedModel>,
+    /// The models on this machine that Halter can run itself, in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local: Vec<LocalModel>,
+}
+
+/// A model on this machine that Halter can run itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalModel {
+    /// What Halter calls it.
+    pub id: String,
+    /// Its files, the first part first. The checksum of the first is the one in a profile, and no
+    /// two models in the list share it.
+    pub files: Vec<LocalFile>,
+    /// The one chat template to run it with, or none to let llama.cpp choose among those in its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+}
+
+/// A file of a model, as it was when Halter last read all of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalFile {
+    /// Where it is, from the root folder.
+    pub path: PathBuf,
+    /// Its size in bytes.
+    pub bytes: u64,
+    /// Its SHA-256 checksum in small letters.
+    pub sha256: String,
+    /// When it was last written to, in UTC to the millisecond.
+    #[serde(with = "millisecond_time")]
+    pub changed: Timestamp,
 }
 
 /// A model server that isn't one of the providers Halter knows.
@@ -69,6 +102,9 @@ pub struct UsedModel {
     /// The environment variable that holds the key, or none when it needs none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// The checksum of its file, or none for a model that Halter doesn't run itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_sha256: Option<String>,
     /// The reasoning effort it was used with, or none for the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
@@ -97,6 +133,14 @@ pub enum ModelListError {
         "a key variable must be the name of an environment variable, such as EXAMPLE_API_KEY: capital letters, digits and '_', not starting with a digit"
     )]
     BadKeyVariable,
+    /// A model on this machine has no file, or one without a path from the root folder or without
+    /// a checksum. Nothing was written.
+    #[error("the model {0} needs a file with its whole path and its SHA-256 checksum")]
+    BadLocalModel(String),
+    /// A model on this machine has an empty chat template, for which llama.cpp would take the one in
+    /// its file. Nothing was written.
+    #[error("the chat template of the model {0} is empty")]
+    EmptyTemplate(String),
     /// The file could not be read.
     #[error("cannot read {}: {source}", .path.display())]
     Unreadable {
@@ -121,14 +165,20 @@ impl Default for ModelList {
             version: LIST_VERSION,
             servers: Vec::new(),
             used: Vec::new(),
+            local: Vec::new(),
         }
     }
 }
 
 impl ModelList {
+    /// The list's file in the home folder `home`.
+    pub fn file_in(home: &Path) -> PathBuf {
+        home.join("models.toml")
+    }
+
     /// Reads the list of the Halter whose home folder is `home`. A missing file is an empty list.
     pub fn read(home: &Path) -> Result<ModelList, ModelListError> {
-        let path = list_file(home);
+        let path = ModelList::file_in(home);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
@@ -151,19 +201,81 @@ impl ModelList {
         Ok(list)
     }
 
-    /// Checks that no key stands where the name of its variable belongs.
+    /// Checks that no key stands where the name of its variable belongs, that each model on this
+    /// machine can be told from any other file, and that a template has text.
     fn check(&self) -> Result<(), ModelListError> {
         let of_servers = self.servers.iter().map(|server| &server.api_key_env);
         let of_models = self.used.iter().map(|model| &model.api_key_env);
         if of_servers
             .chain(of_models)
             .flatten()
-            .all(|name| is_variable_name(name))
+            .any(|name| !is_variable_name(name))
         {
-            Ok(())
-        } else {
-            Err(ModelListError::BadKeyVariable)
+            return Err(ModelListError::BadKeyVariable);
         }
+        let is_known = |file: &LocalFile| file.path.is_absolute() && is_sha256_hex(&file.sha256);
+        for model in &self.local {
+            if model.files.is_empty() || !model.files.iter().all(is_known) {
+                return Err(ModelListError::BadLocalModel(model.id.clone()));
+            }
+            let template = model.template.as_deref();
+            if template.is_some_and(|template| template.trim().is_empty()) {
+                return Err(ModelListError::EmptyTemplate(model.id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The model on this machine whose first file has the checksum `file_sha256`.
+    pub fn local_model(&self, file_sha256: &str) -> Option<&LocalModel> {
+        self.local
+            .iter()
+            .find(|model| model.file_sha256() == Some(file_sha256))
+    }
+
+    /// Adds `model` to the list in `home`, in the place of one with the same file. Call it once
+    /// Halter has read all of the files and refused none.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn add_local_model(
+        home: &Path,
+        model: LocalModel,
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        change(home, clock, |list| {
+            match list
+                .local
+                .iter_mut()
+                .find(|old| old.file_sha256() == model.file_sha256())
+            {
+                Some(old) => *old = model,
+                None => list.local.push(model),
+            }
+        })
+        .await
+    }
+
+    /// Notes the new dates of `files`, which Halter has read all of and found unchanged, at each
+    /// model in the list in `home` that has these files. The rest of the list stays as it is now.
+    ///
+    /// A kill part way, a full disk or a dropped future leaves the list whole, with the change or
+    /// without it.
+    pub async fn note_dates(
+        home: &Path,
+        files: &[LocalFile],
+        clock: &impl Clock,
+    ) -> Result<(), ModelListError> {
+        let known_by = |file: &LocalFile| (file.path.clone(), file.sha256.clone());
+        change(home, clock, |list| {
+            for model in &mut list.local {
+                let known = model.files.iter().map(known_by);
+                if known.eq(files.iter().map(known_by)) {
+                    model.files = files.to_vec();
+                }
+            }
+        })
+        .await
     }
 
     /// Adds `server` to the list in `home`, in the place of one with the same address. Call it
@@ -208,10 +320,39 @@ impl ModelList {
     }
 }
 
+impl LocalModel {
+    /// The checksum of its first file, by which a profile names it.
+    pub fn file_sha256(&self) -> Option<&str> {
+        self.files.first().map(|file| file.sha256.as_str())
+    }
+}
+
+impl LocalFile {
+    /// The file at `path` as it is now, for a caller that knows its checksum to be `sha256`. Fails
+    /// when there is no such file.
+    pub fn at(path: PathBuf, sha256: String) -> io::Result<LocalFile> {
+        let about = std::fs::metadata(&path)?;
+        if !about.is_file() {
+            return Err(io::Error::other("it is not a file"));
+        }
+        let changed = Timestamp::try_from(about.modified()?).map_err(io::Error::other)?;
+        Ok(LocalFile {
+            path,
+            bytes: about.len(),
+            sha256,
+            changed: Timestamp::from_millisecond(changed.as_millisecond())
+                .map_err(io::Error::other)?,
+        })
+    }
+}
+
 impl UsedModel {
     fn is_same_model(&self, other: &UsedModel) -> bool {
         let endpoint = |model: &UsedModel| model.base_url.as_deref().map(one_spelling);
-        self.id == other.id && self.provider == other.provider && endpoint(self) == endpoint(other)
+        self.id == other.id
+            && self.provider == other.provider
+            && self.file_sha256 == other.file_sha256
+            && endpoint(self) == endpoint(other)
     }
 }
 
@@ -221,17 +362,13 @@ fn one_spelling(url: &str) -> String {
     url.trim_end_matches('/').to_owned()
 }
 
-fn list_file(home: &Path) -> PathBuf {
-    home.join("models.toml")
-}
-
 /// Reads the list, lets `make` change it, and writes it, while no other Halter does so.
 async fn change(
     home: &Path,
     clock: &impl Clock,
     make: impl FnOnce(&mut ModelList),
 ) -> Result<(), ModelListError> {
-    let path = list_file(home);
+    let path = ModelList::file_in(home);
     let not_written = |source| ModelListError::NotWritten {
         path: path.clone(),
         source,

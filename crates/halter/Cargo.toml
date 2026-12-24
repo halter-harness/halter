@@ -16,6 +16,7 @@ crash-points = ["halter-core/crash-points"]
 
 [dependencies]
 clap.workspace = true
+crossterm.workspace = true
 halter-acp = { path = "../halter-acp" }
 halter-core = { path = "../halter-core" }
 halter-mcp = { path = "../halter-mcp" }
@@ -35,9 +36,14 @@ toml.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["std", "v4", "v7"] }
 
-# Only Linux needs this feature, to keep other processes out of Halter's own.
+# Only Linux needs these: to keep other processes out of Halter's own, to hold those of a paused
+# job, and to wait for any process in a sandbox.
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { workspace = true, features = ["process"] }
+nix = { workspace = true, features = ["process", "ptrace"] }
+rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+proc_pidinfo = { workspace = true }
 
 [dev-dependencies]
 nix = { workspace = true, features = ["fs", "poll", "signal", "term"] }

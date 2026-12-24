@@ -34,6 +34,7 @@ mod listed_hooks;
 mod listed_servers;
 mod listed_skills;
 mod local_models;
+mod local_run;
 mod mcp;
 mod mcp_list;
 mod mcp_pages;
@@ -44,6 +45,7 @@ mod meter_line;
 mod model_catalog;
 mod model_change;
 mod model_choices;
+mod model_entry;
 mod models_here;
 mod new_session;
 mod note_proposals;
@@ -79,6 +81,7 @@ mod run;
 mod sandbox_choice;
 #[cfg(target_os = "linux")]
 mod sandbox_entry;
+mod sandbox_pause;
 mod sandboxed_hook;
 mod sandboxed_server;
 #[cfg(target_os = "macos")]
@@ -117,6 +120,7 @@ use halter_core::profile::ModelSettings;
 use crate::exit::Outcome;
 use crate::output::OutputForm;
 use crate::sandbox_choice::SandboxChoice;
+use crate::skills_review::ToShow;
 use crate::when_asked_choice::WhenAskedChoice;
 
 /// The commit the binary was built from, or "unknown". Set by `build.rs`.
@@ -267,6 +271,10 @@ enum Command {
     /// Run the program of a server inside its sandbox. Halter starts this; a person never does.
     #[command(hide = true)]
     ProgramEntry(program_entry::ProgramEntryArgs),
+    /// Try the sandbox and then run a model's program in it. Halter starts this; a person never
+    /// does.
+    #[command(hide = true)]
+    ModelEntry(model_entry::ModelEntryArgs),
     /// Run one command under a macOS sandbox profile. `sandbox-exec` starts this; a person
     /// never does.
     #[cfg(target_os = "macos")]
@@ -284,6 +292,10 @@ struct SeatbeltEntryArgs {
     /// The file number of the pipe that takes how bash ended.
     #[arg(long, value_name = "FD")]
     status_fd: i32,
+    #[command(flatten)]
+    pause: sandbox_pause::PauseNumbers,
+    #[command(flatten)]
+    lists: sandbox_pause::ListNumbers,
     /// The arguments for bash, after `--`.
     #[arg(last = true)]
     bash_arguments: Vec<std::ffi::OsString>,
@@ -322,6 +334,8 @@ struct SandboxEntryArgs {
     /// The file number of the pipe Halter closes to ask for a stop.
     #[arg(long, value_name = "FD")]
     stop_fd: i32,
+    #[command(flatten)]
+    pause: sandbox_pause::PauseNumbers,
     /// The loopback port inside the sandbox that leads to the proxy, when there is one.
     #[arg(long, value_name = "PORT")]
     bridge_port: Option<u16>,
@@ -382,6 +396,12 @@ enum SkillsCommand {
     Review {
         /// Only the skill of this name, also when you approved it before.
         name: Option<String>,
+    },
+    /// Read a skill that comes with Halter, such as browser-check, and say whether Halter may use
+    /// it. It needs a terminal.
+    Add {
+        /// The skill's name.
+        name: String,
     },
 }
 
@@ -497,8 +517,21 @@ struct CommonArgs {
     /// A plain log for a person, or one JSON event per line.
     #[arg(long, value_enum, default_value_t = OutputForm::Text)]
     output: OutputForm,
+    /// A command that tells good work from bad, such as "make test". Halter runs it before the
+    /// work and each time the model says it is done, and sends a failure back up to 3 times.
+    /// Only an exit code of 0 is a pass. It runs several times, so it must be safe to repeat
+    #[arg(long, value_name = "CMD", value_parser = check_command)]
+    check: Option<String>,
     #[command(flatten)]
     caps: CapArgs,
+}
+
+/// Reads the value of `--check`.
+fn check_command(text: &str) -> Result<String, &'static str> {
+    if text.trim().is_empty() {
+        return Err("it names no command");
+    }
+    Ok(text.to_owned())
 }
 
 /// The most model calls a prompt may make when neither the flag nor the profile says. In 603
@@ -531,22 +564,46 @@ fn version_line() -> String {
     format!("{} (commit {COMMIT}{dirty})", env!("CARGO_PKG_VERSION"))
 }
 
+/// Runs the hidden sandbox mode.
+#[cfg(target_os = "linux")]
+fn enter_sandbox(args: &SandboxEntryArgs) -> ExitCode {
+    let grace = std::time::Duration::from_millis(args.grace_ms);
+    let pipes = sandbox_entry::PipeNumbers {
+        status: args.status_fd,
+        stop: args.stop_fd,
+        pause: args.pause,
+    };
+    sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes)
+}
+
+/// Runs the hidden macOS sandbox mode.
+#[cfg(target_os = "macos")]
+fn enter_seatbelt(args: &SeatbeltEntryArgs) -> ExitCode {
+    let grace = std::time::Duration::from_millis(args.grace_ms);
+    seatbelt_entry::seatbelt_entry(
+        &args.bash_arguments,
+        grace,
+        args.status_fd,
+        args.pause,
+        args.lists,
+    )
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // This mode's standard error is bubblewrap's, which Halter reads only for why a sandbox
     // never started, so it skips the last line every other command prints there.
     #[cfg(target_os = "linux")]
     if let Some(Command::SandboxEntry(args)) = &cli.command {
-        let grace = std::time::Duration::from_millis(args.grace_ms);
-        let pipes = sandbox_entry::PipeNumbers {
-            status: args.status_fd,
-            stop: args.stop_fd,
-        };
-        return sandbox_entry::sandbox_entry(&args.command, grace, args.bridge_port, pipes);
+        return enter_sandbox(args);
     }
     // This mode's standard error is the program's, read for why it ended.
     if let Some(Command::ProgramEntry(args)) = &cli.command {
         return program_entry::program_entry(args);
+    }
+    // So is this one's.
+    if let Some(Command::ModelEntry(args)) = &cli.command {
+        return model_entry::model_entry(args);
     }
     // The edit mode's output is its reply, read by Halter, so it skips that last line too.
     if let Some(Command::EditEntry) = &cli.command {
@@ -567,8 +624,7 @@ fn main() -> ExitCode {
     // This mode's standard error is the command's, so it skips that last line too.
     #[cfg(target_os = "macos")]
     if let Some(Command::SeatbeltEntry(args)) = &cli.command {
-        let grace = std::time::Duration::from_millis(args.grace_ms);
-        return seatbelt_entry::seatbelt_entry(&args.bash_arguments, grace, args.status_fd);
+        return enter_seatbelt(args);
     }
     let ready =
         inherited_files::close_inherited(&[]).and_then(|()| private_process::make_private());
@@ -589,7 +645,11 @@ fn main() -> ExitCode {
             Some(Command::Skills(args)) => match args.command {
                 None => skills_list::list_skills(&args.workspace),
                 Some(SkillsCommand::Review { name }) => {
-                    skills_review::review_skills(&args.workspace, name.as_deref())
+                    let to_show = name.as_deref().map_or(ToShow::Waiting, ToShow::Named);
+                    skills_review::review_skills(&args.workspace, to_show)
+                }
+                Some(SkillsCommand::Add { name }) => {
+                    skills_review::review_skills(&args.workspace, ToShow::BuiltIn(&name))
                 }
             },
             Some(Command::GateVerdicts) => gate_verdicts::gate_verdicts(),
@@ -612,6 +672,9 @@ fn main() -> ExitCode {
             }
             Some(Command::ProgramEntry(_)) => {
                 Outcome::Bug("the program mode is handled before this".to_owned())
+            }
+            Some(Command::ModelEntry(_)) => {
+                Outcome::Bug("the model mode is handled before this".to_owned())
             }
             #[cfg(target_os = "linux")]
             Some(Command::SandboxEntry(_)) => {

@@ -11,6 +11,7 @@ mod acp;
 mod attacks;
 mod checkpoints_off;
 mod checkpoints_on;
+mod compact_here;
 #[cfg(feature = "crash-points")]
 mod crash;
 mod credential_question;
@@ -23,6 +24,7 @@ mod given_more;
 mod hooks;
 mod instructions;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod local_model;
 mod mcp_at_address;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod mcp_review;
@@ -44,6 +46,9 @@ mod run;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod sandbox;
 mod scratch;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../sandbox/scratch_folder.rs"]
+mod scratch_folder;
 mod screen;
 mod server_added_here;
 mod server_review_here;

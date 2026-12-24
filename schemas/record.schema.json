@@ -892,6 +892,10 @@
       "description": "The model was asked for notes on the work so far, before older turns leave its view. It is\nwritten however the call ended, since the provider bills a failed or stopped one too.",
       "type": "object",
       "properties": {
+        "asked_to_keep": {
+          "description": "What the user asked the model to keep in them, or none when they did not say.",
+          "type": "string"
+        },
         "cost_usd": {
           "description": "What the call cost in US dollars, or none without prices or without usage.",
           "type": [
@@ -1292,6 +1296,26 @@
           "required": [
             "ending",
             "path"
+          ]
+        },
+        {
+          "description": "Something moved in another job, which was paused while this one started. A file that this\none uses may have changed, so it was stopped.",
+          "type": "object",
+          "properties": {
+            "ending": {
+              "type": "string",
+              "const": "paused_job_moved"
+            },
+            "paused_job": {
+              "description": "The number of the other job.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "ending",
+            "paused_job"
           ]
         },
         {
@@ -2083,13 +2107,13 @@
           "type": "object",
           "properties": {
             "bytes": {
-              "description": "How many bytes they hold.",
+              "description": "How many bytes they hold, or 0 when the files were so many that none was looked at.",
               "type": "integer",
               "format": "uint64",
               "minimum": 0
             },
             "files": {
-              "description": "How many files there are to store.",
+              "description": "How many files there are to store. When `bytes` is 0 it is how many are listed, and some\nof them could be too big or unreadable.",
               "type": "integer",
               "format": "uint64",
               "minimum": 0
@@ -2894,7 +2918,12 @@
           "const": "finish_check"
         },
         {
-          "description": "Sends the model the output of the user's check when that failed.",
+          "description": "Tells the model once of the user's check, after Halter ran it before the work.",
+          "type": "string",
+          "const": "check_set"
+        },
+        {
+          "description": "Sends the model the output of the user's check when that failed on its work.",
           "type": "string",
           "const": "check"
         },
@@ -3605,6 +3634,24 @@
           ]
         },
         {
+          "description": "The program that runs the model on this machine did not start, or ended twice.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "local_model_stopped"
+            },
+            "message": {
+              "description": "Why, or the last words of the program.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ]
+        },
+        {
           "description": "The reply could not be understood.",
           "type": "object",
           "properties": {
@@ -3652,6 +3699,10 @@
               "type": "null"
             }
           ]
+        },
+        "file_sha256": {
+          "description": "The SHA-256 checksum of the model's file, or of its first part, in small letters. Only a\nmodel that Halter runs has one, in place of an endpoint and a key.",
+          "type": "string"
         },
         "id": {
           "description": "The model id the provider knows it by.",
@@ -4309,6 +4360,11 @@
           "description": "Any server that speaks OpenAI's Responses format, OpenAI's own API included.",
           "type": "string",
           "const": "openai-responses"
+        },
+        {
+          "description": "A model file on this machine, which Halter runs itself.",
+          "type": "string",
+          "const": "local"
         }
       ]
     },
@@ -4950,6 +5006,11 @@
           "description": "`~/.agents/skills/`, the user's own.",
           "type": "string",
           "const": "home"
+        },
+        {
+          "description": "Inside the Halter binary.",
+          "type": "string",
+          "const": "halter"
         }
       ]
     },
