@@ -4222,6 +4222,21 @@ mod tests {
     }
 
     #[test]
+    fn a_running_download_leaves_three_rows_for_the_conversation() {
+        let mut state = finished();
+        state.set_loading(Some(made_up_loading()));
+        for (pad, enough) in [(0, HEADER_ROWS + 4), (1, HEADER_ROWS + 5)] {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 80, enough));
+            let theme = state.colours();
+            let row = draw_loading(&mut buffer, &state, enough, pad, &theme);
+            assert_eq!(row, HEADER_ROWS + 3);
+            let below = enough - 1;
+            let row = draw_loading(&mut buffer, &state, below, pad, &theme);
+            assert_eq!(row, below, "it has no room");
+        }
+    }
+
+    #[test]
     fn a_session_without_its_key_shows_the_models_and_why() {
         let mut state = on_the_page_of(made_up_choices(), "/model");
         state.hold_prompts(Some(HeldPrompts::NoKey(MissingKey {

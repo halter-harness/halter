@@ -178,7 +178,9 @@ fn begin_a_download(scratch: &Scratch) -> fs::File {
 
 /// Opens the page of downloads with `keys` and goes on with the one whose file is `part`.
 fn go_on(halter: &mut OnTerminal, keys: &str, part: &fs::File) {
-    halter.written.wait_for_a_row("Download an open model");
+    halter
+        .written
+        .wait_for_a_row("Download an open model   begun-8b is not finished.");
     halter.press(keys);
     halter.written.wait_for_a_row("go on with the download");
     assert!(halter.written.has_a_row("begun-8b       3.0 / 5.0 MB"));
