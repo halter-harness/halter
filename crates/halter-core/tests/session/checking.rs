@@ -701,6 +701,39 @@ async fn a_prompt_opened_again_before_its_check_ran_runs_it_when_it_is_carried_o
 }
 
 #[tokio::test]
+async fn a_check_that_fails_after_halter_was_killed_says_which_jobs_were_cut_off() {
+    let mut kept = without_the_last(3).await;
+    let last = kept.last().unwrap();
+    kept.push(Line {
+        seq: last.seq + 1,
+        parent: Some(last.seq),
+        ts: last.ts,
+        entry: serde_json::from_value(json!({
+            "type": "job_started", "job": 1, "call_id": "call_1", "command": "npm run dev",
+            "ports": [5173], "output_file": "outputs/job-1.txt",
+        }))
+        .unwrap(),
+    });
+    let scratch = stopped_after(&kept);
+    let still_fails = vec![runs("call_2", "true"), done("Done."), done("I can't.")];
+    let script = [still_fails, vec![done("It needs the server.")]].concat();
+    let mut session = reopened(&scratch, script);
+
+    session.send(Command::CarryOn).await;
+    session.until("prompt_ended").await;
+
+    let failures: Vec<&str> = told(&session.lines)
+        .into_iter()
+        .filter_map(|(guard, text)| (guard == Guard::Check).then_some(text))
+        .collect();
+    let says = "it failed. The work is not done. Halter was killed before that run, which cut off \
+        job 1 (npm run dev), and Halter does not start that again. What the check gave:\nexit code 1";
+    assert!(failures[0].contains(says), "{failures:?}");
+    // The next run was as much without the job, and the model knows of it by then.
+    assert!(!failures[1].contains("npm run dev"), "{failures:?}");
+}
+
+#[tokio::test]
 async fn a_message_joins_a_prompt_whose_check_has_not_run() {
     let kept = without_the_last(3).await;
     let scratch = stopped_after(&kept);

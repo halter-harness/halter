@@ -14,7 +14,7 @@ use crate::model::ModelClient;
 use crate::user_check::{
     CheckRun, MOST_ROUNDS, Verdict, check_failed_message, check_now, check_set_message,
     left_running_at, may_have_changed_files, rounds, run_after_last_reply, run_since_it_was_set,
-    untold_check,
+    untold_check, untold_cut_off_jobs,
 };
 
 /// How long a run of the check may take when the prompt has more time left.
@@ -89,7 +89,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                     Ok(Some(EndReason::CheckFailed))
                 }
                 Verdict::Failed => {
-                    let mut text = check_failed_message(&command, &run);
+                    let cut_off = untold_cut_off_jobs(&self.log.lines);
+                    let mut text = check_failed_message(&command, &run, &cut_off);
                     if rounds(&self.log.lines, self.prompt) == 1 && self.can_ask_the_advisor() {
                         text.push_str(FAILED_TWICE_TEXT);
                     }
