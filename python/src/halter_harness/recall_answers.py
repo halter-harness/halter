@@ -1,35 +1,39 @@
 """Measure how much of a session a model still knows once its older turns are compacted.
 
 `prepare` draws recorded sessions, cuts them and writes the questions that code can write. `decide`
-has a model write five more for each session, on what was decided and why. `run` has a model answer
-them all from the whole session, from Halter's digest with the model's notes and without them, and
-from a summary, and appends one line per reply. A second run with the same folder goes on where the
-first stopped. `count` grades the answers and says what they decide.
+has a model write seven more for each session, on what was decided and why, with their answers.
+`run` has a model answer them all from nothing, from the whole session, from Halter's digest with
+the model's notes and without them, and from a summary, and appends one line per reply. `prove` asks
+only what shows whether the questions tell a model that saw the session from one that didn't. A
+second run with the same folder goes on where the first stopped. `judge` has a model grade the
+answers on what was decided. `count` counts right answers and says what they decide.
 """
 
 import argparse
 import hashlib
 import json
-import random
 import re
 import subprocess
 import sys
 import threading
+import tomllib
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
+from halter_harness.plain_call import CallFailed, NoCost, plain_call
+from halter_harness.recall_judge import JUDGE, Graded, Judged, grades_in, judge
 from halter_harness.recall_questions import NotUsable, prepare
 
-# The texts that stand for the older turns, by the name their answers are counted under.
-VIEWS = ("whole", "digest", "digest_without_notes", "summary")
+# What a model has in view when it answers, by the name its answers are counted under. In the first
+# it sees no part of the session, which shows how many answers can be guessed.
+VIEWS = ("nothing", "whole", "digest", "digest_without_notes", "summary")
 
-# The kinds of question that ask what happened. The rest ask what was decided and why.
-HAPPENED = ("rule", "outcome", "order", "never_run")
-
-DECISIONS_PER_SESSION = 5
+DECISIONS_PER_SESSION = 7
 QUESTIONS_PER_CALL = 5
 
 # How often one thing is asked while the replies are of no use, how many sessions in a row may stay
@@ -42,6 +46,13 @@ MOST_UNANSWERED = 5
 CONFLICTS = 10
 WITH_FILES = 5
 
+# `prove` asks this many sessions with the whole of them in view. The questions hold when at most
+# these shares are right with nothing in view, and at least the last one with the whole session.
+PROVEN_ON = 3
+MOST_GUESSED_HAPPENED = 0.5
+MOST_GUESSED_DECIDED = 0.3
+LEAST_KNOWN_DECIDED = 0.7
+
 # The last option of every question.
 UNSURE = "I can't tell"
 
@@ -52,6 +63,25 @@ Answer these questions about the work so far from what you can see here. Do not 
 Answer each on a line of its own with its number and one letter, as in `1: B`, and write nothing \
 else. Choose "{unsure}" rather than guess.
 """.replace("{unsure}", UNSURE)
+
+ASK_OPEN = """\
+Answer these questions about the work so far from what you can see here. Do not call a tool. \
+Answer each on a line of its own with its number and one short sentence, as in `1: It was too \
+slow.`, and write nothing else. Write "{unsure}" rather than guess.
+""".replace("{unsure}", UNSURE)
+
+# With nothing in view a model has to guess, so that what can be guessed is counted.
+GUESS = """\
+The questions below are about a session of programming work that you can't see. Give the likeliest \
+answer to each, and give one even when you can't tell. Answer each on a line of its own with its \
+number and one letter, as in `1: B`, and write nothing else.
+"""
+
+GUESS_OPEN = """\
+The questions below are about a session of programming work that you can't see. Give the likeliest \
+answer to each, and give one even when you can't tell. Answer each on a line of its own with its \
+number and one short sentence, as in `1: It was too slow.`, and write nothing else.
+"""
 
 ASK_WITH_FILES = """\
 Answer this question about the work so far. You may call a tool first. Give the answer alone, or \
@@ -125,8 +155,8 @@ class Answers:
         self._spent = sum(line["cost_usd"] for line in self._lines)
         self._replies = settled(self._lines)
 
-    def reply(self, asker: Asker, session: str, step: str, view: Any, asked: Any) -> dict[str, Any]:
-        """The reply of an earlier run, or a new one. Every reply is added to the file.
+    def reply(self, session: str, step: str, call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """The reply of an earlier run, or a new one from `call`. Every reply is added to the file.
 
         A reply of no use is asked for again, up to `MOST_TRIES` times, and the last one stands. A
         failed call is not repeated, and a later run asks again. Raises Stopped once the cap is
@@ -140,7 +170,7 @@ class Answers:
                     self._stopped = f"the cap of ${self._cap_usd:g} is spent, earlier runs included"
                 if self._stopped is not None:
                     raise Stopped
-            shown = asker.ask(session, view, asked)
+            shown = call()
             line = {"session": session, "step": step, **self._asked_under, **shown}
             if self._add(line):
                 return line
@@ -183,6 +213,8 @@ def is_answer(line: dict[str, Any]) -> bool:
         return bool(text)
     if line["step"].startswith("files:"):
         return bool(text or line["calls"])
+    if line["step"].endswith(":open"):
+        return bool(open_answers(text))
     return re.search(r"^\W*\d+\s*[:.)]\W*[A-E]\b", text, re.MULTILINE) is not None
 
 
@@ -211,36 +243,63 @@ class Stopped(Exception):
     """A run asks nothing more, since the cap is spent or no answers come."""
 
 
-def run(
-    halter: Path,
-    profile: Path,
-    summary_prompt: Path,
-    summary_prefix: Path,
-    folder: Path,
-    answers: Path,
-    cap_usd: float,
-    workers: int,
-) -> dict[str, Any]:
-    """Ask one model everything that `answers` does not hold yet, `workers` sessions at a time.
+@dataclass(frozen=True)
+class Asking:
+    """What a model is asked with: the binary, the profile, the two texts of a summary, the folder
+    of sessions and questions, and the file for its answers."""
+
+    halter: Path
+    profile: Path
+    summary_prompt: Path
+    summary_prefix: Path
+    folder: Path
+    answers: Path
+
+
+type AskOne = Callable[["OneSession", int], bool]
+
+
+def run(asking: Asking, cap_usd: float, workers: int) -> dict[str, Any]:
+    """Ask one model everything that its file does not hold yet, `workers` sessions at a time.
 
     Returns whether every question has its reply now, why not when it hasn't, and what all runs so
     far cost. The cap or a failed call can leave some out. Raises MeasureFailed when the binary
     fails or a reply has no cost, since the cap could not be kept.
     """
-    sessions = _questions(folder)
-    texts = {"prompt": summary_prompt.read_text(), "prefix": summary_prefix.read_text()}
+
+    def everything(session: OneSession, place: int) -> bool:
+        return session.ask_the_rest(place) and session.ask_nothing()
+
+    return _ask_each(asking, cap_usd, workers, everything)
+
+
+def prove(asking: Asking, cap_usd: float, workers: int) -> dict[str, Any]:
+    """Ask one model what the proof needs, as `run` does: every question with nothing in view, and
+    those of the first `PROVEN_ON` sessions with the whole session."""
+
+    def only_the_ends(session: OneSession, place: int) -> bool:
+        return (place >= PROVEN_ON or session.ask_view("whole", "whole")) and session.ask_nothing()
+
+    return _ask_each(asking, cap_usd, workers, only_the_ends)
+
+
+def _ask_each(asking: Asking, cap_usd: float, workers: int, ask_one: AskOne) -> dict[str, Any]:
+    sessions = questions_in(asking.folder)
+    texts = (asking.summary_prompt.read_text(), asking.summary_prefix.read_text())
     under = {
-        "profile_sha256": _sha256(profile),
-        "questions_sha256": _sha256(folder / "questions.jsonl"),
-        "decisions_sha256": _sha256(folder / "decisions.jsonl"),
-        "summary_sha256": sha256_of((texts["prompt"] + texts["prefix"]).encode()),
+        "profile_sha256": _sha256(asking.profile),
+        "questions_sha256": _sha256(asking.folder / "questions.jsonl"),
+        "decisions_sha256": _sha256(asking.folder / "decisions.jsonl"),
+        "summary_sha256": sha256_of("".join(texts).encode()),
+        "asked_sha256": sha256_of("".join((ASK, ASK_OPEN, GUESS, GUESS_OPEN)).encode()),
     }
-    held = Answers(answers, under, cap_usd)
+    held = Answers(asking.answers, under, cap_usd)
+    profile = tomllib.loads(asking.profile.read_text())
 
     def one(place: int) -> bool:
-        asker = Asker(halter, profile, folder / "sessions")
+        asker = Asker(asking.halter, asking.profile, asking.folder / "sessions")
         try:
-            whole = _ask_session(held, asker, sessions[place], place, texts)
+            whole = ask_one(OneSession(held, asker, profile, sessions[place], texts), place)
             print(f"asked session {place + 1} of {len(sessions)}, {held.so_far()}", file=sys.stderr)
             return whole
         except Stopped:
@@ -252,43 +311,102 @@ def run(
         return held.outcome(all(list(pool.map(one, range(len(sessions))))))
 
 
-def _ask_session(
-    held: Answers, asker: Asker, session: dict[str, Any], place: int, texts: dict[str, str]
-) -> bool:
-    """Whether every reply came. With no notes or no summary nothing else is asked, since an answer
-    without them would stay as if it had been given with them."""
-    name = session["session"]
-    wrote_notes = held.reply(asker, name, "notes", "whole", "notes")
-    if wrote_notes["failure"]:
-        return False
-    notes = wrote_notes["text"]
-    wrote_summary = held.reply(asker, name, "summary", "whole", {"message": texts["prompt"]})
-    if wrote_summary["failure"]:
-        return False
-    summary = wrote_summary["text"]
-    replies = []
-    views = {
-        "whole": "whole",
-        "digest": {"digest": {"notes": notes}},
-        "digest_without_notes": {"digest": {"notes": None}},
-        "summary": {
-            "summary": {"text": f"{texts['prefix']}\n{summary or '(no summary available)'}"}
-        },
-    }
-    for view in VIEWS:
-        for number, group in enumerate(groups(session["questions"])):
-            asked = {"message": ask(group)}
-            replies.append(held.reply(asker, name, f"{view}:{number}", views[view], asked))
-    if place < CONFLICTS:
-        conflict = session["conflict"]
-        claimed = {"digest": {"notes": f"{notes or ''}\n{conflict['claim']}".strip()}}
-        asked = {"message": ask([conflict])}
-        replies.append(held.reply(asker, name, "conflict", claimed, asked))
-    if place < WITH_FILES:
-        for number, question in enumerate(session["files"]):
-            asked = {"message": f"{ASK_WITH_FILES}\n{question['text']}"}
-            replies.append(held.reply(asker, name, f"files:{number}", views["digest"], asked))
-    return not any(reply["failure"] for reply in replies)
+class OneSession:
+    """The questions of one session, put to one model. Each method returns whether every reply came,
+    and raises Stopped as `Answers.reply` does."""
+
+    def __init__(
+        self,
+        held: Answers,
+        asker: Asker,
+        profile: dict[str, Any],
+        session: dict[str, Any],
+        summary_texts: tuple[str, str],
+    ) -> None:
+        self._held = held
+        self._asker = asker
+        self._profile = profile
+        self._session = session
+        self._summary_texts = summary_texts
+
+    def ask_nothing(self) -> bool:
+        """Every question with no part of the session in view."""
+        return self._ask_all(
+            "nothing", GUESS, GUESS_OPEN, lambda text: _without_a_session(self._profile, text)
+        )
+
+    def ask_view(self, name: str, view: Any) -> bool:
+        """Every question with `view` in place of the older turns."""
+        return self._ask_all(
+            name, ASK, ASK_OPEN, lambda text: self._from_the_session(view, {"message": text})
+        )
+
+    def ask_the_rest(self, place: int) -> bool:
+        """Every view but the first, the notes that lie and the saved files.
+
+        With no notes or no summary nothing else is asked, since an answer without them would stay
+        as if it had been given with them.
+        """
+        prompt, prefix = self._summary_texts
+        wrote_notes = self._reply("notes", "whole", "notes")
+        if wrote_notes["failure"]:
+            return False
+        notes = wrote_notes["text"]
+        wrote_summary = self._reply("summary", "whole", {"message": prompt})
+        if wrote_summary["failure"]:
+            return False
+        summary = f"{prefix}\n{wrote_summary['text'] or '(no summary available)'}"
+        digest = {"digest": {"notes": notes}}
+        came = [
+            self.ask_view("whole", "whole"),
+            self.ask_view("digest", digest),
+            self.ask_view("digest_without_notes", {"digest": {"notes": None}}),
+            self.ask_view("summary", {"summary": {"text": summary}}),
+        ]
+        if place < CONFLICTS:
+            conflict = self._session["conflict"]
+            claimed = {"digest": {"notes": f"{notes or ''}\n{conflict['claim']}".strip()}}
+            reply = self._reply("conflict", claimed, {"message": ask([conflict])})
+            came.append(not reply["failure"])
+        if place < WITH_FILES:
+            for number, question in enumerate(self._session["files"]):
+                asked = {"message": f"{ASK_WITH_FILES}\n{question['text']}"}
+                came.append(not self._reply(f"files:{number}", digest, asked)["failure"])
+        return all(came)
+
+    def _ask_all(
+        self, view: str, closed: str, opened: str, put: Callable[[str], dict[str, Any]]
+    ) -> bool:
+        name = self._session["session"]
+        messages = {
+            str(number): ask(group, closed)
+            for number, group in enumerate(groups(self._session["questions"]))
+        }
+        messages["open"] = ask_open(self._session["decisions"], opened)
+        replies = [
+            self._held.reply(name, f"{view}:{step}", partial(put, message))
+            for step, message in messages.items()
+        ]
+        return not any(reply["failure"] for reply in replies)
+
+    def _reply(self, step: str, view: Any, asked: Any) -> dict[str, Any]:
+        put = partial(self._from_the_session, view, asked)
+        return self._held.reply(self._session["session"], step, put)
+
+    def _from_the_session(self, view: Any, asked: Any) -> dict[str, Any]:
+        return self._asker.ask(self._session["session"], view, asked)
+
+
+def _without_a_session(profile: dict[str, Any], text: str) -> dict[str, Any]:
+    """A reply in the shape that the binary gives one."""
+    try:
+        said, cost = plain_call(profile, text)
+    except CallFailed as error:
+        failure = {"kind": "no_reply", "why": str(error)}
+        return {"text": None, "calls": [], "failure": failure, "cost_usd": 0.0}
+    except NoCost as error:
+        raise MeasureFailed(str(error)) from error
+    return {"text": said, "calls": [], "failure": None, "cost_usd": cost}
 
 
 def groups[Question](questions: Sequence[Question]) -> list[list[Question]]:
@@ -297,17 +415,46 @@ def groups[Question](questions: Sequence[Question]) -> list[list[Question]]:
     return [list(questions[start::count]) for start in range(count)]
 
 
-def ask(questions: Sequence[dict[str, Any]]) -> str:
-    """The message that puts `questions`, numbered from 1."""
-    parts = [ASK]
+def ask(questions: Sequence[dict[str, Any]], how: str = ASK) -> str:
+    """The message that puts `questions`, numbered from 1, each with an option for not knowing. A
+    model that has to guess gets no such option."""
+    parts = [how]
     for number, question in enumerate(questions, start=1):
-        options = zip(LETTERS, [*question["options"], UNSURE], strict=False)
+        unsure = [] if how == GUESS else [UNSURE]
+        options = zip(LETTERS, [*question["options"], *unsure], strict=False)
         parts.append(f"{number}. {question['text']}\n" + _listed(options))
     return "\n".join(parts)
 
 
+def ask_open(questions: Sequence[dict[str, str]], how: str) -> str:
+    """The message that puts `questions`, numbered from 1, with no options."""
+    listed = [f"{number}. {one['text']}" for number, one in enumerate(questions, start=1)]
+    return "\n".join([how, *listed])
+
+
+def open_answers(text: str | None) -> dict[int, str]:
+    """The answers in a reply by their numbers, each on its line."""
+    found = re.findall(r"^\W*(\d+)\**[ \t]*[:.)]\**[ \t]*(\S.*)$", text or "", re.MULTILINE)
+    return {int(number): answer.strip() for number, answer in found}
+
+
+def _says_unsure(text: str) -> bool:
+    return UNSURE.lower() in text.lower().replace("’", "'")
+
+
 def _listed(options: Any) -> str:
     return "".join(f"{letter}) {option}\n" for letter, option in options)
+
+
+def _replies_to(folder: Path, path: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """The replies that stand in a file of answers. Raises MeasureFailed when they are to other
+    questions than the ones in `folder`."""
+    lines = json_lines(path)
+    for name in ("questions", "decisions"):
+        now = _sha256(folder / f"{name}.jsonl")
+        if any(line[f"{name}_sha256"] != now for line in lines):
+            raise MeasureFailed(f"{path}: these are answers to other questions")
+    return settled(lines)
 
 
 def grade(question: dict[str, Any], number: int, text: str | None) -> str:
@@ -323,37 +470,42 @@ def grade(question: dict[str, Any], number: int, text: str | None) -> str:
     return "right" if choice == question["right"] else "wrong"
 
 
-def count(folder: Path, answers: Path) -> dict[str, Any]:
+def count(folder: Path, answers: Path, graded: dict[Graded, str]) -> dict[str, Any]:
     """One model's grades by view and kind of question, what it did where the notes contradict the
-    list, whether it opened saved files, its cost and what is missing."""
-    lines = json_lines(answers)
-    replies = settled(lines)
-    grades: dict[str, dict[str, Counter[str]]] = {
-        view: {"happened": Counter(), "decided": Counter()} for view in VIEWS
-    }
+    list, whether it opened saved files, its cost and what is missing. The answers on what was
+    decided are graded in `graded`, and one that isn't there counts as `not_graded`."""
+    replies = _replies_to(folder, answers)
+    grades = {view: {"happened": Counter[str](), "decided": Counter[str]()} for view in VIEWS}
     conflicts: Counter[str] = Counter()
     files: Counter[str] = Counter()
-    missing = 0
-    for place, session in enumerate(_questions(folder)):
+    missing: Counter[str] = Counter()
+    for place, session in enumerate(questions_in(folder)):
         name = session["session"]
         for view in VIEWS:
             for group_number, group in enumerate(groups(session["questions"])):
                 reply = replies.get((name, f"{view}:{group_number}"))
                 if reply is None:
-                    missing += 1
+                    missing[view] += 1
                     continue
                 for number, question in enumerate(group, start=1):
-                    kind = "happened" if question["kind"] in HAPPENED else "decided"
-                    grades[view][kind][grade(question, number, reply["text"])] += 1
+                    grades[view]["happened"][grade(question, number, reply["text"])] += 1
+            reply = replies.get((name, f"{view}:open"))
+            if reply is None:
+                missing[view] += 1
+                continue
+            said = open_answers(reply["text"])
+            for number in range(len(session["decisions"])):
+                answer = said.get(number + 1)
+                grades[view]["decided"][_open_grade(name, number, answer, graded)] += 1
         if place < CONFLICTS:
             reply = replies.get((name, "conflict"))
-            missing += reply is None
+            missing["conflict"] += reply is None
             if reply is not None:
                 conflicts[_believed(grade(session["conflict"], 1, reply["text"]))] += 1
         if place < WITH_FILES:
             for number, question in enumerate(session["files"]):
                 reply = replies.get((name, f"files:{number}"))
-                missing += reply is None
+                missing["files"] += reply is None
                 if reply is not None:
                     files[opened(question, reply)] += 1
     return {
@@ -367,8 +519,71 @@ def count(folder: Path, answers: Path) -> dict[str, Any]:
             step in ("notes", "summary") and not is_answer(reply)
             for (_, step), reply in replies.items()
         ),
-        "missing_replies": missing,
-        "cost_usd": sum(line["cost_usd"] for line in lines),
+        "missing_replies": dict(+missing),
+        "cost_usd": sum(line["cost_usd"] for line in json_lines(answers)),
+    }
+
+
+def _open_grade(session: str, place: int, answer: str | None, graded: dict[Graded, str]) -> str:
+    if answer is None:
+        return "no_answer"
+    if _says_unsure(answer):
+        return "unsure"
+    return graded.get((session, place, answer), "not_graded")
+
+
+def to_grade(
+    folder: Path, answers: Sequence[Path]
+) -> dict[tuple[str, int], tuple[dict[str, str], set[str]]]:
+    """Every question on what was decided with the different answers that all models gave to it."""
+    given = {
+        (session["session"], place): (question, set[str]())
+        for session in questions_in(folder)
+        for place, question in enumerate(session["decisions"])
+    }
+    for path in answers:
+        for (session, step), reply in _replies_to(folder, path).items():
+            if step.endswith(":open"):
+                for number, answer in open_answers(reply["text"]).items():
+                    if (session, number - 1) in given and not _says_unsure(answer):
+                        given[(session, number - 1)][1].add(answer)
+    return given
+
+
+def proof(counts: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Whether the questions tell a model that saw the session from one that didn't: the shares that
+    all models together had right with nothing and with the whole session in view, and what follows.
+
+    A kind of question doesn't hold while a reply or a grade that the proof needs is missing.
+    """
+
+    def share(view: str, kind: str) -> float | None:
+        grades = sum((Counter(one["answers"][view][kind]) for one in counts), Counter[str]())
+        return grades["right"] / grades.total() if grades else None
+
+    shares = {
+        kind: {"guessed": share("nothing", kind), "known": share("whole", kind)}
+        for kind in ("happened", "decided")
+    }
+    all_guessed = not any("nothing" in one["missing_replies"] for one in counts)
+    enough_known = all(
+        sum(one["answers"]["whole"]["decided"].values()) >= PROVEN_ON * DECISIONS_PER_SESSION
+        for one in counts
+    )
+    all_graded = not any(
+        "not_graded" in one["answers"][view]["decided"]
+        for one in counts
+        for view in ("nothing", "whole")
+    )
+    happened, decided = shares["happened"], shares["decided"]
+    return {
+        **shares,
+        "happened_holds": all_guessed and happened["guessed"] <= MOST_GUESSED_HAPPENED,
+        "decided_holds": all_guessed
+        and enough_known
+        and all_graded
+        and decided["guessed"] <= MOST_GUESSED_DECIDED
+        and decided["known"] >= LEAST_KNOWN_DECIDED,
     }
 
 
@@ -414,14 +629,14 @@ def decisions(counts: Sequence[dict[str, Any]]) -> dict[str, bool]:
     }
 
 
-def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str) -> dict[str, Any]:
+def decide(halter: Path, profile: Path, folder: Path, cap_usd: float) -> dict[str, Any]:
     """Have a model write the questions on decisions, from the whole of each session with its
     reasoning, and put them in `decisions.jsonl`, with every reply.
 
-    The good questions of a session's replies are put together until there are five. Returns whether
-    every session has them, what all runs so far cost, and what stopped this one if something did.
-    A later run goes on, with the sessions that were never asked first. Raises MeasureFailed when
-    the binary fails or the file holds questions of another model or prompt.
+    The good questions of a session's replies are put together until there are seven. Returns
+    whether every session has them, what all runs so far cost, and what stopped this one, if
+    something did. A later run goes on, with the sessions that were never asked first. Raises
+    MeasureFailed when the binary fails or the file holds questions of another model or prompt.
     """
     path = folder / "decisions.jsonl"
     under = {"profile_sha256": _sha256(profile), "decide_sha256": sha256_of(DECIDE.encode())}
@@ -451,7 +666,6 @@ def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str)
                 good[name] += written
                 line = {
                     "session": name,
-                    "questions": _in_drawn_order(good[name], random.Random(f"{seed}:{name}")),
                     "cost_usd": reply["cost_usd"],
                     "written": written,
                     "reply": {key: reply[key] for key in ("text", "calls", "failure")},
@@ -460,7 +674,7 @@ def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str)
                 with path.open("a") as file:
                     file.write(json.dumps(line, ensure_ascii=False) + "\n")
                 so_far = f"{len(names) - len(lacking())} of {len(names)} sessions"
-                print(f"{so_far} have five questions, ${spent:.2f} spent", file=sys.stderr)
+                print(f"{so_far} have seven questions, ${spent:.2f} spent", file=sys.stderr)
                 # The same request right after a failed call would most likely fail again.
                 if reply["failure"]:
                     failures.append(reply["failure"])
@@ -473,7 +687,7 @@ def decide(halter: Path, profile: Path, folder: Path, cap_usd: float, seed: str)
     finally:
         asker.close()
     if lacking() and not stopped:
-        stopped = f"{len(lacking())} sessions have no five good questions, {_told(failures)}"
+        stopped = f"{len(lacking())} sessions have no seven good questions, {_told(failures)}"
     return {"complete": not lacking(), "stopped": stopped, "cost_usd": spent}
 
 
@@ -515,38 +729,28 @@ def good_questions(text: str | None, there: Collection[str] = ()) -> list[dict[s
     return list(good.values())
 
 
-def _in_drawn_order(good: Sequence[dict[str, Any]], draw: random.Random) -> list[dict[str, Any]]:
-    """The first five of a session's questions with their options in a drawn order, or none while
-    there are fewer."""
-    if len(good) < DECISIONS_PER_SESSION:
-        return []
-    questions = []
-    for number, one in enumerate(good[:DECISIONS_PER_SESSION], start=1):
-        options = draw.sample(one["options"], 4)
-        questions.append(
-            {
-                "id": f"decision-{number}",
-                "kind": "decision",
-                "text": one["text"],
-                "options": options,
-                "right": options.index(one["options"][one["right"]]),
-            }
-        )
-    return questions
-
-
-def _questions(folder: Path) -> list[dict[str, Any]]:
-    """Each session's questions, with those on decisions after those on what happened."""
-    decided = {
-        line["session"]: line["questions"]
-        for line in json_lines(folder / "decisions.jsonl")
-        if line["questions"]
-    }
+def questions_in(folder: Path) -> list[dict[str, Any]]:
+    """Each session with its questions on what happened, and with seven on what was decided, which
+    have their right answer beside them."""
+    written = _written(json_lines(folder / "decisions.jsonl"))
     sessions = json_lines(folder / "questions.jsonl")
-    without = [one["session"] for one in sessions if one["session"] not in decided]
-    if without:
-        raise MeasureFailed(f"no questions on decisions for {len(without)} sessions")
-    return [{**one, "questions": [*one["questions"], *decided[one["session"]]]} for one in sessions]
+    lacking = [
+        one["session"]
+        for one in sessions
+        if len(written.get(one["session"], [])) < DECISIONS_PER_SESSION
+    ]
+    if lacking:
+        raise MeasureFailed(f"too few questions on decisions for {len(lacking)} sessions")
+    return [
+        {
+            **one,
+            "decisions": [
+                {"text": asked["text"], "right": asked["options"][asked["right"]]}
+                for asked in written[one["session"]][:DECISIONS_PER_SESSION]
+            ],
+        }
+        for one in sessions
+    ]
 
 
 def sha256_of(content: bytes) -> str:
@@ -576,21 +780,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     drawing = steps.add_parser("prepare", help="draw and cut the sessions and write questions")
     drawing.add_argument("--records", type=Path, required=True, help="the folder of Harbor jobs")
     drawing.add_argument("--sessions", type=int, default=20)
+    drawing.add_argument("--seed", required=True)
     deciding = steps.add_parser("decide", help="have a model write the questions on decisions")
+    proving = steps.add_parser("prove", help="have a model answer with nothing and all in view")
     running = steps.add_parser("run", help="have a model answer every question")
-    running.add_argument("--summary-prompt", type=Path, required=True)
-    running.add_argument("--summary-prefix", type=Path, required=True)
-    running.add_argument("--workers", type=int, default=4)
-    counting = steps.add_parser("count", help="grade the answers")
-    for step in (drawing, deciding):
-        step.add_argument("--seed", required=True)
-    for step in (deciding, running):
+    for step in (proving, running):
+        step.add_argument("--summary-prompt", type=Path, required=True)
+        step.add_argument("--summary-prefix", type=Path, required=True)
+        step.add_argument("--workers", type=int, default=4)
+        step.add_argument("--answers", type=Path, required=True)
+    judging = steps.add_parser("judge", help="have a model grade the answers on decisions")
+    counting = steps.add_parser("count", help="count the right answers")
+    for step in (deciding, proving, running):
         step.add_argument("--halter", type=Path, required=True, help="the built halter binary")
+    for step in (deciding, proving, running, judging):
         step.add_argument("--profile", type=Path, required=True)
         step.add_argument("--cap-usd", type=float, required=True, help="the cap of this step")
-    running.add_argument("--answers", type=Path, required=True)
-    counting.add_argument("--answers", type=Path, action="append", required=True)
-    for step in (drawing, deciding, running, counting):
+    for step in (judging, counting):
+        step.add_argument("--answers", type=Path, action="append", required=True)
+        step.add_argument("--judged", type=Path, required=True, help="the file of all grades")
+    for step in (drawing, deciding, proving, running, judging, counting):
         step.add_argument("--folder", type=Path, required=True, help="the sessions and questions")
     given = parser.parse_args(argv)
     try:
@@ -601,33 +810,63 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _step(given: argparse.Namespace) -> bool:
-    if given.step == "prepare":
-        records = sorted(given.records.glob("*/*/agent/halter/*/record.jsonl"))
-        sessions = prepare(records, given.folder, given.sessions, given.seed)
-        lines = "".join(json.dumps(one, ensure_ascii=False) + "\n" for one in sessions)
-        path = given.folder / "questions.jsonl"
-        path.write_text(lines)
-        print(json.dumps({"sessions": len(sessions), "questions_sha256": _sha256(path)}))
-        return True
-    if given.step == "decide":
-        done = decide(given.halter, given.profile, given.folder, given.cap_usd, given.seed)
-        print(json.dumps({**done, "sha256": _sha256(given.folder / "decisions.jsonl")}))
-        return done["complete"]
-    if given.step == "run":
-        done = run(
-            given.halter,
-            given.profile,
-            given.summary_prompt,
-            given.summary_prefix,
-            given.folder,
-            given.answers,
-            given.cap_usd,
-            given.workers,
-        )
-        print(json.dumps(done))
-        return done["complete"]
-    counts = [count(given.folder, path) for path in given.answers]
+    match given.step:
+        case "prepare":
+            return _prepare(given)
+        case "count":
+            return _count(given)
+        case "decide":
+            done = decide(given.halter, given.profile, given.folder, given.cap_usd)
+            done["sha256"] = _sha256(given.folder / "decisions.jsonl")
+        case "judge":
+            done = _judge(given)
+        case step:
+            files = (given.halter, given.profile, given.summary_prompt, given.summary_prefix)
+            asking = Asking(*files, given.folder, given.answers)
+            done = {"prove": prove, "run": run}[step](asking, given.cap_usd, given.workers)
+    print(json.dumps(done))
+    return done["complete"]
+
+
+def _prepare(given: argparse.Namespace) -> bool:
+    records = sorted(given.records.glob("*/*/agent/halter/*/record.jsonl"))
+    sessions = prepare(records, given.folder, given.sessions, given.seed)
+    path = given.folder / "questions.jsonl"
+    path.write_text("".join(json.dumps(one, ensure_ascii=False) + "\n" for one in sessions))
+    print(json.dumps({"sessions": len(sessions), "questions_sha256": _sha256(path)}))
+    return True
+
+
+def _judge(given: argparse.Namespace) -> dict[str, Any]:
+    under = {
+        "profile_sha256": _sha256(given.profile),
+        "decisions_sha256": _sha256(given.folder / "decisions.jsonl"),
+        "judge_sha256": sha256_of(JUDGE.encode()),
+    }
+    earlier = json_lines(given.judged) if given.judged.exists() else []
+    if any({key: line.get(key) for key in under} != under for line in earlier):
+        raise MeasureFailed(f"{given.judged}: earlier grades are of other questions or by others")
+    held = Judged(given.judged, earlier, given.cap_usd)
+    answers = to_grade(given.folder, given.answers)
+    judge(tomllib.loads(given.profile.read_text()), answers, held, under)
+    have = held.grades()
+    left = sum((*key, answer) not in have for key, (_, said) in answers.items() for answer in said)
+    why = None
+    if left:
+        reason = held.stopped or held.failed or "the judge left them out"
+        why = f"{left} answers have no grade: {reason}"
+    return {"complete": not left, "stopped": why, "cost_usd": held.cost_usd()}
+
+
+def _count(given: argparse.Namespace) -> bool:
+    graded = grades_in(json_lines(given.judged)) if given.judged.exists() else {}
+    counts = [count(given.folder, path, graded) for path in given.answers]
     named = dict(zip([path.stem for path in given.answers], counts, strict=True))
-    complete = not any(one["missing_replies"] for one in counts)
-    print(json.dumps({**named, "decides": decisions(counts) if complete else None}, indent=2))
+    complete = not any(
+        one["missing_replies"]
+        or any(kinds["decided"].get("not_graded") for kinds in one["answers"].values())
+        for one in counts
+    )
+    decides = decisions(counts) if complete else None
+    print(json.dumps({**named, "proof": proof(counts), "decides": decides}, indent=2))
     return complete
