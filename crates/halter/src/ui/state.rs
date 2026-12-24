@@ -62,7 +62,9 @@ use crate::model_choices::{ModelChoices, Picked, PickedFor, is_one_model};
 use crate::pasted_key::PastedKey;
 use crate::project_notes::ListedNote;
 use crate::rewind::cannot_be_undone;
+use crate::server_config::ServerConfig;
 use crate::server_review::ReadServer;
+use crate::server_setup::NewServer;
 use crate::skill_commands::SkillCommand;
 use crate::stored_keys::is_key_of;
 use crate::ui::background::Shade;
@@ -394,6 +396,11 @@ pub(crate) enum SettingsAsk {
     ReadServer(String),
     /// Start this server, with its credentials or without, and show the tools it has.
     StartServer(Box<ReadServer>, bool),
+    /// Look for the MCP server of this config.
+    FindServer(Box<ServerConfig>),
+    /// Add this MCP server to the file and store its keys, those of the given names also in the
+    /// place of other ones, and show the first step of its review.
+    AddServer(Box<NewServer>, BTreeSet<String>),
     /// Keep the user's yes to this server and turn it on.
     ApproveServer(Box<ApprovedServer>),
     /// Show this in the pager, which is all of what the page shows a part of.
@@ -1954,6 +1961,15 @@ impl State {
             settings_page::Asked::ReadServer(name) => SettingsAsk::ReadServer(name),
             settings_page::Asked::StartServer(server, with_credentials) => {
                 SettingsAsk::StartServer(server, with_credentials)
+            }
+            settings_page::Asked::FindServer(config) => SettingsAsk::FindServer(config),
+            settings_page::Asked::AddServer(server, replace) => {
+                SettingsAsk::AddServer(server, replace)
+            }
+            settings_page::Asked::Copy(text) => {
+                self.screen_action = Some(ScreenAction::Copy(text));
+                self.note = Some("Sent the install command to the clipboard.".to_owned());
+                return None;
             }
             settings_page::Asked::ApproveServer(server) => SettingsAsk::ApproveServer(server),
             settings_page::Asked::ShowInFull(text) => SettingsAsk::ShowInFull(text),

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use halter_core::clock::Clock;
 use halter_core::pins::{Opening, Pin, PinnedTool};
-use halter_core::policy::ServerWorkspace;
+use halter_core::policy::{ServerWorkspace, is_tool_name};
 use halter_core::tool_word::ToolWord;
 use halter_mcp::Offer;
 
@@ -33,6 +33,8 @@ pub(crate) struct ReadServer {
     pub(crate) in_full: String,
     /// The project of the session that it is reviewed in.
     workspace: PathBuf,
+    /// The tools that Halter wrote to the policy file in this review, each of them off.
+    pub(crate) listed: BTreeSet<String>,
     /// Its settings and its files.
     pin: Pin,
 }
@@ -51,6 +53,10 @@ pub(crate) struct OfferingServer {
     pub(crate) lacks_credentials: bool,
     /// The tools that the policy file named when it was read, whether or not the server has them.
     pub(crate) named: BTreeSet<String>,
+    /// Whether the file named no tool but those that Halter wrote there in this review. `named` and
+    /// `tools` hold each tool that the server has and a model can be offered then, and the file has
+    /// to get them before the user can choose.
+    pub(crate) names_no_other: bool,
     opening: Opening,
 }
 
@@ -113,7 +119,7 @@ impl ReadServer {
         with_credentials: bool,
         width: usize,
     ) -> Result<Started, Outcome> {
-        let server = Reviewed::read(&self.name, Some(&self.workspace), credentials).await?;
+        let mut server = Reviewed::read(&self.name, Some(&self.workspace), credentials).await?;
         if pin_of(&server) != self.pin {
             return Err(Outcome::CannotRun(format!(
                 "{}. Review it again",
@@ -123,7 +129,17 @@ impl ReadServer {
         let has_more = !with_credentials && !server.kept_credentials().is_empty();
         Ok(match server.start(with_credentials).await? {
             Ok(offer) => {
-                Started::Offers(Box::new(offering(self, &server, &offer, has_more, width)))
+                let names_no_other = server.settings.tools.keys().eq(&self.listed);
+                if names_no_other {
+                    let mut tools = each_off(&self.name, &offer);
+                    tools.append(&mut server.settings.tools);
+                    server.settings.tools = tools;
+                }
+                let offering = offering(self, &server, &offer, has_more, width);
+                Started::Offers(Box::new(OfferingServer {
+                    names_no_other,
+                    ..offering
+                }))
             }
             Err(why) if has_more => {
                 let short = server.about_short_credentials();
@@ -268,6 +284,7 @@ fn of(server: &Reviewed, workspace: &Path, width: usize) -> ReadServer {
         next,
         in_full: server.first_page_text(width),
         workspace: workspace.to_owned(),
+        listed: BTreeSet::new(),
         pin: pin_of(server),
     }
 }
@@ -379,9 +396,17 @@ fn offering(
         notes,
         lacks_credentials,
         named: server.settings.tools.keys().cloned().collect(),
+        names_no_other: false,
         opening: offer.opening,
         read,
     }
+}
+
+/// Each tool of the server `name` that a model can be offered, off.
+fn each_off(name: &str, offer: &Offer) -> BTreeMap<String, ToolWord> {
+    let names = offer.tools.iter().map(|tool| &tool.name);
+    let offered = names.filter(|tool| is_tool_name(name, tool));
+    offered.map(|tool| (tool.clone(), ToolWord::Off)).collect()
 }
 
 fn more_tools(count: usize) -> String {
@@ -412,6 +437,7 @@ pub(crate) mod tests {
     /// A made-up server with a key, as the first step of its review shows it.
     pub(crate) fn read_server() -> ReadServer {
         ReadServer {
+            listed: BTreeSet::new(),
             name: "tracker".to_owned(),
             facts: vec![
                 (
@@ -457,6 +483,7 @@ pub(crate) mod tests {
             tools,
             notes: Vec::new(),
             in_full: "all of its tools".to_owned(),
+            names_no_other: false,
             lacks_credentials: false,
             opening: Opening::Initialize,
         }

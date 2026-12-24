@@ -207,7 +207,9 @@ fn listed(
         ServerPlace::Local(local) => (None, local.hosts.clone()),
         ServerPlace::Hosted { url, .. } => (url.host_str().map(str::to_owned), Vec::new()),
     };
-    let problem = if is_switched_off(settings) {
+    // A server that is off and was never approved is one that waits for its review.
+    let waits_for_review = approved.is_none() && !is_on;
+    let problem = if is_switched_off(settings) && !waits_for_review {
         Some(ServerProblem {
             kind: ProblemKind::LeftOut,
             reason: "policy.toml switches off all its tools.".to_owned(),
@@ -262,10 +264,10 @@ fn can_be_used(
 
 fn kind(why: &LeftOut) -> ProblemKind {
     match why {
-        LeftOut::NotApproved | LeftOut::Changed(_) | LeftOut::NoToolApproved => {
+        LeftOut::NotApproved | LeftOut::Changed(_) | LeftOut::NoToolApproved | LeftOut::NoTools => {
             ProblemKind::NeedsReview
         }
-        LeftOut::Address(_) | LeftOut::NoTools => ProblemKind::LeftOut,
+        LeftOut::Address(_) => ProblemKind::LeftOut,
         LeftOut::Credential(_) => ProblemKind::StopsSessions,
     }
 }
@@ -387,7 +389,7 @@ mod tests {
             ),
             (
                 with(|settings| settings.tools.clear()),
-                ProblemKind::LeftOut,
+                ProblemKind::NeedsReview,
                 "tools",
             ),
             (
@@ -404,6 +406,24 @@ mod tests {
             assert_eq!(found, kind, "{reason}");
             assert!(reason.contains(words), "{reason}");
             assert!(reason.ends_with('.'), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_server_with_every_tool_off_waits_for_its_review_until_it_is_on_or_approved() {
+        let mut settings = settings(ServerWorkspace::None, &[]);
+        let approved = approved(&settings);
+        for word in settings.tools.values_mut() {
+            *word = ToolWord::Off;
+        }
+        let policy = Policy::default();
+        for (is_on, approved, kind) in [
+            (false, None, ProblemKind::NeedsReview),
+            (true, None, ProblemKind::LeftOut),
+            (false, Some(&approved), ProblemKind::LeftOut),
+        ] {
+            let listed = listed("tracker", &settings, is_on, approved, &policy, &none());
+            assert_eq!(listed.problem.unwrap().kind, kind);
         }
     }
 

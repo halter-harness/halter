@@ -1,0 +1,25 @@
+
+   ◆ halter   ~/code/dates  on branch ma
+
+   ┃  "d": {},
+   ┃  "e": {}
+   ┃  }
+
+      That config has 5 servers: a,
+      b, c, d, e. Add one at a time.
+      return go on
+
+   esc cancel            cost $0.0041
+--- fills
+
+
+
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww
+
+
+
+
+
+

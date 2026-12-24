@@ -43,6 +43,7 @@ mod run;
 mod sandbox;
 mod scratch;
 mod screen;
+mod server_added_here;
 mod server_review_here;
 mod skills;
 mod skills_here;
