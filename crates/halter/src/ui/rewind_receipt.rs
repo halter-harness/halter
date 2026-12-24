@@ -5,14 +5,15 @@ use halter_core::event::{Entry, Line as RecordLine};
 use halter_core::receipt::{
     CallOutcome, FilesUntouched, LeftAlonePath, LeftAloneReason, NotTracked, OutsideAction,
     OutsideCall, Receipt, RepositoryChange, RepositoryPlace, RestoreAction, RestoredPath,
-    RewindKind,
+    RewindKind, StoppedJob,
 };
 use halter_core::rewind::untouched_text;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use crate::text_log::shown;
-use crate::ui::item_lines::{display_width, plain, wrap};
+use crate::job_numbers::job_numbers;
+use crate::text_log::{in_one_row, shown};
+use crate::ui::item_lines::{display_width, wrap};
 use crate::ui::short_id::short_id;
 use crate::ui::theme::{Theme, marks};
 
@@ -68,8 +69,20 @@ pub(crate) fn place(record: &[RecordLine], target: u64) -> String {
     }
 }
 
-/// The rewind to `place` in a sentence or two.
+/// The rewind to `place` in a few sentences.
 pub(crate) fn summary(place: &str, kind: RewindKind, receipt: &Receipt) -> String {
+    let taken_back = summary_without_jobs(place, kind, receipt);
+    let stopped: Vec<u32> = receipt.stopped_jobs.iter().map(|job| job.job).collect();
+    match stopped.as_slice() {
+        [] => taken_back,
+        stopped => format!(
+            "{taken_back} Halter stopped {} first.",
+            job_numbers(stopped)
+        ),
+    }
+}
+
+fn summary_without_jobs(place: &str, kind: RewindKind, receipt: &Receipt) -> String {
     let start = match kind {
         RewindKind::FilesAndConversation => format!("Rewound to {place}."),
         RewindKind::Conversation => {
@@ -170,6 +183,87 @@ pub(crate) fn rows(
         // The line that sums the rewind up has said it.
         (Tense::Past, _) | (_, None) => Vec::new(),
     };
+    let (deleted, put_back) = restored_items(receipt, place);
+    let (beside_jobs, left_alone): (Vec<&LeftAlonePath>, Vec<&LeftAlonePath>) = receipt
+        .left_alone
+        .iter()
+        .partition(|left| jobs_beside(left).is_some());
+    let left_alone = left_alone.into_iter().map(left_item);
+    let stopped = receipt.stopped_jobs.iter().map(stopped_item).collect();
+    let mut parts = vec![
+        (
+            said(
+                "Halter will stop these background jobs",
+                "Halter stopped these background jobs",
+            )
+            .to_owned(),
+            stopped,
+        ),
+        ("Halter can't restore the files".to_owned(), untouched),
+        (
+            said(
+                "Halter will restore these files",
+                "Halter restored these files",
+            )
+            .to_owned(),
+            put_back,
+        ),
+        (
+            said(
+                "Halter will delete these files",
+                "Halter deleted these files",
+            )
+            .to_owned(),
+            deleted,
+        ),
+    ];
+    parts.extend(changed_beside_jobs(&beside_jobs));
+    parts.extend([
+        (
+            said(
+                "Halter will leave these files alone",
+                "Halter left these files alone",
+            )
+            .to_owned(),
+            left_alone
+                .chain(Item::more(receipt.more_left_alone))
+                .collect(),
+        ),
+        (
+            said("Halter can't undo these", "Halter couldn't undo these").to_owned(),
+            not_undone(receipt),
+        ),
+        (
+            said(
+                "Checkpoints don't cover these, so changes in them will stay",
+                "Checkpoints don't cover these, so changes in them stayed",
+            )
+            .to_owned(),
+            not_covered(&receipt.not_tracked),
+        ),
+    ]);
+    let mut rows = Vec::new();
+    for (heading, items) in parts {
+        if items.is_empty() {
+            continue;
+        }
+        if !rows.is_empty() {
+            rows.extend(vec![Vec::new(); ROWS_BETWEEN_PARTS]);
+        }
+        let style = Style::new().fg(theme.amber).add_modifier(Modifier::BOLD);
+        rows.extend(
+            wrap(&heading, width)
+                .into_iter()
+                .map(|row| vec![Span::styled(row, style)]),
+        );
+        rows.push(Vec::new());
+        rows.extend(item_rows(&items, width, theme));
+    }
+    rows
+}
+
+/// What the receipt says of each file deleted, and of each file put back.
+fn restored_items(receipt: &Receipt, place: &str) -> (Vec<Item>, Vec<Item>) {
     let (deleted, put_back): (Vec<&RestoredPath>, Vec<&RestoredPath>) =
         receipt.restored.iter().partition(|path| is_deleted(path));
     let place_words = when(place);
@@ -179,7 +273,13 @@ pub(crate) fn rows(
             RestoreAction::Removed => format!("it wasn't there {place_words}"),
             RestoreAction::BroughtBack => BROUGHT_BACK.to_owned(),
         };
-        Item::new(&path.path, words)
+        match path.beside_jobs.as_slice() {
+            [] => Item::new(&path.path, words),
+            jobs => {
+                let jobs = job_numbers(jobs);
+                Item::new(&path.path, format!("{words}; {jobs} ran while it changed"))
+            }
+        }
     };
     let mut deleted: Vec<Item> = deleted.into_iter().map(item).collect();
     let mut put_back: Vec<Item> = put_back.into_iter().map(item).collect();
@@ -192,62 +292,31 @@ pub(crate) fn rows(
         };
         last.push(Item::new("", more));
     }
-    let left_alone = receipt.left_alone.iter().map(left_item);
-    let parts = [
-        ("Halter can't restore the files", untouched),
-        (
-            said(
-                "Halter will restore these files",
-                "Halter restored these files",
-            ),
-            put_back,
-        ),
-        (
-            said(
-                "Halter will delete these files",
-                "Halter deleted these files",
-            ),
-            deleted,
-        ),
-        (
-            said(
-                "Halter will leave these files alone",
-                "Halter left these files alone",
-            ),
-            left_alone
-                .chain(Item::more(receipt.more_left_alone))
-                .collect(),
-        ),
-        (
-            said("Halter can't undo these", "Halter couldn't undo these"),
-            not_undone(receipt),
-        ),
-        (
-            said(
-                "Checkpoints don't cover these, so changes in them will stay",
-                "Checkpoints don't cover these, so changes in them stayed",
-            ),
-            not_covered(&receipt.not_tracked),
-        ),
-    ];
-    let mut rows = Vec::new();
-    for (heading, items) in parts {
-        if items.is_empty() {
-            continue;
-        }
-        if !rows.is_empty() {
-            rows.extend(vec![Vec::new(); ROWS_BETWEEN_PARTS]);
-        }
-        let style = Style::new().fg(theme.amber).add_modifier(Modifier::BOLD);
-        rows.extend(
-            wrap(heading, width)
-                .into_iter()
-                .map(|row| vec![Span::styled(row, style)]),
-        );
-        rows.push(Vec::new());
-        rows.extend(item_rows(&items, width, theme));
+    (deleted, put_back)
+}
+
+/// The jobs that ran while a path left alone changed, when that is why it is left alone.
+fn jobs_beside(left: &LeftAlonePath) -> Option<&[u32]> {
+    match &left.reason {
+        LeftAloneReason::ChangedBesideJobs { jobs } => Some(jobs),
+        _ => None,
     }
-    rows
+}
+
+/// The parts of the `left` paths that changed while background jobs ran, one for each group of
+/// jobs that ran together.
+fn changed_beside_jobs(left: &[&LeftAlonePath]) -> Vec<(String, Vec<Item>)> {
+    let mut parts: Vec<(String, Vec<Item>)> = Vec::new();
+    for left in left {
+        let jobs = job_numbers(jobs_beside(left).unwrap_or_default());
+        let heading = format!("Changed while {jobs} ran, so left alone");
+        let item = left_item(left);
+        match parts.iter_mut().find(|(known, _)| *known == heading) {
+            Some((_, items)) => items.push(item),
+            None => parts.push((heading, vec![item])),
+        }
+    }
+    parts
 }
 
 /// The rows of one part's items: the names below each other, and beside them what is said of
@@ -292,11 +361,6 @@ fn item_rows(items: &[Item], width: usize, theme: &Theme) -> Vec<Vec<Span<'stati
     rows
 }
 
-/// `text` made safe to draw. A line break in a name could pass for a row of Halter's own.
-fn in_one_row(text: &str) -> String {
-    plain(&text.replace('\n', "\\n"))
-}
-
 /// `place` in words that go on after "how it was".
 fn when(place: &str) -> String {
     match place {
@@ -311,6 +375,10 @@ fn left_item(left: &LeftAlonePath) -> Item {
         LeftAloneReason::CoverageChanged => "not every checkpoint covers it".to_owned(),
         LeftAloneReason::CutOff => {
             "it changed while a command was cut off, so the change may not be Halter's".to_owned()
+        }
+        LeftAloneReason::ChangedBesideJobs { jobs } => {
+            let job = if jobs.len() == 1 { "the job" } else { "a job" };
+            format!("{job}, you or another program changed it")
         }
         LeftAloneReason::OtherSession { session_id } => {
             format!("session {} changed it too", short_id(session_id))
@@ -431,6 +499,9 @@ fn commit_words(place: &RepositoryPlace) -> String {
 
 fn outside_item(action: &OutsideAction) -> Item {
     let mut facts = Vec::new();
+    if let Some(job) = action.job {
+        facts.push(format!("ran as job {job}"));
+    }
     if !action.hosts.is_empty() {
         facts.push(format!("reached {}", action.hosts.join(", ")));
     }
@@ -450,12 +521,21 @@ fn outside_item(action: &OutsideAction) -> Item {
     if action.cut_off {
         facts.push("was cut off, so it may have changed something outside the project".to_owned());
     }
-    let command = action.command.trim();
-    let command = match command.split_once('\n') {
+    Item::new(&folded(&action.command), facts.join("; "))
+}
+
+/// A background job that the rewind stops, by its number.
+fn stopped_item(stopped: &StoppedJob) -> Item {
+    Item::new(&format!("job {}", stopped.job), folded(&stopped.command))
+}
+
+/// The first line of a command, with a mark when there are more.
+fn folded(command: &str) -> String {
+    let command = command.trim();
+    match command.split_once('\n') {
         Some((first, _)) => format!("{first} {}", marks::FOLDED),
         None => command.to_owned(),
-    };
-    Item::new(&command, facts.join("; "))
+    }
 }
 
 /// A call to an MCP server, by the server's name and the tool's.
@@ -531,6 +611,7 @@ mod tests {
     #[test]
     fn a_rewind_is_summed_up_in_a_sentence_or_two() {
         let path = |path: &str| RestoredPath {
+            beside_jobs: Vec::new(),
             path: path.to_owned(),
             action: RestoreAction::Removed,
         };
@@ -548,7 +629,11 @@ mod tests {
         );
         for action in [RestoreAction::ContentsPutBack, RestoreAction::BroughtBack] {
             let path = "b".to_owned();
-            receipt.restored.push(RestoredPath { path, action });
+            receipt.restored.push(RestoredPath {
+                path,
+                action,
+                beside_jobs: Vec::new(),
+            });
         }
         assert_eq!(
             said(&receipt, both),
@@ -614,6 +699,7 @@ mod tests {
     #[test]
     fn a_preview_says_what_would_be_done_and_why_no_file_would_change() {
         let path = |path: &str, action| RestoredPath {
+            beside_jobs: Vec::new(),
             path: path.to_owned(),
             action,
         };
@@ -667,6 +753,86 @@ mod tests {
         assert_eq!(text(&off, 80), [] as [String; 0], "the summary says it");
     }
 
+    /// A receipt of a rewind that stopped two jobs, beside which files changed.
+    fn with_jobs() -> Receipt {
+        let stopped = |job, command: &str| StoppedJob {
+            job,
+            command: command.to_owned(),
+        };
+        let left = |path: &str, jobs: &[u32]| LeftAlonePath {
+            path: path.to_owned(),
+            reason: LeftAloneReason::ChangedBesideJobs {
+                jobs: jobs.to_vec(),
+            },
+        };
+        Receipt {
+            stopped_jobs: vec![stopped(1, "npm run dev"), stopped(3, "make \\\n  watch")],
+            restored: vec![RestoredPath {
+                path: "src/dates.py".to_owned(),
+                action: RestoreAction::ContentsPutBack,
+                beside_jobs: vec![1],
+            }],
+            left_alone: vec![
+                left("a.log", &[1]),
+                left("b.log", &[1, 3]),
+                left("c.log", &[1]),
+                LeftAlonePath {
+                    path: "mine".to_owned(),
+                    reason: LeftAloneReason::ChangedOutsideHalter,
+                },
+            ],
+            left_beside_jobs: 3,
+            ..empty()
+        }
+    }
+
+    #[test]
+    fn the_jobs_a_rewind_stops_come_first_and_the_files_beside_them_have_their_own_part() {
+        assert_eq!(
+            told(&with_jobs(), "before prompt 2", Tense::Future, 100),
+            [
+                "Halter will stop these background jobs",
+                "",
+                "   job 1   npm run dev",
+                "   job 3   make \\ …",
+                "",
+                "",
+                "Halter will restore these files",
+                "",
+                "   src/dates.py   to how it was before prompt 2; job 1 ran while it changed",
+                "",
+                "",
+                "Changed while job 1 ran, so left alone",
+                "",
+                "   a.log   the job, you or another program changed it",
+                "   c.log   the job, you or another program changed it",
+                "",
+                "",
+                "Changed while jobs 1 and 3 ran, so left alone",
+                "",
+                "   b.log   a job, you or another program changed it",
+                "",
+                "",
+                "Halter will leave these files alone",
+                "",
+                "   mine   you or another program changed it",
+            ]
+        );
+        assert_eq!(
+            text(&with_jobs(), 100)[0],
+            "Halter stopped these background jobs"
+        );
+    }
+
+    #[test]
+    fn the_sentence_about_a_rewind_ends_with_the_jobs_it_stopped() {
+        assert_eq!(
+            summary("before prompt 2", RewindKind::Conversation, &with_jobs()),
+            "Rewound the conversation to before prompt 2. The files stay as they are. Halter \
+             stopped jobs 1 and 3 first."
+        );
+    }
+
     #[test]
     fn a_receipt_with_nothing_in_it_has_no_rows() {
         assert_eq!(text(&empty(), 80), [] as [String; 0]);
@@ -696,6 +862,7 @@ mod tests {
         let receipt = Receipt {
             restored: restored
                 .map(|(path, action)| RestoredPath {
+                    beside_jobs: Vec::new(),
                     path: path.to_owned(),
                     action,
                 })
@@ -753,6 +920,7 @@ mod tests {
             outcome,
         };
         let action = |command: &str| OutsideAction {
+            job: None,
             call_seq: 4,
             command: command.to_owned(),
             hosts: Vec::new(),
@@ -764,7 +932,7 @@ mod tests {
         let receipt = Receipt {
             not_tracked: NotTracked {
                 ignored_folders: vec!["node_modules/".to_owned()],
-                changed_large_files: vec!["video\n.mp4".to_owned()],
+                changed_large_files: vec!["vid\u{202e}\n.mp4".to_owned()],
                 unreadable_files: vec!["secret".to_owned()],
                 nested_repositories: vec!["vendor/lib/".to_owned()],
                 outside_folders: vec!["/tmp/made-up".to_owned()],
@@ -808,11 +976,11 @@ mod tests {
                 "",
                 "Checkpoints don't cover these, so changes in them stayed",
                 "",
-                "   node_modules/   ignored by Git",
-                "   video\\n.mp4     over the size limit, and changed since",
-                "   secret          can't be read",
-                "   vendor/lib/     a Git repository of its own",
-                "   /tmp/made-up    outside the project",
+                "   node_modules/       ignored by Git",
+                "   vid\\u{202e}\\n.mp4   over the size limit, and changed since",
+                "   secret              can't be read",
+                "   vendor/lib/         a Git repository of its own",
+                "   /tmp/made-up        outside the project",
                 "   and 3 more",
             ]
         );

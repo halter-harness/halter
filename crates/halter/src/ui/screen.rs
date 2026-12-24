@@ -1776,7 +1776,9 @@ mod tests {
     use halter_core::notes::NoteAnswer;
     use halter_core::picked_file::{NotPicked, PickedFile};
     use halter_core::policy::PolicyChange;
-    use halter_core::receipt::{Receipt, RestoreAction, RestoredPath};
+    use halter_core::receipt::{
+        LeftAlonePath, LeftAloneReason, Receipt, RestoreAction, RestoredPath, StoppedJob,
+    };
     use halter_core::session::Event;
     use halter_core::sha256::sha256_hex;
     use halter_core::tool_word::ToolWord;
@@ -5582,6 +5584,77 @@ mod tests {
     }
 
     #[test]
+    fn the_rewind_page_names_the_jobs_it_stops_and_offers_the_files_beside_them() {
+        let mut state = choosing_a_rewind(&rewound_record());
+        let Some(Action::PreviewRewind(to)) = state.take_key(key(KeyCode::Enter)) else {
+            panic!("the send key asks what it would do");
+        };
+        let left = |path: &str, reason| LeftAlonePath {
+            path: path.to_owned(),
+            reason,
+        };
+        let receipt = Receipt {
+            stopped_jobs: vec![StoppedJob {
+                job: 2,
+                command: "npm run dev".to_owned(),
+            }],
+            restored: vec![RestoredPath {
+                path: "src/dates.py".to_owned(),
+                action: RestoreAction::ContentsPutBack,
+                beside_jobs: vec![2],
+            }],
+            left_alone: vec![
+                left(
+                    "dev.log",
+                    LeftAloneReason::ChangedBesideJobs { jobs: vec![2] },
+                ),
+                left("make.log", LeftAloneReason::CutOff),
+            ],
+            left_beside_jobs: 1,
+            network_known: true,
+            ..Receipt::default()
+        };
+        state.take_event(Event::RewindPreview {
+            to,
+            receipt: Box::new(receipt),
+        });
+        let usual = drawn(&mut state, 80, 24, "55:01.000");
+        assert_eq!(
+            rows_of(&usual, 7..13),
+            [
+                "",
+                "      Halter will stop these background jobs",
+                "",
+                "         job 2   npm run dev",
+                "",
+                "",
+            ]
+        );
+        assert_eq!(
+            rows_of(&usual, 20..22),
+            [
+                "      i also restore the files that changed while a command was cut off",
+                "      j also restore the files that changed while a job ran",
+            ]
+        );
+        let (width, height) = SMALLEST;
+        let smallest = drawn(&mut state, width, height, "55:02.000");
+        assert_eq!(
+            rows_of(&smallest, 3..11),
+            [
+                "      Rewind to before prompt 4",
+                "      Halter will stop these",
+                "      background jobs",
+                "      return rewind   f only files",
+                "      c only conversation   d diff",
+                "      i also the cut-off files",
+                "      j also the job files",
+                "",
+            ]
+        );
+    }
+
+    #[test]
     fn keys_get_a_row_each_where_they_take_a_sixth_of_the_window_at_most() {
         let rows = |keys: usize, height: u16| {
             let keys: Vec<KeyHint> = (0..keys).map(|_| KeyHint::new("k", "go")).collect();
@@ -5667,6 +5740,7 @@ mod tests {
             panic!("the send key asks what it would do");
         };
         let restored = |index| RestoredPath {
+            beside_jobs: Vec::new(),
             path: format!("file-{index}."),
             action: RestoreAction::Removed,
         };
