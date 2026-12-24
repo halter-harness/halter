@@ -2679,7 +2679,8 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
             | Ending::Signalled(_)
             | Ending::CouldNotStart(_)
             | Ending::Abandoned(_)
-            | Ending::ClosedFileOpened(_) => None,
+            | Ending::ClosedFileOpened(_)
+            | Ending::DiskFilled(_) => None,
         };
         if let Some(paused) = paused {
             on_a_new_line(&mut run.output);

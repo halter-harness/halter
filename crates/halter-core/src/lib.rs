@@ -30,6 +30,7 @@ mod cut_text;
 mod database_wipe;
 mod destructive_list;
 pub mod digest;
+pub mod disk_room;
 pub mod duration_words;
 pub mod event;
 pub mod extension_install;

@@ -1,0 +1,61 @@
+
+   ◆ halter   ~/code/dates  on branch main                                   model deepseek-flash
+
+
+      Choose a model
+
+      This session uses deepseek-flash, and so do new ones.
+
+                                                     Price per 1M tokens
+      Model              Runs on          Effort     Input     Output    Context   Last used
+
+   ❯  deepseek-flash     DeepSeek         ‹ high ›   $0.25     $1.25     1M        now
+      example-local      localhost:8080              unknown   unknown   100K      never
+      claude-example-5   Anthropic        max        $4.00     $20.00    200K      20 Dec 2026
+
+
+      Provider    Models   API key
+
+      Anthropic   1        ANTHROPIC_API_KEY
+      DeepSeek    3        saved by Halter
+
+
+      Or add another
+
+
+      return use this model, here and in new sessions   s use it in this session only
+      ← → change the reasoning effort   / search all models   w show what Halter looked at
+      e open profile.toml, where this is saved
+
+   esc close                                                 context ━━━━━━━━ 0.3%   cost $0.0041
+--- fills
+
+
+
+
+
+
+
+
+
+
+
+hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

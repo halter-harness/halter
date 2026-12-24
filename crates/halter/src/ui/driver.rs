@@ -52,6 +52,7 @@ use crate::halter_home::ProfilePlace;
 use crate::halter_home::home_folder;
 use crate::held_prompts::HeldPrompts;
 use crate::hook_scripts;
+use crate::hub_work::DownloadAsk;
 use crate::kept_model::keep_for_new_sessions;
 use crate::key_test::KeyTest;
 use crate::listed_hooks::{in_the_session, listed_hooks, set_with};
@@ -243,6 +244,7 @@ pub(crate) fn run_screen(
         }
         changed |= take_tested_key(state, facts, handover, clock.now());
         changed |= look_at_jobs(state, facts, &handover.sessions, clock.now());
+        changed |= take_hub_news(state, facts, handover, clock.now());
         let now = clock.now();
         let since_frame = last_frame.map_or(Duration::MAX, |then| since(then, now));
         let ticking = state.counting() && since_frame >= TICK;
@@ -439,6 +441,22 @@ fn do_with_models(
         ModelsAsk::TestKey(of, key) => {
             state.key_test = Some(KeyTest::start(&handover.runtime, of, key));
         }
+        ModelsAsk::Hub(ask) => {
+            let setting = facts.in_force.sandbox;
+            state.hub.ask(&handover.runtime, setting, ask);
+        }
+        ModelsAsk::Download(ask) => {
+            let begins = ask != DownloadAsk::Stop;
+            let setting = facts.in_force.sandbox;
+            match state.hub.download(&handover.runtime, setting, ask) {
+                Ok(()) if begins => state.download_began(),
+                Ok(()) => {
+                    state.set_loading(None);
+                    look_at_downloads_again(state);
+                }
+                Err(why) => state.tell_of_the_download(why),
+            }
+        }
         ModelsAsk::LookAgain => {
             let in_force = in_force_now(state, facts, handover);
             if model_came(&in_force, state) {
@@ -469,6 +487,38 @@ fn take_tested_key(state: &mut State, facts: &Facts, handover: &Handover, now: T
         state.note.get_or_insert(said);
     }
     true
+}
+
+/// Takes in what Hugging Face answered and how far the download is. Returns whether the screen
+/// changed.
+fn take_hub_news(state: &mut State, facts: &Facts, handover: &Handover, now: Timestamp) -> bool {
+    let answer = state.hub.answer(&handover.runtime);
+    let mut changed = answer.is_some();
+    if let Some(answer) = answer {
+        state.take_hub_answer(answer);
+    }
+    let loading = state.hub.loading(now);
+    changed |= state.set_loading(loading);
+    let Some(ended) = state.hub.ended(&handover.runtime) else {
+        return changed;
+    };
+    state.set_loading(None);
+    look_at_downloads_again(state);
+    if let Some(note) = state.download_ended(ended) {
+        find_models(state, facts, handover, now, None);
+        state.note.get_or_insert(note);
+    }
+    true
+}
+
+/// Shows on the page of models, when it is shown, which downloads there are now.
+fn look_at_downloads_again(state: &mut State) {
+    if let Some(page) = state.models_page()
+        && let Some(before) = page.downloads()
+        && let Some(now) = before.looked_at_again()
+    {
+        page.set_downloads(now);
+    }
 }
 
 /// Finds the models that the session can change to, and shows them or takes the one that `name`
@@ -1726,6 +1776,7 @@ mod tests {
 
     use halter_core::clock::SystemClock;
     use halter_core::extensions::{HookTime, SetHook};
+    use halter_core::model_list::ModelList;
     use halter_core::pins::Pin;
     use halter_core::policy::HookSettings;
     use halter_core::sandbox_setting::SandboxSetting;
@@ -1735,7 +1786,10 @@ mod tests {
     use super::*;
     use crate::hooks::ReadHook;
     use crate::listed_hooks::SessionHook;
+    use crate::model_choices::ModelChoices;
     use crate::model_choices::tests::made_up_choices;
+    use crate::open_models::DownloadsHere;
+    use crate::open_models::tests::{made_up_downloads, made_up_offer};
     use crate::stored_keys::MissingKey;
     use crate::ui::sample::changed_to;
     use crate::ui::sample::{job_started, prompt_started, reply, session_started, turn_started};
@@ -2036,6 +2090,33 @@ mod tests {
         assert!(matches!(switched, SwitchedHere::Told(_)), "{switched:?}");
         let docs = Addition::Server("docs".to_owned());
         assert_eq!(*state.joining(), [docs].into());
+    }
+
+    #[test]
+    fn the_page_of_models_shows_the_downloads_that_there_are_now() {
+        let name = format!("halter-downloads-now-{}", std::process::id());
+        let home = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        let mut state = State::new();
+        state.take_event(session_started());
+        look_at_downloads_again(&mut state);
+        let choices = ModelChoices {
+            downloads: Some(DownloadsHere {
+                home: home.clone(),
+                ..made_up_downloads()
+            }),
+            ..made_up_choices()
+        };
+        state.show_models(choices, None);
+        // As if a download had begun after the page was opened.
+        let begun = made_up_offer().to_get(&ModelList::default());
+        let mut list = ModelList::default();
+        list.unfinished.push(begun.clone());
+        std::fs::write(home.join("models.toml"), toml::to_string(&list).unwrap()).unwrap();
+        look_at_downloads_again(&mut state);
+        std::fs::remove_dir_all(&home).unwrap();
+        let page = state.models_page().unwrap();
+        assert_eq!(page.downloads().unwrap().unfinished, [(begun, 0)]);
     }
 
     #[test]
