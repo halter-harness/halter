@@ -1787,14 +1787,12 @@ impl<C: Clock + Clone + 'static, M: ModelClient> Session<C, M> {
                 let only_read = name == EXPLORE && in_doubt.cannot_write_workspace;
                 let has_before = in_doubt.workspace_before.is_some();
                 let after = self.checkpoint_late(&call_id, has_before).await?;
-                let mut text = format!(
-                    "{CUT_OFF_BY_A_STOP} {}",
-                    if name == VIEW || only_read {
-                        SAFE_TO_REPEAT
-                    } else {
-                        MAY_HAVE_BEEN_DONE
-                    }
-                );
+                let advice = if name == VIEW || only_read {
+                    SAFE_TO_REPEAT
+                } else {
+                    MAY_HAVE_BEEN_DONE
+                };
+                let mut text = format!("{CUT_OFF_BY_A_STOP} {advice}");
                 self.tell_of_cut_off_hooks(&call_id, &name, &mut text);
                 closed_late(finished(call_id, ToolStatus::Unknown, text), after)
             }
