@@ -62,7 +62,8 @@ pub(crate) const MOVED_REASON: &str = "{job} was paused for it and moved all the
 /// The line in the result of a command or a job for which Halter could not look who listens on the
 /// ports of the other jobs.
 pub(crate) const UNKNOWN_PORTS_LINE: &str = "Halter couldn't find out who listens on port {ports}, \
-    so what started here can't reach it. Try again.";
+    so what started here can't reach it. If it has to, stop it when it still runs and start it once \
+    more.";
 
 /// The line after [`PAUSED_LINE`] when something moved in a paused job too late to stop the command
 /// for it. `{job}` is filled in with that job.
@@ -348,7 +349,7 @@ mod tests {
         assert_eq!(
             unknown_ports_line(&[3000, 5173]),
             "Halter couldn't find out who listens on port 3000 and 5173, so what started here can't \
-             reach it. Try again."
+             reach it. If it has to, stop it when it still runs and start it once more."
         );
     }
 

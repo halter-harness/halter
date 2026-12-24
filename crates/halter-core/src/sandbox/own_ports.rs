@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::PoisonError;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ const LSOF: &str = "/usr/sbin/lsof";
 const NETSTAT: &str = "/usr/sbin/netstat";
 
 /// How long the two may take, and the program inside a sandbox to answer.
-const ANSWER_TIME: Duration = Duration::from_secs(5);
+const ANSWER_TIME: Duration = Duration::from_secs(4);
 
 /// The flag that gives the program inside the file number of the pipe with Halter's questions.
 const QUESTIONS_FD_FLAG: &str = "--member-questions-fd";
@@ -243,28 +243,36 @@ async fn listeners_on(ports: &[u16]) -> io::Result<BTreeMap<u16, Listeners>> {
     let mut lsof = Command::new(LSOF);
     lsof.args(["-nPwb", "-sTCP:LISTEN", "-Fpdn"])
         .arg(format!("-iTCP:{}", ports.join(",")));
-    // It fails when it finds none, and its output says the same.
-    let (listeners, _) = output_of(&mut lsof).await?;
-    Ok(read_listeners(&listeners))
+    let output = output_of(&mut lsof).await?;
+    // It ends with 1 also when one of the ports has no listener, and then it has no error to tell.
+    let found_what_there_is = output.status.code() == Some(1) && output.stderr.is_empty();
+    if !output.status.success() && !found_what_there_is {
+        return Err(failed(LSOF, &output));
+    }
+    Ok(read_listeners(&String::from_utf8_lossy(&output.stdout)))
 }
 
 /// How many sockets listen on each port, those of other users too.
 async fn listening_sockets() -> io::Result<BTreeMap<u16, usize>> {
     let mut netstat = Command::new(NETSTAT);
-    let (sockets, status) = output_of(netstat.args(["-anW", "-p", "tcp"])).await?;
-    if !status.success() {
-        return Err(io::Error::other(format!("{NETSTAT} failed: {status}")));
+    let output = output_of(netstat.args(["-anW", "-p", "tcp"])).await?;
+    if !output.status.success() {
+        return Err(failed(NETSTAT, &output));
     }
-    Ok(count_sockets(&sockets))
+    Ok(count_sockets(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// What `program` prints and how it ended. It gets no environment and no input, and is stopped when
+fn failed(program: &str, output: &Output) -> io::Error {
+    io::Error::other(format!("{program} failed: {}", output.status))
+}
+
+/// What `program` prints, and how it ended. It gets no environment and no input, and is stopped when
 /// nobody waits for it any more.
-async fn output_of(program: &mut Command) -> io::Result<(String, ExitStatus)> {
+async fn output_of(program: &mut Command) -> io::Result<Output> {
     program
         .env_clear()
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
     let child = {
@@ -272,9 +280,7 @@ async fn output_of(program: &mut Command) -> io::Result<(String, ExitStatus)> {
         let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
         program.spawn()?
     };
-    let output = child.wait_with_output().await?;
-    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
-    Ok((printed, output.status))
+    child.wait_with_output().await
 }
 
 /// Reads what `lsof` prints: a line with `p` and a process, and then for each of its sockets one with

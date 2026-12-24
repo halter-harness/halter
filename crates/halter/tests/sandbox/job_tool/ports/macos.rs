@@ -6,7 +6,7 @@ use nix::unistd::Pid;
 use super::*;
 
 /// How long Halter waits to hear who listens on a job's ports.
-const ANSWER_TIME: Duration = Duration::from_secs(5);
+const ANSWER_TIME: Duration = Duration::from_secs(4);
 
 #[tokio::test]
 async fn a_job_that_starts_later_reaches_the_port_and_a_command_can_not_take_it() {
@@ -117,7 +117,7 @@ async fn a_cancel_while_halter_looks_for_the_ports_starts_nothing() {
     let looked = &completed(&scratch)[1];
     let unknown = format!(
         "exit code 1\n(no output)\nHalter couldn't find out who listens on port {port}, so what \
-         started here can't reach it. Try again."
+         started here can't reach it. If it has to, stop it when it still runs and start it once more."
     );
     assert_eq!(*looked, unknown);
 }
