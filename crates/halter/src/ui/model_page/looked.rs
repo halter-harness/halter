@@ -23,7 +23,7 @@ const NAMES: usize = 13;
 pub(super) fn draw(looked: &Looked, page: &mut Drawn) {
     page.title("What Halter looked at");
     page.sentence(&format!(
-        "It looks each time you open /model. Nothing it finds leaves {}.",
+        "It looks at the first start and each time you open /model. Nothing it finds leaves {}.",
         looked.machine
     ));
     page.gap(1);
