@@ -652,7 +652,7 @@ mod tests {
         assert!(start.page.waits_for_the_hub());
         let answered = || {
             let answer = HubAnswer::Looked(Ok(Box::new(made_up_offer())));
-            HubWork::that_is_done(&runtime, Some(answer), Some(Ok(())))
+            HubWork::that_is_done(&runtime, Some(answer), Some(Ok(made_up_came())))
         };
         start.hub = answered();
         press(&mut start, &machine, &[KeyCode::Down]);
