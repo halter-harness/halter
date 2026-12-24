@@ -72,6 +72,25 @@ fn stored(store: &KeyStore, owner: &KeyOwner) -> Option<String> {
 }
 
 #[test]
+fn the_keys_stored_under_a_name_come_all_at_once_and_no_others() {
+    let scratch = Scratch::new();
+    let store = scratch.store();
+    assert!(store.named_keys().unwrap().is_empty());
+    let named = |name: &str| KeyOwner::Name(name.to_owned());
+    store.replace(&named("A_TOKEN"), KEY).unwrap();
+    store.replace(&named("B_TOKEN"), OTHER_KEY).unwrap();
+    store.replace(&at("https://api.example/v1"), KEY).unwrap();
+
+    let keys = store.named_keys().unwrap();
+
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|(name, key)| (name.as_str(), key.expose()))
+        .collect();
+    assert_eq!(keys, [("A_TOKEN", KEY), ("B_TOKEN", OTHER_KEY)]);
+}
+
+#[test]
 fn the_owners_with_a_key_are_told_from_those_without_one() {
     let scratch = Scratch::new();
     let store = scratch.store();
