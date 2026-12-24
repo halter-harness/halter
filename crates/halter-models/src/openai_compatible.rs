@@ -4,6 +4,7 @@ mod failure;
 mod reply;
 mod request;
 
+use std::path::Path;
 use std::pin::pin;
 
 use futures_util::StreamExt;
@@ -14,7 +15,9 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use self::request::HostHabits;
 pub use self::request::PicturePlace;
 use crate::api_key::ApiKey;
-use crate::client::{self, STALL_LIMIT, bearer, client_for, endpoint, transport_failure};
+use crate::client::{
+    self, STALL_LIMIT, bearer, client_for, endpoint, socket_client, transport_failure,
+};
 use crate::request_text::request_text;
 use crate::setup_error::SetupError;
 use crate::sse::EventStream;
@@ -62,6 +65,7 @@ impl OpenaiCompatibleModel {
                 PicturePlace::UserMessage
             },
             needs_reasoning: is_one_of(HOSTS_THAT_NEED_REASONING),
+            reports_reading: false,
         };
         Ok(Self {
             client: client_for(&url)?,
@@ -71,6 +75,19 @@ impl OpenaiCompatibleModel {
             authorization,
             // A server that takes no key gets none, so an empty one hides nothing.
             key_in_failures: ApiKey::new(api_key.unwrap_or_default()),
+        })
+    }
+
+    /// Sets up calls to `model` in the program that listens on the Unix socket `path`.
+    pub(crate) fn on_socket(model: &str, path: &Path) -> Result<Self, SetupError> {
+        let on_this_machine = OpenaiCompatibleModel::new(model, "http://localhost/v1", None)?;
+        Ok(Self {
+            client: socket_client(path)?,
+            habits: HostHabits {
+                reports_reading: true,
+                ..on_this_machine.habits
+            },
+            ..on_this_machine
         })
     }
 

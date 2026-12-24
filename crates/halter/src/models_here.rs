@@ -142,7 +142,7 @@ pub(crate) fn models_here(
 }
 
 /// What a screen calls this machine.
-const MACHINE: &str = if cfg!(target_os = "macos") {
+pub(crate) const MACHINE: &str = if cfg!(target_os = "macos") {
     "this Mac"
 } else {
     "this machine"

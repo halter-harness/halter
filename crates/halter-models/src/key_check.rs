@@ -153,7 +153,7 @@ pub async fn check_key(
         Provider::Anthropic => request
             .header("x-api-key", secret(key)?)
             .header("anthropic-version", API_VERSION),
-        Provider::OpenaiCompatible | Provider::OpenaiResponses => {
+        Provider::OpenaiCompatible | Provider::OpenaiResponses | Provider::Local => {
             request.header(AUTHORIZATION, bearer(key)?)
         }
     };
