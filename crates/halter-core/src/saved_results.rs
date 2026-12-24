@@ -7,6 +7,7 @@ use crate::event::{Entry, Line};
 use crate::past_calls::past_calls;
 use crate::tool::output_file::{OUTPUTS_FOLDER, OutputFolder, file_name};
 use crate::tool::shell::LEFT_OUT_PART_SAVED_LINE;
+use crate::user_words::drops_a_text;
 
 /// What is in the outputs folder of the turns that leave the model's view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,7 +21,7 @@ pub struct SavedResults {
 
 /// Saves the results of the calls that leave the model's view, which are those with a result after
 /// the line `after_seq` and up to `through_seq`, and each of the user's messages up to there that is
-/// longer than `most_characters`.
+/// longer than `most_characters` or came with the text of a file that has no copy.
 ///
 /// Each file is `<number>.txt`, with the text as the record holds it. The full output of a long
 /// command has its file already and keeps it. A call that never ran gets none, since the digest says
@@ -37,9 +38,11 @@ pub fn save_results(
     let mut saved = SavedResults::default();
     for line in path.iter().filter(|line| line.seq <= through_seq) {
         match &line.entry {
-            Entry::PromptStarted { text, .. } | Entry::UserMessage { text, .. } => {
+            Entry::PromptStarted { text, attached, .. }
+            | Entry::UserMessage { text, attached, .. } => {
                 let is_long = text.chars().count() > most_characters;
-                if is_long && is_saved(outputs, line.seq, text) {
+                let is_needed = is_long || drops_a_text(text, attached);
+                if is_needed && is_saved(outputs, line.seq, text) {
                     saved.messages.insert(line.seq);
                 }
             }

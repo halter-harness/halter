@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use halter_core::active_path::active_path;
+use halter_core::attached_files::{Attached, with_attached};
 use halter_core::digest::SavedResult;
 use halter_core::saved_results::{SavedResults, save_results};
 use halter_core::tool::output_file::{OutputFolder, OutputLimits};
@@ -225,4 +226,31 @@ fn saving_again_replaces_a_file_that_was_cut_off_and_takes_no_more_room() {
     assert_eq!(once.results, BTreeMap::from([(number, SavedResult::Whole)]));
     let text = format!("exit code 0\n{}", "x".repeat(50));
     assert_eq!(folder.files(), files(&[("2.txt", &text)]));
+}
+
+#[test]
+fn a_short_message_is_a_file_when_the_text_of_one_that_came_with_it_has_no_other() {
+    let folder = SessionFolder::new("attached");
+    let attached = |text: Option<&str>| {
+        let file = Attached {
+            name: "a.pdf".to_owned(),
+            uri: "file:///work/a.pdf".to_owned(),
+            text: text.map(str::to_owned),
+        };
+        with_attached("Fix [1].", &[file])
+    };
+    let copy = json!([{"path": "a.pdf", "bytes": 2, "sha256": "1", "kind": "pdf", "pages": 1,
+        "original": "outputs/attached-1.pdf"}]);
+    let mut record = Record::new();
+    let from_an_editor = record.prompt(&attached(Some("one line")));
+    record.prompt(&attached(None));
+    let copied = json!({"prompt": 1, "text": attached(Some("one line")), "attached": copy});
+    record.add("prompt_started", copied);
+    let path = active_path(&record.lines);
+    let saved = save_results(&folder.outputs(ROOM), &path, 0, 3, 1_000);
+    assert_eq!(saved.messages, BTreeSet::from([from_an_editor]));
+    assert_eq!(
+        folder.files(),
+        files(&[("1.txt", &attached(Some("one line")))])
+    );
 }
