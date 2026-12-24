@@ -75,7 +75,10 @@ pub(crate) struct Place {
 
 impl Place {
     pub(crate) fn new() -> Place {
-        let scratch = Scratch::new();
+        Place::in_scratch(Scratch::new())
+    }
+
+    pub(crate) fn in_scratch(scratch: Scratch) -> Place {
         for folder in [
             "work/.git/objects",
             "work/.git/refs",

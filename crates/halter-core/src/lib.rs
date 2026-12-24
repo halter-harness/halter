@@ -16,6 +16,7 @@ pub mod checkpoints;
 pub mod clearing;
 pub mod clock;
 mod command_walk;
+mod compacted_view;
 pub mod context;
 #[cfg(feature = "crash-points")]
 mod crash_point;
@@ -45,6 +46,7 @@ pub mod host_rule;
 mod http_delete;
 pub mod install_files;
 pub mod job_ending;
+pub mod jobs;
 pub mod key_address;
 pub mod key_store;
 pub mod limits;

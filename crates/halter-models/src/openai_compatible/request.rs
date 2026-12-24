@@ -216,7 +216,7 @@ fn tool_call(id: &str, name: &str, arguments: &str) -> Value {
 mod tests {
     use super::*;
     use crate::picture_data::made_up_picture;
-    use crate::turn_requests::{turn_requests, with_clears_of};
+    use crate::turn_requests::{compacted_request, turn_requests, with_clears_of};
     use halter_core::file_reader::request::PictureFormat;
     use halter_core::model::Effort;
 
@@ -609,5 +609,32 @@ mod tests {
             json!({"role": "assistant", "content": "Done."})
         );
         assert_eq!(from_blocks(true, Some(copy)), own);
+    }
+
+    #[test]
+    fn a_compaction_leaves_each_newer_reply_as_it_came_with_its_reasoning() {
+        let message = |id: &str| {
+            json!({"role": "assistant", "content": null, "reasoning_content": "Look first.",
+                "tool_calls": [{"id": id, "type": "function",
+                    "function": {"name": "shell", "arguments": "{}"}}]})
+        };
+        let reply = |id: &str| ProviderContent {
+            provider: Provider::OpenaiCompatible,
+            message: message(id),
+        };
+        let request = compacted_request(&reply("call_2"), &reply("call_3"));
+        let sent = written(&request.messages, IN_USER_MESSAGES);
+        let result =
+            |id: &str| json!({"role": "tool", "tool_call_id": id, "content": format!("of {id}")});
+        assert_eq!(
+            sent,
+            [
+                json!({"role": "user", "content": "Fix it.\n\nDigest 1.\n\nThe words."}),
+                message("call_2"),
+                result("call_2"),
+                message("call_3"),
+                result("call_3"),
+            ]
+        );
     }
 }
