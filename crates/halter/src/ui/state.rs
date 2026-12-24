@@ -70,7 +70,7 @@ use serde_json::Value;
 
 use self::arriving_files::Arriving;
 pub(crate) use self::arriving_files::Taken;
-use self::background_jobs::OpeningAgain;
+use self::background_jobs::{BesideJobs, OpeningAgain};
 pub(crate) use self::naming_files::SentFile;
 use self::naming_files::{Listed, is_the_same_message, sent_files};
 use crate::additions::Addition;
@@ -633,8 +633,8 @@ pub(crate) struct State {
     held: Option<HeldPrompts>,
     /// Whether the session is to open again for a key that came since it read its own.
     has_new_key: bool,
-    // Whether opening again may stop the jobs that run.
-    opening_again: OpeningAgain,
+    // Whether opening again may stop the jobs that run, and how long the machine slept beside them.
+    beside_jobs: BesideJobs,
     // The MCP servers that the user switched on or off on this screen. The record's line for one
     // can come later, since a rewind that is under way comes first.
     servers_switched: BTreeMap<String, bool>,
@@ -898,7 +898,7 @@ impl State {
             keeps_to_local: None,
             held: None,
             has_new_key: false,
-            opening_again: OpeningAgain::default(),
+            beside_jobs: BesideJobs::default(),
             servers_switched: BTreeMap::new(),
             servers_approved: BTreeSet::new(),
             hooks_switched: Vec::new(),
@@ -2404,7 +2404,7 @@ impl State {
             return format!("The key for {name} is saved.");
         }
         self.has_new_key = true;
-        self.opening_again = OpeningAgain::AsksFirst;
+        self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
         format!("The key for {name} is saved, and this session uses it from its next prompt on.")
     }
 
@@ -3309,7 +3309,7 @@ impl State {
     /// change.
     pub(crate) fn join(&mut self, addition: Addition, on: bool) -> bool {
         if on {
-            self.opening_again = OpeningAgain::AsksFirst;
+            self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
             self.joining.insert(addition)
         } else {
             self.joining.remove(&addition)
@@ -3356,7 +3356,7 @@ impl State {
     /// came after it looked.
     pub(crate) fn takes_new_key(&mut self) {
         self.has_new_key = true;
-        self.opening_again = OpeningAgain::AsksFirst;
+        self.beside_jobs.opening_again = OpeningAgain::AsksFirst;
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
     }
 
