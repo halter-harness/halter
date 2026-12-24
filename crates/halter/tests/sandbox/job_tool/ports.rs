@@ -359,6 +359,78 @@ async fn a_port_that_is_taken_is_refused_before_anything_starts() {
 }
 
 #[cfg(target_os = "linux")]
+const OLD_SERVER: &str = "\
+import os, socket, sys, threading
+address, port = sys.argv[1], int(sys.argv[2])
+kind = socket.AF_INET6 if ':' in address else socket.AF_INET
+server = socket.socket(kind)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind((address, port))
+server.listen(64)
+def answer(client):
+    with client:
+        got = b''.join(iter(lambda: client.recv(65536), b''))
+        client.sendall(b'page ' + got)
+if len(sys.argv) > 3:
+    for _ in range(int(sys.argv[3])):
+        answer(server.accept()[0])
+    os._exit(0)
+while True:
+    threading.Thread(target=answer, args=server.accept()[:1]).start()
+";
+
+fn old_ask(port: u16) -> String {
+    format!(
+        "python3 -c \"import socket, sys; c = socket.create_connection(('localhost', {port})); \
+         c.sendall(b'hi'); c.shutdown(1); print(c.makefile().read())\" 2>/dev/null"
+    )
+}
+
+#[tokio::test]
+async fn zz_old() {
+    let scratch = scratch();
+    let port = port();
+    let asks = format!(
+        "until {} > got; do :; done; echo up; exec sleep 1000",
+        old_ask(port)
+    );
+    let own_server = format!("python3 serve.py 127.0.0.1 {port} 2>&1 | tail -n 1");
+    let replies = vec![
+        start_job(&format!("echo up; {asks}")),
+        start_serving(&serve("127.0.0.1", port), &[port]),
+        wait_until(1, "up\n"),
+        shell(&format!("cat got; {own_server}")),
+        done(),
+        // It is asked about the job that has no port.
+        done(),
+    ];
+    fs::write(scratch.0.join("work/serve.py"), OLD_SERVER).unwrap();
+    let begun = std::time::Instant::now();
+    let mut open = Open::new(&scratch, replies);
+    open.ask("do it").await;
+    let file = open.output_file(1);
+    let started = tokio::time::timeout(Duration::from_secs(20), async {
+        until_up(&file).await;
+        println!("up {:?}", begun.elapsed());
+        open.clock.advance_through_sleep(FIRST_LOOK).await;
+        println!("advanced {:?}", begun.elapsed());
+    }).await;
+    let mut ended = false;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(6), open.session.events.recv()).await;
+        let Ok(event) = event else { break };
+        let shown = format!("{:?}", event.unwrap());
+        println!("EV {:?} {}", begun.elapsed(), shown.chars().skip(0).take(330).collect::<String>());
+        if shown.contains("PromptEnded") { ended = true; break; }
+    }
+    if started.is_err() || !ended {
+        let shown = std::process::Command::new("sh").arg("-c").arg(format!("ps axfo pid,ppid,etimes,stat,wchan:20,args | grep -v kworker | tail -n 60 | cut -c1-200; tail -c 600 {}; echo; cat {}/work/got", file.display(), scratch.0.display())).output().unwrap();
+        println!("{}", String::from_utf8_lossy(&shown.stdout));
+        panic!("hung after {:?}", begun.elapsed());
+    }
+    open.close().await;
+}
+
 #[tokio::test]
 async fn another_job_reaches_the_port_and_a_command_can_not_take_it() {
     let scratch = scratch();
