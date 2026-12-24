@@ -15,7 +15,7 @@ mod home_folder;
 pub(crate) mod kept_output;
 pub(crate) mod model_sandbox;
 mod process_filter;
-mod program_run;
+pub(crate) mod program_run;
 pub(crate) mod reader_sandbox;
 pub mod running_program;
 pub mod seatbelt;

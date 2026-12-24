@@ -189,10 +189,12 @@ async fn a_model_program_does_not_learn_which_machine_this_is() {
     let run = run.with_arguments(asks.map(OsString::from));
     let mut process = start(&scratch, &run).await.unwrap();
     let words = within_3_seconds(process.ended(&clock())).await;
-    assert!(words.contains("\"manufacturer\""), "{words}");
+    // A failure shows neither text, since they may hold what names this machine.
+    let is_told = words.contains("\"manufacturer\"");
+    assert!(is_told, "the program learns nothing of the machine");
     for name in ["IOPlatformSerialNumber", "IOPlatformUUID"] {
-        assert!(plain.contains(name), "{plain}");
-        assert!(!words.contains(name));
+        assert!(plain.contains(name), "{name} is not there outside");
+        assert!(!words.contains(name), "{name} is told inside");
     }
 }
 
