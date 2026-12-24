@@ -232,7 +232,7 @@ impl ReplacedBy {
             ReplacedBy::NewSession => "Halter is starting a new session.",
             ReplacedBy::EarlierSession => "Halter is opening that session.",
             ReplacedBy::ThisOneWithMore => "Halter is giving this session what you turned on.",
-            ReplacedBy::ThisOneWithItsKey => "Halter is opening this session with its new key.",
+            ReplacedBy::ThisOneWithItsKey => "Halter is opening this session again.",
             ReplacedBy::ThisOneWithAnotherModel => "Halter is changing the model.",
         }
     }
@@ -2811,8 +2811,8 @@ impl State {
         self.held = held;
     }
 
-    /// Has the session open again once nothing runs, since a key for its model came after it read
-    /// its own.
+    /// Has the session open again once nothing runs, since its model's key or the model itself
+    /// came after it looked.
     pub(crate) fn takes_new_key(&mut self) {
         self.has_new_key = true;
         self.note = Some(ReplacedBy::ThisOneWithItsKey.under_way().to_owned());
@@ -2929,7 +2929,7 @@ impl State {
                 self.joining.clear();
                 "This session goes on without what you turned on in /settings"
             }
-            Some(ReplacedBy::ThisOneWithItsKey) => "This session could not get its new key",
+            Some(ReplacedBy::ThisOneWithItsKey) => "This session still can't go on",
             Some(ReplacedBy::ThisOneWithAnotherModel) => "This session keeps its model",
         };
         self.note = None;

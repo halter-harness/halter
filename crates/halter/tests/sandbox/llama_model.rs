@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use halter_core::clock::ManualClock;
+use halter_core::file_lock::FileLock;
 use halter_core::model::{
     Block, DeltaSink, Message, ModelClient, ModelFailure, ModelProgress, ModelRequest,
 };
@@ -316,6 +317,38 @@ async fn one_session_at_a_time_runs_a_model() {
     assert_eq!(ask(&other, &clock, &scratch).await, told);
     drop(model);
     ask(&other, &clock, &scratch).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_start_goes_on_when_its_call_is_dropped() {
+    let scratch = Scratch::new();
+    let clock = clock();
+    let setup = set_up(&scratch, "serve");
+    // Without the program its start waits for this lock, as while another session downloads it.
+    let programs = home(&scratch).join("llama.cpp");
+    let program = ProgramSource::program_in(&programs);
+    let elsewhere = scratch.path("outside/llama-server");
+    fs::rename(&program, &elsewhere).unwrap();
+    let download = FileLock::try_take(&programs.join("lock")).unwrap().unwrap();
+    let model = LlamaModel::new(setup.clone(), clock.clone());
+    let (deltas, _text) = DeltaSink::channel();
+    let request = request();
+    let begins = async {
+        tokio::select! {
+            _ = model.call(&request, &deltas) => panic!("there is no program yet"),
+            () = clock.advance_through_sleep(Duration::from_secs(1)) => {}
+        }
+    };
+    within_3_seconds(begins).await;
+
+    let other = LlamaModel::new(setup, clock.clone());
+    let told = stopped("session made-up-session runs a model, and one runs at a time");
+    assert_eq!(ask(&other, &clock, &scratch).await, told);
+    fs::rename(&elsewhere, &program).unwrap();
+    drop(download);
+    let looks_again = clock.advance_through_sleep(Duration::from_secs(1));
+    let (reply, ()) = tokio::join!(ask(&model, &clock, &scratch), looks_again);
+    assert_eq!(reply.unwrap(), "example-8b 65536 none");
 }
 
 #[tokio::test]

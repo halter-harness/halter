@@ -3,9 +3,10 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
+use std::mem;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use halter_core::clock::Clock;
@@ -18,6 +19,7 @@ use halter_core::model_process::{ModelProcess, ModelRun};
 use halter_core::sandbox::session_sandbox::SandboxProgram;
 use reqwest::StatusCode;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::client::socket_client;
 use crate::file_check::still_the_same;
@@ -57,11 +59,97 @@ pub struct LlamaSetup {
     pub session: String,
 }
 
+impl LlamaSetup {
+    /// The folder with llama.cpp and all that belongs to it.
+    fn programs(&self) -> PathBuf {
+        self.home.join("llama.cpp")
+    }
+
+    /// The one folder the program may write to. It holds nothing else: each start empties it.
+    fn folder(&self) -> PathBuf {
+        self.programs().join("run")
+    }
+
+    /// Checks that the model's files are still the same, and notes their dates when they have others
+    /// now.
+    async fn check_files(&self, clock: &impl Clock) -> Result<(), ModelFailure> {
+        let known = &self.model;
+        let files = still_the_same(&known.files).await.map_err(stopped)?;
+        if files != known.files {
+            let now = LocalModel {
+                files,
+                ..known.clone()
+            };
+            // Safe to drop: with the old dates the next start only reads the files again.
+            let _ = ModelList::add_local_model(&self.home, now, clock).await;
+        }
+        Ok(())
+    }
+
+    /// Starts the program in an empty folder of its own, once no other session runs a model.
+    async fn start(&self, clock: &impl Clock) -> Result<Running, ModelFailure> {
+        let folder = &self.folder();
+        let failed = |error: io::Error| stopped(error.to_string());
+        let holder = folder.with_added_extension("session");
+        if let Some(parent) = folder.parent() {
+            make_folder(parent).map_err(failed)?;
+        }
+        let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
+        let Some(lock) = lock else {
+            // It can be missing for the moment before its session has written it.
+            let session = fs::read_to_string(holder).unwrap_or_default();
+            return Err(stopped(format!(
+                "session {session} runs a model, and one runs at a time"
+            )));
+        };
+        fs::write(&holder, &self.session).map_err(failed)?;
+        self.check_files(clock).await?;
+        let program = self.program.get(&self.programs(), clock).await;
+        let program = program.map_err(|error| stopped(format!("no llama.cpp: {error}")))?;
+        // What an earlier run left there, its socket included.
+        empty(folder).map_err(failed)?;
+        let run = self.run(&program).map_err(failed)?;
+        let model = OpenaiCompatibleModel::on_socket(&self.model.id, &run.socket())
+            .map_err(|error| stopped(error.to_string()))?;
+        // The list of models is there, and it is nothing the program may read.
+        let outside = ModelList::file_in(&self.home);
+        let process = ModelProcess::start(&self.sandbox, &run, &outside, clock).await;
+        Ok(Running {
+            process: process.map_err(|error| stopped(error.to_string()))?,
+            model,
+            is_ready: false,
+            _lock: lock,
+        })
+    }
+
+    /// The program with its arguments. Everything that would reach out of its sandbox or serve
+    /// somebody else is off.
+    fn run(&self, program: &Path) -> io::Result<ModelRun> {
+        let files: Vec<PathBuf> = self.model.files.iter().map(|it| it.path.clone()).collect();
+        let run = ModelRun::new(program, &files, &self.folder())?;
+        let first = run.first_file().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut arguments: Vec<OsString> = vec!["-m".into(), first.into()];
+        arguments.extend(["--host".into(), run.socket().into()]);
+        arguments.extend(["--alias".into(), OsString::from(&self.model.id)]);
+        arguments.extend(["-c".into(), self.window_tokens.to_string().into()]);
+        // One conversation gets the whole window.
+        arguments
+            .extend(["--parallel", "1", "--offline", "--no-ui", "--no-slots"].map(OsString::from));
+        if let Some(template) = &self.template {
+            let path = run.folder().join("template.jinja");
+            fs::write(&path, template)?;
+            arguments.extend(["--chat-template-file".into(), path.into()]);
+        }
+        Ok(run.with_arguments(arguments))
+    }
+}
+
 /// A model that runs on this machine.
 ///
 /// The first call gets the program when it isn't there, checks that the files are still the ones in
 /// `LlamaSetup`, starts the program and waits until it has read the model. It then runs until
-/// this value is dropped, and ends with Halter however Halter ends. Calls take turns.
+/// this value is dropped, and ends with Halter however Halter ends. Calls take turns. A call that is
+/// dropped before the program has started leaves that going on, so the next one waits for the rest.
 ///
 /// When the program ends during a call, the call fails with `ConnectionLost`, and the next one
 /// starts it again. When it ends once more before it gave a whole reply, the call fails with
@@ -69,7 +157,7 @@ pub struct LlamaSetup {
 /// or another session runs a model.
 #[derive(Debug)]
 pub struct LlamaModel<C> {
-    setup: LlamaSetup,
+    setup: Arc<LlamaSetup>,
     clock: C,
     /// One permit, for the call whose turn it is.
     turns: Semaphore,
@@ -80,6 +168,9 @@ pub struct LlamaModel<C> {
 #[derive(Debug, Default)]
 struct State {
     running: Option<Running>,
+    /// The start of the program while it goes on. It is one task at most, and ends when this is
+    /// dropped.
+    starting: JoinSet<Result<Running, ModelFailure>>,
     /// How often the program ended since its last whole reply.
     crashes: u32,
 }
@@ -95,11 +186,11 @@ struct Running {
     _lock: FileLock,
 }
 
-impl<C: Clock> LlamaModel<C> {
+impl<C: Clock + Clone + 'static> LlamaModel<C> {
     /// Sets up the model. Nothing is started yet.
     pub fn new(setup: LlamaSetup, clock: C) -> LlamaModel<C> {
         LlamaModel {
-            setup,
+            setup: Arc::new(setup),
             clock,
             turns: Semaphore::new(1),
             state: Mutex::default(),
@@ -109,11 +200,6 @@ impl<C: Clock> LlamaModel<C> {
     /// The checksum of the model's first file, which tells it from any other.
     pub fn file_sha256(&self) -> Option<&str> {
         self.setup.model.file_sha256()
-    }
-
-    /// Takes the program out of the state for the call whose turn it is.
-    fn take_running(&self) -> Option<Running> {
-        self.with_state(|state| state.running.take())
     }
 
     fn with_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
@@ -131,7 +217,7 @@ impl<C: Clock> LlamaModel<C> {
             deltas.report_progress(ModelProgress::Loading);
         }
         if held.running.is_none() {
-            held.running = Some(self.start().await?);
+            held.running = Some(self.started(&mut held.starting).await?);
         }
         let running = held.running.as_mut().expect("it was started above");
         let answered = {
@@ -175,6 +261,22 @@ impl<C: Clock> LlamaModel<C> {
         }
     }
 
+    /// Waits for the start of the program in `starting`, which begins now when it hasn't yet.
+    async fn started(
+        &self,
+        starting: &mut JoinSet<Result<Running, ModelFailure>>,
+    ) -> Result<Running, ModelFailure> {
+        if starting.is_empty() {
+            let (setup, clock) = (Arc::clone(&self.setup), self.clock.clone());
+            starting.spawn(async move { setup.start(&clock).await });
+        }
+        match starting.join_next().await {
+            Some(Ok(started)) => started,
+            // It ends early only with the runtime, or by a panic, which is reported already.
+            Some(Err(_)) | None => Err(stopped("its start was cut off".to_owned())),
+        }
+    }
+
     /// Why the connection dropped: the last words of a program that has ended, or a lost
     /// connection to one that still runs.
     async fn ended_soon(
@@ -206,93 +308,9 @@ impl<C: Clock> LlamaModel<C> {
         })
     }
 
-    /// The folder with llama.cpp and all that belongs to it.
-    fn programs(&self) -> PathBuf {
-        self.setup.home.join("llama.cpp")
-    }
-
-    /// The one folder the program may write to. It holds nothing else: each start empties it.
-    fn folder(&self) -> PathBuf {
-        self.programs().join("run")
-    }
-
-    /// Checks that the model's files are still the same, and notes their dates when they have others
-    /// now.
-    async fn check_files(&self) -> Result<(), ModelFailure> {
-        let known = &self.setup.model;
-        let files = still_the_same(&known.files).await.map_err(stopped)?;
-        if files != known.files {
-            let now = LocalModel {
-                files,
-                ..known.clone()
-            };
-            // Safe to drop: with the old dates the next start only reads the files again.
-            let _ = ModelList::add_local_model(&self.setup.home, now, &self.clock).await;
-        }
-        Ok(())
-    }
-
-    /// Starts the program in an empty folder of its own, once no other session runs a model.
-    async fn start(&self) -> Result<Running, ModelFailure> {
-        let folder = &self.folder();
-        let failed = |error: io::Error| stopped(error.to_string());
-        let holder = folder.with_added_extension("session");
-        if let Some(parent) = folder.parent() {
-            make_folder(parent).map_err(failed)?;
-        }
-        let lock = FileLock::try_take(&folder.with_added_extension("lock")).map_err(failed)?;
-        let Some(lock) = lock else {
-            // It can be missing for the moment before its session has written it.
-            let session = fs::read_to_string(holder).unwrap_or_default();
-            return Err(stopped(format!(
-                "session {session} runs a model, and one runs at a time"
-            )));
-        };
-        fs::write(&holder, &self.setup.session).map_err(failed)?;
-        self.check_files().await?;
-        let program = self.setup.program.get(&self.programs(), &self.clock).await;
-        let program = program.map_err(|error| stopped(format!("no llama.cpp: {error}")))?;
-        // What an earlier run left there, its socket included.
-        empty(folder).map_err(failed)?;
-        let run = self.run(&program).map_err(failed)?;
-        let model = OpenaiCompatibleModel::on_socket(&self.setup.model.id, &run.socket())
-            .map_err(|error| stopped(error.to_string()))?;
-        // The list of models is there, and it is nothing the program may read.
-        let outside = ModelList::file_in(&self.setup.home);
-        let process = ModelProcess::start(&self.setup.sandbox, &run, &outside, &self.clock).await;
-        Ok(Running {
-            process: process.map_err(|error| stopped(error.to_string()))?,
-            model,
-            is_ready: false,
-            _lock: lock,
-        })
-    }
-
-    /// The program with its arguments. Everything that would reach out of its sandbox or serve
-    /// somebody else is off.
-    fn run(&self, program: &Path) -> io::Result<ModelRun> {
-        let setup = &self.setup;
-        let files: Vec<PathBuf> = setup.model.files.iter().map(|it| it.path.clone()).collect();
-        let run = ModelRun::new(program, &files, &self.folder())?;
-        let first = run.first_file().ok_or(io::ErrorKind::InvalidInput)?;
-        let mut arguments: Vec<OsString> = vec!["-m".into(), first.into()];
-        arguments.extend(["--host".into(), run.socket().into()]);
-        arguments.extend(["--alias".into(), OsString::from(&setup.model.id)]);
-        arguments.extend(["-c".into(), setup.window_tokens.to_string().into()]);
-        // One conversation gets the whole window.
-        arguments
-            .extend(["--parallel", "1", "--offline", "--no-ui", "--no-slots"].map(OsString::from));
-        if let Some(template) = &setup.template {
-            let path = run.folder().join("template.jinja");
-            fs::write(&path, template)?;
-            arguments.extend(["--chat-template-file".into(), path.into()]);
-        }
-        Ok(run.with_arguments(arguments))
-    }
-
     /// Waits until the program says that it has read its model.
     async fn wait_until_ready(&self) -> Result<(), ModelFailure> {
-        let socket = self.folder().join(ModelRun::SOCKET);
+        let socket = self.setup.folder().join(ModelRun::SOCKET);
         let client = socket_client(&socket).map_err(|error| stopped(error.to_string()))?;
         let ready = async {
             loop {
@@ -313,31 +331,36 @@ impl<C: Clock> LlamaModel<C> {
     }
 }
 
-impl<C: Clock> ModelClient for LlamaModel<C> {
+impl<C: Clock + Clone + 'static> ModelClient for LlamaModel<C> {
     async fn call(
         &self,
         request: &ModelRequest,
         deltas: &DeltaSink,
     ) -> Result<ModelReply, ModelFailure> {
         let _turn = self.turns.acquire().await;
-        let mut held = Held {
+        let mut held = self.with_state(|state| Held {
             of: self,
-            running: self.take_running(),
-        };
+            running: state.running.take(),
+            starting: mem::take(&mut state.starting),
+        });
         self.call_in(&mut held, request, deltas).await
     }
 }
 
 /// The program while a call uses it. It goes back when the call ends or is dropped.
-struct Held<'a, C: Clock> {
+struct Held<'a, C: Clock + Clone + 'static> {
     of: &'a LlamaModel<C>,
     running: Option<Running>,
+    starting: JoinSet<Result<Running, ModelFailure>>,
 }
 
-impl<C: Clock> Drop for Held<'_, C> {
+impl<C: Clock + Clone + 'static> Drop for Held<'_, C> {
     fn drop(&mut self) {
-        let running = self.running.take();
-        self.of.with_state(|state| state.running = running);
+        let (running, starting) = (self.running.take(), mem::take(&mut self.starting));
+        self.of.with_state(|state| {
+            state.running = running;
+            state.starting = starting;
+        });
     }
 }
 

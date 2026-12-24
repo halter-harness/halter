@@ -1230,7 +1230,7 @@ async fn started_again(
         let (additions, model_from, says) = match anew {
             Anew::WithMore(additions) => (additions, model_from, Vec::new()),
             Anew::WithItsKey => {
-                let says = vec!["This session has its new key now.".to_owned()];
+                let says = vec!["This session can go on now.".to_owned()];
                 (BTreeSet::new(), model_from, says)
             }
             Anew::OnAnotherModel(other) => {

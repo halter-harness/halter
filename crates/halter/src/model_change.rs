@@ -1,5 +1,6 @@
 //! Changes the model of a session, which is closed and opened again for it.
 
+use halter_core::model::Provider;
 use std::path::Path;
 
 use halter_core::changed_profile::ChangedProfile;
@@ -17,6 +18,7 @@ use crate::adapter::{Adapter, ForSession};
 use crate::additions::on_trial;
 use crate::credentials::Credentials;
 use crate::exit::Outcome;
+use crate::local_run::fill_local;
 use crate::model_catalog::{Wanted, fill_from, provider_to_ask};
 use crate::model_choices::is_one_model;
 use crate::only_local::check_is_local;
@@ -130,6 +132,9 @@ fn filled(to: &Profile, manifest: &Manifest, now: Timestamp) -> ChangedProfile {
         settings.model.effort = to.model.effort;
         return ChangedProfile::new(settings, manifest.profile_defaults.clone());
     }
+    if settings.model.provider == Provider::Local {
+        fill_local(&mut settings);
+    }
     let wanted = Wanted::in_a_session(recorded_sandbox(manifest));
     let defaults = provider_to_ask(&settings, wanted).and_then(|provider| {
         let list = price_list::newest_in_home(provider, now);
@@ -225,6 +230,21 @@ mod tests {
             words_on_the_same_model(&change, &manifest.profile.model),
             None
         );
+    }
+
+    #[test]
+    fn a_change_to_a_model_that_halter_runs_costs_nothing_and_keeps_a_cap() {
+        let manifest = manifest();
+        let text = format!(
+            "schema_version = 1\n[model]\nprovider = \"local\"\nid = \"example-8b\"\n\
+             file_sha256 = \"{}\"\nwindow_tokens = 65536\n",
+            "a".repeat(64)
+        );
+        let to = Profile::from_toml(&text).unwrap();
+        let change = filled(&to, &manifest, at_noon()).settings;
+        assert_eq!(why_not(&change, &manifest, true), None);
+        assert_eq!(change.price_usd_per_million_tokens.unwrap().output, 0.0);
+        assert_eq!(change.model.reads_pictures, Some(false));
     }
 
     #[test]

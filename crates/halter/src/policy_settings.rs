@@ -1,6 +1,7 @@
 //! The settings page's side of the user's policy file: reading it, and changing one setting in it.
 
-use crate::adapter::ForSession;
+use crate::adapter::{Adapter, ForSession};
+use halter_core::profile::Profile;
 use std::path::{Path, PathBuf};
 
 use halter_core::clock::Clock;
@@ -116,7 +117,8 @@ impl PolicySettings {
         })
     }
 
-    /// Fails with the reason when `who` can't answer in a session that goes by `policy`.
+    /// Fails with the reason when `who` can't answer in a session that goes by `policy`, or not
+    /// beside the model that new sessions start with.
     fn check_reviewer(
         &self,
         who: WhenAsked,
@@ -125,9 +127,21 @@ impl PolicySettings {
     ) -> Result<(), String> {
         let today = utc_day(clock.now());
         let session = ForSession::of("of the settings page", self.sandbox);
+        let beside_the_model = |mut reviewer| match self.model_of_new_sessions(&session) {
+            Some(model) => model.share_with(&mut reviewer),
+            None => Ok(()),
+        };
         reviewer(who, policy, Fallback::Person, &today, &session, built_in)
-            .map(|_| ())
+            .and_then(beside_the_model)
             .map_err(|outcome| outcome.status_and_last_line().1)
+    }
+
+    /// The model that the user's profile gives new sessions, or none when it can't be set up. Those
+    /// then say why themselves.
+    fn model_of_new_sessions(&self, session: &ForSession<'_>) -> Option<Adapter> {
+        let text = std::fs::read_to_string(self.file.with_file_name("profile.toml")).ok()?;
+        let profile = Profile::from_toml(&text).ok()?;
+        Adapter::new(&profile.model, session).ok()
     }
 
     /// The file that the policy file leads to, when it is a link, with the home folder written

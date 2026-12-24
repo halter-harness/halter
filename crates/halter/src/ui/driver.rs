@@ -1,6 +1,8 @@
 //! The UI's own thread: takes the session's events and the keys pressed, passes on what the keys
 //! ask for, and redraws when something changed.
 
+use crate::adapter::{Adapter, ForSession};
+use crate::stored_keys::stored_keys;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -64,7 +66,6 @@ use crate::server_setup::{Added, Found, NewServer, ProgramFolders, find};
 use crate::session_hooks::pinned_key;
 use crate::skill_page::skill_page;
 use crate::skills_here::SkillsHere;
-use crate::stored_keys::{key_for, stored_keys};
 use crate::ui::ansi_text::ansi_text;
 use crate::ui::clipboard::Clipboard;
 use crate::ui::file_differences::difference_lines;
@@ -420,7 +421,7 @@ fn do_with_models(
         }
         ModelsAsk::LookAgain => {
             let in_force = in_force_now(state, facts, handover);
-            if key_came(&in_force, state) {
+            if model_came(&in_force, state) {
                 state.takes_new_key();
                 return Ok(None);
             }
@@ -465,7 +466,7 @@ fn find_models(
         return;
     }
     let in_force = in_force_now(state, facts, handover);
-    if key_came(&in_force, state) {
+    if model_came(&in_force, state) {
         state.takes_new_key();
     } else {
         // What held it back can have been that its first line was not here yet.
@@ -1440,12 +1441,14 @@ fn why_this_one_waits(
     }
 }
 
-/// Whether the key that the session had to open without is there by now, as when another Halter
-/// saved it.
-fn key_came(in_force: &InForce, state: &State) -> bool {
-    matches!(in_force.missing, Some(HeldPrompts::NoKey(_)))
-        && profile_now(state.lines())
-            .is_some_and(|now| key_for(&now.model, stored_keys(in_force.sandbox).as_ref()).is_ok())
+/// Whether the key or the local model that the session had to open without is there by now, as when
+/// another Halter saved the key.
+fn model_came(in_force: &InForce, state: &State) -> bool {
+    in_force.missing.is_some()
+        && profile_now(state.lines()).is_some_and(|now| {
+            let session = ForSession::of("of the look for its model", in_force.sandbox);
+            Adapter::new(&now.model, &session).is_ok()
+        })
 }
 
 /// Keeps the open session to models that run on this machine, or no longer. Its web search goes off
@@ -2131,10 +2134,10 @@ mod tests {
         let mut session = in_force();
         session.sandbox = SandboxSetting::Outside;
         // Every process of a test has this one.
-        assert!(!key_came(&session, &state("PATH")));
+        assert!(!model_came(&session, &state("PATH")));
         session.missing = Some(missing_key(true));
-        assert!(key_came(&session, &state("PATH")));
-        assert!(!key_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
-        assert!(!key_came(&session, &State::new()));
+        assert!(model_came(&session, &state("PATH")));
+        assert!(!model_came(&session, &state("HALTER_TEST_KEY_NOBODY_SETS")));
+        assert!(!model_came(&session, &State::new()));
     }
 }

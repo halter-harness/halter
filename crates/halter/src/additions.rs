@@ -2,6 +2,7 @@
 //! or an MCP server.
 
 use crate::adapter::{Adapter, ForSession};
+use halter_core::changed_profile::profile_now;
 use halter_core::reviewer::Reviewer;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -85,8 +86,14 @@ pub(crate) fn check(
         granted,
         &credentials,
         when_asked,
-        |policy, sandbox, _reviewer| {
+        |policy, sandbox, reviewer| {
             let person = &PersonAt::Terminal;
+            if let Some(now) = profile_now(&lines) {
+                let session = ForSession::of(session_id, setting_of(sandbox));
+                Adapter::for_a_person(&now.model, &session, person)
+                    .map_err(Outcome::CannotRun)?
+                    .share_with(reviewer)?;
+            }
             added(
                 additions,
                 policy,

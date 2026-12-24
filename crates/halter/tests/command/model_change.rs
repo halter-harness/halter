@@ -471,9 +471,7 @@ fn a_session_whose_key_is_gone_goes_on_once_the_key_is_stored() {
     halter.written.wait_for_a_row("The dates are fixed.");
     store_a_key_for(&server.base_url, &scratch);
     halter.press("look again\r");
-    halter
-        .written
-        .wait_for_a_row("This session has its new key now.");
+    halter.written.wait_for_a_row("This session can go on now.");
     halter.press("\r");
     let ended = || scratch.record().matches("prompt_ended").count();
     halter
@@ -505,9 +503,7 @@ fn a_new_session_without_a_key_goes_on_once_the_key_is_stored() {
     halter.written.wait_for_a_row("Type what you want done");
     store_a_key_for(&server.base_url, &scratch);
     halter.press("fix the dates\r");
-    halter
-        .written
-        .wait_for_a_row("This session has its new key now.");
+    halter.written.wait_for_a_row("This session can go on now.");
     halter.press("\r");
     wait_for_the_prompts_end(&mut halter, &scratch);
     let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
