@@ -255,8 +255,8 @@ impl Seatbelt {
     }
 
     /// The same profile, under which a job also serves these `ports` of the computer and reaches
-    /// them itself, over TCP alone. A server usually listens on every address. Connections still come only from this
-    /// computer, since the inbound rule names its own address.
+    /// them itself, over TCP alone. A server usually listens on every address, and the
+    /// inbound rule names the computer's own to keep other computers out.
     #[must_use]
     pub(crate) fn serving(&self, ports: &[u16]) -> Seatbelt {
         let mut seatbelt = self.reaching(ports);

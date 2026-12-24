@@ -121,6 +121,7 @@ which started before doesn't reach it.
 | Result when nobody can hold a job still | 261 | not measured yet | f5a8e07e1b7f635f270eae580ae51f5564a29d095e173b55f07ff525538f1712 |
 | Reason when a paused job moved | 87 | not measured yet | 6c7235e126d47591d4d8b139b7b91c802e6c74b67f8a4dbcaec6c22cf8822813 |
 | Line when a paused job moved too late | 89 | not measured yet | 0829bd80bc37b9a1ca5e685f0b949bed7bd23174f925c5cff5bfa14227000a7f |
+| Line about ports that nobody could look at | 101 | not measured yet | 8db850fd7709a441767aed2800f5f419912ee52311e82e042e85084bb8d9ae44 |
 | Message about the user's check | 163 | not measured yet | eeff8b110ddecb3f20a4c50d5578683740462e7b44b7da24b43751cc44717024 |
 | What it says when the first run failed | 58 | not measured yet | 53ba91cd1c28e2aba9fd4922eff084448c91cbd9aa7a8e439b0425ebd4c5f5dc |
 | What it says when the first run passed | 98 | not measured yet | da668e6f265575e0a2531442760229a3ea4d947d14f6db44ca723bca8f9801ce |

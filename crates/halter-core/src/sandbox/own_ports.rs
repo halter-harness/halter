@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, PipeReader, PipeWriter, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::PoisonError;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ const LSOF: &str = "/usr/sbin/lsof";
 const NETSTAT: &str = "/usr/sbin/netstat";
 
 /// How long the two may take, and the program inside a sandbox to answer.
-const ANSWER_TIME: Duration = Duration::from_secs(2);
+const ANSWER_TIME: Duration = Duration::from_secs(5);
 
 /// The flag that gives the program inside the file number of the pipe with Halter's questions.
 const QUESTIONS_FD_FLAG: &str = "--member-questions-fd";
@@ -144,27 +144,45 @@ impl OwnPorts {
         Ok((ports, inside))
     }
 
-    /// Those of the ports on which processes of the job listen now, and no other process. There are
-    /// none when that can't be found out.
-    pub(crate) async fn answering(&self, clock: &impl Clock) -> BTreeSet<u16> {
+    /// Those of the ports on which processes of the job listen now, and no other process. It is none
+    /// when that can't be found out.
+    pub(crate) async fn answering(&self, clock: &impl Clock) -> Option<BTreeSet<u16>> {
         let look = async {
-            let sockets = output_of(Command::new(NETSTAT).args(["-anW", "-p", "tcp"])).await;
-            let sockets = count_sockets(&sockets.ok()?);
+            let sockets = listening_sockets().await.ok()?;
             let listeners = listeners_on(&self.ports).await.ok()?;
             let mut line = self.line.lock().await;
             let mut places = BTreeMap::new();
             for process in listeners.values().flat_map(|found| &found.processes) {
-                if !places.contains_key(process) {
-                    places.insert(*process, line.place_of(*process).await.ok()?);
+                if places.contains_key(process) {
+                    continue;
                 }
+                let Ok(place) = line.place_of(*process).await else {
+                    // The job has ended, so whoever listens is not in it.
+                    return Some(BTreeSet::new());
+                };
+                places.insert(*process, place);
             }
             Some(only_from_inside(&listeners, &sockets, &places))
         };
-        tokio::select! {
-            biased;
-            ports = look => ports.unwrap_or_default(),
-            () = clock.sleep(ANSWER_TIME) => BTreeSet::new(),
-        }
+        within_answer_time(look, clock).await
+    }
+}
+
+/// The ports of this computer that anybody listens on, at whichever address. It is none when that
+/// can't be found out.
+pub(crate) async fn ports_in_use(clock: &impl Clock) -> Option<BTreeSet<u16>> {
+    let look = async { Some(listening_sockets().await.ok()?.into_keys().collect()) };
+    within_answer_time(look, clock).await
+}
+
+async fn within_answer_time<T>(
+    look: impl Future<Output = Option<T>>,
+    clock: &impl Clock,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        found = look => found,
+        () = clock.sleep(ANSWER_TIME) => None,
     }
 }
 
@@ -225,12 +243,24 @@ async fn listeners_on(ports: &[u16]) -> io::Result<BTreeMap<u16, Listeners>> {
     let mut lsof = Command::new(LSOF);
     lsof.args(["-nPwb", "-sTCP:LISTEN", "-Fpdn"])
         .arg(format!("-iTCP:{}", ports.join(",")));
-    Ok(read_listeners(&output_of(&mut lsof).await?))
+    // It fails when it finds none, and its output says the same.
+    let (listeners, _) = output_of(&mut lsof).await?;
+    Ok(read_listeners(&listeners))
 }
 
-/// What `program` prints. It gets no environment and no input, and is stopped when nobody waits for it
-/// any more. Whether it failed doesn't show, since `lsof` does when it finds nothing.
-async fn output_of(program: &mut Command) -> io::Result<String> {
+/// How many sockets listen on each port, those of other users too.
+async fn listening_sockets() -> io::Result<BTreeMap<u16, usize>> {
+    let mut netstat = Command::new(NETSTAT);
+    let (sockets, status) = output_of(netstat.args(["-anW", "-p", "tcp"])).await?;
+    if !status.success() {
+        return Err(io::Error::other(format!("{NETSTAT} failed: {status}")));
+    }
+    Ok(count_sockets(&sockets))
+}
+
+/// What `program` prints and how it ended. It gets no environment and no input, and is stopped when
+/// nobody waits for it any more.
+async fn output_of(program: &mut Command) -> io::Result<(String, ExitStatus)> {
     program
         .env_clear()
         .stdin(Stdio::null())
@@ -243,7 +273,8 @@ async fn output_of(program: &mut Command) -> io::Result<String> {
         program.spawn()?
     };
     let output = child.wait_with_output().await?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    Ok((printed, output.status))
 }
 
 /// Reads what `lsof` prints: a line with `p` and a process, and then for each of its sockets one with

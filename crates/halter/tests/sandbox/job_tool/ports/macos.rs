@@ -6,7 +6,7 @@ use nix::unistd::Pid;
 use super::*;
 
 /// How long Halter waits to hear who listens on a job's ports.
-const ANSWER_TIME: Duration = Duration::from_secs(2);
+const ANSWER_TIME: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn a_job_that_starts_later_reaches_the_port_and_a_command_can_not_take_it() {
@@ -92,6 +92,8 @@ async fn a_cancel_while_halter_looks_for_the_ports_starts_nothing() {
         done(),
         shell("touch ran"),
         start_job("touch ran"),
+        shell(&ask(port)),
+        done(),
     ];
     let mut open = Open::new(&scratch, replies);
     assert_eq!(open.serving().await, EndReason::Completed);
@@ -105,9 +107,19 @@ async fn a_cancel_while_halter_looks_for_the_ports_starts_nothing() {
         send(&open.session, Command::Cancel).await;
         assert_eq!(open.end().await, EndReason::Cancelled);
     }
+    // When nobody stops it, the command starts without the port once the time is up.
+    open.ask("do it").await;
+    within_3_seconds(open.clock.advance_through_sleep(ANSWER_TIME)).await;
+    assert_eq!(open.end().await, EndReason::Completed);
     kill(inside, Signal::SIGCONT).expect("it is still there");
     open.close().await;
     assert!(!scratch.0.join("work/ran").exists());
+    let looked = &completed(&scratch)[1];
+    let unknown = format!(
+        "exit code 1\n(no output)\nHalter couldn't find out who listens on port {port}, so what \
+         started here can't reach it. Try again."
+    );
+    assert_eq!(*looked, unknown);
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@ use crate::job_texts::Part;
 use crate::jobs::{EndedJob, Jobs, NotPaused, TooManyJobs};
 use crate::network_use::{NetworkUse, RefusedHost};
 use crate::sandbox::job_ports::{AnsweringPorts, check_is_free};
+use crate::sandbox::own_ports::ports_in_use;
 use crate::sandbox::session_sandbox::{JobShellPorts, SessionSandbox};
 use crate::tool::job_output::{Found, JobOutput, Unseen};
 use crate::tool::output_file::OutputFolder;
@@ -48,6 +49,25 @@ struct Told {
     ports: Vec<u16>,
     /// Those that answer, or none when it serves none or has ended.
     answering: Option<AnsweringPorts>,
+}
+
+/// What is about to start in a sandbox of its own.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Starts<'a> {
+    /// A command that the call or the check waits for.
+    Command,
+    /// A job that serves these ports.
+    Job { serves: &'a [u16] },
+}
+
+/// The ports of running jobs for what starts now. It has to be told of them only on macOS, so there
+/// are none on Linux.
+#[derive(Debug, Default)]
+pub(super) struct OthersPorts {
+    /// Those that it reaches.
+    pub(super) answering: Vec<u16>,
+    /// Those that Halter could not find out about. It doesn't reach them.
+    pub(super) unknown: Vec<u16>,
 }
 
 /// The output for the next result about a job.
@@ -93,9 +113,32 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         self.sandbox.is_some()
     }
 
-    /// Whether a job that serves `ports` could have them now. Fails, in words for the model, when a
-    /// job or another program has one.
-    pub(super) fn check_ports(&self, ports: &[u16]) -> Result<(), String> {
+    /// Finds out whether a job that serves `ports` could have them now. Fails, in words for the model,
+    /// when a job or another program has one.
+    pub(super) fn check_ports(
+        &self,
+        ports: &[u16],
+    ) -> impl Future<Output = Result<(), String>> + Send + use<C> {
+        let is_free = self.check_free(ports);
+        let ports = ports.to_vec();
+        let clock = self.clock.clone();
+        async move {
+            is_free?;
+            if ports.is_empty() || cfg!(not(target_os = "macos")) {
+                return Ok(());
+            }
+            let Some(in_use) = ports_in_use(&clock).await else {
+                return Err("Halter couldn't find out which ports are free".to_owned());
+            };
+            match ports.iter().find(|port| in_use.contains(port)) {
+                Some(port) => Err(has_another_program(*port)),
+                None => Ok(()),
+            }
+        }
+    }
+
+    /// Whether no job serves one of `ports`, and Halter itself could listen on each.
+    fn check_free(&self, ports: &[u16]) -> Result<(), String> {
         for port in ports {
             let serves = |job: &u32| {
                 self.told
@@ -106,9 +149,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
                 return Err(format!("job {job} serves port {port} already"));
             }
             check_is_free(*port).map_err(|error| match error.kind() {
-                ErrorKind::AddrInUse => {
-                    format!("another program on this computer uses port {port} already")
-                }
+                ErrorKind::AddrInUse => has_another_program(*port),
                 _ => format!("port {port} can't be used: {error}"),
             })?;
         }
@@ -117,7 +158,7 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
 
     /// Starts `command` as the job with the number `job` that serves `ports`, whose `job_started`
     /// line is in the record. It also reaches the ports in `reaches`, which
-    /// [`SessionJobs::ports_for_a_job`] gave. Fails with why it can't start, and then no line about its
+    /// [`SessionJobs::look_at_ports`] found. Fails with why it can't start, and then no line about its
     /// end follows by itself.
     pub(super) fn start(
         &mut self,
@@ -150,9 +191,9 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         Ok(())
     }
 
-    /// The ports that the job with the number `job` serves, each with whether it answers now. There
-    /// are none when it doesn't run.
-    pub(super) async fn ports(&self, job: u32) -> Vec<(u16, bool)> {
+    /// The ports that the job with the number `job` serves, each with whether it answers now, or none
+    /// when that can't be found out. There are no ports when it doesn't run.
+    pub(super) async fn ports(&self, job: u32) -> Vec<(u16, Option<bool>)> {
         let told = self.told.get(&job).filter(|_| self.runs(job));
         let Some((told, answering)) = told.and_then(|told| Some((told, told.answering.as_ref()?)))
         else {
@@ -161,7 +202,10 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         let answering = answering.now(&self.clock).await;
         let ports = told.ports.iter();
         ports
-            .map(|port| (*port, answering.contains(port)))
+            .map(|port| {
+                let answers = answering.as_ref().map(|found| found.contains(port));
+                (*port, answers)
+            })
             .collect()
     }
 
@@ -179,30 +223,37 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         }
     }
 
-    /// Looks for the ports of running jobs that a command which starts now is to reach. It has to be
-    /// told of them only on macOS, so there are none on Linux. There are none either while a job is
-    /// paused, since it can't answer.
-    pub(super) fn ports_for_a_command(&self) -> impl Future<Output = Vec<u16>> + Send + use<C> {
-        let look = self.ports_for_a_job();
-        let is_paused = self.jobs.paused().next().is_some();
-        async move { if is_paused { Vec::new() } else { look.await } }
-    }
-
-    /// As [`SessionJobs::ports_for_a_command`], for a job that starts now. It gets those of a paused
-    /// job too, since it runs on after the pause and gains no port later.
-    pub(super) fn ports_for_a_job(&self) -> impl Future<Output = Vec<u16>> + Send + use<C> {
-        let looks = self.running().filter_map(|job| {
-            let answering = self.told.get(&job)?.answering.clone()?;
-            matches!(answering, AnsweringPorts::Looked(_)).then_some(answering)
+    /// Finds out what has to be known of ports before `starts` does. Fails, in words for the model, as
+    /// [`SessionJobs::check_ports`] does for a job.
+    pub(super) fn look_at_ports(
+        &self,
+        starts: Starts<'_>,
+    ) -> impl Future<Output = Result<OthersPorts, String>> + Send + use<C> {
+        let (serves, waits_for_a_pause): (&[u16], bool) = match starts {
+            Starts::Command => (&[], false),
+            // It runs on after the pause and gains no port later.
+            Starts::Job { serves } => (serves, true),
+        };
+        let are_free = self.check_ports(serves);
+        // A paused job can't answer.
+        let may_ask = waits_for_a_pause || self.jobs.paused().next().is_none();
+        let looks = self.running().filter(|_| may_ask).filter_map(|job| {
+            let told = self.told.get(&job)?;
+            let answering = told.answering.clone()?;
+            matches!(answering, AnsweringPorts::Looked(_)).then(|| (told.ports.clone(), answering))
         });
-        let looks: Vec<AnsweringPorts> = looks.collect();
+        let looks: Vec<(Vec<u16>, AnsweringPorts)> = looks.collect();
         let clock = self.clock.clone();
         async move {
-            let mut open = Vec::new();
-            for look in looks {
-                open.extend(look.now(&clock).await);
+            are_free.await?;
+            let mut found = OthersPorts::default();
+            for (ports, answering) in looks {
+                match answering.now(&clock).await {
+                    Some(answer) => found.answering.extend(answer),
+                    None => found.unknown.extend(ports),
+                }
             }
-            open
+            Ok(found)
         }
     }
 
@@ -364,6 +415,11 @@ impl<C: Clock + Clone + 'static> SessionJobs<C> {
         };
         masked_line(line, &self.mask)
     }
+}
+
+/// Why no job can serve `port`, when a program that is no job listens there.
+fn has_another_program(port: u16) -> String {
+    format!("another program on this computer uses port {port} already")
 }
 
 /// What the record says of a job.

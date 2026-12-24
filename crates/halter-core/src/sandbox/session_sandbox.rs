@@ -32,7 +32,7 @@ use crate::sandbox::extension_files::{ExtensionFiles, extension_files, refuse_wi
 use crate::sandbox::file_rules::{
     FileRules, FileRulesError, PolicyPaths, SessionPaths, WorkspaceAccess, resolved,
 };
-use crate::sandbox::job_ports::{JobPorts, PortFolder, about_port, check_is_free};
+use crate::sandbox::job_ports::{JobPorts, PortFolder};
 use crate::sandbox::own_ports::OwnPorts;
 use crate::sandbox::running_program::{ProgramLauncher, ProgramSandbox};
 use crate::sandbox::seatbelt::{Network, SANDBOX_EXEC, Seatbelt};
@@ -526,10 +526,6 @@ impl SessionSandbox {
                 let ports = if serves.is_empty() {
                     None
                 } else {
-                    for port in serves {
-                        check_is_free(*port)
-                            .map_err(|error| JobShellError::Port(about_port(*port, &error)))?;
-                    }
                     let (own, inside) = OwnPorts::new(serves).map_err(JobShellError::Port)?;
                     Some(JobPorts::OnTheComputer(Arc::new(own), inside))
                 };

@@ -321,11 +321,16 @@ async fn many_clients_at_once_get_all_that_is_theirs() {
 #[tokio::test]
 async fn a_port_that_is_taken_is_refused_before_anything_starts() {
     let scratch = scratch();
-    let theirs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port is free");
-    let (taken, port) = (theirs.local_addr().unwrap().port(), port());
+    let (taken, everywhere, port) = (port(), port(), port());
+    let _theirs = [
+        (Ipv4Addr::LOCALHOST, taken),
+        (Ipv4Addr::UNSPECIFIED, everywhere),
+    ]
+    .map(|theirs| TcpListener::bind(theirs).expect("the port is free"));
     let command = serve("127.0.0.1", port);
     let replies = vec![
         start_serving("touch ran", &[port, taken]),
+        start_serving("touch ran", &[everywhere]),
         start_serving(&command, &[port]),
         start_serving("touch ran", &[port]),
         done(),
@@ -335,13 +340,16 @@ async fn a_port_that_is_taken_is_refused_before_anything_starts() {
     open.close().await;
 
     let results = results(&scratch);
-    let another = format!(
-        "another program on this computer uses port {taken} already, so nothing was started."
-    );
-    assert_eq!(results[0], (ToolStatus::Failed, another));
-    assert!(says_that_it_answers(&results[1].1, port), "{results:?}");
+    let another = |port| {
+        let text = format!(
+            "another program on this computer uses port {port} already, so nothing was started."
+        );
+        (ToolStatus::Failed, text)
+    };
+    assert_eq!(results[..2], [another(taken), another(everywhere)]);
+    assert!(says_that_it_answers(&results[2].1, port), "{results:?}");
     let ours = format!("job 1 serves port {port} already, so nothing was started.");
-    assert_eq!(results[2], (ToolStatus::Failed, ours));
+    assert_eq!(results[3], (ToolStatus::Failed, ours));
     assert!(!scratch.0.join("work/ran").exists());
 }
 
@@ -418,11 +426,10 @@ async fn a_port_that_is_taken_while_the_user_is_asked_starts_nothing() {
     assert_eq!(open.served().await, EndReason::Completed);
     open.close().await;
 
-    let ended = endings(&scratch);
-    let [(1, JobEnding::FailedToStart { reason })] = ended.as_slice() else {
-        panic!("{ended:?}");
-    };
-    let says = format!("port {port} can't be used: ");
-    assert!(reason.starts_with(&says), "{reason}");
+    let taken = format!(
+        "another program on this computer uses port {port} already, so nothing was started."
+    );
+    assert_eq!(results(&scratch), [(ToolStatus::Failed, taken)]);
+    assert_eq!(endings(&scratch), []);
     assert!(!scratch.0.join("work/ran").exists());
 }

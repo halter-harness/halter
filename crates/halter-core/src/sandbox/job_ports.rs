@@ -14,7 +14,7 @@ use std::fs;
 use std::future::pending;
 use std::io::{self, ErrorKind, IoSlice};
 use std::mem::MaybeUninit;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream as StdUnixStream};
@@ -30,9 +30,6 @@ use tokio::sync::watch;
 use crate::clock::Clock;
 use crate::proxy::running_proxy::short_path;
 use crate::sandbox::own_ports::{MemberPipes, OwnPorts};
-
-/// How long a program on this computer may take to answer at its port.
-const CONNECT_TIME: Duration = Duration::from_millis(250);
 
 /// How long Halter waits between two looks at who listens on a port on macOS.
 const LOOK_PAUSE: Duration = Duration::from_millis(200);
@@ -68,32 +65,12 @@ fn listen_on(port: u16) -> io::Result<Vec<TcpListener>> {
     Ok(listeners)
 }
 
-/// Fails as [`listen_on`] does when a job could not serve `port` now.
+/// Fails as [`listen_on`] does when a job could not serve `port` now. macOS lets a program take a port
+/// of one address that another has of every address, so there [`ports_in_use`] says the rest.
+///
+/// [`ports_in_use`]: crate::sandbox::own_ports::ports_in_use
 pub(crate) fn check_is_free(port: u16) -> io::Result<()> {
-    listen_on(port)?;
-    // macOS lets a program take a port of one address that another has of every address.
-    if cfg!(target_os = "macos") && something_answers(port) {
-        return Err(ErrorKind::AddrInUse.into());
-    }
-    Ok(())
-}
-
-/// The `error` of taking `port`, which then names the port.
-pub(crate) fn about_port(port: u16, error: &io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("port {port} can't be used: {error}"))
-}
-
-/// Whether a program answers at `port` of the computer's own addresses.
-fn something_answers(port: u16) -> bool {
-    OWN_ADDRESSES.iter().any(|address| {
-        // The computer answers itself at once, unless a program has let too many wait.
-        let tried = TcpStream::connect_timeout(&SocketAddr::new(*address, port), CONNECT_TIME);
-        match tried {
-            // A connection can also meet itself, when the system gives it this very port to start from.
-            Ok(stream) => stream.local_addr().ok() != stream.peer_addr().ok(),
-            Err(error) => error.kind() == ErrorKind::TimedOut,
-        }
-    })
+    listen_on(port).map(drop)
 }
 
 /// How Halter learns which ports of a job answer.
@@ -106,10 +83,10 @@ pub(crate) enum AnsweringPorts {
 }
 
 impl AnsweringPorts {
-    /// Those that answer now.
-    pub(crate) async fn now(&self, clock: &impl Clock) -> BTreeSet<u16> {
+    /// Those that answer now. It is none when that can't be found out.
+    pub(crate) async fn now(&self, clock: &impl Clock) -> Option<BTreeSet<u16>> {
         match self {
-            AnsweringPorts::Told(answering) => answering.borrow().clone(),
+            AnsweringPorts::Told(answering) => Some(answering.borrow().clone()),
             AnsweringPorts::Looked(ports) => ports.answering(clock).await,
         }
     }
@@ -125,7 +102,8 @@ impl AnsweringPorts {
                 }
             }
             AnsweringPorts::Looked(ports) => {
-                while ports.answering(clock).await.len() < count {
+                let all_do = |found: BTreeSet<u16>| found.len() == count;
+                while !ports.answering(clock).await.is_some_and(all_do) {
                     clock.sleep(LOOK_PAUSE).await;
                 }
             }
@@ -270,7 +248,9 @@ impl PortFolder {
             answer: watch::Sender::new(BTreeSet::new()),
         };
         for port in ports {
-            let about = |error: io::Error| about_port(*port, &error);
+            let about = |error: io::Error| {
+                io::Error::new(error.kind(), format!("port {port} can't be used: {error}"))
+            };
             let mut listeners: Vec<OwnedFd> = vec![served.socket(*port).map_err(about)?.into()];
             let own = listen_on(*port).map_err(about)?;
             listeners.extend(own.into_iter().map(OwnedFd::from));

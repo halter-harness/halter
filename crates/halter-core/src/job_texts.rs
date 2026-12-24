@@ -59,6 +59,11 @@ pub(crate) const NOT_PAUSED_TEXT: &str = "Halter pauses the background jobs whil
 pub(crate) const MOVED_REASON: &str = "{job} was paused for it and moved all the same, so a file \
     that it uses may have changed";
 
+/// The line in the result of a command or a job for which Halter could not look who listens on the
+/// ports of the other jobs.
+pub(crate) const UNKNOWN_PORTS_LINE: &str = "Halter couldn't find out who listens on port {ports}, \
+    so what started here can't reach it. Try again.";
+
 /// The line after [`PAUSED_LINE`] when something moved in a paused job too late to stop the command
 /// for it. `{job}` is filled in with that job.
 pub(crate) const MOVED_LINE: &str = "Something in {job} moved all the same, so a file that this \
@@ -199,13 +204,22 @@ pub(crate) fn state_text(name: &str, state: &JobState, returned: Option<Returned
     text
 }
 
-/// The line about one port that a running job serves, which `answers` or not yet.
-pub(crate) fn port_line(port: u16, answers: bool) -> String {
-    if answers {
-        format!("Port {port} answers. Reach it at http://localhost:{port} from shell.")
-    } else {
-        format!("Port {port} doesn't answer now.")
+/// The line about one port that a running job serves, which `answers` or not yet, or none when Halter
+/// could not find out.
+pub(crate) fn port_line(port: u16, answers: Option<bool>) -> String {
+    match answers {
+        Some(true) => {
+            format!("Port {port} answers. Reach it at http://localhost:{port} from shell.")
+        }
+        Some(false) => format!("Port {port} doesn't answer now."),
+        None => format!("Halter couldn't find out whether port {port} answers."),
     }
+}
+
+/// [`UNKNOWN_PORTS_LINE`] for `ports`, of which there is one or more.
+pub(crate) fn unknown_ports_line(ports: &[u16]) -> String {
+    let ports: Vec<String> = ports.iter().map(u16::to_string).collect();
+    UNKNOWN_PORTS_LINE.replace("{ports}", &ports.join(" and "))
 }
 
 /// Which output of a job a result shows.
@@ -320,10 +334,22 @@ mod tests {
     #[test]
     fn a_port_is_told_of_with_its_address_only_once_it_answers() {
         assert_eq!(
-            port_line(5173, true),
+            port_line(5173, Some(true)),
             "Port 5173 answers. Reach it at http://localhost:5173 from shell."
         );
-        assert_eq!(port_line(5173, false), "Port 5173 doesn't answer now.");
+        assert_eq!(
+            port_line(5173, Some(false)),
+            "Port 5173 doesn't answer now."
+        );
+        assert_eq!(
+            port_line(5173, None),
+            "Halter couldn't find out whether port 5173 answers."
+        );
+        assert_eq!(
+            unknown_ports_line(&[3000, 5173]),
+            "Halter couldn't find out who listens on port 3000 and 5173, so what started here can't \
+             reach it. Try again."
+        );
     }
 
     #[test]
