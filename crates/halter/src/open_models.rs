@@ -13,7 +13,6 @@ use halter_models::{
 };
 use tokio::sync::watch;
 
-use crate::halter_home::halter_home;
 use crate::pasted_key::PastedKey;
 
 #[cfg(test)]
@@ -236,6 +235,8 @@ impl OpenModels {
 /// What there is to know of this machine before a model is downloaded to it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DownloadsHere {
+    /// The home folder of the Halter that downloads.
+    pub(crate) home: PathBuf,
     pub(crate) machine: Machine,
     /// What a screen calls the machine.
     pub(crate) called: &'static str,
@@ -258,6 +259,7 @@ impl DownloadsHere {
         let there = models.ancestors().find(|folder| folder.is_dir());
         let unfinished = list.unfinished.iter();
         DownloadsHere {
+            home: home.to_owned(),
             machine,
             called,
             free_bytes: there.and_then(|folder| free_space(folder).ok()),
@@ -271,9 +273,13 @@ impl DownloadsHere {
 impl DownloadsHere {
     /// The same as it is now, or none when the list of models can't be read.
     pub(crate) fn looked_at_again(&self) -> Option<DownloadsHere> {
-        let home = halter_home().ok()?;
-        let list = ModelList::read(&home).ok()?;
-        Some(DownloadsHere::look(&home, &list, self.machine, self.called))
+        let list = ModelList::read(&self.home).ok()?;
+        Some(DownloadsHere::look(
+            &self.home,
+            &list,
+            self.machine,
+            self.called,
+        ))
     }
 }
 
@@ -422,6 +428,7 @@ pub(crate) mod tests {
     /// A Mac with 48 GB of memory and nothing begun.
     pub(crate) fn made_up_downloads() -> DownloadsHere {
         DownloadsHere {
+            home: PathBuf::from("/no-such-root/home/.halter"),
             machine: Machine {
                 memory_bytes: 48 << 30,
                 chip: ModelChip::SharedMemory,
