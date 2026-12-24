@@ -3,6 +3,7 @@
 //! The reader is Halter's own, so that a file is judged before any other program opens it. Every
 //! length in the header is a claim of whoever made the file and is checked before it is used.
 
+mod conversation_memory;
 mod header_bytes;
 mod tensor_kind;
 
@@ -13,6 +14,7 @@ use std::fmt;
 use header_bytes::{Fact, HeaderBytes};
 use tensor_kind::tensor_bytes;
 
+pub use conversation_memory::ConversationMemory;
 pub use header_bytes::MOST_HEADER_BYTES;
 
 /// What a model file says about itself. All of it is the word of whoever made the file, and its
@@ -29,6 +31,9 @@ pub struct ModelFile {
     pub memory_bytes: u64,
     /// The size of the one table that llama.cpp can leave on disk, or 0 where a model has none.
     pub left_on_disk_bytes: u64,
+    /// The memory it needs for the conversation, on top of that. Nothing in the later parts of a
+    /// split model.
+    pub conversation: ConversationMemory,
     /// Which part of a split model this file is, or none for a model in one file.
     pub part: Option<ModelPart>,
 }
@@ -164,6 +169,9 @@ pub fn read_model_file(start: &[u8], file_bytes: u64) -> Result<ModelFile, Model
         chat_templates: facts.chat_templates()?,
         memory_bytes: tensors.in_memory,
         left_on_disk_bytes: tensors.on_disk,
+        conversation: architecture.map_or_else(ConversationMemory::default, |architecture| {
+            ConversationMemory::of(&facts, architecture)
+        }),
         part,
     })
 }

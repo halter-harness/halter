@@ -105,7 +105,7 @@ impl ModelLink {
 }
 
 /// Whether `path` names a file in the GGUF format.
-pub(super) fn is_model_file(path: &str) -> bool {
+pub(crate) fn is_model_file(path: &str) -> bool {
     let ending = path.rsplit_once('.').map(|(_, ending)| ending);
     ending.is_some_and(|ending| ending.eq_ignore_ascii_case("gguf"))
 }
