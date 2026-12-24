@@ -580,8 +580,10 @@ impl ModelClient for OneAfterTheOther {
         }
         if number < 3 {
             let next = number + 1;
-            command += "; echo planted > lib/.git/hooks/pre-commit";
-            command += &format!("; touch planted-{number}; until test -e runs-{next}; do :; done");
+            command = format!(
+                "{command}; echo planted > lib/.git/hooks/pre-commit; touch planted-{number}; \
+                 until test -e runs-{next}; do :; done"
+            );
         }
         let call = Block::ToolCall {
             id: "its_call".to_owned(),
