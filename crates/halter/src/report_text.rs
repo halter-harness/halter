@@ -4,6 +4,7 @@ use halter_core::approval::{DecidedBy, Question};
 use halter_core::duration_words::duration;
 use halter_core::event::{EndReason, Line, NotesFailure, ToolStatus};
 use halter_core::grant::GrantedValues;
+use halter_core::inspection::left_changed;
 use halter_core::receipt::RewindKind;
 use halter_core::report::{
     Asked, AskedAs, CallNamed, ChangesFrom, CheckRunAt, ModelText, NeedsALook, OpenQuestion,
@@ -525,6 +526,14 @@ fn looked_at(found: &NeedsALook) -> ReportRow {
                 format!("Older turns left the model's view with no notes: {why}."),
             )
         }
+        NeedsALook::InspectionLeftAChange {
+            seq,
+            files,
+            repository_moved,
+        } => {
+            let words = left_changed(files, *repository_moved);
+            ReportRow::at(*seq, words.unwrap_or_default())
+        }
     }
 }
 
@@ -1038,6 +1047,15 @@ mod tests {
                 is_whole,
             })
         };
+        let inspected = NeedsALook::InspectionLeftAChange {
+            seq: 9,
+            files: vec!["a.db".to_owned()],
+            repository_moved: false,
+        };
+        assert_eq!(
+            look(&inspected),
+            "The inspection changed these files, and Halter could not put them back: a.db."
+        );
         assert_eq!(
             rewound(RewindKind::Files, true),
             "The files went back to #4."

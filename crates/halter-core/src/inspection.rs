@@ -3,6 +3,25 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// What an inspection left changed, for a person: the files it changed that were not put back, and
+/// whether it moved the project's repository. None when it left neither.
+#[must_use]
+pub fn left_changed(not_put_back: &[String], repository_moved: bool) -> Option<String> {
+    let files = (!not_put_back.is_empty()).then(|| {
+        format!(
+            "The inspection changed these files, and Halter could not put them back: {}.",
+            not_put_back.join(", ")
+        )
+    });
+    let moved = repository_moved.then(|| {
+        "The inspection moved the project's repository, such as to another commit, and Halter \
+         does not move it back."
+            .to_owned()
+    });
+    let said: Vec<String> = files.into_iter().chain(moved).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 /// Something the work must do, as the inspector read it in the task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TaskPoint {

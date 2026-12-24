@@ -8,7 +8,7 @@ use halter_core::event::{
     ToolStatus, Totals,
 };
 use halter_core::helper_run::HelperOutcome;
-use halter_core::inspection::{Broken, Fault};
+use halter_core::inspection::{Broken, Fault, left_changed};
 use halter_core::manifest::Manifest;
 use halter_core::model::{Block, ModelFailure};
 use halter_core::project_instructions::{INSTRUCTIONS_FILE, ProjectInstructions};
@@ -95,25 +95,9 @@ pub(crate) fn render(line: &Line) -> Option<String> {
             format!("check: {}\n", with_unseen_written_out(command))
         }
         Entry::JobStarted { .. } | Entry::JobEnded { .. } => return job_line(&line.entry),
-        Entry::HelperStarted {
-            helper,
-            role,
-            model,
-            ..
-        } => format!("{} {helper} started: {}\n", wire_name(role), shown(model)),
-        Entry::HelperEnded {
-            helper,
-            outcome,
-            used,
-            ..
-        } => helper_ended(*helper, outcome, used),
-        Entry::Inspected {
-            findings,
-            dropped,
-            not_put_back,
-            repository_moved,
-            ..
-        } => inspected(findings, dropped.len(), not_put_back, *repository_moved),
+        Entry::HelperStarted { .. } | Entry::HelperEnded { .. } | Entry::Inspected { .. } => {
+            return helper_line(&line.entry);
+        }
         Entry::CheckpointFailed { failure, .. } => format!(
             "no checkpoint: {}\n",
             json_of(failure)["kind"].as_str().unwrap_or("unknown")
@@ -172,6 +156,40 @@ fn job_line(entry: &Entry) -> Option<String> {
     }
 }
 
+/// The start of a helper, its end with what it used, or what an inspection showed. None for any other
+/// entry.
+fn helper_line(entry: &Entry) -> Option<String> {
+    match entry {
+        Entry::HelperStarted {
+            helper,
+            role,
+            model,
+            ..
+        } => Some(format!(
+            "{} {helper} started: {}\n",
+            wire_name(role),
+            shown(model)
+        )),
+        Entry::HelperEnded {
+            helper,
+            outcome,
+            used,
+            ..
+        } => Some(helper_ended(*helper, outcome, used)),
+        Entry::Inspected {
+            findings,
+            dropped,
+            not_put_back,
+            repository_moved,
+            ..
+        } => {
+            let left = left_changed(not_put_back, *repository_moved);
+            Some(inspected(findings, dropped.len(), left.as_deref()))
+        }
+        _ => None,
+    }
+}
+
 /// How a helper ended, with what it used.
 fn helper_ended(helper: u32, outcome: &HelperOutcome, used: &Totals) -> String {
     let outcome = match outcome {
@@ -181,13 +199,8 @@ fn helper_ended(helper: u32, outcome: &HelperOutcome, used: &Totals) -> String {
     format!("helper {helper} ended: {outcome}, {}\n", used_words(used))
 }
 
-/// What an inspection showed, and what it left changed.
-fn inspected(
-    findings: &[Fault],
-    dropped: usize,
-    not_put_back: &[String],
-    repository_moved: bool,
-) -> String {
+/// What an inspection showed, and the words on what it `left` changed.
+fn inspected(findings: &[Fault], dropped: usize, left: Option<&str>) -> String {
     let mut text = format!(
         "inspection: faults shown: {}, dropped: {dropped}\n",
         findings.len()
@@ -206,16 +219,9 @@ fn inspected(
             "  | {problem}\n  | {broken}\n  | ran: {command}\n  | printed: {printed}\n"
         );
     }
-    if !not_put_back.is_empty() {
-        let files = in_one_row(&not_put_back.join(", "));
-        // Writing to a string never fails.
-        let _ = writeln!(
-            text,
-            "the inspection changed files that could not be put back: {files}"
-        );
-    }
-    if repository_moved {
-        text.push_str("the inspection moved the project's repository\n");
+    if let Some(left) = left {
+        text.push_str(&in_one_row(left));
+        text.push('\n');
     }
     text
 }
@@ -1191,8 +1197,9 @@ mod tests {
              | a test of the project fails: tests/test_dates.py\n  \
              | ran: python -m pytest tests/test_dates.py\n  \
              | printed: 1 failed\n\
-             the inspection changed files that could not be put back: src/dates.db\n\
-             the inspection moved the project's repository\n\
+             The inspection changed these files, and Halter could not put them back: \
+             src/dates.db. The inspection moved the project's repository, such as to another \
+             commit, and Halter does not move it back.\n\
              advisor 4 started: example-advisor-1\n\
              helper 4 ended: cut off, 1 turns, 1500 tokens in, 200 out, $0.0125\n"
         );

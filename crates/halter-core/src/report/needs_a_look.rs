@@ -78,6 +78,15 @@ pub enum NeedsALook {
         /// Why the model gave none, or none when it was not asked.
         failure: Option<NotesFailure>,
     },
+    /// An inspection of the work left something changed.
+    InspectionLeftAChange {
+        /// The line that says so.
+        seq: u64,
+        /// The files it changed that were not put back.
+        files: Vec<String>,
+        /// Whether it moved the project's repository.
+        repository_moved: bool,
+    },
 }
 
 /// A tool call as a person knows it.
@@ -102,7 +111,8 @@ impl NeedsALook {
             | NeedsALook::Refused { call, .. } => call.seq,
             NeedsALook::SnapshotsFailed { seq, .. }
             | NeedsALook::Rewound { seq, .. }
-            | NeedsALook::CompactedWithoutNotes { seq, .. } => *seq,
+            | NeedsALook::CompactedWithoutNotes { seq, .. }
+            | NeedsALook::InspectionLeftAChange { seq, .. } => *seq,
         }
     }
 }
@@ -120,6 +130,7 @@ pub(super) fn needs_a_look(lines: &[Line], path: &[&Line]) -> Vec<NeedsALook> {
     found.extend(failed_snapshots(lines));
     found.extend(rewinds(lines));
     found.extend(compactions_without_notes(lines));
+    found.extend(inspections_that_left_a_change(lines));
     found.sort_by_key(NeedsALook::seq);
     found
 }
@@ -241,6 +252,23 @@ fn failed_snapshots(lines: &[Line]) -> Option<NeedsALook> {
         seq,
         times,
         failure: failure.clone(),
+    })
+}
+
+fn inspections_that_left_a_change(lines: &[Line]) -> impl Iterator<Item = NeedsALook> {
+    lines.iter().filter_map(|line| match &line.entry {
+        Entry::Inspected {
+            not_put_back,
+            repository_moved,
+            ..
+        } if *repository_moved || !not_put_back.is_empty() => {
+            Some(NeedsALook::InspectionLeftAChange {
+                seq: line.seq,
+                files: not_put_back.clone(),
+                repository_moved: *repository_moved,
+            })
+        }
+        _ => None,
     })
 }
 

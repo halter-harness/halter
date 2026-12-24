@@ -144,8 +144,22 @@ fn the_time_of_a_session_adds_up_to_its_length() {
 }
 
 #[test]
-fn a_helpers_time_and_cost_go_where_they_belong() {
+fn a_helpers_time_cost_and_leftovers_are_in_the_report() {
     let report = report(HELPER_RECORD);
+
+    let left = report.needs_a_look.iter().filter_map(|look| match look {
+        NeedsALook::InspectionLeftAChange {
+            seq,
+            files,
+            repository_moved,
+        } => Some((*seq, files.join(" "), *repository_moved)),
+        _ => None,
+    });
+    // The first inspection left nothing changed.
+    assert_eq!(
+        left.collect::<Vec<_>>(),
+        [(26, "src/dates.db".to_owned(), true)]
+    );
 
     // An explorer and an advisor count as the calls they run in, and an inspection as itself, up to
     // where its files are back.

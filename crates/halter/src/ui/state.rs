@@ -29,6 +29,7 @@ use halter_core::event::{
 };
 use halter_core::extensions::{OfferedSkill, SetHook};
 use halter_core::hook::failure_after_a_call;
+use halter_core::inspection::left_changed;
 use halter_core::job_ending::JobEnding;
 use halter_core::job_input;
 use halter_core::manifest::Manifest;
@@ -1400,25 +1401,7 @@ impl State {
                 let name = called_name(name, server.as_ref());
                 self.start_step(line.seq, line.ts, call_id, &name, input, hashes);
             }
-            Entry::ToolCallFinished {
-                call_id,
-                status,
-                output,
-                exit_code,
-                duration_ms,
-                pictures,
-                ..
-            } => self.end_call(
-                call_id,
-                StepEnd {
-                    status: *status,
-                    exit_code: *exit_code,
-                    duration_ms: *duration_ms,
-                    output: output.clone(),
-                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
-                    picture: pictures.last().cloned(),
-                },
-            ),
+            Entry::ToolCallFinished { .. } => self.call_ended(&line.entry),
             Entry::PromptEnded {
                 end,
                 prompt_totals,
@@ -1431,7 +1414,8 @@ impl State {
             | Entry::Compacted { .. }
             | Entry::CheckpointFailed { .. }
             | Entry::JobStarted { .. }
-            | Entry::JobEnded { .. } => {
+            | Entry::JobEnded { .. }
+            | Entry::Inspected { .. } => {
                 self.is_compacted |= matches!(line.entry, Entry::Compacted { .. });
                 if let Some(words) = notice_words(&line.entry) {
                     self.notice(words);
@@ -1465,8 +1449,7 @@ impl State {
             Entry::RewindStarted { .. }
             | Entry::NotesWritten { .. }
             | Entry::HelperStarted { .. }
-            | Entry::HelperEnded { .. }
-            | Entry::Inspected { .. } => {}
+            | Entry::HelperEnded { .. } => {}
             Entry::CheckStarted { command, .. } => {
                 self.start_check(line.seq, line.ts, command);
             }
@@ -1600,6 +1583,32 @@ impl State {
             live: String::new(),
             end: None,
         });
+    }
+
+    /// Takes in how a tool call ended.
+    fn call_ended(&mut self, entry: &Entry) {
+        if let Entry::ToolCallFinished {
+            call_id,
+            status,
+            output,
+            exit_code,
+            duration_ms,
+            pictures,
+            ..
+        } = entry
+        {
+            self.end_call(
+                call_id,
+                StepEnd {
+                    status: *status,
+                    exit_code: *exit_code,
+                    duration_ms: *duration_ms,
+                    output: output.clone(),
+                    passed: *status == ToolStatus::Completed && *exit_code == Some(0),
+                    picture: pictures.last().cloned(),
+                },
+            );
+        }
     }
 
     /// Takes in how a run of the user's check ended.
@@ -4265,6 +4274,14 @@ fn notice_words(entry: &Entry) -> Option<String> {
             ..
         } => Some(compacted_words(*calls, digest, *user_messages)),
         Entry::CheckpointFailed { failure, .. } => Some(failed_checkpoint_words(failure)),
+        Entry::Inspected {
+            not_put_back,
+            repository_moved,
+            ..
+        } => {
+            let words = left_changed(not_put_back, *repository_moved)?;
+            Some(crate::text_log::shown(&words))
+        }
         _ => job_words(entry),
     }
 }
@@ -6007,6 +6024,27 @@ mod tests {
                 state.items.last()
             );
         }
+    }
+
+    #[test]
+    fn an_inspection_that_left_a_file_changed_shows_as_a_notice() {
+        let inspected = |files: &[&str]| {
+            let fields = serde_json::json!({"helper": 1, "points": [], "findings": [],
+                "dropped": [], "put_back": [], "not_put_back": files, "repository_moved": false});
+            line(3, "00:02.000", "inspected", fields)
+        };
+        let mut state = working();
+        let before = state.items.len();
+        state.take_event(inspected(&[]));
+        assert_eq!(state.items.len(), before);
+        state.take_event(inspected(&["a\u{1b}.db"]));
+        let expected = "The inspection changed these files, and Halter could not put them back: \
+                        a\\u{1b}.db.";
+        assert!(
+            matches!(state.items.last(), Some(Item::Notice { text }) if text == expected),
+            "got {:?}",
+            state.items.last()
+        );
     }
 
     /// The line of a hook that ended, before or after a call.
