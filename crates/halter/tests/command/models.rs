@@ -214,6 +214,18 @@ fn a_removed_model_is_deleted_and_the_one_used_before_takes_its_place() {
 }
 
 #[test]
+fn another_model_does_not_stand_in_for_the_one_that_is_gone() {
+    let known = Known::new();
+    if !RUNS_MODELS {
+        return;
+    }
+    known.went_well(&["use", "other"]);
+    known.went_well(&["remove", "other"]);
+    let gone = "halter: new sessions have no model, since other is no longer here";
+    assert_eq!(known.went_well(&[]), gone);
+}
+
+#[test]
 fn no_model_is_removed_while_a_session_runs_one() {
     let known = Known::new();
     let programs = known.home().join("llama.cpp");
