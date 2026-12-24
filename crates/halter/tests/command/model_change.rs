@@ -489,6 +489,35 @@ fn a_session_whose_key_is_gone_goes_on_once_the_key_is_stored() {
     assert_eq!(key, Some(format!("Bearer {STORED}").as_str()));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_session_without_a_key_goes_on_once_the_key_is_stored() {
+    use crate::stored_keys::{STORED, store_a_key_for};
+
+    let server = ModelServer::start(vec![text("The dates are fixed.")]);
+    let scratch = Scratch::on_disk(&server.base_url);
+    let profile = scratch.path().join("profile.toml");
+    let flags = ["--profile", profile.to_str().unwrap()];
+    let env = [("EXAMPLE_API_KEY", "")];
+    let mut halter = OnTerminal::start_with_env(&scratch, &flags, &env);
+    halter.written.wait_for_a_row("Nothing can be sent yet");
+    halter.press("\u{1b}");
+    halter.written.wait_for_a_row("Type what you want done");
+    store_a_key_for(&server.base_url, &scratch);
+    halter.press("fix the dates\r");
+    halter
+        .written
+        .wait_for_a_row("This session has its new key now.");
+    halter.press("\r");
+    wait_for_the_prompts_end(&mut halter, &scratch);
+    let (ended, written) = halter.end_with(Last::Keys("\u{4}"));
+
+    assert_eq!(ended.status.code(), Some(0), "{written:?}");
+    let requests = server.requests();
+    let key = requests[0].authorization.as_deref();
+    assert_eq!(key, Some(format!("Bearer {STORED}").as_str()));
+}
+
 #[test]
 fn a_session_whose_key_is_gone_opens_with_the_models_and_goes_on_with_another() {
     let replies = vec![text("The dates are fixed."), text("Nothing to see.")];
